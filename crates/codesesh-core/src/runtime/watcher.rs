@@ -13,6 +13,25 @@ use tokio::sync::watch;
 
 pub type WatchCallback = dyn Fn(usize, Option<Vec<PathBuf>>) + Send + Sync;
 
+#[derive(Clone, Default)]
+pub struct WatchHandle {
+    #[cfg(target_os = "macos")]
+    touched: Arc<std::sync::Mutex<std::collections::HashSet<PathBuf>>>,
+}
+
+impl WatchHandle {
+    pub fn promote_paths(&self, paths: impl IntoIterator<Item = PathBuf>) {
+        #[cfg(target_os = "macos")]
+        if let Ok(mut touched) = self.touched.lock() {
+            for path in paths {
+                touched.insert(normalize_watch_path(&path));
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = paths;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WatchRoot {
     pub path: PathBuf,
@@ -90,6 +109,7 @@ impl Runtime {
                     Self::invalidate(&inner.controls[index], paths, false);
                 }
             }),
+            self.inner.watch_handle.clone(),
             self.inner.shutdown.subscribe(),
         )
     }
@@ -148,6 +168,7 @@ fn normalize_watch_roots(roots: Vec<WatchRoot>) -> Vec<NormalizedWatchRoot> {
 pub fn watch_paths(
     sources: Vec<WatchRoots>,
     on_change: Arc<WatchCallback>,
+    handle: WatchHandle,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<(Duration, Duration)> {
     let started = Instant::now();
@@ -165,9 +186,9 @@ pub fn watch_paths(
     let reset_watches = Arc::new(AtomicBool::new(false));
     let reset_requested = reset_watches.clone();
     #[cfg(target_os = "macos")]
-    let touched = Arc::new(std::sync::Mutex::new(
-        std::collections::HashSet::<PathBuf>::new(),
-    ));
+    let touched = handle.touched;
+    #[cfg(not(target_os = "macos"))]
+    let _ = handle;
     #[cfg(target_os = "macos")]
     let touched_by_events = touched.clone();
     let dispatch_change = on_change.clone();
@@ -247,7 +268,13 @@ pub fn watch_paths(
     #[cfg(target_os = "macos")]
     let mut poll_roots = required_watch_targets(&initial_roots);
     #[cfg(target_os = "macos")]
-    let mut observed = metadata_snapshot(&poll_roots);
+    let mut observed = ObservedState::from_snapshot(
+        metadata_snapshot(&poll_roots),
+        &poll_scope,
+        &std::collections::HashMap::new(),
+        std::iter::empty(),
+        None,
+    );
     #[cfg(target_os = "macos")]
     let mut ticks = 0_u32;
     #[cfg(target_os = "macos")]
@@ -290,30 +317,57 @@ pub fn watch_paths(
                             }
                         }
                         let paths = poll_roots.clone();
-                        let mut known = std::mem::take(&mut observed);
+                        let mut state = std::mem::take(&mut observed);
                         let touched = touched.lock().map(|mut touched| std::mem::take(&mut *touched)).unwrap_or_default();
                         let poll_targets = poll_scope.clone();
                         ticks = ticks.wrapping_add(1);
                         let full = std::mem::take(&mut force_full_poll)
                             || ticks.is_multiple_of(FULL_POLL_TICKS)
-                            || known.is_empty();
-                        if let Ok((known, events)) = tokio::task::spawn_blocking(move || {
+                            || state.is_empty();
+                        let poll_cold_sqlite = ticks.is_multiple_of(COLD_SQLITE_POLL_TICKS);
+                        if let Ok((state, events)) = tokio::task::spawn_blocking(move || {
                             let events = if full {
                                 let current = metadata_snapshot(&paths);
-                                let events = snapshot_changes(&known, &current);
-                                known = current;
+                                let mut events = snapshot_changes(&state.known, &current);
+                                let changed_paths: Vec<PathBuf> = events
+                                    .iter()
+                                    .filter(|(kind, _)| {
+                                        matches!(
+                                            kind,
+                                            EventKind::Create(_) | EventKind::Modify(_)
+                                        )
+                                    })
+                                    .flat_map(|(_, paths)| paths.iter().cloned())
+                                    .collect();
+                                let mut discovered = Vec::new();
+                                state = ObservedState::from_snapshot(
+                                    current,
+                                    &poll_targets,
+                                    &state.hot_files,
+                                    touched
+                                        .iter()
+                                        .chain(changed_paths.iter())
+                                        .map(PathBuf::as_path),
+                                    Some(&mut discovered),
+                                );
+                                if !discovered.is_empty() {
+                                    events.push((
+                                        EventKind::Create(notify::event::CreateKind::Any),
+                                        discovered,
+                                    ));
+                                }
                                 events
                             } else {
-                                refresh_recent(&mut known, touched, &poll_targets)
+                                refresh_recent(&mut state, touched, &poll_targets, poll_cold_sqlite)
                             };
-                            (known, events)
+                            (state, events)
                         }).await {
                             for (kind, paths) in events {
                                 if !paths.is_empty() {
                                     handle_event(Ok(notify::Event { kind, paths, attrs: Default::default() }), true);
                                 }
                             }
-                            observed = known;
+                            observed = state;
                         }
                     }
                 },
@@ -746,10 +800,15 @@ fn reconcile_watches(
 
 // FSEvents reports creates promptly but defers writes to open files until close, so live
 // rollouts and explicit database/file watch roots are polled. Between full passes every 10
-// minutes, only recently modified files, explicit file roots (and SQLite sidecars), and
-// natively touched paths are stat'ed.
+// minutes, only recently active files, explicit file roots (and SQLite sidecars), and
+// natively touched/promoted paths are stat'ed every 2 seconds; cold files under `poll_sqlite`
+// directories are swept every 30 seconds and promoted into hot polling on change.
 #[cfg(target_os = "macos")]
 const FULL_POLL_TICKS: u32 = 300;
+#[cfg(all(target_os = "macos", not(test)))]
+const COLD_SQLITE_POLL_TICKS: u32 = 15;
+#[cfg(all(target_os = "macos", test))]
+const COLD_SQLITE_POLL_TICKS: u32 = 1;
 #[cfg(target_os = "macos")]
 const HOT_FILE_WINDOW: Duration = Duration::from_secs(10 * 60);
 
@@ -762,10 +821,114 @@ struct PollScope {
 
 #[cfg(target_os = "macos")]
 impl PollScope {
-    fn includes(&self, path: &Path) -> bool {
-        self.exact_files.contains(path)
-            || (is_sqlite_dir_file(path)
-                && self.sqlite_dirs.iter().any(|dir| path.starts_with(dir)))
+    fn matches_sqlite_dir(&self, path: &Path) -> bool {
+        !self.sqlite_dirs.is_empty()
+            && is_sqlite_dir_file(path)
+            && self.sqlite_dirs.iter().any(|dir| path.starts_with(dir))
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct ObservedState {
+    known: std::collections::HashMap<PathBuf, FileStamp>,
+    hot_files: std::collections::HashMap<PathBuf, std::time::SystemTime>,
+    sqlite_files: std::collections::HashSet<PathBuf>,
+}
+
+#[cfg(target_os = "macos")]
+impl ObservedState {
+    fn from_snapshot<'a>(
+        known: std::collections::HashMap<PathBuf, FileStamp>,
+        poll_scope: &PollScope,
+        previous_hot: &std::collections::HashMap<PathBuf, std::time::SystemTime>,
+        touched: impl IntoIterator<Item = &'a Path>,
+        mut created: Option<&mut Vec<PathBuf>>,
+    ) -> Self {
+        let now = std::time::SystemTime::now();
+        let hot_since = now - HOT_FILE_WINDOW;
+        let mut state = Self {
+            known,
+            hot_files: std::collections::HashMap::new(),
+            sqlite_files: std::collections::HashSet::new(),
+        };
+        let mut initial_hot = Vec::new();
+        for (path, stamp) in &state.known {
+            if stamp.is_dir {
+                continue;
+            }
+            if let Some(modified) = stamp.modified
+                && modified >= hot_since
+            {
+                initial_hot.push((path.clone(), modified));
+            }
+            if poll_scope.matches_sqlite_dir(path) {
+                state.sqlite_files.insert(path.clone());
+            }
+        }
+        for (path, active_at) in initial_hot {
+            state.promote_hot(&path, active_at, poll_scope, created.as_deref_mut());
+        }
+        for (path, &active_at) in previous_hot {
+            if active_at >= hot_since {
+                state.promote_hot(path, active_at, poll_scope, created.as_deref_mut());
+            }
+        }
+        for path in touched {
+            state.promote_hot(path, now, poll_scope, created.as_deref_mut());
+        }
+        state
+    }
+
+    fn promote_hot(
+        &mut self,
+        path: &Path,
+        active_at: std::time::SystemTime,
+        poll_scope: &PollScope,
+        mut created: Option<&mut Vec<PathBuf>>,
+    ) {
+        let mut mark = |candidate: PathBuf, discover_missing: bool| {
+            if !self.known.contains_key(&candidate)
+                && discover_missing
+                && let Ok(metadata) = std::fs::symlink_metadata(&candidate)
+            {
+                let stamp = FileStamp::new(&metadata);
+                let is_dir = stamp.is_dir;
+                self.known.insert(candidate.clone(), stamp);
+                if !is_dir {
+                    if poll_scope.matches_sqlite_dir(&candidate) {
+                        self.sqlite_files.insert(candidate.clone());
+                    }
+                    if let Some(created) = created.as_deref_mut() {
+                        created.push(candidate.clone());
+                    }
+                }
+            }
+            if self
+                .known
+                .get(&candidate)
+                .is_some_and(|stamp| !stamp.is_dir)
+            {
+                self.hot_files
+                    .entry(candidate)
+                    .and_modify(|existing| {
+                        if active_at > *existing {
+                            *existing = active_at;
+                        }
+                    })
+                    .or_insert(active_at);
+            }
+        };
+        mark(path.to_path_buf(), false);
+        if poll_scope.matches_sqlite_dir(path) {
+            for sibling in sqlite_sibling_paths(path) {
+                mark(sibling, true);
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.known.is_empty()
     }
 }
 
@@ -785,6 +948,22 @@ fn poll_scope_for_sources(sources: &[Vec<NormalizedWatchRoot>]) -> PollScope {
         }
     }
     scope
+}
+
+#[cfg(target_os = "macos")]
+fn sqlite_sibling_paths(path: &Path) -> [PathBuf; 3] {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let bytes = path.as_os_str().as_bytes();
+    let base_bytes = bytes
+        .strip_suffix(b"-wal")
+        .or_else(|| bytes.strip_suffix(b"-journal"))
+        .unwrap_or(bytes);
+    let base = PathBuf::from(std::ffi::OsString::from_vec(base_bytes.to_vec()));
+    let mut wal = base.as_os_str().to_os_string();
+    wal.push("-wal");
+    let mut journal = base.as_os_str().to_os_string();
+    journal.push("-journal");
+    [base, PathBuf::from(wal), PathBuf::from(journal)]
 }
 
 #[cfg(target_os = "macos")]
@@ -892,50 +1071,199 @@ fn snapshot_changes(
 }
 
 #[cfg(target_os = "macos")]
-fn refresh_recent(
+enum PollStat {
+    Missing,
+    Dir,
+    Changed,
+    Unchanged,
+    Removed,
+}
+
+#[cfg(target_os = "macos")]
+fn poll_tracked_file(
     known: &mut std::collections::HashMap<PathBuf, FileStamp>,
-    touched: std::collections::HashSet<PathBuf>,
-    poll_scope: &PollScope,
-) -> PollEvents {
-    for path in &touched {
-        if !known.contains_key(path)
-            && let Ok(metadata) = std::fs::symlink_metadata(path)
-        {
-            known.insert(path.clone(), FileStamp::new(&metadata));
+    path: &Path,
+    modified: &mut Vec<PathBuf>,
+    removed: &mut Vec<PathBuf>,
+) -> PollStat {
+    let Some(stamp) = known.get_mut(path) else {
+        return PollStat::Missing;
+    };
+    if stamp.is_dir {
+        return PollStat::Dir;
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            let current = FileStamp::new(&metadata);
+            let changed = current != *stamp;
+            if changed {
+                *stamp = current;
+                modified.push(path.to_path_buf());
+            }
+            if stamp.is_dir {
+                PollStat::Dir
+            } else if changed {
+                PollStat::Changed
+            } else {
+                PollStat::Unchanged
+            }
+        }
+        Err(_) => {
+            removed.push(path.to_path_buf());
+            PollStat::Removed
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn refresh_recent(
+    state: &mut ObservedState,
+    touched: std::collections::HashSet<PathBuf>,
+    poll_scope: &PollScope,
+    poll_cold_sqlite: bool,
+) -> PollEvents {
+    refresh_recent_at(
+        state,
+        touched,
+        poll_scope,
+        poll_cold_sqlite,
+        std::time::SystemTime::now(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn refresh_recent_at(
+    state: &mut ObservedState,
+    touched: std::collections::HashSet<PathBuf>,
+    poll_scope: &PollScope,
+    poll_cold_sqlite: bool,
+    now: std::time::SystemTime,
+) -> PollEvents {
     let mut created = Vec::new();
+    for path in &touched {
+        if !state.known.contains_key(path) {
+            if let Ok(metadata) = std::fs::symlink_metadata(path) {
+                let stamp = FileStamp::new(&metadata);
+                let is_dir = stamp.is_dir;
+                state.known.insert(path.clone(), stamp);
+                if !is_dir {
+                    created.push(path.clone());
+                    state.promote_hot(path, now, poll_scope, Some(&mut created));
+                    if poll_scope.matches_sqlite_dir(path) {
+                        state.sqlite_files.insert(path.clone());
+                    }
+                }
+            }
+        } else if state.known.get(path).is_some_and(|stamp| !stamp.is_dir) {
+            state.promote_hot(path, now, poll_scope, Some(&mut created));
+            if poll_scope.matches_sqlite_dir(path) {
+                state.sqlite_files.insert(path.clone());
+            }
+        }
+    }
     for path in &poll_scope.exact_files {
-        if !known.contains_key(path)
+        if !state.known.contains_key(path)
             && let Ok(metadata) = std::fs::symlink_metadata(path)
             && !metadata.is_dir()
         {
-            known.insert(path.clone(), FileStamp::new(&metadata));
+            state.known.insert(path.clone(), FileStamp::new(&metadata));
+            if poll_scope.matches_sqlite_dir(path) {
+                state.sqlite_files.insert(path.clone());
+            }
             created.push(path.clone());
         }
     }
-    let hot_since = std::time::SystemTime::now() - HOT_FILE_WINDOW;
+    let hot_since = now - HOT_FILE_WINDOW;
     let mut modified = Vec::new();
     let mut removed = Vec::new();
-    for (path, stamp) in known.iter_mut().filter(|(path, stamp)| {
-        !stamp.is_dir
-            && (poll_scope.includes(path)
-                || touched.contains(*path)
-                || stamp.modified.is_some_and(|time| time >= hot_since))
-    }) {
-        match std::fs::symlink_metadata(path) {
-            Ok(metadata) => {
-                let current = FileStamp::new(&metadata);
-                if current != *stamp {
-                    *stamp = current;
-                    modified.push(path.clone());
+    let mut drop_sqlite = Vec::new();
+    let mut evict_hot = Vec::new();
+    let mut promote_hot = Vec::new();
+
+    for path in &poll_scope.exact_files {
+        if created.contains(path) {
+            continue;
+        }
+        match poll_tracked_file(&mut state.known, path, &mut modified, &mut removed) {
+            PollStat::Dir => {
+                drop_sqlite.push(path.clone());
+                evict_hot.push(path.clone());
+            }
+            PollStat::Changed => {
+                if let Some(active_at) = state.hot_files.get_mut(path) {
+                    *active_at = now;
                 }
             }
-            Err(_) => removed.push(path.clone()),
+            PollStat::Missing | PollStat::Unchanged | PollStat::Removed => {}
         }
     }
+
+    if poll_cold_sqlite {
+        for path in &state.sqlite_files {
+            if poll_scope.exact_files.contains(path) || state.hot_files.contains_key(path) {
+                continue;
+            }
+            match poll_tracked_file(&mut state.known, path, &mut modified, &mut removed) {
+                PollStat::Missing | PollStat::Dir => {
+                    drop_sqlite.push(path.clone());
+                }
+                PollStat::Changed => {
+                    promote_hot.push(path.clone());
+                }
+                PollStat::Unchanged | PollStat::Removed => {}
+            }
+        }
+    }
+
+    for (path, active_at) in &mut state.hot_files {
+        if poll_scope.exact_files.contains(path) {
+            if *active_at < hot_since
+                && state.known.get(path).is_none_or(|stamp| {
+                    stamp.is_dir || stamp.modified.is_none_or(|time| time < hot_since)
+                })
+            {
+                evict_hot.push(path.clone());
+            }
+            continue;
+        }
+        match poll_tracked_file(&mut state.known, path, &mut modified, &mut removed) {
+            PollStat::Missing | PollStat::Dir => {
+                drop_sqlite.push(path.clone());
+                evict_hot.push(path.clone());
+            }
+            PollStat::Changed => {
+                *active_at = now;
+                if poll_scope.matches_sqlite_dir(path) {
+                    promote_hot.push(path.clone());
+                }
+            }
+            PollStat::Unchanged => {
+                if *active_at < hot_since
+                    && state
+                        .known
+                        .get(path)
+                        .is_none_or(|stamp| stamp.modified.is_none_or(|time| time < hot_since))
+                {
+                    evict_hot.push(path.clone());
+                }
+            }
+            PollStat::Removed => {}
+        }
+    }
+
     for path in &removed {
-        known.remove(path);
+        state.known.remove(path);
+        state.hot_files.remove(path);
+        state.sqlite_files.remove(path);
+    }
+    for path in &drop_sqlite {
+        state.sqlite_files.remove(path);
+    }
+    for path in &evict_hot {
+        state.hot_files.remove(path);
+    }
+    for path in promote_hot {
+        state.promote_hot(&path, now, poll_scope, Some(&mut created));
     }
     vec![
         (EventKind::Create(notify::event::CreateKind::Any), created),
@@ -1204,7 +1532,7 @@ mod tests {
             RecursiveMode::Recursive,
         );
 
-        let mut before = metadata_snapshot(&watched);
+        let before = metadata_snapshot(&watched);
         assert!(before.contains_key(&normalize_watch_path(&db)));
         assert!(!before.contains_key(&normalize_watch_path(&shm)));
         assert!(!before.contains_key(&normalize_watch_path(&brain_file)));
@@ -1222,10 +1550,18 @@ mod tests {
 
         // Updating a real file still triggers Modify(Data) via refresh_recent.
         std::fs::write(&db, "v2-longer").unwrap();
+        let mut observed = ObservedState::from_snapshot(
+            before,
+            &PollScope::default(),
+            &std::collections::HashMap::new(),
+            std::iter::empty(),
+            None,
+        );
         let recent = refresh_recent(
-            &mut before,
+            &mut observed,
             std::collections::HashSet::new(),
             &PollScope::default(),
+            false,
         );
         let recent_modified: Vec<_> = recent
             .iter()
@@ -1294,13 +1630,23 @@ mod tests {
             RecursiveMode::Recursive,
         );
         watched.insert(normalize_watch_path(&plain_dir), RecursiveMode::Recursive);
-        let mut known = metadata_snapshot(&watched);
+        let mut observed = ObservedState::from_snapshot(
+            metadata_snapshot(&watched),
+            &poll_scope,
+            &std::collections::HashMap::new(),
+            std::iter::empty(),
+            None,
+        );
+        assert!(
+            observed.hot_files.is_empty(),
+            "cold snapshot should not seed hot_files: {:?}",
+            observed.hot_files
+        );
 
         for path in [
             &custom_db,
             &custom_wal,
             &ag_db,
-            &ag_wal,
             &cursor_db,
             &cursor_wal,
             &cold_plain_db,
@@ -1309,24 +1655,66 @@ mod tests {
             std::fs::write(path, "v2-updated").unwrap();
         }
 
-        let events = refresh_recent(&mut known, std::collections::HashSet::new(), &poll_scope);
+        // Normal 2s tick (`poll_cold_sqlite = false`) polls only exact_files and skips cold sqlite_dirs.
+        let events = refresh_recent(
+            &mut observed,
+            std::collections::HashSet::new(),
+            &poll_scope,
+            false,
+        );
         let modified: std::collections::BTreeSet<PathBuf> = events
             .into_iter()
             .filter(|(kind, _)| matches!(kind, EventKind::Modify(_)))
             .flat_map(|(_, paths)| paths)
             .collect();
-
-        for expected in [
-            &custom_db,
-            &custom_wal,
+        for expected in [&custom_db, &custom_wal] {
+            assert!(
+                modified.contains(&normalize_watch_path(expected)),
+                "expected exact file {} to be polled on 2s tick",
+                expected.display()
+            );
+        }
+        for skipped in [
             &ag_db,
             &ag_wal,
             &cursor_db,
             &cursor_wal,
+            &cold_plain_db,
+            &cold_jsonl,
         ] {
             assert!(
+                !modified.contains(&normalize_watch_path(skipped)),
+                "expected cold {} to be skipped on non-sweep 2s tick",
+                skipped.display()
+            );
+        }
+
+        // Periodic cold sqlite_dirs sweep (`poll_cold_sqlite = true`) detects cold DB/WAL writes
+        // and promotes the whole SQLite file family (main DB + existing WAL/journal) into hot_files.
+        let events = refresh_recent(
+            &mut observed,
+            std::collections::HashSet::new(),
+            &poll_scope,
+            true,
+        );
+        let modified: std::collections::BTreeSet<PathBuf> = events
+            .into_iter()
+            .filter(|(kind, _)| matches!(kind, EventKind::Modify(_)))
+            .flat_map(|(_, paths)| paths)
+            .collect();
+        for expected in [&ag_db, &cursor_db, &cursor_wal] {
+            assert!(
                 modified.contains(&normalize_watch_path(expected)),
-                "expected {} to be polled",
+                "expected {} to be polled on cold sqlite sweep",
+                expected.display()
+            );
+        }
+        for expected in [&ag_db, &ag_wal, &cursor_db, &cursor_wal] {
+            assert!(
+                observed
+                    .hot_files
+                    .contains_key(&normalize_watch_path(expected)),
+                "expected {} (or its sibling) to be promoted to hot_files",
                 expected.display()
             );
         }
@@ -1339,12 +1727,212 @@ mod tests {
             "cold jsonl should be skipped between full polls"
         );
 
+        // Once promoted to hot_files, subsequent writes on ag_wal are caught on normal 2s ticks.
+        std::fs::write(&ag_wal, "v3-hot-wal").unwrap();
+        let events = refresh_recent(
+            &mut observed,
+            std::collections::HashSet::new(),
+            &poll_scope,
+            false,
+        );
+        let modified: Vec<PathBuf> = events
+            .into_iter()
+            .filter(|(kind, _)| matches!(kind, EventKind::Modify(_)))
+            .flat_map(|(_, paths)| paths)
+            .collect();
+        assert_eq!(modified, vec![normalize_watch_path(&ag_wal)]);
+
+        // Hot main DB checkpoint also re-promotes a cooled sibling WAL on both hot poll and full snapshot.
+        let canonical_ag_wal = normalize_watch_path(&ag_wal);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&ag_wal)
+            .unwrap()
+            .set_modified(cold_time)
+            .unwrap();
+        let _ = refresh_recent(
+            &mut observed,
+            std::collections::HashSet::new(),
+            &poll_scope,
+            false,
+        );
+        observed.hot_files.remove(&canonical_ag_wal);
+        std::fs::write(&ag_db, "v3-checkpoint").unwrap();
+        let _ = refresh_recent(
+            &mut observed,
+            std::collections::HashSet::new(),
+            &poll_scope,
+            false,
+        );
+        assert!(
+            observed.hot_files.contains_key(&canonical_ag_wal),
+            "expected hot main DB change to re-promote sibling WAL"
+        );
+        let full_rebuilt = ObservedState::from_snapshot(
+            metadata_snapshot(&watched),
+            &poll_scope,
+            &std::collections::HashMap::new(),
+            std::iter::empty(),
+            None,
+        );
+        assert!(
+            full_rebuilt.hot_files.contains_key(&canonical_ag_wal),
+            "expected full snapshot with hot main DB to promote cold sibling WAL"
+        );
+
+        // Full snapshot change on a main DB that keeps a cold mtime still promotes its cold WAL,
+        // and a cold sweep on a main DB discovers & promotes a post-snapshot WAL sidecar.
+        let late_db = ag_dir.join("late.db");
+        let late_wal = ag_dir.join("late.db-wal");
+        std::fs::write(&late_db, "v1").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&late_db)
+            .unwrap()
+            .set_modified(cold_time)
+            .unwrap();
+        let mut late_state = ObservedState::from_snapshot(
+            metadata_snapshot(&watched),
+            &poll_scope,
+            &std::collections::HashMap::new(),
+            std::iter::empty(),
+            None,
+        );
+        let canonical_late_wal = normalize_watch_path(&late_wal);
+        assert!(!late_state.known.contains_key(&canonical_late_wal));
+        std::fs::write(&late_db, "v2-checkpoint-and-new-wal").unwrap();
+        std::fs::write(&late_wal, "wal-v1").unwrap();
+        let sweep_events = refresh_recent(
+            &mut late_state,
+            std::collections::HashSet::new(),
+            &poll_scope,
+            true,
+        );
+        let sweep_created: Vec<PathBuf> = sweep_events
+            .into_iter()
+            .filter(|(kind, _)| matches!(kind, EventKind::Create(_)))
+            .flat_map(|(_, paths)| paths)
+            .collect();
+        assert_eq!(
+            sweep_created,
+            vec![canonical_late_wal.clone()],
+            "expected newly discovered WAL sibling to emit Create event"
+        );
+        assert!(late_state.known.contains_key(&canonical_late_wal));
+        assert!(late_state.sqlite_files.contains(&canonical_late_wal));
+        assert!(late_state.hot_files.contains_key(&canonical_late_wal));
+        std::fs::write(&late_wal, "wal-v2-followup").unwrap();
+        let events = refresh_recent(
+            &mut late_state,
+            std::collections::HashSet::new(),
+            &poll_scope,
+            false,
+        );
+        let modified: Vec<PathBuf> = events
+            .into_iter()
+            .filter(|(kind, _)| matches!(kind, EventKind::Modify(_)))
+            .flat_map(|(_, paths)| paths)
+            .collect();
+        assert_eq!(modified, vec![canonical_late_wal.clone()]);
+
+        // Full snapshot change with preserved cold mtime on main DB promotes cold sibling WAL.
+        for path in [&late_db, &late_wal] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(cold_time)
+                .unwrap();
+        }
+        let cold_before = metadata_snapshot(&watched);
+        std::fs::write(&late_db, "v3-longer-still-cold-mtime").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&late_db)
+            .unwrap()
+            .set_modified(cold_time)
+            .unwrap();
+        let cold_after = metadata_snapshot(&watched);
+        // Simulate a sibling journal appearing between metadata_snapshot and from_snapshot.
+        let late_journal = ag_dir.join("late.db-journal");
+        std::fs::write(&late_journal, "journal-v1").unwrap();
+        let canonical_late_journal = normalize_watch_path(&late_journal);
+        let snap_events = snapshot_changes(&cold_before, &cold_after);
+        let snap_changed: Vec<&Path> = snap_events
+            .iter()
+            .filter(|(kind, _)| matches!(kind, EventKind::Create(_) | EventKind::Modify(_)))
+            .flat_map(|(_, paths)| paths.iter().map(PathBuf::as_path))
+            .collect();
+        let mut snap_discovered = Vec::new();
+        let rebuilt = ObservedState::from_snapshot(
+            cold_after,
+            &poll_scope,
+            &std::collections::HashMap::new(),
+            snap_changed,
+            Some(&mut snap_discovered),
+        );
+        assert!(
+            rebuilt.hot_files.contains_key(&canonical_late_wal),
+            "expected full snapshot change on cold-mtime main DB to promote sibling WAL"
+        );
+        assert_eq!(
+            snap_discovered,
+            vec![canonical_late_journal.clone()],
+            "expected post-snapshot sibling discovered in from_snapshot to be reported as Create"
+        );
+        let _ = std::fs::remove_file(&late_journal);
+
+        // First-time promotion of a brand-new DB via touched emits Create for both the DB and its WAL.
+        let fresh_db = ag_dir.join("fresh.db");
+        let fresh_wal = ag_dir.join("fresh.db-wal");
+        std::fs::write(&fresh_db, "fresh-v1").unwrap();
+        std::fs::write(&fresh_wal, "fresh-wal-v1").unwrap();
+        let canonical_fresh_db = normalize_watch_path(&fresh_db);
+        let canonical_fresh_wal = normalize_watch_path(&fresh_wal);
+        let touched_events = refresh_recent(
+            &mut late_state,
+            std::collections::HashSet::from([canonical_fresh_db.clone()]),
+            &poll_scope,
+            false,
+        );
+        let touched_created: std::collections::BTreeSet<PathBuf> = touched_events
+            .into_iter()
+            .filter(|(kind, _)| matches!(kind, EventKind::Create(_)))
+            .flat_map(|(_, paths)| paths)
+            .collect();
+        assert_eq!(
+            touched_created,
+            std::collections::BTreeSet::from([
+                canonical_fresh_db.clone(),
+                canonical_fresh_wal.clone(),
+            ]),
+            "expected first-time touched DB and sibling WAL to emit Create events"
+        );
+        let _ = std::fs::remove_file(&fresh_db);
+        let _ = std::fs::remove_file(&fresh_wal);
+
         // A native modify event on a cold jsonl promotes it to hot so later writes are polled.
         let canonical_cold_jsonl = normalize_watch_path(&cold_jsonl);
         let events = refresh_recent(
-            &mut known,
+            &mut observed,
             std::collections::HashSet::from([canonical_cold_jsonl.clone()]),
             &poll_scope,
+            false,
+        );
+        let modified: Vec<PathBuf> = events
+            .into_iter()
+            .filter(|(kind, _)| matches!(kind, EventKind::Modify(_)))
+            .flat_map(|(_, paths)| paths)
+            .collect();
+        assert_eq!(modified, vec![canonical_cold_jsonl.clone()]);
+        assert!(observed.hot_files.contains_key(&canonical_cold_jsonl));
+
+        std::fs::write(&cold_jsonl, "v3-open-handle-append").unwrap();
+        let events = refresh_recent(
+            &mut observed,
+            std::collections::HashSet::new(),
+            &poll_scope,
+            false,
         );
         let modified: Vec<PathBuf> = events
             .into_iter()
@@ -1353,14 +1941,35 @@ mod tests {
             .collect();
         assert_eq!(modified, vec![canonical_cold_jsonl.clone()]);
 
-        std::fs::write(&cold_jsonl, "v3-open-handle-append").unwrap();
-        let events = refresh_recent(&mut known, std::collections::HashSet::new(), &poll_scope);
-        let modified: Vec<PathBuf> = events
+        // Once the file ages out of HOT_FILE_WINDOW, refresh_recent evicts it from hot_files.
+        let future = std::time::SystemTime::now() + HOT_FILE_WINDOW + Duration::from_secs(60);
+        let _ = refresh_recent_at(
+            &mut observed,
+            std::collections::HashSet::new(),
+            &poll_scope,
+            false,
+            future,
+        );
+        assert!(!observed.hot_files.contains_key(&canonical_cold_jsonl));
+
+        // Removing a tracked sqlite file clears it from known and sqlite_files on sweep.
+        let canonical_cursor_wal = normalize_watch_path(&cursor_wal);
+        assert!(observed.sqlite_files.contains(&canonical_cursor_wal));
+        std::fs::remove_file(&cursor_wal).unwrap();
+        let events = refresh_recent(
+            &mut observed,
+            std::collections::HashSet::new(),
+            &poll_scope,
+            true,
+        );
+        let removed: Vec<PathBuf> = events
             .into_iter()
-            .filter(|(kind, _)| matches!(kind, EventKind::Modify(_)))
+            .filter(|(kind, _)| matches!(kind, EventKind::Remove(_)))
             .flat_map(|(_, paths)| paths)
             .collect();
-        assert_eq!(modified, vec![canonical_cold_jsonl]);
+        assert_eq!(removed, vec![canonical_cursor_wal.clone()]);
+        assert!(!observed.known.contains_key(&canonical_cursor_wal));
+        assert!(!observed.sqlite_files.contains(&canonical_cursor_wal));
     }
 
     #[cfg(target_os = "macos")]
@@ -1439,6 +2048,7 @@ mod tests {
             Arc::new(move |index, paths| {
                 recorded.lock().unwrap().push((index, paths));
             }),
+            WatchHandle::default(),
             shutdown,
         )
         .unwrap();
@@ -1629,6 +2239,7 @@ mod tests {
             Arc::new(move |index, paths| {
                 recorded.lock().unwrap().push((index, paths));
             }),
+            WatchHandle::default(),
             shutdown,
         )
         .unwrap();
@@ -1708,5 +2319,350 @@ mod tests {
             *events.lock().unwrap()
         );
         let _ = stop.send(true);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_antigravity_promotion_handles_backfill_overflow_reconcile_and_hot_wal_polling() {
+        let cold_time = std::time::SystemTime::now() - HOT_FILE_WINDOW - Duration::from_secs(60);
+        let age_file = |path: &Path| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(cold_time)
+                .unwrap();
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let env = crate::discovery::PathEnvironment {
+            home: temp.path().to_path_buf(),
+            cwd: temp.path().to_path_buf(),
+            platform: "darwin".into(),
+            variables: std::collections::HashMap::new(),
+        };
+        let source = env.source("antigravity").unwrap();
+        std::fs::create_dir_all(&source.scan_path).unwrap();
+
+        let summary_db = source.data_root.join("conversation_summaries.db");
+        let summary_wal = PathBuf::from(format!("{}-wal", summary_db.display()));
+        let summary_conn = rusqlite::Connection::open(&summary_db).unwrap();
+        summary_conn
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        summary_conn
+            .execute(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY,
+                    title TEXT,
+                    workspace_uris TEXT,
+                    last_modified_time TEXT,
+                    parent_conversation_id TEXT,
+                    agent_name TEXT
+                )",
+                [],
+            )
+            .unwrap();
+
+        // Seed 33 cold sessions (> BATCH_SIZE=32) so initial backfill spans 2 pages.
+        let mut conns = Vec::new();
+        let mut dbs = Vec::new();
+        let mut wals = Vec::new();
+        for i in 0..33 {
+            let id = format!("cold-{i:02}");
+            let db = source.scan_path.join(format!("{id}.db"));
+            let wal = PathBuf::from(format!("{}-wal", db.display()));
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.execute_batch(include_str!("../agents/antigravity/fixture.sql"))
+                .unwrap();
+            summary_conn
+                .execute(
+                    "INSERT INTO conversation_summaries VALUES (?1, 'Old', '[]', '2026-01-01T00:00:00Z', NULL, NULL)",
+                    [&id],
+                )
+                .unwrap();
+            age_file(&db);
+            age_file(&wal);
+            conns.push(conn);
+            dbs.push(db);
+            wals.push(wal);
+        }
+        age_file(&summary_db);
+        age_file(&summary_wal);
+
+        let cache_path = temp.path().join("cache.db");
+        let mut cache = crate::storage::Cache::open(Some(&cache_path)).unwrap();
+        let mut scanner = crate::discovery::AgentScanner::new(
+            source.clone(),
+            cache_path,
+            Arc::new(crate::pricing::Pricing::bundled()),
+        );
+        let mut pages = 0;
+        let mut checkpoint = None;
+        let mut tested_dirty = false;
+        let mut dirty_db = None;
+        loop {
+            let mut batch = scanner
+                .refresh_with_checkpoint(None, checkpoint.as_ref())
+                .unwrap();
+            cache
+                .apply_checkpoint(
+                    &mut batch.sessions,
+                    &batch.removed,
+                    "antigravity",
+                    &batch.checkpoint,
+                    batch.complete,
+                )
+                .unwrap();
+            batch.on_reject.take();
+            pages += 1;
+            assert!(
+                scanner.take_hot_paths().is_empty(),
+                "initial backfill page {pages} must not promote cold historical sessions"
+            );
+            checkpoint = batch.checkpoint.clone();
+            if !tested_dirty && !batch.complete {
+                // Mid-backfill live summary update on an already-scanned session triggers
+                // `read_dirty`, which must promote that changed session DB without promoting
+                // subsequent cold backfill pages.
+                tested_dirty = true;
+                let scanned_id = batch.sessions[0].head.reference.session_id.clone();
+                let scanned_db = batch.sessions[0].source.clone();
+                summary_conn
+                    .execute(
+                        "UPDATE conversation_summaries SET title = 'MidBackfill' WHERE conversation_id = ?1",
+                        [&scanned_id],
+                    )
+                    .unwrap();
+                let mut dirty_batch = scanner
+                    .refresh_with_checkpoint(
+                        Some(std::slice::from_ref(&summary_wal)),
+                        checkpoint.as_ref(),
+                    )
+                    .unwrap();
+                cache
+                    .apply_checkpoint(
+                        &mut dirty_batch.sessions,
+                        &dirty_batch.removed,
+                        "antigravity",
+                        &dirty_batch.checkpoint,
+                        dirty_batch.complete,
+                    )
+                    .unwrap();
+                dirty_batch.on_reject.take();
+                let dirty_hot = scanner.take_hot_paths();
+                assert_eq!(
+                    dirty_hot,
+                    vec![scanned_db.clone()],
+                    "expected read_dirty during initial backfill to promote only the updated session DB"
+                );
+                dirty_db = Some(scanned_db);
+                checkpoint = dirty_batch.checkpoint.clone();
+                if dirty_batch.complete {
+                    break;
+                }
+                continue;
+            }
+            if batch.complete {
+                break;
+            }
+        }
+        assert!(pages >= 2, "expected multi-page initial backfill");
+        assert!(
+            dirty_db.is_some(),
+            "expected mid-backfill read_dirty path to run"
+        );
+
+        // Build ObservedState from the real watch_spec() and verify summary-promoted WAL is
+        // polled on `poll_cold_sqlite = false` while an unpromoted cold sibling WAL is skipped.
+        let normalized_sources = vec![normalize_watch_roots(source.watch_spec().resolve())];
+        let initial_roots: Vec<NormalizedWatchRoot> =
+            normalized_sources.iter().flatten().cloned().collect();
+        let poll_scope = poll_scope_for_sources(&normalized_sources);
+        let poll_roots = required_watch_targets(&initial_roots);
+        // Re-age summary DB after the mid-backfill dirty test so the snapshot starts completely cold.
+        age_file(&summary_db);
+        age_file(&summary_wal);
+        let mut observed = ObservedState::from_snapshot(
+            metadata_snapshot(&poll_roots),
+            &poll_scope,
+            &std::collections::HashMap::new(),
+            std::iter::empty(),
+            None,
+        );
+        assert!(observed.hot_files.is_empty());
+
+        summary_conn
+            .execute(
+                "UPDATE conversation_summaries SET last_modified_time = '2026-01-02T00:00:00Z' WHERE conversation_id = 'cold-00'",
+                [],
+            )
+            .unwrap();
+        let mut refreshed = scanner
+            .refresh(Some(std::slice::from_ref(&summary_wal)))
+            .unwrap();
+        cache
+            .apply_checkpoint(
+                &mut refreshed.sessions,
+                &refreshed.removed,
+                "antigravity",
+                &refreshed.checkpoint,
+                refreshed.complete,
+            )
+            .unwrap();
+        refreshed.on_reject.take();
+        let promoted = scanner.take_hot_paths();
+        assert_eq!(promoted, vec![dbs[0].clone()]);
+
+        let handle = WatchHandle::default();
+        handle.promote_paths(promoted);
+        let touched = std::mem::take(&mut *handle.touched.lock().unwrap());
+        let _ = refresh_recent(&mut observed, touched, &poll_scope, false);
+
+        // Commit standalone WAL rows on both promoted cold-00 and unpromoted cold-01.
+        for conn in [&conns[0], &conns[1]] {
+            conn.execute(
+                "INSERT INTO steps (idx, step_type, status, step_payload) VALUES (6, 999, 3, X'a00601')",
+                [],
+            )
+            .unwrap();
+        }
+        let events = refresh_recent(
+            &mut observed,
+            std::collections::HashSet::new(),
+            &poll_scope,
+            false,
+        );
+        let modified: std::collections::BTreeSet<PathBuf> = events
+            .into_iter()
+            .filter(|(kind, _)| matches!(kind, EventKind::Modify(_)))
+            .flat_map(|(_, paths)| paths)
+            .collect();
+        assert!(
+            modified.contains(&normalize_watch_path(&wals[0])),
+            "expected promoted cold-00 WAL to be polled with poll_cold_sqlite = false"
+        );
+        assert!(
+            !modified.contains(&normalize_watch_path(&wals[1])),
+            "expected unpromoted cold-01 WAL to be skipped with poll_cold_sqlite = false"
+        );
+
+        // Live full reconcile (`refresh(None)`) also promotes changed sessions.
+        summary_conn
+            .execute(
+                "UPDATE conversation_summaries SET title = 'Retitled' WHERE conversation_id = 'cold-02'",
+                [],
+            )
+            .unwrap();
+        let mut reconciled = scanner.refresh(None).unwrap();
+        cache
+            .apply_checkpoint(
+                &mut reconciled.sessions,
+                &reconciled.removed,
+                "antigravity",
+                &reconciled.checkpoint,
+                reconciled.complete,
+            )
+            .unwrap();
+        reconciled.on_reject.take();
+        assert!(scanner.take_hot_paths().contains(&dbs[2]));
+
+        // Live summary overflow (>32 changed summaries) enters pagination and promotes page 1 + page 2.
+        summary_conn
+            .execute(
+                "UPDATE conversation_summaries SET last_modified_time = '2026-01-03T00:00:00Z'",
+                [],
+            )
+            .unwrap();
+        let mut overflow_promoted = std::collections::HashSet::new();
+        let mut first = scanner
+            .refresh(Some(std::slice::from_ref(&summary_wal)))
+            .unwrap();
+        cache
+            .apply_checkpoint(
+                &mut first.sessions,
+                &first.removed,
+                "antigravity",
+                &first.checkpoint,
+                first.complete,
+            )
+            .unwrap();
+        first.on_reject.take();
+        assert!(!first.complete, "expected >32 summary updates to paginate");
+        let page1_hot = scanner.take_hot_paths();
+        assert!(
+            !page1_hot.is_empty(),
+            "expected overflow page 1 to promote changed sessions"
+        );
+        overflow_promoted.extend(page1_hot);
+        let mut next_ckpt = first.checkpoint.clone();
+        loop {
+            let mut page = scanner
+                .refresh_with_checkpoint(None, next_ckpt.as_ref())
+                .unwrap();
+            cache
+                .apply_checkpoint(
+                    &mut page.sessions,
+                    &page.removed,
+                    "antigravity",
+                    &page.checkpoint,
+                    page.complete,
+                )
+                .unwrap();
+            page.on_reject.take();
+            overflow_promoted.extend(scanner.take_hot_paths());
+            next_ckpt = page.checkpoint.clone();
+            if page.complete {
+                break;
+            }
+        }
+        for db in &dbs {
+            assert!(
+                overflow_promoted.contains(db),
+                "expected overflow pagination to promote {}",
+                db.display()
+            );
+        }
+
+        // Warm restart from completed cache promotes only sessions whose source fingerprint changed,
+        // ignoring sessions re-emitted solely due to a stale project identity resolver revision.
+        summary_conn
+            .execute(
+                "UPDATE conversation_summaries SET title = 'Restarted' WHERE conversation_id = 'cold-05'",
+                [],
+            )
+            .unwrap();
+        let cache_conn = rusqlite::Connection::open(temp.path().join("cache.db")).unwrap();
+        cache_conn
+            .execute(
+                "UPDATE sessions SET project_identity_resolver_revision = 'stale-rev' WHERE session_id = 'cold-06'",
+                [],
+            )
+            .unwrap();
+        drop(cache_conn);
+        let mut restarted = crate::discovery::AgentScanner::new(
+            source,
+            temp.path().join("cache.db"),
+            Arc::new(crate::pricing::Pricing::bundled()),
+        );
+        let mut warm_batch = restarted.refresh(None).unwrap();
+        warm_batch.on_reject.take();
+        assert!(
+            warm_batch
+                .sessions
+                .iter()
+                .any(|s| s.head.reference.session_id == "cold-06"),
+            "expected stale identity revision to re-emit cold-06 in upserts"
+        );
+        let warm_promoted = restarted.take_hot_paths();
+        assert!(
+            warm_promoted.contains(&dbs[5]),
+            "expected warm restart to promote changed cold-05 DB: {warm_promoted:?}"
+        );
+        assert!(
+            !warm_promoted.contains(&dbs[6]),
+            "expected warm restart not to promote unchanged cold-06 DB: {warm_promoted:?}"
+        );
     }
 }

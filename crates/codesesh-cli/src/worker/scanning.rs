@@ -80,7 +80,7 @@ pub(super) struct Scanning {
     last_reclaim: Option<Instant>,
     reclaim_due: Option<Instant>,
     /// Dropping the sender stops the watcher; `None` means every source is polled.
-    watching: Option<watch::Sender<bool>>,
+    watching: Option<(watch::Sender<bool>, codesesh_core::runtime::WatchHandle)>,
     errors: BTreeMap<String, String>,
     logged_errors: BTreeMap<String, (String, Instant)>,
     source_statuses: BTreeMap<String, codesesh_core::discovery::AgentCollectionStatus>,
@@ -129,6 +129,7 @@ impl Scanning {
         let (stop, shutdown) = watch::channel(false);
         let marked = changes.clone();
         let notify = wake.clone();
+        let watch_handle = codesesh_core::runtime::WatchHandle::default();
         let watching = match codesesh_core::runtime::watch_paths(
             sources.iter().map(AgentSource::watch_spec).collect(),
             Arc::new(move |index, paths| {
@@ -137,9 +138,10 @@ impl Scanning {
                 }
                 notify.notify_one();
             }),
+            watch_handle.clone(),
             shutdown,
         ) {
-            Ok(_) => Some(stop),
+            Ok(_) => Some((stop, watch_handle)),
             Err(error) => {
                 eprintln!("Worker cannot watch agent sources; polling instead: {error:#}");
                 super::log_warn(
@@ -370,7 +372,14 @@ impl Scanning {
         {
             let (index, generation, task) = self.pending.take().unwrap();
             let (mut scanner, result) = task.await?;
+            let hot_paths = scanner.take_hot_paths();
             if generation == self.generation {
+                if !paused
+                    && !hot_paths.is_empty()
+                    && let Some((_, handle)) = &self.watching
+                {
+                    handle.promote_paths(hot_paths);
+                }
                 let agent = &self.sources[index].agent;
                 let complete = result.as_ref().is_ok_and(|batch| batch.complete);
                 let mut has_changes = false;
