@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.5.3] - 2026-11-29
+
+本补丁降低了 macOS 文件监听、增量来源指纹持久化、SQLite 会话库发现、本地 Git 身份解析和活跃会话增量解析中的后台 CPU 与 I/O 开销。同时将逐来源指纹迁入独立 SQLite 表以支持增量更新，并在产品站新增 Cursor、OpenCode 与 Gemini CLI 会话历史指南。（#963–#970）
+
+### 性能
+
+- 在 `ObservedState` 中为 macOS 活跃轮询集合（`hot_files` 与 `sqlite_files`）建立独立索引，不再每 2 秒全量扫描监听快照表；将冷 SQLite 目录巡检周期放缓至 30 秒，通过 `WatchHandle::promote_paths` 将指纹发生变化的 Antigravity 数据库及其 `-wal`/`-journal` 伴随文件立即提升至 2 秒热轮询，并将全量目录轮询周期延长至 10 分钟。（#968、#970）
+- 缓存归一化监听根目录（规范路径、字面链接路径与符号链接祖先），避免每次文件事件重复执行路径规范化系统调用；在运行时对账报错时安全恢复而不丢失活跃监听或中断 macOS FSEvents；将单机后台扫描并发上限设为 `concurrency.min(3)`（SQLite 读连接并发仍保持 8），并将非测试环境变更防抖提高至 1000 ms。（#968）
+- 将逐文件、逐数据库会话和空来源指纹从整块 `sourceState` JSON 中拆出，迁入独立 SQLite 表（`cache.db` schema 42 的 `source_fingerprints` 与 `worker.db` schema 3 的 `worker_source_fingerprints`），支持原地迁移、按键增量写入（`SourceStateDelta`），并与 `adopt_local_history` 和 `resume_local_worker` 保持行为一致。（#969）
+- 在 `AgentScanner` 中缓存 Antigravity 的 `conversation_summaries.db` 指纹，在实时 WAL 更新时按差异定位具体 `.db` 路径而不再回退全目录遍历；在定向实时刷新中按 store 批量复用 `conversation_summaries.db` 与 `history.jsonl` 读取。（#965、#969）
+- 在 `sourceState` 中持久化经校验的 `databaseStamp`，使热重启与无变化实时刷新跳过打开大体积 SQLite 数据库，并在扫描中途防范 OpenCode/ZCode 数据库消失；将 `deepchat`、`cherrystudio`、`minimax-code`、`opencode` 与 `zcode` 的 SQLite 行指纹直接流式送入 SHA-256；按目录戳记缓存 Cursor `workspace_paths` 并借用 KV 文本减少拷贝。（#967）
+- 从 Unix `file_stamp()` 中移除易变的 `st_dev` 与 `ctime`，避免系统重启或仅修改权限/扩展属性导致缓存指纹失效；为 `claudecode`、`qoder` 与 `qoder-cn` 改为按会话哈希 `sessions-index.json` 摘要，避免单条摘要更新触发同项目其他会话重解析；扩大内存中活跃会话检查点容量（`codex` 阈值降至 1 MiB、上限提至 6；`claudecode` 上限提至 6）。（#966、#968）
+- 为 `RealFs::git` 新增本地文件系统快速路径，直接读取标准 `.git` 目录、worktree `gitdir:`/`commondir` 指针和 `[remote "origin"]` URL，遇到环境变量覆盖、符号链接、include、`config.worktree` 或多行配置时回退调用 `git` 子进程。（#965）
+
+### 文档
+
+- 在产品站新增英文、中文、日文的 Cursor、OpenCode 与 Gemini CLI 会话历史指南（含 `FAQPage` JSON-LD），与跨 Agent 会话历史总览互链（`sitemap.xml` 扩至 42 个页面），并补充首屏快速开始栏、轻量 Agent 指南预览卡片以及配套工具 Agent Dump 链接。（#963、#964）
+- 优化产品站首页 SEO 标题、标题结构、转化入口以及 Umami 转化漏斗事件追踪（`install-copy`、`guide-copy`、`install-tab`、`tour-interact`、`open-demo`、`ecosystem-click`）。（#963、#964）
+- 更新 `docs/design/sqlite-storage.md`，同步 schema 42 与 `source_fingerprints` 说明。（#969）
+
+### 兼容性
+
+- `cache.db` 从 schema 41 原地升级至 42，`worker.db` 原地升级至 schema 3，自动将原有内联 `sourceState` 指纹迁入 `source_fingerprints` 与 `worker_source_fingerprints`，无需重建数据表或重新扫描历史。（#969）
+
 ## [1.5.2] - 2026-11-27
 
 本补丁补全了 Antigravity 的工具执行状态映射与 Web UI 结构化输入输出展示，支持关联 `invoke_subagent` 子会话，并收窄 Antigravity profile 文件监听范围以降低后台扫描开销。同时重构了产品站首页首屏与页脚并加入 WebGL 地形渐显动效，更新了 Rust 与 JavaScript 依赖。（#954–#956、#958–#961）

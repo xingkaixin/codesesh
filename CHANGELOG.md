@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.5.3] - 2026-11-29
+
+This patch lowers background CPU and I/O overhead across macOS file watching, incremental source fingerprinting, SQLite database discovery, local Git identity resolution, and active transcript parsing. It also moves per-source fingerprints into dedicated SQLite tables with incremental delta updates and adds Cursor, OpenCode, and Gemini CLI session history guides to the product site. (#963–#970)
+
+### Performance
+
+- Index macOS active poll sets (`hot_files` and `sqlite_files`) in `ObservedState` instead of scanning the full watcher snapshot map every 2 seconds, pace cold SQLite directory sweeps to 30 seconds, promote fingerprint-changed Antigravity databases and their `-wal`/`-journal` siblings into 2-second hot polling via `WatchHandle::promote_paths`, and lengthen full-tree polling cadence to 10 minutes. (#968, #970)
+- Cache normalized watch roots (canonical path, literal link path, and symlink ancestors) to avoid per-event canonicalization syscalls, recover safely from runtime reconcile errors without dropping live watches or leaving macOS FSEvents stopped, cap standalone scanner concurrency to `concurrency.min(3)` while keeping SQLite reader concurrency at 8, and raise non-test change debounce to 1000 ms. (#968)
+- Move per-file, per-database-session, and empty-source fingerprints out of monolithic `sourceState` JSON blobs into dedicated SQLite tables (`source_fingerprints` in `cache.db` schema 42 and `worker_source_fingerprints` in `worker.db` schema 3) with in-place migrations, incremental per-key delta updates (`SourceStateDelta`), and full parity across `adopt_local_history` and `resume_local_worker`. (#969)
+- Diff cached Antigravity `conversation_summaries.db` fingerprints on live WAL updates into targeted `.db` paths instead of falling back to full directory walks, and batch `conversation_summaries.db` and `history.jsonl` reads per store during targeted live refreshes. (#965, #969)
+- Persist certified `databaseStamp` values in `sourceState` to skip opening unchanged SQLite databases on warm restarts and live refreshes while guarding against vanished OpenCode/ZCode databases mid-scan, stream SQLite row fingerprints directly into SHA-256 (`deepchat`, `cherrystudio`, `minimax-code`, `opencode`, `zcode`), cache Cursor `workspace_paths` by directory stamp, and borrow KV text without extra copies. (#967)
+- Drop volatile Unix `st_dev` and `ctime` from `file_stamp()` so reboots or metadata-only permission touches do not invalidate cached file fingerprints, hash per-session summaries in `sessions-index.json` for `claudecode`, `qoder`, and `qoder-cn` so updating one summary does not re-parse sibling sessions, and expand active in-memory transcript checkpoints (`codex` threshold lowered to 1 MiB, max raised to 6; `claudecode` max raised to 6). (#966, #968)
+- Add a direct filesystem fast path in `RealFs::git` for standard local `.git` directories, worktree `gitdir:`/`commondir` pointers, and `[remote "origin"]` URLs, falling back to spawning `git` for environment overrides, symlinks, includes, `config.worktree`, or multiline configs. (#965)
+
+### Documentation
+
+- Add English, Chinese, and Japanese session history guides with `FAQPage` JSON-LD for Cursor, OpenCode, and Gemini CLI, cross-linked from the session history hub (`sitemap.xml` expands to 42 URLs) with above-the-fold quick-start bars, lightweight agent guide previews, and companion links to Agent Dump. (#963, #964)
+- Refine product site landing SEO titles, headings, conversion links, and Umami funnel telemetry (`install-copy`, `guide-copy`, `install-tab`, `tour-interact`, `open-demo`, `ecosystem-click`). (#963, #964)
+- Update `docs/design/sqlite-storage.md` for schema 42 and `source_fingerprints`. (#969)
+
+### Compatibility
+
+- `cache.db` upgrades in place from schema 41 to 42 and `worker.db` upgrades in place to schema 3, migrating existing inline `sourceState` fingerprints into `source_fingerprints` and `worker_source_fingerprints` without rebuilding tables or re-scanning history. (#969)
+
 ## [1.5.2] - 2026-11-27
 
 This patch maps Antigravity numeric tool statuses and adds structured Web UI input/output displays for Antigravity built-in and MCP tools, links `invoke_subagent` child sessions, and narrows Antigravity profile file watches to cut background watcher churn. It also redesigns the product site hero and footer with a WebGL topography reveal and refreshes Rust and JavaScript dependencies. (#954–#956, #958–#961)
