@@ -101,6 +101,32 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.5.3",
+        date: "2026-11-29",
+        title: "Quieter background watching, faster incremental scans, and new agent guides",
+        summary:
+          "CodeSesh 1.5.3 cuts idle watcher work and repeated rescans across macOS, SQLite-backed agents, and large transcript folders by indexing active watch sets, storing source fingerprints incrementally in SQLite, reading local Git remotes directly, and keeping more active session checkpoints in memory. The product site also adds Cursor, OpenCode, and Gemini CLI session history guides.",
+        direction:
+          "Keep local AI coding history discovery quiet in the background and fast on warm restarts, even as transcripts and SQLite conversation databases grow into the thousands.",
+        highlights: [
+          {
+            title: "Lower idle CPU in macOS file watching",
+            description:
+              "Watchers now cache watch roots and separate active files from cold SQLite histories instead of scanning every known path every two seconds. Cold SQLite sweeps run on a slower cadence while newly active Antigravity databases are promoted immediately for responsive live updates.",
+          },
+          {
+            title: "Incremental fingerprints and fewer redundant rescans",
+            description:
+              "Per-file and per-session fingerprints move into dedicated SQLite tables with incremental updates, Unix file stamps survive reboots and metadata-only changes, unchanged SQLite sources are skipped on warm restarts, and Claude Code and Codex keep more active transcript checkpoints in memory.",
+          },
+          {
+            title: "Direct local Git lookup and new agent history guides",
+            description:
+              "Project identity resolution reads standard local Git config files directly without spawning git subprocesses, while Antigravity live refreshes diff summary changes into targeted session reads. The product site adds English, Chinese, and Japanese guides for Cursor, OpenCode, and Gemini CLI.",
+          },
+        ],
+      },
+      {
         version: "1.5.2",
         date: "2026-11-27",
         title: "Clearer Antigravity tool replay and quieter profile watching",
@@ -1165,6 +1191,32 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.5.3",
+        date: "2026-11-29",
+        title: "后台监听更省电，增量扫描更快，并新增多款 Agent 指南",
+        summary:
+          "CodeSesh 1.5.3 显著降低了 macOS 后台监听和大规模本地历史增量扫描的重复开销：将活跃监听集合建索引、把来源指纹迁入 SQLite 增量持久化、直接读取本地 Git 配置，并在内存中保留更多活跃会话检查点。产品站也同步新增了 Cursor、OpenCode 与 Gemini CLI 会话历史指南。",
+        direction:
+          "让本地 AI 编码历史的后台采集和热重启持续保持安静、省资源，即使对话记录与 SQLite 会话库增长到数千份也不拖慢日常开发。",
+        highlights: [
+          {
+            title: "macOS 后台文件监听更轻、更安静",
+            description:
+              "文件监听器缓存监听根目录，并将活跃文件与冷数据 SQLite 会话库分层跟踪，不再每两秒遍历全部已知路径。冷库按更长间隔巡检，而刚产生变化的 Antigravity 会话库会立即提升为高频跟踪，兼顾低占用与实时刷新。",
+          },
+          {
+            title: "增量来源指纹，减少无意义重扫",
+            description:
+              "逐文件与逐会话指纹迁入独立 SQLite 表并按变更增量写入；Unix 文件戳记在重启或仅改权限时保持稳定；未变化的 SQLite 来源在热重启时直接跳过；Claude Code 与 Codex 也在内存中保留更多活跃会话检查点，避免每轮对话重头解析。",
+          },
+          {
+            title: "本地 Git 直读与三款新 Agent 历史指南",
+            description:
+              "项目归属识别改为直接读取常见本地 Git 配置，减少派生 git 子进程；Antigravity 实时刷新通过比对摘要差异只重读变化会话。产品站同步上线了 Cursor、OpenCode 和 Gemini CLI 的中英日会话历史指南。",
+          },
+        ],
+      },
+      {
         version: "1.5.2",
         date: "2026-11-27",
         title: "Antigravity 工具回放更清晰，后台监听更克制",
@@ -2202,6 +2254,32 @@ export const changelogCopy = {
       itemsOne: "{count} 件",
     },
     releases: [
+      {
+        version: "1.5.3",
+        date: "2026-11-29",
+        title: "バックグラウンド監視と増分スキャンを軽量化し、対応ガイドを拡充",
+        summary:
+          "CodeSesh 1.5.3 では、アクティブ監視対象のインデックス化、ソース指紋の SQLite 増分永続化、ローカル Git 設定の直接読み取り、アクティブ会話チェックポイントの拡充により、macOS の待機時監視負荷と不要な再スキャンを削減しました。製品サイトには Cursor・OpenCode・Gemini CLI の履歴ガイドも追加しています。",
+        direction:
+          "会話ログや SQLite データベースが数千件規模に増えても、ローカル AI コーディング履歴の収集と再起動後の同期を静かで軽快に保ち続けます。",
+        highlights: [
+          {
+            title: "macOS ファイル監視の待機 CPU 負荷を低減",
+            description:
+              "監視ルートをキャッシュし、直近で更新されたファイルと休止中の SQLite 履歴を分けて追跡することで、2 秒ごとの全件走査を解消しました。休止中のデータベース巡回を緩やかにしつつ、変化した Antigravity 会話 DB は即座に高頻度追跡へ昇格します。",
+          },
+          {
+            title: "増分ソース指紋で無駄な再解析を回避",
+            description:
+              "ファイル・セッション単位の指紋を専用の SQLite テーブルへ移行して差分更新し、再起動や権限変更でも Unix ファイルスタンプが失効しないようにしました。変更のない SQLite ソースは再起動時にスキップされ、Claude Code と Codex の進行中チェックポイント保持数も増えています。",
+          },
+          {
+            title: "ローカル Git 直接解決と新しいエージェント別ガイド",
+            description:
+              "標準的なローカル Git 設定を直接読み取ってサブプロセス起動を減らし、Antigravity のライブ更新ではサマリー差分のみを対象に再読み込みします。あわせて Cursor・OpenCode・Gemini CLI のセッション履歴ガイドを英・中・日で公開しました。",
+          },
+        ],
+      },
       {
         version: "1.5.2",
         date: "2026-11-27",
