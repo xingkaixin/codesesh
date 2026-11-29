@@ -22,7 +22,7 @@ use std::{
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 
 pub(crate) use status::ScanStatus;
-pub use watcher::{WatchRoot, WatchRoots, watch_paths};
+pub use watcher::{WatchHandle, WatchRoot, WatchRoots, watch_paths};
 pub use writer::release_unused_memory;
 
 pub(crate) type Scanner = dyn Fn(ScanRequest) -> Result<ScanBatch> + Send + Sync;
@@ -87,6 +87,7 @@ pub struct ScanRequest {
     pub changed_paths: Option<Vec<PathBuf>>,
     pub checkpoint: Option<Value>,
     pub cancellation: Cancellation,
+    pub watch: WatchHandle,
 }
 
 pub struct ScanBatch {
@@ -180,6 +181,7 @@ struct Inner {
     read_queue: Arc<Semaphore>,
     stopped: Arc<AtomicBool>,
     shutdown: watch::Sender<bool>,
+    watch_handle: WatchHandle,
 }
 
 struct Control {
@@ -281,6 +283,7 @@ impl Runtime {
                 read_queue: Arc::new(Semaphore::new(64)),
                 stopped,
                 shutdown,
+                watch_handle: WatchHandle::default(),
             }),
         };
         let scanners = Arc::new(Semaphore::new(concurrency.min(3)));
@@ -578,6 +581,7 @@ impl Runtime {
                                 changed_paths: changed_paths.take(),
                                 checkpoint: checkpoint.clone(),
                                 cancellation: cancellation.clone(),
+                                watch: self.inner.watch_handle.clone(),
                             },
                             permit,
                         )
@@ -669,6 +673,7 @@ impl Runtime {
                             changed_paths: None,
                             checkpoint: checkpoint.clone(),
                             cancellation: cancellation.clone(),
+                            watch: self.inner.watch_handle.clone(),
                         },
                         next_permit,
                     ));

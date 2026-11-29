@@ -312,6 +312,8 @@ pub struct AgentScanner {
     source_state_dirty: bool,
     database_inventory: Option<(String, Vec<Item>)>,
     antigravity_summaries: HashMap<PathBuf, HashMap<String, String>>,
+    hot_paths: Vec<PathBuf>,
+    promote_backfill_hot: bool,
 }
 impl AgentScanner {
     pub(crate) fn new(source: AgentSource, cache_path: PathBuf, pricing: Arc<Pricing>) -> Self {
@@ -345,6 +347,8 @@ impl AgentScanner {
             source_state_dirty: true,
             database_inventory: None,
             antigravity_summaries: HashMap::new(),
+            hot_paths: Vec::new(),
+            promote_backfill_hot: false,
         }
     }
     pub fn with_source_node(mut self, node: &str) -> Self {
@@ -393,11 +397,13 @@ impl AgentScanner {
                 if request.retry {
                     scanner.backfill = None;
                     scanner.backfill_database_stamp = None;
+                    scanner.promote_backfill_hot = false;
                 }
                 let batch = scanner.refresh_with_checkpoint(
                     request.changed_paths.as_deref(),
                     request.checkpoint.as_ref(),
                 )?;
+                request.watch.promote_paths(scanner.take_hot_paths());
                 request.cancellation.check()?;
                 Ok(batch)
             }),
@@ -407,6 +413,9 @@ impl AgentScanner {
                 }
             })),
         }
+    }
+    pub fn take_hot_paths(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.hot_paths)
     }
     pub fn release_idle(&mut self) {
         self.codex.release_idle();
@@ -451,6 +460,7 @@ impl AgentScanner {
             self.initialized = false;
             self.backfill = None;
             self.backfill_database_stamp = None;
+            self.promote_backfill_hot = false;
             self.opencode = None;
             self.fingerprints.discard_and_mark_reset();
             self.persisted_database_stamp = None;
@@ -469,12 +479,14 @@ impl AgentScanner {
         if pricing_changed || was_rejected {
             self.persisted_database_stamp = None;
             self.backfill_database_stamp = None;
+            self.promote_backfill_hot = false;
         }
+        let promote_live_page = !pricing_changed && !was_rejected;
         let page_mode =
             self.backfill.is_some() || !self.initialized || paths.is_none() || checkpoint.is_some();
         let (result, dependencies) = capture_dependencies(|| {
             if page_mode {
-                self.page(paths, checkpoint)
+                self.page(paths, checkpoint, promote_live_page)
             } else {
                 let result = self.read_live(if self.retry_live_inventory {
                     None
@@ -633,9 +645,11 @@ impl AgentScanner {
         &mut self,
         paths: Option<&[PathBuf]>,
         checkpoint: Option<&serde_json::Value>,
+        promote_live: bool,
     ) -> Result<(ScanDelta, Option<serde_json::Value>, bool)> {
         let hints = paths.is_some_and(|paths| !paths.is_empty());
         if self.backfill.is_none() {
+            self.promote_backfill_hot = false;
             if checkpoint.is_none()
                 && self.source.is_database_source()
                 && self.history_complete
@@ -702,6 +716,8 @@ impl AgentScanner {
             } else {
                 None
             };
+            self.promote_backfill_hot =
+                promote_live && self.history_complete && checkpoint.is_none();
             self.backfill = Some(backfill);
         }
         if hints {
@@ -736,7 +752,7 @@ impl AgentScanner {
         }
         let offset = plan.offset;
         let items = std::mem::take(&mut self.backfill.as_mut().unwrap().items);
-        let result = self.read_page(&items[offset..], true);
+        let result = self.read_page(&items[offset..], true, self.promote_backfill_hot);
         self.backfill.as_mut().unwrap().items = items;
         let (mut delta, reused, consumed) = result?;
         if self.source.is_database_source() && self.source_available == Some(false) {
@@ -807,6 +823,7 @@ impl AgentScanner {
     }
     fn finish_database_backfill(&mut self) {
         self.backfill = None;
+        self.promote_backfill_hot = false;
         let expected = self.backfill_database_stamp.take();
         if !self.source.is_database_source() {
             return;
@@ -966,7 +983,7 @@ impl AgentScanner {
                     bytes = bytes.saturating_add(item.bytes);
                     count += 1;
                 }
-                let (mut delta, _, _) = self.read_page(&pending[..count], false)?;
+                let (mut delta, _, _) = self.read_page(&pending[..count], false, true)?;
                 self.backfill
                     .as_mut()
                     .unwrap()
@@ -1177,9 +1194,9 @@ impl AgentScanner {
                             && changed.iter().map(|item| item.bytes).sum::<u64>()
                                 > 16 * 1024 * 1024)
                     {
-                        return self.page(None, None);
+                        return self.page(None, None, true);
                     }
-                    let (mut delta, mut retained, _) = self.read_page(&targeted, false)?;
+                    let (mut delta, mut retained, _) = self.read_page(&targeted, false, true)?;
                     for (store, map) in updated_summaries {
                         self.antigravity_summaries.insert(store, map);
                     }
@@ -1220,9 +1237,9 @@ impl AgentScanner {
             || (changed.len() > 1
                 && changed.iter().map(|item| item.bytes).sum::<u64>() > 16 * 1024 * 1024)
         {
-            return self.page(None, None);
+            return self.page(None, None, true);
         }
-        let (mut delta, mut retained, _) = self.read_page(&current, false)?;
+        let (mut delta, mut retained, _) = self.read_page(&current, false, true)?;
         retained.extend(
             delta
                 .upserts
@@ -1242,6 +1259,7 @@ impl AgentScanner {
         &mut self,
         selected: &[Item],
         limit_changes: bool,
+        promote_changed: bool,
     ) -> Result<(ScanDelta, HashSet<crate::model::SessionReference>, usize)> {
         let mut reused = HashSet::new();
         let mut changed = Vec::new();
@@ -1334,6 +1352,16 @@ impl AgentScanner {
             };
             if self.fingerprints.set_file(item.key.clone(), fingerprint) {
                 self.source_state_dirty = true;
+                if cfg!(target_os = "macos")
+                    && promote_changed
+                    && matches!(
+                        self.source.agent.as_str(),
+                        "antigravity" | "antigravity-cli"
+                    )
+                    && let Some(path) = &item.path
+                {
+                    self.hot_paths.push(path.clone());
+                }
             }
         }
         Ok((delta, reused, consumed))
