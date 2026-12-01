@@ -84,7 +84,7 @@ codesesh worker start --hub https://my-mac.tailnet.ts.net
 
 ## トークンと確認ポイント
 
-- `--remote-access` を有効にすると常にブラウザー用トークン認証が有効になり、Hub を再起動するたびにトークンが変わります。最新のリンクは `codesesh hub status` で確認してください。
+- `--remote-access` を有効にすると既定でブラウザー用トークン認証が有効になり、Hub を再起動するたびにトークンが変わります（最新のリンクは `codesesh hub status` で確認）。Hub がプライベートな tailnet 内からのみ到達できる場合は、`--remote-access` と併用して `--no-auth` を指定するとトークンなしの固定 URL で開けます。
 - ブラウザー用の `access_token` と Worker のペアリングトークンは別物です。
 - 方式 1 で接続できない場合は、`codesesh hub status` に Tailscale IP が含まれているかと、Tailscale インターフェイスで TCP `4521` が許可されているかを確認します。
 - Tailscale を使わない LAN 環境は[LAN アクセスガイド](/ja/guides/lan-access/)、複数端末の収集設定は[複数端末の同期ガイド](/ja/guides/multi-machine-sync/)を参照してください。

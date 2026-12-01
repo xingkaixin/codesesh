@@ -32,7 +32,7 @@ Copy the complete `Console` URL from `hub status`. It contains `access_token`. R
 
 Find the IP in the Hub computer's network settings. Do not use `127.0.0.1` on the other device, because that address refers to the other device itself. Keep the port and token unchanged.
 
-Remote access requires token authentication even when you visit through loopback. Each Hub process generates a new token, so get a fresh link after a restart. The browser console token is separate from the pairing token used by Workers.
+Remote access requires token authentication by default even when you visit through loopback (unless you explicitly pass `--no-auth` on a trusted private network). Each Hub process generates a new token, so get a fresh link after a restart. The browser console token is separate from the pairing token used by Workers.
 
 ## Check connection failures
 

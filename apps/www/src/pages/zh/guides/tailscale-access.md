@@ -84,7 +84,7 @@ codesesh worker start --hub https://my-mac.tailnet.ts.net
 
 ## 访问令牌与排查
 
-- 开启 `--remote-access` 后会始终启用浏览器访问令牌，每次重启 Hub 都会生成新令牌；通过 `codesesh hub status` 获取最新链接。
+- 开启 `--remote-access` 后默认启用浏览器访问令牌，每次重启 Hub 都会生成新令牌（通过 `codesesh hub status` 获取最新链接）。如果 Hub 只在私有 tailnet 内可访问，可同时传入 `--no-auth` 关闭令牌认证，保持无 token 的固定访问链接。
 - 浏览器的 `access_token` 与 Worker 的配对令牌相互独立。
 - 方案一无法连接时，检查 `codesesh hub status` 是否已列出 Tailscale IP，并确认防火墙允许 Tailscale 网卡的 TCP `4521` 入站。
 - 不使用 Tailscale 的纯局域网场景见[局域网访问指南](/zh/guides/lan-access/)；多机采集配置见[多机同步指南](/zh/guides/multi-machine-sync/)。

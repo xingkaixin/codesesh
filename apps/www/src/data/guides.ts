@@ -618,7 +618,7 @@ export const guides: Guide[] = [
           {
             question: "Why does Tailscale access still require an access_token?",
             answer:
-              "CodeSesh enables token authentication whenever --remote-access is set, regardless of network transport. Each Hub restart generates a new token; copy the current Console link from codesesh hub status.",
+              "CodeSesh enables token authentication by default whenever --remote-access is set, regardless of network transport, and each Hub restart generates a new token (copy the current Console link from codesesh hub status). If your Hub is only reachable inside your private tailnet, you can pass --no-auth with --remote-access to disable browser token checks.",
           },
         ],
       },
@@ -640,7 +640,7 @@ export const guides: Guide[] = [
           {
             question: "已经在 Tailscale 内网里，为什么打开 Web 还需要 access_token？",
             answer:
-              "CodeSesh 只要开启 --remote-access 就会强制启用浏览器访问令牌，与底层网络无关。每次重启 Hub 会生成新令牌，从 codesesh hub status 获取最新链接即可。",
+              "CodeSesh 开启 --remote-access 时默认启用浏览器访问令牌，与底层网络无关，每次重启 Hub 都会生成新令牌（从 codesesh hub status 获取最新链接）。如果 Hub 仅在私有 tailnet 内可访问，可以同时传入 --no-auth 关闭浏览器令牌检查。",
           },
         ],
       },
@@ -662,7 +662,7 @@ export const guides: Guide[] = [
           {
             question: "Tailscale 内でも access_token が必要なのはなぜですか？",
             answer:
-              "CodeSesh は --remote-access を有効にすると通信経路にかかわらずブラウザー用トークン認証を有効にします。Hub を再起動すると新しいトークンが発行されるため、codesesh hub status から最新のリンクを取得してください。",
+              "CodeSesh は --remote-access を有効にすると既定で通信経路にかかわらずブラウザー用トークン認証を有効にし、Hub の再起動ごとに新しいトークンを発行します（最新リンクは codesesh hub status で確認）。プライベートな tailnet 内からのみ到達できる場合は、--remote-access に --no-auth を併用してブラウザー用トークンチェックを無効にできます。",
           },
         ],
       },
