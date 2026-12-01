@@ -24,7 +24,17 @@ codesesh hub start \
 codesesh hub status
 ```
 
-不需要局域网访问时，去掉局域网 IP（`192.168.1.20`），只保留 `127.0.0.1` 和 Tailscale IP 或 MagicDNS 即可。CodeSesh 会在启动时解析主机名，将本机可绑定的 IPv4/IPv6 解析结果绑定到同一端口，并在 `codesesh hub status` 中显示实际绑定的地址。直连要求 Tailscale 地址能在 Hub 机器上直接绑定；如果使用 Tailscale 用户态网络模式（userspace networking），请改用方案二（`tailscale serve`）。
+不需要局域网访问时，去掉局域网 IP（`192.168.1.20`），只保留 `127.0.0.1` 和 Tailscale IP 或 MagicDNS 即可。CodeSesh 会在启动时解析主机名，将本机可绑定的 IPv4/IPv6 解析结果绑定到同一端口，并在 `codesesh hub status` 中显示实际绑定的地址。
+
+如果本机运行的是用户态 Tailscale（系统网卡上没有可绑定的 `100.x` IP），例如 **Surge 内置的 Tailscale 并开启了 `allow-peer-access = true`**（会将入站连接直接转发到 `127.0.0.1`），则不要把 Tailscale IP 或 MagicDNS 写进 `--host`（也避免命中代理的 Fake-IP），直接只绑回环并开启 `--remote-access` 即可：
+
+```sh title="Hub 所在电脑（用户态 Tailscale 转发到 127.0.0.1）"
+codesesh hub stop
+codesesh hub start --host 127.0.0.1 --remote-access --port 4521
+codesesh hub status
+```
+
+`--remote-access` 会放开回环 `Host` 头限制，使经由 `my-mac.tailnet.ts.net:4521` 转发到 `127.0.0.1` 的请求正常通过，同时不会把 Hub 暴露到局域网。如果所用用户态模式不向 `127.0.0.1` 转发入站端口，则改用方案二（`tailscale serve`）。
 
 在其他 Tailscale 设备上打开 Web 时，复制 `codesesh hub status` 输出的 `Console` 链接，只把主机名换成 Hub 的 MagicDNS（短名或完整 `.ts.net` 域名）：
 

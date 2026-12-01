@@ -24,7 +24,17 @@ codesesh hub start \
 codesesh hub status
 ```
 
-LAN からの接続が不要なら LAN IP（`192.168.1.20`）を省き、`127.0.0.1` と Tailscale IP または MagicDNS だけを指定します。CodeSesh は起動時にホスト名を解決し、Hub 本機でバインド可能な IPv4/IPv6 アドレスを同じポートで待ち受け、実際にバインドされたアドレスを `codesesh hub status` に表示します。直接待受には Hub 側で Tailscale アドレスをバインドできる必要があるため、Tailscale の userspace networking モードでは方式 2（`tailscale serve`）を使ってください。
+LAN からの接続が不要なら LAN IP（`192.168.1.20`）を省き、`127.0.0.1` と Tailscale IP または MagicDNS だけを指定します。CodeSesh は起動時にホスト名を解決し、Hub 本機でバインド可能な IPv4/IPv6 アドレスを同じポートで待ち受け、実際にバインドされたアドレスを `codesesh hub status` に表示します。
+
+OS のネットワークインターフェイスに `100.x` IP が付かないユーザー空間の Tailscale（たとえば `allow-peer-access = true` を有効にして着信を `127.0.0.1` に転送する Surge 内蔵の Tailscale など）を使う場合は、`--host` に Tailscale IP や MagicDNS 名を入れず（プロキシの Fake-IP 解決も避けられます）、ループバックだけで `--remote-access` を有効にして起動します。
+
+```sh title="Hub のパソコン（127.0.0.1 へ転送するユーザー空間 Tailscale）"
+codesesh hub stop
+codesesh hub start --host 127.0.0.1 --remote-access --port 4521
+codesesh hub status
+```
+
+`--remote-access` によりループバックの `Host` ヘッダー制限が解除されるため、LAN へ公開せずに `my-mac.tailnet.ts.net:4521` 経由の接続を受け付けられます。着信を `127.0.0.1` へ転送しないユーザー空間環境では方式 2（`tailscale serve`）を使ってください。
 
 別の Tailscale 端末では、`codesesh hub status` の `Console` URL をコピーし、ホスト部分だけを MagicDNS 名（短縮名または `.ts.net` の完全名）に置き換えて開きます。
 
