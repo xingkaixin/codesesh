@@ -21,7 +21,7 @@ codesesh hub start --host 0.0.0.0 --remote-access --port 4521
 codesesh hub status
 ```
 
-`0.0.0.0` listens on all IPv4 interfaces, including loopback and your LAN interface. It is a listening address; use a concrete IP in the browser. A Hub does not scan this machine automatically. If the interface has no sessions, add a Worker using the [multi-machine guide](/guides/multi-machine-sync/).
+`0.0.0.0` listens on all IPv4 interfaces, including loopback and your LAN interface. It is a listening address; use a concrete IP in the browser. To bind only specific addresses (such as loopback, one LAN IP, and a Tailscale MagicDNS name), pass them comma-separated to `--host` or see the [Tailscale access guide](/guides/tailscale-access/). A Hub does not scan this machine automatically. If the interface has no sessions, add a Worker using the [multi-machine guide](/guides/multi-machine-sync/).
 
 ## Open the console from either device
 

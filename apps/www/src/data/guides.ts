@@ -575,7 +575,7 @@ export const guides: Guide[] = [
     slug: "lan-access",
     category: "connect",
     published: "2026-10-03",
-    updated: "2026-10-03",
+    updated: "2026-12-01",
     copy: {
       en: {
         title: "Access CodeSesh from another device on your LAN",
@@ -591,6 +591,80 @@ export const guides: Guide[] = [
         title: "CodeSesh を同じ LAN の別端末から開く",
         description:
           "CodeSesh Hub の待受アドレス、アクセストークン、固定ポートを設定し、同じ LAN の端末から Web 画面を開く手順と接続の確認方法を説明します。",
+      },
+    },
+  },
+  {
+    slug: "tailscale-access",
+    category: "connect",
+    published: "2026-12-01",
+    updated: "2026-12-01",
+    copy: {
+      en: {
+        title: "Access CodeSesh Hub over Tailscale and MagicDNS",
+        description:
+          "Open a CodeSesh Hub from other devices on your tailnet. Choose between explicit multi-host MagicDNS binding or a tailscale serve HTTPS reverse proxy.",
+        faq: [
+          {
+            question: "Should I bind multiple --host addresses or use tailscale serve?",
+            answer:
+              "Use comma-separated --host values if you want existing local (127.0.0.1) and LAN Workers to keep working unchanged alongside MagicDNS access. Use tailscale serve with --trust-proxy if you want automatic HTTPS, no port in the URL, and zero LAN exposure.",
+          },
+          {
+            question: "Can a remote Worker connect to a Hub over Tailscale HTTP?",
+            answer:
+              "Yes. Workers accept HTTP for Tailscale IPv4 addresses in 100.64.0.0/10 and Tailscale IPv6 ULA addresses, as well as loopback and RFC 1918 LAN addresses. If your Hub uses --trust-proxy with tailscale serve, point both local and remote Workers to the HTTPS MagicDNS URL instead.",
+          },
+          {
+            question: "Why does Tailscale access still require an access_token?",
+            answer:
+              "CodeSesh enables token authentication whenever --remote-access is set, regardless of network transport. Each Hub restart generates a new token; copy the current Console link from codesesh hub status.",
+          },
+        ],
+      },
+      zh: {
+        title: "通过 Tailscale 和 MagicDNS 远程访问 CodeSesh Hub",
+        description:
+          "在 Tailscale 网络内的其他设备上访问 CodeSesh Hub。按需求选择显式多 --host 直连 MagicDNS，或用 tailscale serve 自动反代 HTTPS。",
+        faq: [
+          {
+            question: "多 --host 直连和 tailscale serve 反代应该怎么选？",
+            answer:
+              "希望保留现有本机（127.0.0.1）和局域网 Worker 不动，同时只开放指定地址，选逗号分隔的多 --host 直连。希望自动 HTTPS、免端口号且不暴露到局域网，选 tailscale serve 配合 --trust-proxy。",
+          },
+          {
+            question: "其他 Tailscale 机器上的 Worker 可以用 HTTP 连 Hub 吗？",
+            answer:
+              "可以。Worker 的 HTTP 地址检查允许回环、局域网私网以及 Tailscale 使用的 100.64.0.0/10 与 IPv6 ULA。如果 Hub 启用了 --trust-proxy 配合 tailscale serve，则本机和远端 Worker 都需要使用 https://<节点>.<tailnet>.ts.net。",
+          },
+          {
+            question: "已经在 Tailscale 内网里，为什么打开 Web 还需要 access_token？",
+            answer:
+              "CodeSesh 只要开启 --remote-access 就会强制启用浏览器访问令牌，与底层网络无关。每次重启 Hub 会生成新令牌，从 codesesh hub status 获取最新链接即可。",
+          },
+        ],
+      },
+      ja: {
+        title: "Tailscale と MagicDNS で CodeSesh Hub にリモートアクセスする",
+        description:
+          "Tailscale の別端末から CodeSesh Hub を開く 2 つの方法を解説します。複数の --host による直接待受と、tailscale serve を使った HTTPS リバースプロキシを用途別に選べます。",
+        faq: [
+          {
+            question: "複数の --host 指定と tailscale serve のどちらを選ぶべきですか？",
+            answer:
+              "本機の 127.0.0.1 や LAN 上の既存 Worker 設定を変えずに MagicDNS から開きたい場合は、カンマ区切りの --host を使います。自動 HTTPS、ポート番号なし、LAN への非公開を重視する場合は tailscale serve と --trust-proxy を使います。",
+          },
+          {
+            question: "別の Tailscale 端末の Worker は HTTP で Hub に接続できますか？",
+            answer:
+              "はい。Worker はループバックと LAN プライベート範囲に加え、Tailscale の 100.64.0.0/10 と IPv6 ULA での HTTP 接続を許可します。Hub が --trust-proxy と tailscale serve を使っている場合は、本機とリモート両方の Worker を https://<ノード>.<tailnet>.ts.net に向けます。",
+          },
+          {
+            question: "Tailscale 内でも access_token が必要なのはなぜですか？",
+            answer:
+              "CodeSesh は --remote-access を有効にすると通信経路にかかわらずブラウザー用トークン認証を有効にします。Hub を再起動すると新しいトークンが発行されるため、codesesh hub status から最新のリンクを取得してください。",
+          },
+        ],
       },
     },
   },

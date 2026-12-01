@@ -21,7 +21,7 @@ codesesh hub start --host 0.0.0.0 --remote-access --port 4521
 codesesh hub status
 ```
 
-`0.0.0.0` はループバックと LAN を含むすべての IPv4 インターフェイスで待ち受けます。ブラウザーでは具体的な IP を使います。Hub は本機を自動収集しません。会話がない場合は[複数端末のガイド](/ja/guides/multi-machine-sync/)に従って Worker を追加してください。
+`0.0.0.0` はループバックと LAN を含むすべての IPv4 インターフェイスで待ち受けます。ブラウザーでは具体的な IP を使います。ループバック、特定の LAN IP、Tailscale の MagicDNS のように待受先を限定したい場合は `--host` にカンマ区切りで指定するか、[Tailscale アクセスガイド](/ja/guides/tailscale-access/)を参照してください。Hub は本機を自動収集しません。会話がない場合は[複数端末のガイド](/ja/guides/multi-machine-sync/)に従って Worker を追加してください。
 
 ## 本機と別端末で画面を開く
 
