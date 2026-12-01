@@ -40,23 +40,8 @@ fn command(home: &Path) -> Command {
 fn hub(home: &Path, port: u16) -> (Process, url::Url, String) {
     server(home, port, true)
 }
-fn server(home: &Path, port: u16, hub_mode: bool) -> (Process, url::Url, String) {
-    let mut cmd = command(home);
-    if hub_mode {
-        cmd.arg("hub");
-    }
-    let mut process = Process(
-        cmd.args([
-            "--auth",
-            "--no-open",
-            "--port",
-            &port.to_string(),
-            "--days",
-            "0",
-        ])
-        .spawn()
-        .unwrap(),
-    );
+fn spawn_server(home: &Path, args: &[&str]) -> (Process, url::Url) {
+    let mut process = Process(command(home).args(args).spawn().unwrap());
     let stdout = process.0.stdout.take().unwrap();
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -75,7 +60,16 @@ fn server(home: &Path, port: u16, hub_mode: bool) -> (Process, url::Url, String)
                 std::fs::read_to_string(home.join("process.log")).unwrap()
             )
         });
-    let mut url = url::Url::parse(&line).unwrap();
+    (process, url::Url::parse(&line).unwrap())
+}
+fn server(home: &Path, port: u16, hub_mode: bool) -> (Process, url::Url, String) {
+    let port = port.to_string();
+    let mut args = Vec::new();
+    if hub_mode {
+        args.push("hub");
+    }
+    args.extend(["--auth", "--no-open", "--port", &port, "--days", "0"]);
+    let (process, mut url) = spawn_server(home, &args);
     let token = url
         .query_pairs()
         .find(|(key, _)| key == "access_token")
@@ -852,4 +846,68 @@ async fn standalone_history_is_continued_by_a_separate_local_worker() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     wait_for_sessions(&client, &url, &token, 2).await;
+}
+
+#[tokio::test]
+async fn hub_remote_access_no_auth_serves_without_token_and_keeps_worker_and_origin_guards() {
+    let home = tempfile::tempdir().unwrap();
+    let rejected = command(home.path())
+        .args(["--auth", "hub", "restart", "--no-auth"])
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr)
+            .contains("--auth and --no-auth cannot be used together")
+    );
+
+    let (process, url) = spawn_server(
+        home.path(),
+        &[
+            "hub",
+            "--host",
+            "127.0.0.1",
+            "--remote-access",
+            "--no-auth",
+            "--no-open",
+            "--port",
+            "0",
+        ],
+    );
+    assert!(
+        url.query().is_none(),
+        "unexpected query in startup URL: {url}"
+    );
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let config = client
+        .get(url.join("api/config").unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(config.status(), reqwest::StatusCode::OK);
+
+    let cross_origin = client
+        .get(url.join("api/config").unwrap())
+        .header("origin", "http://evil.test")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_origin.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let worker_goodbye = client
+        .post(url.join("api/worker/goodbye").unwrap())
+        .header("content-type", "application/json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(worker_goodbye.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let log = std::fs::read_to_string(home.path().join("process.log")).unwrap();
+    assert!(
+        log.contains("--no-auth"),
+        "missing --no-auth warning: {log}"
+    );
+    drop(process);
 }

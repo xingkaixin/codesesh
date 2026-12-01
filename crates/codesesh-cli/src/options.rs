@@ -6,6 +6,8 @@ use std::{
     path::PathBuf,
 };
 
+pub const NO_AUTH_REMOTE_WARNING: &str = "Warning: API access token authentication is disabled with --remote-access (--no-auth). Only expose this server on a trusted private network (such as Tailscale) or behind an authenticating proxy.";
+
 #[derive(Parser, Clone, serde::Serialize, serde::Deserialize)]
 #[command(
     name = "codesesh",
@@ -32,10 +34,14 @@ pub struct Args {
     pub host: String,
     #[arg(global = true, long)]
     pub remote_access: bool,
-    /// Require an API access token for local access; remote access always requires one.
+    /// Require an API access token for local access; remote access requires one unless --no-auth is set.
     #[arg(global = true, long)]
     #[serde(default)]
     pub auth: bool,
+    /// Disable API access token authentication, including with --remote-access.
+    #[arg(global = true, long, conflicts_with = "auth")]
+    #[serde(default)]
+    pub no_auth: bool,
     #[arg(global = true, long)]
     pub tls_cert: Option<PathBuf>,
     #[arg(global = true, long)]
@@ -159,7 +165,19 @@ pub fn all_loopback(hosts: &[String]) -> bool {
 }
 
 impl Args {
+    pub fn validate_auth(&self) -> Result<()> {
+        if self.auth && self.no_auth {
+            bail!("--auth and --no-auth cannot be used together.");
+        }
+        Ok(())
+    }
+
+    pub fn auth_enabled(&self) -> bool {
+        self.auth || (self.remote_access && !self.no_auth)
+    }
+
     pub fn plan(&self) -> Result<Plan> {
+        self.validate_auth()?;
         if matches!(&self.command, Some(Role::Worker { hub: None, .. })) {
             bail!("Worker requires --hub for its initial configuration");
         }
@@ -456,5 +474,30 @@ mod tests {
             "https://my-mac.tailnet.ts.net",
         ]);
         assert!(proxy_with_non_loopback.plan().is_err());
+    }
+
+    #[test]
+    fn auth_and_no_auth_boundaries() {
+        assert!(!Args::parse_from(["codesesh", "hub"]).auth_enabled());
+        assert!(Args::parse_from(["codesesh", "hub", "--auth"]).auth_enabled());
+        assert!(Args::parse_from(["codesesh", "hub", "--remote-access"]).auth_enabled());
+        assert!(
+            !Args::parse_from(["codesesh", "hub", "--remote-access", "--no-auth"]).auth_enabled()
+        );
+        assert!(!Args::parse_from(["codesesh", "hub", "--no-auth"]).auth_enabled());
+
+        assert!(Args::try_parse_from(["codesesh", "hub", "--auth", "--no-auth"]).is_err());
+        let split_flags = Args::parse_from(["codesesh", "--auth", "hub", "restart", "--no-auth"]);
+        assert!(split_flags.validate_auth().is_err());
+        let mut conflicting = Args::parse_from(["codesesh", "hub", "--auth"]);
+        conflicting.no_auth = true;
+        assert!(conflicting.plan().is_err());
+
+        let legacy = Args::parse_from(["codesesh", "hub", "--remote-access"]);
+        let mut serialized = serde_json::to_value(&legacy).unwrap();
+        serialized.as_object_mut().unwrap().remove("no_auth");
+        let restored: Args = serde_json::from_value(serialized).unwrap();
+        assert!(!restored.no_auth);
+        assert!(restored.auth_enabled());
     }
 }
