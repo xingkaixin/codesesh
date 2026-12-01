@@ -276,7 +276,7 @@ agent's own data directory.
 | Flag | Alias | Default | Description |
 |------|-------|---------|-------------|
 | `--port` | `-p` | `4521` | HTTP server starting port; falls back to the next available port if busy |
-| `--host` | — | `127.0.0.1` | HTTP server bind address; default is local-only, set explicitly (e.g. `0.0.0.0`) to expose on the network |
+| `--host` | — | `127.0.0.1` | HTTP server bind address(es), comma-separated (e.g. `127.0.0.1,192.168.1.20,mac.tailnet.ts.net` or `0.0.0.0`); non-loopback entries require `--remote-access` |
 | `--auth` | — | `false` | Require an API access token for local access |
 | `--remote-access` | — | `false` | Allow network or reverse-proxy exposure; always require an API access token |
 | `--tls-cert` | — | — | Path to a TLS certificate; serves remote access over HTTPS |

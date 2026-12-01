@@ -20,7 +20,8 @@ use codesesh_core::{
 };
 use logging::AppLogger;
 use std::{
-    net::SocketAddr,
+    collections::HashSet,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -171,23 +172,43 @@ async fn run() -> Result<()> {
     .await?;
     let runtime_duration = runtime_started.elapsed();
     log_runtime_startup(&runtime, runtime_duration, logger);
-    let listener = bind(&args.host, plan.port).await?;
-    let address = listener.local_addr()?;
+    let listeners = bind_all(&plan.hosts, plan.port).await?;
+    let addresses = listeners
+        .iter()
+        .map(tokio::net::TcpListener::local_addr)
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let primary_address = primary_startup_address(&addresses);
     let token = (args.auth || args.remote_access).then(access_token);
-    let options = http_options(&args, &plan, address.port(), token.clone(), enabled_agents);
+    let options = http_options(
+        &args,
+        &plan,
+        addresses[0].port(),
+        token.clone(),
+        enabled_agents,
+    );
     let router = router(&runtime, &pricing_controller, saved, options, hub_enabled);
-    let (origin, startup) = startup_url(plan, address, args.tls_cert.is_some(), token.as_deref())?;
+    let listening = listening_summary(
+        plan.public_origin.as_deref(),
+        &addresses,
+        args.tls_cert.is_some(),
+    );
+    let startup = startup_url(
+        plan,
+        primary_address,
+        args.tls_cert.is_some(),
+        token.as_deref(),
+    )?;
     announce(
         &args,
         &environment.home,
-        &origin,
+        &listening,
         &startup,
         logger,
         started,
         runtime_duration,
     )
     .await?;
-    serve(args, listener, router, runtime, pricing_controller, logger).await
+    serve(args, listeners, router, runtime, pricing_controller, logger).await
 }
 
 fn parse_args() -> Result<options::Args> {
@@ -526,12 +547,12 @@ fn http_options(
 ) -> http::Options {
     http::Options {
         token,
-        hostname: args.host.clone(),
+        hosts: plan.hosts.clone(),
         port,
         tls: args.tls_cert.is_some(),
         trust_proxy: args.trust_proxy,
         public_origin: plan.public_origin.clone(),
-        loopback_authority: options::loopback(&args.host) && !args.remote_access,
+        loopback_authority: options::all_loopback(&plan.hosts) && !args.remote_access,
         default_from: plan.from,
         default_to: plan.to,
         default_days: plan.days,
@@ -555,13 +576,18 @@ fn router(
 
 fn startup_url(
     plan: options::Plan,
-    address: SocketAddr,
+    address: Option<SocketAddr>,
     tls: bool,
     token: Option<&str>,
-) -> Result<(String, url::Url)> {
+) -> Result<url::Url> {
     let origin = plan
         .public_origin
-        .unwrap_or_else(|| format!("{}://{address}", if tls { "https" } else { "http" }));
+        .or_else(|| {
+            address.map(|address| format!("{}://{address}", if tls { "https" } else { "http" }))
+        })
+        .context(
+            "At least one non-scoped bind address (such as 127.0.0.1) or --public-url is required for the browser console.",
+        )?;
     let mut startup = url::Url::parse(&origin)?;
     if let Some((agent, id)) = plan.session {
         startup
@@ -572,13 +598,13 @@ fn startup_url(
     if let Some(token) = token {
         startup.query_pairs_mut().append_pair("access_token", token);
     }
-    Ok((origin, startup))
+    Ok(startup)
 }
 
 async fn announce(
     args: &options::Args,
     home: &Path,
-    origin: &str,
+    listening: &str,
     startup: &url::Url,
     logger: &AppLogger,
     started: Instant,
@@ -599,7 +625,7 @@ async fn announce(
     logger.flush()?;
     service::report(
         service::Phase::Ready,
-        &format!("Hub listening at {origin}"),
+        &format!("Hub listening at {listening}"),
         None,
         Some(startup.as_str()),
     );
@@ -611,9 +637,28 @@ async fn announce(
     Ok(())
 }
 
+fn primary_startup_address(addresses: &[SocketAddr]) -> Option<SocketAddr> {
+    addresses
+        .iter()
+        .copied()
+        .find(|addr| !matches!(addr, SocketAddr::V6(v6) if v6.scope_id() != 0))
+}
+
+fn listening_summary(public_origin: Option<&str>, addresses: &[SocketAddr], tls: bool) -> String {
+    if let Some(origin) = public_origin {
+        return origin.to_owned();
+    }
+    let scheme = if tls { "https" } else { "http" };
+    addresses
+        .iter()
+        .map(|address| format!("{scheme}://{address}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 async fn serve(
     args: options::Args,
-    listener: tokio::net::TcpListener,
+    listeners: Vec<tokio::net::TcpListener>,
     router: axum::Router,
     runtime: Runtime,
     pricing_controller: PricingController,
@@ -637,30 +682,90 @@ async fn serve(
         let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
             .await
             .context("Unable to read the TLS certificate or key")?;
-        let handle = axum_server::Handle::new();
-        let stop = handle.clone();
+        let mut handles = Vec::with_capacity(listeners.len());
+        let mut std_listeners = Vec::with_capacity(listeners.len());
+        for listener in listeners {
+            handles.push(axum_server::Handle::new());
+            std_listeners.push(listener.into_std()?);
+        }
+        let stop_handles = handles.clone();
+        let abort_handles = handles.clone();
         let stopping_runtime = runtime.clone();
-        tokio::spawn(async move {
+        let signal_task = tokio::spawn(async move {
             signals.wait().await;
             if let Err(error) = stopping_runtime.shutdown().await {
                 eprintln!("Shutdown failed: {error:#}");
             }
-            stop.graceful_shutdown(Some(Duration::from_secs(5)));
+            for handle in stop_handles {
+                handle.graceful_shutdown(Some(Duration::from_secs(5)));
+            }
         });
-        axum_server::from_tcp_rustls(listener.into_std()?, config)?
-            .handle(handle)
-            .serve(router.into_make_service())
-            .await
-    } else {
-        let stopping_runtime = runtime.clone();
-        axum::serve(listener, router)
-            .with_graceful_shutdown(async move {
-                signals.wait().await;
-                if let Err(error) = stopping_runtime.shutdown().await {
-                    eprintln!("Shutdown failed: {error:#}");
+        let mut servers = tokio::task::JoinSet::new();
+        for (listener, handle) in std_listeners.into_iter().zip(handles) {
+            let app = router.clone();
+            let tls_config = config.clone();
+            servers.spawn(async move {
+                axum_server::from_tcp_rustls(listener, tls_config)?
+                    .handle(handle)
+                    .serve(app.into_make_service())
+                    .await
+            });
+        }
+        let mut serve_result = Ok(());
+        while let Some(joined) = servers.join_next().await {
+            let outcome = match joined {
+                Ok(result) => result,
+                Err(error) => Err(std::io::Error::other(error.to_string())),
+            };
+            if let Err(error) = outcome
+                && serve_result.is_ok()
+            {
+                serve_result = Err(error);
+                for handle in &abort_handles {
+                    handle.graceful_shutdown(Some(Duration::from_secs(5)));
                 }
-            })
-            .await
+            }
+        }
+        signal_task.abort();
+        serve_result
+    } else {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let signal_tx = shutdown_tx.clone();
+        let stopping_runtime = runtime.clone();
+        let signal_task = tokio::spawn(async move {
+            signals.wait().await;
+            if let Err(error) = stopping_runtime.shutdown().await {
+                eprintln!("Shutdown failed: {error:#}");
+            }
+            let _ = signal_tx.send(true);
+        });
+        let mut servers = tokio::task::JoinSet::new();
+        for listener in listeners {
+            let app = router.clone();
+            let mut rx = shutdown_rx.clone();
+            servers.spawn(async move {
+                axum::serve(listener, app)
+                    .with_graceful_shutdown(async move {
+                        let _ = rx.wait_for(|&stopped| stopped).await;
+                    })
+                    .await
+            });
+        }
+        let mut serve_result = Ok(());
+        while let Some(joined) = servers.join_next().await {
+            let outcome = match joined {
+                Ok(result) => result,
+                Err(error) => Err(std::io::Error::other(error.to_string())),
+            };
+            if let Err(error) = outcome
+                && serve_result.is_ok()
+            {
+                serve_result = Err(error);
+                let _ = shutdown_tx.send(true);
+            }
+        }
+        signal_task.abort();
+        serve_result
     };
     pricing_task.abort();
     runtime.shutdown().await?;
@@ -669,16 +774,144 @@ async fn serve(
     Ok(())
 }
 
-async fn bind(host: &str, port: Option<u16>) -> Result<tokio::net::TcpListener> {
+struct BindTarget {
+    host: String,
+    addresses: Vec<SocketAddr>,
+    explicit_ip: bool,
+}
+
+#[derive(Debug)]
+struct BindAttemptError {
+    host: String,
+    addr: SocketAddr,
+    error: std::io::Error,
+}
+
+async fn resolve_bind_targets(hosts: &[String]) -> Result<Vec<BindTarget>> {
+    let mut targets = Vec::with_capacity(hosts.len());
+    for host in hosts {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            targets.push(BindTarget {
+                host: host.clone(),
+                addresses: vec![SocketAddr::new(ip, 0)],
+                explicit_ip: true,
+            });
+            continue;
+        }
+        let resolved = tokio::net::lookup_host((host.as_str(), 0))
+            .await
+            .with_context(|| format!("Unable to resolve --host '{host}'"))?;
+        let mut addresses = Vec::new();
+        for mut addr in resolved {
+            addr.set_port(0);
+            if !addresses.contains(&addr) {
+                addresses.push(addr);
+            }
+        }
+        anyhow::ensure!(!addresses.is_empty(), "Unable to resolve --host '{host}'");
+        targets.push(BindTarget {
+            host: host.clone(),
+            addresses,
+            explicit_ip: false,
+        });
+    }
+    Ok(targets)
+}
+
+async fn bind_on_port(
+    targets: &[BindTarget],
+    port: u16,
+) -> std::result::Result<Vec<tokio::net::TcpListener>, BindAttemptError> {
+    let mut active_port = port;
+    let mut bound_addrs = HashSet::new();
+    let mut listeners = Vec::new();
+    for target in targets {
+        let mut target_bound = false;
+        let mut first_error: Option<(SocketAddr, std::io::Error)> = None;
+        for &base_addr in &target.addresses {
+            if bound_addrs.contains(&base_addr) {
+                target_bound = true;
+                continue;
+            }
+            let mut addr = base_addr;
+            addr.set_port(active_port);
+            match tokio::net::TcpListener::bind(addr).await {
+                Ok(listener) => {
+                    if active_port == 0 {
+                        match listener.local_addr() {
+                            Ok(local) => active_port = local.port(),
+                            Err(error) => {
+                                return Err(BindAttemptError {
+                                    host: target.host.clone(),
+                                    addr,
+                                    error,
+                                });
+                            }
+                        }
+                    }
+                    bound_addrs.insert(base_addr);
+                    listeners.push(listener);
+                    target_bound = true;
+                }
+                Err(error) if target.explicit_ip => {
+                    return Err(BindAttemptError {
+                        host: target.host.clone(),
+                        addr,
+                        error,
+                    });
+                }
+                Err(error) => {
+                    let is_addr_in_use = error.kind() == std::io::ErrorKind::AddrInUse;
+                    let replace = first_error.as_ref().is_none_or(|(_, prev)| {
+                        is_addr_in_use && prev.kind() != std::io::ErrorKind::AddrInUse
+                    });
+                    if replace {
+                        first_error = Some((addr, error));
+                    }
+                }
+            }
+        }
+        if !target_bound {
+            let (addr, error) = first_error.expect("resolved target must have at least one IP");
+            return Err(BindAttemptError {
+                host: target.host.clone(),
+                addr,
+                error,
+            });
+        }
+    }
+    Ok(listeners)
+}
+
+async fn bind_all(hosts: &[String], port: Option<u16>) -> Result<Vec<tokio::net::TcpListener>> {
+    let targets = resolve_bind_targets(hosts).await?;
+    if port == Some(0) {
+        for attempt in 0..5 {
+            match bind_on_port(&targets, 0).await {
+                Ok(listeners) => return Ok(listeners),
+                Err(err) if err.error.kind() == std::io::ErrorKind::AddrInUse && attempt < 4 => {}
+                Err(err) => {
+                    return Err(err.error).with_context(|| {
+                        format!("Unable to bind --host '{}' ({})", err.host, err.addr)
+                    });
+                }
+            }
+        }
+        unreachable!()
+    }
     let first = port.unwrap_or(4521);
     for offset in 0..=if port.is_none() { 20 } else { 0 } {
-        match tokio::net::TcpListener::bind((host, first + offset)).await {
-            Ok(listener) => return Ok(listener),
-            Err(error)
-                if error.kind() == std::io::ErrorKind::AddrInUse
+        match bind_on_port(&targets, first + offset).await {
+            Ok(listeners) => return Ok(listeners),
+            Err(err)
+                if err.error.kind() == std::io::ErrorKind::AddrInUse
                     && port.is_none()
                     && offset < 20 => {}
-            Err(error) => return Err(error.into()),
+            Err(err) => {
+                return Err(err.error).with_context(|| {
+                    format!("Unable to bind --host '{}' ({})", err.host, err.addr)
+                });
+            }
         }
     }
     unreachable!()
@@ -747,5 +980,168 @@ impl ShutdownSignals {
                 _ = service::shutdown_requested() => {},
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod bind_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn bind_all_deduplicates_ips_and_shares_one_port() {
+        let hosts = if tokio::net::TcpListener::bind("[::1]:0").await.is_ok() {
+            vec![
+                "127.0.0.1".to_owned(),
+                "::1".to_owned(),
+                "localhost".to_owned(),
+            ]
+        } else {
+            vec!["127.0.0.1".to_owned(), "localhost".to_owned()]
+        };
+        let listeners = bind_all(&hosts, Some(0)).await.unwrap();
+        let addresses: Vec<SocketAddr> = listeners
+            .iter()
+            .map(|listener| listener.local_addr().unwrap())
+            .collect();
+        assert!(!addresses.is_empty());
+        let port = addresses[0].port();
+        assert_ne!(port, 0);
+        assert!(addresses.iter().all(|addr| addr.port() == port));
+        let unique: HashSet<IpAddr> = addresses.iter().map(SocketAddr::ip).collect();
+        assert_eq!(unique.len(), addresses.len());
+        assert!(unique.contains(&IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)));
+        if hosts.iter().any(|host| host == "::1") {
+            assert!(unique.contains(&IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)));
+        }
+    }
+
+    #[tokio::test]
+    async fn bind_all_falls_back_to_available_resolved_address_on_fixed_port() {
+        let Ok(occupied_v6) = tokio::net::TcpListener::bind("[::1]:0").await else {
+            return;
+        };
+        let port = occupied_v6.local_addr().unwrap().port();
+        if tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let listeners = bind_all(&["localhost".to_owned()], Some(port))
+            .await
+            .unwrap();
+        let addresses: Vec<SocketAddr> = listeners
+            .iter()
+            .map(|listener| listener.local_addr().unwrap())
+            .collect();
+        assert_eq!(addresses, vec![SocketAddr::from(([127, 0, 0, 1], port))]);
+        drop(occupied_v6);
+    }
+
+    #[tokio::test]
+    async fn bind_all_preserves_ipv6_scope_id() {
+        let Ok(probe) = tokio::net::TcpListener::bind(("fe80::1%lo0", 0)).await else {
+            return;
+        };
+        let expected_scope = match probe.local_addr().unwrap() {
+            SocketAddr::V6(addr) => addr.scope_id(),
+            SocketAddr::V4(_) => return,
+        };
+        drop(probe);
+        let listeners = bind_all(&["fe80::1%lo0".to_owned(), "127.0.0.1".to_owned()], Some(0))
+            .await
+            .unwrap();
+        let addresses: Vec<SocketAddr> = listeners
+            .iter()
+            .map(|listener| listener.local_addr().unwrap())
+            .collect();
+        assert_eq!(addresses.len(), 2);
+        assert_eq!(addresses[0].port(), addresses[1].port());
+        assert!(
+            addresses.iter().any(|addr| {
+                matches!(addr, SocketAddr::V6(v6) if v6.scope_id() == expected_scope)
+            })
+        );
+        let primary = primary_startup_address(&addresses);
+        assert_eq!(
+            primary,
+            Some(SocketAddr::from(([127, 0, 0, 1], addresses[0].port())))
+        );
+        let args = options::Args::parse_from([
+            "codesesh",
+            "hub",
+            "--host",
+            "[fe80::1%lo0],127.0.0.1",
+            "--remote-access",
+        ]);
+        let startup = startup_url(args.plan().unwrap(), primary, false, Some("tok")).unwrap();
+        assert_eq!(startup.host_str(), Some("127.0.0.1"));
+
+        let scoped_only = addresses
+            .iter()
+            .copied()
+            .find(|addr| matches!(addr, SocketAddr::V6(v6) if v6.scope_id() == expected_scope))
+            .unwrap();
+        let scoped_args = options::Args::parse_from([
+            "codesesh",
+            "hub",
+            "--host",
+            "fe80::1%lo0",
+            "--remote-access",
+        ]);
+        assert!(
+            startup_url(
+                scoped_args.plan().unwrap(),
+                primary_startup_address(&[scoped_only]),
+                false,
+                Some("tok"),
+            )
+            .is_err()
+        );
+        assert!(
+            listening_summary(None, &[scoped_only], false).contains(&format!("%{expected_scope}"))
+        );
+    }
+
+    #[tokio::test]
+    async fn bind_on_port_prefers_addr_in_use_when_earlier_hostname_address_is_unavailable() {
+        let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = occupied.local_addr().unwrap().port();
+        let target = BindTarget {
+            host: "example.local".to_owned(),
+            addresses: vec![
+                // RFC 5737 documentation IP cannot be bound locally; simulates an unavailable address before a busy one.
+                SocketAddr::from(([192, 0, 2, 1], 0)),
+                SocketAddr::from(([127, 0, 0, 1], 0)),
+            ],
+            explicit_ip: false,
+        };
+        let err = bind_on_port(&[target], port).await.unwrap_err();
+        assert_eq!(err.error.kind(), std::io::ErrorKind::AddrInUse);
+        drop(occupied);
+    }
+
+    #[tokio::test]
+    async fn bind_on_port_keeps_same_port_when_alternate_hostname_address_is_free() {
+        let Ok(occupied_v4) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
+            return;
+        };
+        let port = occupied_v4.local_addr().unwrap().port();
+        if tokio::net::TcpListener::bind(("::1", port)).await.is_err() {
+            return;
+        }
+        let targets = resolve_bind_targets(&["localhost".to_owned()])
+            .await
+            .unwrap();
+        let listeners = bind_on_port(&targets, port).await.unwrap();
+        let addresses: Vec<SocketAddr> = listeners
+            .iter()
+            .map(|listener| listener.local_addr().unwrap())
+            .collect();
+        assert_eq!(
+            addresses,
+            vec![SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port))]
+        );
+        drop(occupied_v4);
     }
 }

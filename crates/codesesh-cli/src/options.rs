@@ -1,7 +1,10 @@
 use anyhow::{Context, Result, bail};
 use chrono::{Days, Local, NaiveDate, NaiveDateTime, TimeZone};
 use clap::Parser;
-use std::{net::Ipv4Addr, path::PathBuf};
+use std::{
+    net::{Ipv4Addr, Ipv6Addr},
+    path::PathBuf,
+};
 
 #[derive(Parser, Clone, serde::Serialize, serde::Deserialize)]
 #[command(
@@ -98,6 +101,7 @@ pub enum History {
 }
 
 pub struct Plan {
+    pub hosts: Vec<String>,
     pub port: Option<u16>,
     pub from: Option<f64>,
     pub to: Option<f64>,
@@ -108,14 +112,50 @@ pub struct Plan {
     pub public_origin: Option<String>,
 }
 
-pub fn loopback(host: &str) -> bool {
-    let host = host
+pub fn normalize_host(host: &str) -> &str {
+    let trimmed = host.trim();
+    trimmed
         .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or(host);
+        .and_then(|value| value.strip_suffix(']'))
+        .filter(|value| {
+            value
+                .split_once('%')
+                .map_or(*value, |(ip, _)| ip)
+                .parse::<Ipv6Addr>()
+                .is_ok()
+        })
+        .unwrap_or(trimmed)
+}
+
+pub fn parse_hosts(raw: &str) -> Result<Vec<String>> {
+    if raw.trim().is_empty() {
+        bail!("--host must specify at least one address or hostname.");
+    }
+    let mut hosts = Vec::new();
+    for entry in raw.split(',') {
+        let normalized = normalize_host(entry);
+        if normalized.is_empty() {
+            bail!("--host contains an empty entry: {raw}");
+        }
+        if !hosts
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(normalized))
+        {
+            hosts.push(normalized.to_owned());
+        }
+    }
+    Ok(hosts)
+}
+
+pub fn loopback(host: &str) -> bool {
+    let host = normalize_host(host);
     host.eq_ignore_ascii_case("localhost")
         || host == "::1"
         || host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+pub fn all_loopback(hosts: &[String]) -> bool {
+    !hosts.is_empty() && hosts.iter().all(|host| loopback(host))
 }
 
 impl Args {
@@ -136,12 +176,14 @@ impl Args {
         if self.tls_cert.is_some() != self.tls_key.is_some() {
             bail!("TLS requires both --tls-cert and --tls-key.");
         }
+        let hosts = parse_hosts(&self.host)?;
+        let hosts_are_loopback = all_loopback(&hosts);
         if self.tls_cert.is_some() && self.trust_proxy {
             bail!(
                 "Use either --tls-cert/--tls-key or --trust-proxy, not both: only one of them terminates TLS."
             );
         }
-        if self.trust_proxy && !loopback(&self.host) {
+        if self.trust_proxy && !hosts_are_loopback {
             bail!(
                 "--trust-proxy requires a loopback --host so clients cannot reach the HTTP backend directly."
             );
@@ -183,7 +225,7 @@ impl Args {
             }
             None
         };
-        if (!loopback(&self.host) || self.trust_proxy || self.tls_cert.is_some())
+        if (!hosts_are_loopback || self.trust_proxy || self.tls_cert.is_some())
             && !self.remote_access
         {
             bail!(
@@ -250,6 +292,7 @@ impl Args {
             })
             .transpose()?;
         Ok(Plan {
+            hosts,
             port: self
                 .port
                 .as_deref()
@@ -360,4 +403,58 @@ fn calendar_window_start(days: Option<u32>, timestamp: f64) -> Option<f64> {
     }
     .checked_sub_days(Days::new(u64::from(days - 1)))?;
     local_timestamp(date.and_hms_opt(0, 0, 0)?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_hosts_supports_multiple_entries_and_rejects_empty_items() {
+        assert_eq!(
+            parse_hosts("127.0.0.1, 192.168.1.20, my-mac.tailnet.ts.net, [::1], 127.0.0.1")
+                .unwrap(),
+            vec!["127.0.0.1", "192.168.1.20", "my-mac.tailnet.ts.net", "::1",]
+        );
+        for invalid in ["", "   ", "127.0.0.1,", ",127.0.0.1", "127.0.0.1, ,::1"] {
+            assert!(parse_hosts(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn multi_host_remote_access_and_trust_proxy_boundaries() {
+        let loopback_only = Args::parse_from(["codesesh", "hub", "--host", "127.0.0.1,[::1]"]);
+        assert_eq!(
+            loopback_only.plan().unwrap().hosts,
+            vec!["127.0.0.1", "::1"]
+        );
+
+        let mixed_without_remote =
+            Args::parse_from(["codesesh", "hub", "--host", "127.0.0.1,100.101.2.3"]);
+        assert!(mixed_without_remote.plan().is_err());
+
+        let mixed_with_remote = Args::parse_from([
+            "codesesh",
+            "hub",
+            "--host",
+            "127.0.0.1,192.168.1.20,my-mac.tailnet.ts.net",
+            "--remote-access",
+        ]);
+        assert_eq!(
+            mixed_with_remote.plan().unwrap().hosts,
+            vec!["127.0.0.1", "192.168.1.20", "my-mac.tailnet.ts.net"]
+        );
+
+        let proxy_with_non_loopback = Args::parse_from([
+            "codesesh",
+            "hub",
+            "--host",
+            "127.0.0.1,100.101.2.3",
+            "--remote-access",
+            "--trust-proxy",
+            "--public-url",
+            "https://my-mac.tailnet.ts.net",
+        ]);
+        assert!(proxy_with_non_loopback.plan().is_err());
+    }
 }

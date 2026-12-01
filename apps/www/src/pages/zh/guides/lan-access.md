@@ -21,7 +21,7 @@ codesesh hub start --host 0.0.0.0 --remote-access --port 4521
 codesesh hub status
 ```
 
-`0.0.0.0` 监听全部 IPv4 网络接口，包括本机回环和局域网接口。它是监听地址，浏览器应使用具体 IP。Hub 不会自动采集本机；如果界面没有会话，按[多机同步指南](/zh/guides/multi-machine-sync/)添加 Worker。
+`0.0.0.0` 监听全部 IPv4 网络接口，包括本机回环和局域网接口。它是监听地址，浏览器应使用具体 IP。如果只想监听指定地址（例如本机回环、单个局域网 IP 和 Tailscale MagicDNS），可用逗号分隔传给 `--host`，或查看 [Tailscale 访问指南](/zh/guides/tailscale-access/)。Hub 不会自动采集本机；如果界面没有会话，按[多机同步指南](/zh/guides/multi-machine-sync/)添加 Worker。
 
 ## 在本机和其他设备上打开界面
 

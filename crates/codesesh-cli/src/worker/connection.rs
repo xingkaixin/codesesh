@@ -1,6 +1,9 @@
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, header::HeaderMap};
-use std::{net::IpAddr, time::Duration};
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    time::Duration,
+};
 
 pub(super) fn hub_url(value: &str) -> Result<url::Url> {
     let url = url::Url::parse(value).context("Invalid Hub URL")?;
@@ -20,9 +23,16 @@ pub(super) fn hub_url(value: &str) -> Result<url::Url> {
     Ok(url)
 }
 
+fn is_shared_address_space(ip: Ipv4Addr) -> bool {
+    let [first, second, ..] = ip.octets();
+    first == 100 && (second & 0b1100_0000) == 64
+}
+
 fn local_address(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        IpAddr::V4(ip) => {
+            ip.is_loopback() || ip.is_private() || ip.is_link_local() || is_shared_address_space(ip)
+        }
         IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or_else(
             || ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
             |ip| local_address(IpAddr::V4(ip)),
@@ -49,7 +59,7 @@ pub(super) async fn client(origin: &url::Url, headers: HeaderMap) -> Result<Clie
         .collect::<Vec<_>>();
         ensure!(
             !addresses.is_empty() && addresses.iter().all(|address| local_address(address.ip())),
-            "HTTP is allowed only for loopback or private LAN addresses. Use HTTPS for a public Hub."
+            "HTTP is allowed only for loopback, private LAN, or shared (100.64.0.0/10) addresses. Use HTTPS for a public Hub."
         );
         // Pin validated DNS results and bypass proxies so HTTP credentials stay on the selected local network.
         builder = builder.no_proxy().resolve_to_addrs(host, &addresses);
@@ -66,12 +76,18 @@ mod tests {
         for address in [
             "127.0.0.1",
             "10.1.2.3",
+            "100.64.0.1",
+            "100.76.1.2",
+            "100.101.2.3",
+            "100.127.255.254",
             "172.16.1.2",
             "192.168.1.2",
             "169.254.2.3",
             "::1",
             "fd00::1",
+            "fd7a:115c:a1e0::1",
             "fe80::1",
+            "::ffff:100.101.2.3",
             "::ffff:192.168.1.2",
         ] {
             assert!(local_address(address.parse().unwrap()), "{address}");
@@ -79,6 +95,8 @@ mod tests {
         for address in [
             "0.0.0.0",
             "8.8.8.8",
+            "100.63.255.255",
+            "100.128.0.0",
             "172.32.0.1",
             "192.0.2.1",
             "::",

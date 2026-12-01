@@ -21,7 +21,7 @@ async fn app_options(
         .unwrap();
     let options = Options {
         token,
-        hostname: "127.0.0.1".into(),
+        hosts: vec!["127.0.0.1".into()],
         port: 4521,
         tls: false,
         trust_proxy: false,
@@ -740,7 +740,7 @@ async fn pricing_app(
     };
     let options = Options {
         token: Some("secret".into()),
-        hostname: "127.0.0.1".into(),
+        hosts: vec!["127.0.0.1".into()],
         port: 4521,
         tls: false,
         trust_proxy: false,
@@ -1523,7 +1523,7 @@ async fn search_reuses_published_in_memory_snapshot() {
         Some(saved),
         Options {
             token: Some("secret".into()),
-            hostname: "127.0.0.1".into(),
+            hosts: vec!["127.0.0.1".into()],
             port: 4521,
             tls: false,
             trust_proxy: false,
@@ -1676,7 +1676,7 @@ async fn read_only_endpoints_support_weak_etag_304_and_invalidate_on_updates() {
         Some(StateStore::memory().unwrap()),
         Options {
             token: Some("secret".into()),
-            hostname: "127.0.0.1".into(),
+            hosts: vec!["127.0.0.1".into()],
             port: 4521,
             tls: false,
             trust_proxy: false,
@@ -2260,7 +2260,7 @@ async fn session_cursor_rejects_foreign_process_and_survives_mid_pagination_scan
 
     let options = Options {
         token: Some("secret".into()),
-        hostname: "127.0.0.1".into(),
+        hosts: vec!["127.0.0.1".into()],
         port: 4521,
         tls: false,
         trust_proxy: false,

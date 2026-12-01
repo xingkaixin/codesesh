@@ -21,9 +21,13 @@ codesesh worker --hub https://history.example.com --name laptop --pair-token-std
 codesesh worker --hub https://history.example.com
 ```
 
-生产部署应固定 Hub 地址。默认仍监听回环地址；对外监听沿用现有 `--host`、`--remote-access`、`--tls-cert`、`--tls-key` 或 `--trust-proxy`、`--public-url` 配置。本机和可信局域网 Worker 可以使用 HTTP；公网 Worker 必须使用 HTTPS。HTTP 地址必须是回环、私有 IPv4、IPv6 ULA 或链路本地地址；内网域名的全部解析结果也必须满足该条件。Worker 固定已校验的 HTTP 解析地址并绕过代理，域名地址变更后需重启 Worker。Worker 不跳过 HTTPS 证书校验，不跟随重定向。
+生产部署应固定 Hub 地址。默认仍监听回环地址；对外监听沿用现有 `--host`（支持逗号分隔多个 IP 或主机名，例如 `127.0.0.1,192.168.1.20,mac.tailnet.ts.net`，全部监听器共用同一端口）、`--remote-access`、`--tls-cert`、`--tls-key` 或 `--trust-proxy`、`--public-url` 配置。本机、可信局域网和 Tailscale 私网 Worker 可以使用 HTTP；公网 Worker 必须使用 HTTPS。HTTP 地址必须是回环、私有 IPv4、RFC 6598 共享地址段（`100.64.0.0/10`，含 Tailscale IPv4）、IPv6 ULA 或链路本地地址；内网域名的全部解析结果也必须满足该条件。Worker 固定已校验的 HTTP 解析地址并绕过代理，域名地址变更后需重启 Worker。Worker 不跳过 HTTPS 证书校验，不跟随重定向。
 
-局域网示例：Hub 执行 `codesesh hub --host 0.0.0.0 --remote-access`，其他机器的 Worker 使用 `http://<Hub 内网 IP>:4521`。仍需配对和凭据验证，防火墙需允许该端口；HTTP 连接未加密。
+局域网示例：Hub 执行 `codesesh hub --host 0.0.0.0 --remote-access`（或显式列出 `--host 127.0.0.1,<Hub 内网 IP>`），其他机器的 Worker 使用 `http://<Hub 内网 IP>:4521`。仍需配对和凭据验证，防火墙需允许该端口；HTTP 连接未加密。
+
+Tailscale 示例：
+- 直连 MagicDNS（保留原有本机 `127.0.0.1` 和局域网 Worker 不变）：Hub 执行 `codesesh hub start --host 127.0.0.1,<Hub 内网 IP>,<节点>.<tailnet>.ts.net --remote-access --port 4521`；其他 Tailscale 设备通过 `http://<节点>.<tailnet>.ts.net:4521/?access_token=<token>` 打开 Web，异地 Tailscale Worker 也可直连 `http://<节点>.<tailnet>.ts.net:4521`。
+- `tailscale serve` 反代 HTTPS（不暴露局域网，自动证书）：Hub 执行 `codesesh hub start --remote-access --trust-proxy --public-url https://<节点>.<tailnet>.ts.net --port 4521` 并运行 `tailscale serve --bg http://127.0.0.1:4521`；浏览器与本机/远端 Worker 均使用 `https://<节点>.<tailnet>.ts.net`。
 
 `--agent codex,claudecode` 可以限制采集范围；不指定时启用全部受支持 Agent。Worker 会采集其可发现的全部历史，Hub 的时间窗口控制查询范围。Worker 不提供 Web UI，也不下载价格表。
 
