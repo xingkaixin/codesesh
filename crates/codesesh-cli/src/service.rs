@@ -357,6 +357,9 @@ async fn start_service(
     native::start(home, role).await?;
     write_private(&path(home, role, "enabled"), b"enabled")?;
     println!("{}: starting in the background.", role.name());
+    if role == ServiceRole::Hub && config.args.remote_access && config.args.no_auth {
+        eprintln!("{}", crate::options::NO_AUTH_REMOTE_WARNING);
+    }
     display_logs(home, role);
     watch_status(home, role, Some(Duration::from_secs(10))).await
 }

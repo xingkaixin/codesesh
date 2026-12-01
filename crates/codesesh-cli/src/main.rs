@@ -178,7 +178,7 @@ async fn run() -> Result<()> {
         .map(tokio::net::TcpListener::local_addr)
         .collect::<std::io::Result<Vec<_>>>()?;
     let primary_address = primary_startup_address(&addresses);
-    let token = (args.auth || args.remote_access).then(access_token);
+    let token = args.auth_enabled().then(access_token);
     let options = http_options(
         &args,
         &plan,
@@ -216,7 +216,10 @@ fn parse_args() -> Result<options::Args> {
         .map(|arg| if arg == "-v" { "--version".into() } else { arg })
         .collect();
     match options::Args::try_parse_from(raw) {
-        Ok(args) => Ok(args),
+        Ok(args) => {
+            args.validate_auth()?;
+            Ok(args)
+        }
         Err(error) => {
             let code = if matches!(
                 error.kind(),
@@ -621,6 +624,13 @@ async fn announce(
         "perf.startup",
         &serde_json::json!({"duration_ms":started.elapsed().as_secs_f64()*1000.0}),
     );
+    if args.remote_access && args.no_auth {
+        eprintln!("{}", options::NO_AUTH_REMOTE_WARNING);
+        logger.warn(
+            "http.auth.disabled",
+            &serde_json::json!({"remote_access": true}),
+        );
+    }
     println!("{advertised}");
     logger.flush()?;
     service::report(

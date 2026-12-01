@@ -274,7 +274,8 @@ npx codesesh -j
 | `--port` | `-p` | `4521` | HTTP 服务器起始端口；被占用时自动尝试下一个可用端口 |
 | `--host` | — | `127.0.0.1` | HTTP 服务器绑定地址；默认仅限本机，显式设置为 `0.0.0.0` 等地址可开放网络访问 |
 | `--auth` | — | `false` | 本机访问也要求 API 访问 token |
-| `--remote-access` | — | `false` | 允许网络或反向代理访问；始终要求 API 访问 token |
+| `--no-auth` | — | `false` | 禁用 API 访问 token 认证，包括配合 `--remote-access` 使用时（与 `--auth` 互斥） |
+| `--remote-access` | — | `false` | 允许网络或反向代理访问；默认要求 API 访问 token（除非显式传入 `--no-auth`） |
 | `--tls-cert` | — | — | TLS 证书路径；远程访问改用 HTTPS |
 | `--tls-key` | — | — | 与 `--tls-cert` 对应的私钥路径 |
 | `--trust-proxy` | — | `false` | 由 CodeSesh 前面的反向代理终止 TLS |
@@ -296,7 +297,9 @@ npx codesesh -j
 本机访问默认不要求 API token。用 `--auth` 为回环监听启用 token 认证。不启用时，同一台机器上的
 其他用户和进程可以访问已索引的会话和写入 API。Host 与跨域请求检查始终开启。
 
-`--remote-access` 始终启用 token 认证，包括后端在反向代理后监听回环地址的情况。绑定非回环
+`--remote-access` 默认启用 token 认证，包括后端在反向代理后监听回环地址的情况。在 Tailscale
+等可信私网或已配置前置鉴权的反向代理后，可同时传入 `--no-auth` 关闭浏览器和普通 API 的 token
+检查；跨域检查以及 Worker 配对和上传凭证仍保持启用。绑定非回环
 地址必须使用 `--remote-access`。信任代理时还要求回环 `--host` 和 HTTPS `--public-url`。启用
 认证后，每个服务进程都会生成新的 token，并放进启动 URL。请把这个 URL 当作密码，不要分享或
 保存。Worker 配对和上传凭证不受影响。

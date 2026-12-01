@@ -278,7 +278,8 @@ agent's own data directory.
 | `--port` | `-p` | `4521` | HTTP server starting port; falls back to the next available port if busy |
 | `--host` | — | `127.0.0.1` | HTTP server bind address(es), comma-separated (e.g. `127.0.0.1,192.168.1.20,mac.tailnet.ts.net` or `0.0.0.0`); non-loopback entries require `--remote-access` |
 | `--auth` | — | `false` | Require an API access token for local access |
-| `--remote-access` | — | `false` | Allow network or reverse-proxy exposure; always require an API access token |
+| `--no-auth` | — | `false` | Disable API access token authentication, including with `--remote-access` (conflicts with `--auth`) |
+| `--remote-access` | — | `false` | Allow network or reverse-proxy exposure; requires an API access token unless `--no-auth` is set |
 | `--tls-cert` | — | — | Path to a TLS certificate; serves remote access over HTTPS |
 | `--tls-key` | — | — | Path to the private key matching `--tls-cert` |
 | `--trust-proxy` | — | `false` | A reverse proxy in front of CodeSesh terminates TLS |
@@ -301,8 +302,10 @@ Local access does not require an API token by default. Use `--auth` to enable to
 on the loopback listener. Without it, other users and processes on the same machine can access
 indexed sessions and write APIs. Host and cross-origin request checks remain enabled.
 
-`--remote-access` always enables token authentication, including when the backend listens on
-loopback behind a reverse proxy. Non-loopback binding requires `--remote-access`. A trusted proxy
+`--remote-access` enables token authentication by default, including when the backend listens on
+loopback behind a reverse proxy. Pass `--no-auth` alongside `--remote-access` to disable browser/API
+token checks on a trusted private network (such as Tailscale) or behind an authenticating reverse
+proxy; cross-origin checks and Worker pairing/upload credentials remain enforced. Non-loopback binding requires `--remote-access`. A trusted proxy
 also requires a loopback `--host` and an HTTPS `--public-url`. When authentication is enabled, each
 server process generates a fresh token and includes it in the startup URL. Treat that URL as a
 password: do not share or persist it. Worker pairing and upload credentials are unchanged.

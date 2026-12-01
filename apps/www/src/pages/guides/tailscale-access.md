@@ -84,7 +84,7 @@ An already-paired Worker verifies the Hub identity with its saved credentials an
 
 ## Access token and troubleshooting
 
-- `--remote-access` always enables browser token authentication, and each Hub restart generates a new token. Fetch the fresh link with `codesesh hub status`.
+- `--remote-access` enables browser token authentication by default, and each Hub restart generates a new token (fetch the fresh link with `codesesh hub status`). If your Hub is only reachable inside your private tailnet, pass `--no-auth` alongside `--remote-access` to keep a clean, token-free URL.
 - Browser `access_token` credentials are separate from Worker pairing tokens.
 - If a remote Tailscale device cannot connect with Option 1, verify `codesesh hub status` lists the Tailscale IP and check that the Hub firewall allows TCP `4521` on the Tailscale interface.
 - For LAN-only setups without Tailscale, see the [LAN access guide](/guides/lan-access/). For pairing Workers across machines, continue with [multi-machine sync](/guides/multi-machine-sync/).
