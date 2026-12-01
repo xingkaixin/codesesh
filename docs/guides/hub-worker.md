@@ -26,7 +26,7 @@ codesesh worker --hub https://history.example.com
 局域网示例：Hub 执行 `codesesh hub --host 0.0.0.0 --remote-access`（或显式列出 `--host 127.0.0.1,<Hub 内网 IP>`），其他机器的 Worker 使用 `http://<Hub 内网 IP>:4521`。仍需配对和凭据验证，防火墙需允许该端口；HTTP 连接未加密。
 
 Tailscale 示例：
-- 直连 MagicDNS（保留原有本机 `127.0.0.1` 和局域网 Worker 不变）：Hub 执行 `codesesh hub start --host 127.0.0.1,<Hub 内网 IP>,<节点>.<tailnet>.ts.net --remote-access --port 4521`；其他 Tailscale 设备通过 `http://<节点>.<tailnet>.ts.net:4521/?access_token=<token>` 打开 Web，异地 Tailscale Worker 也可直连 `http://<节点>.<tailnet>.ts.net:4521`。
+- 直连 MagicDNS（保留原有本机 `127.0.0.1` 和局域网 Worker 不变）：Hub 执行 `codesesh hub start --host 127.0.0.1,<Hub 内网 IP>,<节点>.<tailnet>.ts.net --remote-access --port 4521`；其他 Tailscale 设备通过 `http://<节点>.<tailnet>.ts.net:4521/?access_token=<token>` 打开 Web，异地 Tailscale Worker 也可直连 `http://<节点>.<tailnet>.ts.net:4521`。若使用 Surge 内置 Tailscale（开启 `allow-peer-access`）等将入站直接转发到 `127.0.0.1` 的用户态实现，则不要在 `--host` 中填写 Tailscale IP/域名，直接执行 `codesesh hub start --host 127.0.0.1 --remote-access --port 4521` 即可。
 - `tailscale serve` 反代 HTTPS（不暴露局域网，自动证书）：Hub 执行 `codesesh hub start --remote-access --trust-proxy --public-url https://<节点>.<tailnet>.ts.net --port 4521` 并运行 `tailscale serve --bg http://127.0.0.1:4521`；浏览器与本机/远端 Worker 均使用 `https://<节点>.<tailnet>.ts.net`。
 
 `--agent codex,claudecode` 可以限制采集范围；不指定时启用全部受支持 Agent。Worker 会采集其可发现的全部历史，Hub 的时间窗口控制查询范围。Worker 不提供 Web UI，也不下载价格表。

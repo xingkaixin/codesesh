@@ -24,7 +24,17 @@ codesesh hub start \
 codesesh hub status
 ```
 
-Omit the LAN IP (`192.168.1.20`) if you only want loopback plus Tailscale. CodeSesh resolves hostnames at startup, binds the resolved IPv4/IPv6 addresses available on the Hub machine on the same port, and prints the actual bound addresses in `codesesh hub status`. Direct binding requires the Hub machine to have a bindable Tailscale address; in Tailscale userspace networking mode, use Option 2 (`tailscale serve`) instead.
+Omit the LAN IP (`192.168.1.20`) if you only want loopback plus Tailscale. CodeSesh resolves hostnames at startup, binds the resolved IPv4/IPv6 addresses available on the Hub machine on the same port, and prints the actual bound addresses in `codesesh hub status`.
+
+If your machine runs Tailscale in userspace mode without a bindable OS interface IP—for example, Surge's built-in Tailscale with `allow-peer-access = true` forwarding inbound peer traffic to `127.0.0.1`—do not include the Tailscale IP or MagicDNS name in `--host` (nor a Fake-IP returned by a local proxy). Bind loopback with remote access enabled instead:
+
+```sh title="Hub computer (userspace Tailscale forwarding to 127.0.0.1)"
+codesesh hub stop
+codesesh hub start --host 127.0.0.1 --remote-access --port 4521
+codesesh hub status
+```
+
+`--remote-access` disables the loopback `Host` header restriction so requests arriving for `my-mac.tailnet.ts.net:4521` succeed without exposing the Hub to your LAN. If your userspace setup does not forward inbound ports to `127.0.0.1`, use Option 2 (`tailscale serve`) instead.
 
 To open the web UI from another Tailscale device, copy the `Console` URL from `codesesh hub status` and replace only the host with your Hub's MagicDNS name (short name or full `.ts.net` name):
 
