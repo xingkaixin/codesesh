@@ -127,7 +127,7 @@ fn validate(state: &State, request: &Request) -> Result<(), (StatusCode, &'stati
         && !valid_authority(
             request.headers().get_all(header::HOST).iter().count(),
             host,
-            &state.options.hostname,
+            &state.options.hosts,
             state.options.port,
         )
     {
@@ -211,7 +211,7 @@ fn validate(state: &State, request: &Request) -> Result<(), (StatusCode, &'stati
     Ok(())
 }
 
-fn valid_authority(count: usize, host: &str, listener: &str, port: u16) -> bool {
+fn valid_authority(count: usize, host: &str, listeners: &[String], port: u16) -> bool {
     if count != 1 || host.trim() != host {
         return false;
     }
@@ -244,10 +244,10 @@ fn valid_authority(count: usize, host: &str, listener: &str, port: u16) -> bool 
         return false;
     };
     let name = name.trim_matches(['[', ']']);
-    let listener = url::Url::parse(&format!("http://{listener}"))
-        .ok()
-        .and_then(|v| v.host_str().map(|h| h.trim_matches(['[', ']']).to_owned()));
-    matches!(name, "localhost" | "127.0.0.1" | "::1") || listener.as_deref() == Some(name)
+    let matches_listener = listeners
+        .iter()
+        .any(|listener| listener.trim_matches(['[', ']']).eq_ignore_ascii_case(name));
+    matches!(name, "localhost" | "127.0.0.1" | "::1") || matches_listener
 }
 
 pub struct PrebuiltHtml {
@@ -513,8 +513,10 @@ mod tests {
 
     #[test]
     fn loopback_authority_rejects_port_and_host_smuggling() {
-        assert!(valid_authority(1, "localhost:4521", "127.0.0.1", 4521));
-        assert!(valid_authority(1, "[::1]:4521", "127.0.0.1", 4521));
+        let listeners = vec!["127.0.0.1".to_owned(), "127.0.0.2".to_owned()];
+        assert!(valid_authority(1, "localhost:4521", &listeners, 4521));
+        assert!(valid_authority(1, "[::1]:4521", &listeners, 4521));
+        assert!(valid_authority(1, "127.0.0.2:4521", &listeners, 4521));
         for host in [
             "localhost",
             "localhost:80",
@@ -523,9 +525,9 @@ mod tests {
             "localhost:4521 ",
             "localhost/path:4521",
         ] {
-            assert!(!valid_authority(1, host, "127.0.0.1", 4521), "{host}");
+            assert!(!valid_authority(1, host, &listeners, 4521), "{host}");
         }
-        assert!(!valid_authority(2, "localhost:4521", "127.0.0.1", 4521));
+        assert!(!valid_authority(2, "localhost:4521", &listeners, 4521));
     }
 
     #[test]

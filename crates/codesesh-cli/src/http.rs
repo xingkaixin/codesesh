@@ -38,7 +38,7 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 #[derive(Clone)]
 pub struct Options {
     pub token: Option<String>,
-    pub hostname: String,
+    pub hosts: Vec<String>,
     pub port: u16,
     pub tls: bool,
     pub trust_proxy: bool,

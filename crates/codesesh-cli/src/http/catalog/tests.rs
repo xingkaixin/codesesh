@@ -44,7 +44,7 @@ async fn cached_dashboard_keeps_scopes_windows_zones_aliases_and_publications_di
         Some(StateStore::memory().unwrap()),
         super::super::Options {
             token: Some("test".into()),
-            hostname: "127.0.0.1".into(),
+            hosts: vec!["127.0.0.1".into()],
             port: 4521,
             tls: false,
             trust_proxy: false,
@@ -185,7 +185,7 @@ async fn dashboard_days_follow_the_request_time_zone() {
         Some(StateStore::memory().unwrap()),
         super::super::Options {
             token: Some("test".into()),
-            hostname: "127.0.0.1".into(),
+            hosts: vec!["127.0.0.1".into()],
             port: 4521,
             tls: false,
             trust_proxy: false,
@@ -269,7 +269,7 @@ async fn projects_sort_globally_before_pagination_and_scope_cursors() {
         Some(StateStore::memory().unwrap()),
         super::super::Options {
             token: Some("test".into()),
-            hostname: "127.0.0.1".into(),
+            hosts: vec!["127.0.0.1".into()],
             port: 4521,
             tls: false,
             trust_proxy: false,
