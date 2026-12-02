@@ -148,6 +148,7 @@ function ToolGroup({
         <div className="flex flex-col gap-1.5 bg-[var(--console-surface)] p-2.5">
           <input
             type="search"
+            enterKeyHint="search"
             value={state.toolQuery}
             aria-label={t("Filter tool names")}
             placeholder={t("Filter tools…")}

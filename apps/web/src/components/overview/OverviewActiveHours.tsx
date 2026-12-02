@@ -172,11 +172,15 @@ export function OverviewActiveHours({ activity }: { activity: DashboardActiveHou
                                 type="button"
                                 aria-label={summary}
                                 className="flex h-7 w-full items-center justify-center rounded-sm outline-none hover:bg-[var(--brand-soft)] focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
-                                onMouseEnter={() => setActive(index)}
-                                onMouseLeave={() => setActive(null)}
+                                onPointerEnter={(event) => {
+                                  if (event.pointerType === "mouse") setActive(index);
+                                }}
+                                onPointerLeave={(event) => {
+                                  if (event.pointerType === "mouse") setActive(null);
+                                }}
                                 onFocus={() => setActive(index)}
                                 onBlur={() => setActive(null)}
-                                onClick={() => setActive(index)}
+                                onClick={() => setActive((cur) => (cur === index ? null : index))}
                                 onKeyDown={(event) => {
                                   if (event.key === "Escape") setActive(null);
                                 }}

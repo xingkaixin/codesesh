@@ -24,6 +24,11 @@ function mountApp() {
   );
 }
 
+// iOS Safari only applies :active press feedback on touch when a touchstart listener exists.
+if (typeof document !== "undefined") {
+  document.addEventListener("touchstart", () => {}, { passive: true });
+}
+
 const initialLocale = getLocale();
 if (initialLocale === "en") {
   mountApp();
