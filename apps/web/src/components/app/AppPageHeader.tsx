@@ -29,7 +29,7 @@ export function AppPageHeader({
   const crumbs = route.breadcrumbs;
 
   return (
-    <header className="sticky top-0 z-30 flex min-h-[46px] shrink-0 items-center justify-between gap-2 border-b border-[var(--console-border)] bg-[var(--console-bg)] pt-[calc(6px+env(safe-area-inset-top,0px))] pr-3 pb-1.5 pl-3.5 min-[1025px]:static min-[1025px]:min-h-[43px] min-[1025px]:flex-wrap min-[1025px]:gap-x-4 min-[1025px]:gap-y-1.5 min-[1025px]:py-1.5 min-[1025px]:pr-4 min-[1025px]:pl-6">
+    <header className="sticky top-0 z-30 flex min-h-[46px] shrink-0 items-center justify-between gap-2 border-b border-[var(--console-border)] bg-[var(--console-bg)] pt-[calc(6px+env(safe-area-inset-top,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] pb-1.5 pl-[max(0.875rem,env(safe-area-inset-left,0px))] min-[1025px]:static min-[1025px]:min-h-[43px] min-[1025px]:flex-wrap min-[1025px]:gap-x-4 min-[1025px]:gap-y-1.5 min-[1025px]:py-1.5 min-[1025px]:pr-4 min-[1025px]:pl-6">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         {sidebarCollapsed ? (
           <button

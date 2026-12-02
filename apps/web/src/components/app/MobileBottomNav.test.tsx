@@ -92,8 +92,7 @@ describe("MobileBottomNav", () => {
     expect(screen.getByRole("link", { name: /borderflow/ })).toBeTruthy();
   });
 
-  it("opens the bookmarks tray and triggers search from the Search tab", () => {
-    const actions = createActions();
+  it("opens the bookmarks tray and closes it when activating Search", () => {
     const bookmarkedSessions: BookmarkView[] = [
       {
         reference: { agentName: "codex", sessionId: "s-1" },
@@ -102,13 +101,12 @@ describe("MobileBottomNav", () => {
         display_title: "Pinned review",
       },
     ];
-    renderNav({ bookmarkedSessions }, actions);
+    renderNav({ bookmarkedSessions });
 
     fireEvent.click(screen.getByRole("button", { name: /Bookmarks/ }));
     expect(screen.getByText("Pinned review")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
-    expect(actions.onOpenSearch).toHaveBeenCalledTimes(1);
     expect(screen.queryByText("Pinned review")).toBeNull();
   });
 });

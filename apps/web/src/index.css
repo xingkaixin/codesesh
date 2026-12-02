@@ -424,15 +424,6 @@
     -webkit-user-select: none;
     -webkit-touch-callout: none;
   }
-
-  /* Prevent iOS Safari auto-zoom when focusing inputs smaller than 16px on touch screens. */
-  @media (pointer: coarse) {
-    input:not([type="checkbox"]):not([type="radio"]),
-    textarea,
-    select {
-      font-size: 16px;
-    }
-  }
 }
 
 @layer utilities {
@@ -707,8 +698,8 @@
   }
 
   .mobile-dock-inset {
-    right: 12px;
-    left: 12px;
+    right: max(12px, env(safe-area-inset-right, 0px));
+    left: max(12px, env(safe-area-inset-left, 0px));
     bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   }
 
@@ -721,16 +712,16 @@
   }
 
   .mobile-dock-tray-offset {
-    right: 12px;
-    left: 12px;
+    right: max(12px, env(safe-area-inset-right, 0px));
+    left: max(12px, env(safe-area-inset-left, 0px));
     bottom: calc(78px + env(safe-area-inset-bottom, 0px));
   }
 
   /* Installed standalone PWAs have no Safari bottom toolbar, so match iOS's own tab bar measure. */
   @media (display-mode: standalone) {
     .mobile-dock-inset {
-      right: 21px;
-      left: 21px;
+      right: max(21px, env(safe-area-inset-right, 0px));
+      left: max(21px, env(safe-area-inset-left, 0px));
       bottom: calc(12px + env(safe-area-inset-bottom, 0px));
     }
 
@@ -743,8 +734,8 @@
     }
 
     .mobile-dock-tray-offset {
-      right: 21px;
-      left: 21px;
+      right: max(21px, env(safe-area-inset-right, 0px));
+      left: max(21px, env(safe-area-inset-left, 0px));
       bottom: calc(84px + env(safe-area-inset-bottom, 0px));
     }
   }
@@ -830,6 +821,15 @@
 .dark,
 .dark * {
   --tw-ring-offset-color: var(--console-bg);
+}
+
+/* Unlayered so coarse-pointer 16px floor beats Tailwind text-xs/text-sm utilities and prevents iOS zoom. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  textarea,
+  select {
+    font-size: 16px;
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {

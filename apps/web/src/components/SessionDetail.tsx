@@ -616,7 +616,6 @@ export function SessionDetail({
         find={{
           open: sessionFind.open,
           query: sessionFind.query,
-          inputRef: sessionFind.inputRef,
           activeIndex: sessionFind.activeIndex,
           matchCount: sessionFind.matchCount,
           searching: sessionFind.searching,

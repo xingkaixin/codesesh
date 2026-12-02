@@ -97,7 +97,7 @@ export function OverviewActiveHours({ activity }: { activity: DashboardActiveHou
       ) : (
         <div className="grid gap-8 p-[18px] md:grid-cols-[minmax(0,1fr)_200px]">
           <div className="min-w-0">
-            <div className="overflow-x-auto pb-1">
+            <div className="relative overflow-x-auto pb-1">
               <div className="min-w-[420px]">
                 <div aria-hidden className="grid grid-cols-[40px_minmax(0,1fr)]">
                   <span className="self-end pb-1 text-[11px] text-[var(--console-muted)]">
@@ -178,7 +178,11 @@ export function OverviewActiveHours({ activity }: { activity: DashboardActiveHou
                                 onPointerLeave={(event) => {
                                   if (event.pointerType === "mouse") setActive(null);
                                 }}
-                                onFocus={() => setActive(index)}
+                                onFocus={(event) => {
+                                  if (event.currentTarget.matches(":focus-visible")) {
+                                    setActive(index);
+                                  }
+                                }}
                                 onBlur={() => setActive(null)}
                                 onClick={() => setActive((cur) => (cur === index ? null : index))}
                                 onKeyDown={(event) => {

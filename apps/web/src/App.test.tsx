@@ -547,3 +547,51 @@ describe("App degraded status surfacing", () => {
     expect(within(alert).getByRole("button", { name: "Manage" })).toBeTruthy();
   });
 });
+
+describe("App mobile navigation", () => {
+  it("enters search mode from the mobile bottom navigation Search button", async () => {
+    renderAppAt("/");
+
+    const mobileNav = (await screen.findAllByRole("navigation", { name: "Navigation" })).at(-1)!;
+    fireEvent.click(within(mobileNav).getByRole("button", { name: "Search" }));
+
+    expect(
+      await screen.findByRole(
+        "button",
+        { name: /Exit search/ },
+        { timeout: LAZY_SURFACE_TIMEOUT_MS },
+      ),
+    ).toBeTruthy();
+  });
+
+  it("links the mobile back button to parent_reference even when the parent is not indexed", async () => {
+    responses["/api/agents"] = [{ name: "claudecode", displayName: "Claude Code", count: 1 }];
+    const childSession = {
+      ...SAMPLE_SESSION_HEAD,
+      reference: { agentName: "claudecode", sessionId: "child-1" },
+      parent_reference: { agentName: "claudecode", sessionId: "parent-outside-window" },
+      messages: [
+        {
+          id: "m1",
+          role: "user" as const,
+          timestamp: 1_700_000_000_000,
+          parts: [{ type: "text" as const, text: "Inspect mobile back link" }],
+        },
+      ],
+    };
+    responses["/api/sessions"] = { sessions: [] };
+    responses["/api/sessions/claudecode/child-1"] = childSession;
+
+    renderAppAt("/claudecode/child-1");
+
+    const backLinks = await screen.findAllByRole(
+      "link",
+      { name: "Parent session" },
+      { timeout: LAZY_SURFACE_TIMEOUT_MS },
+    );
+    expect(backLinks.length).toBeGreaterThanOrEqual(2);
+    for (const link of backLinks) {
+      expect(link.getAttribute("href")).toBe("/claudecode/parent-outside-window");
+    }
+  });
+});

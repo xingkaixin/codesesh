@@ -318,14 +318,16 @@ export function useSessionFind({
     return () => window.removeEventListener("keydown", handleWindowKeydown, { capture: true });
   }, []);
 
+  const retry = useCallback(() => {
+    setRemoteState({ scope: "", indices: [] });
+    setAttempt((previous) => previous + 1);
+  }, []);
+
   return {
     failed: Boolean(
       queryScope && isPaged && remoteState.scope === queryScope && remoteState.indices === null,
     ),
-    retry: () => {
-      setRemoteState({ scope: "", indices: [] });
-      setAttempt((previous) => previous + 1);
-    },
+    retry,
     open: state.open,
     query: state.query,
     trimmedQuery,

@@ -70,7 +70,7 @@ export function SessionActionsMenu({
         <MoreHorizontal className="size-3.5" aria-hidden="true" />
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Positioner side="bottom" align="end" sideOffset={4} className="z-30">
+        <Menu.Positioner side="bottom" align="end" sideOffset={4} className="z-50">
           <Menu.Popup
             finalFocus={triggerRef}
             className="motion-menu w-44 rounded-lg border border-[var(--console-border)] bg-[var(--console-bg)] p-1.5 shadow-[var(--shadow-overlay)] focus-visible:outline-none"

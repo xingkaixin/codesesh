@@ -12,7 +12,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Link, useLocation, useMatches, useNavigate } from "react-router-dom";
+import { Link, ScrollRestoration, useLocation, useMatches, useNavigate } from "react-router-dom";
 import type { SessionHead } from "@codesesh/contract";
 import { logClientEvent } from "./lib/api";
 import { getSessionRoutePath } from "./lib/session-indexes";
@@ -698,24 +698,33 @@ export default function App() {
     hubEnabled,
   );
 
-  const mobileSessionBackLink =
-    sessionRouteActive && sessionBack ? (
-      <Link
-        to={sessionBack.to}
-        className="inline-flex min-w-0 items-center gap-1 rounded-md py-1 pr-1.5 pl-0.5 text-[13px] font-medium text-[var(--console-text)] motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-      >
-        <ChevronLeft aria-hidden="true" className="size-4 shrink-0 text-[var(--console-muted)]" />
-        <span className="console-mono truncate">
-          {routeHeader.breadcrumbs.length >= 2
-            ? routeHeader.breadcrumbs[routeHeader.breadcrumbs.length - 2]!.label
-            : sessionBack.label}
-        </span>
-      </Link>
-    ) : undefined;
+  const parentBreadcrumb =
+    routeHeader.breadcrumbs.length >= 2
+      ? routeHeader.breadcrumbs[routeHeader.breadcrumbs.length - 2]
+      : null;
+  const mobileSessionBack = sessionRouteActive
+    ? parentBreadcrumb?.to
+      ? { to: parentBreadcrumb.to, label: parentBreadcrumb.label, mono: parentBreadcrumb.mono }
+      : sessionBack
+        ? { to: sessionBack.to, label: sessionBack.label, mono: false }
+        : null
+    : null;
+  const mobileSessionBackLink = mobileSessionBack ? (
+    <Link
+      to={mobileSessionBack.to}
+      className="inline-flex min-w-0 items-center gap-1 rounded-md py-1 pr-1.5 pl-0.5 text-[13px] font-medium text-[var(--console-text)] motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+    >
+      <ChevronLeft aria-hidden="true" className="size-4 shrink-0 text-[var(--console-muted)]" />
+      <span className={mobileSessionBack.mono ? "console-mono truncate" : "truncate"}>
+        {mobileSessionBack.label}
+      </span>
+    </Link>
+  ) : undefined;
 
   return (
     <ResolvedThemeContext.Provider value={resolvedTheme}>
       <MobileSessionDockContext.Provider value={mobileSessionDockValue}>
+        <ScrollRestoration />
         <div className="console-ui relative flex min-h-dvh flex-col bg-[var(--console-bg)] text-[var(--console-text)] min-[1025px]:h-dvh min-[1025px]:flex-row min-[1025px]:overflow-hidden min-[1025px]:bg-[var(--console-sidebar-bg)]">
           <a
             href="#main"

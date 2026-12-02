@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useState } from "react";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
 import { cn } from "../../lib/utils";
@@ -24,7 +24,6 @@ type MobileTray = "filters" | "files" | null;
 export interface SessionMobileFindBinding {
   open: boolean;
   query: string;
-  inputRef: RefObject<HTMLInputElement | null>;
   activeIndex: number;
   matchCount: number;
   searching: boolean;
@@ -58,13 +57,27 @@ export function SessionMobileDockBridge({
   find: SessionMobileFindBinding;
   onOpenReceipt: () => void;
 }) {
-  useLocale();
+  const locale = useLocale();
   const { setSessionDock, setOpenReceipt, toggleQuickNav, quickNavOpen, closeQuickNav } =
     useMobileSessionDock();
   const [tray, setTray] = useState<MobileTray>(null);
 
   const activeFilterCount = countActiveFilterChips(toc, state);
   const fileCount = getFileTrackerItemCount(fileChangeSummary);
+  const {
+    open: findOpen,
+    query: findQuery,
+    activeIndex: findActiveIndex,
+    matchCount: findMatchCount,
+    searching: findSearching,
+    failed: findFailed,
+    onRetry: onFindRetry,
+    onChangeQuery: onFindChangeQuery,
+    onPrev: onFindPrev,
+    onNext: onFindNext,
+    onOpen: onFindOpen,
+    onClose: onFindClose,
+  } = find;
 
   useEffect(() => {
     setOpenReceipt(() => onOpenReceipt);
@@ -116,11 +129,10 @@ export function SessionMobileDockBridge({
         </div>
       ) : null;
 
-    const counterText =
-      find.matchCount > 0 ? `${find.activeIndex + 1} / ${find.matchCount}` : "0 / 0";
-    const hasFindQuery = find.query.trim().length > 0;
+    const counterText = findMatchCount > 0 ? `${findActiveIndex + 1} / ${findMatchCount}` : "0 / 0";
+    const hasFindQuery = findQuery.trim().length > 0;
 
-    const bar = find.open ? (
+    const bar = findOpen ? (
       <div
         role="search"
         aria-label={t("Find in session")}
@@ -131,17 +143,17 @@ export function SessionMobileDockBridge({
           type="search"
           enterKeyHint="search"
           autoFocus
-          value={find.query}
-          onChange={(event) => find.onChangeQuery(event.target.value)}
+          value={findQuery}
+          onChange={(event) => onFindChangeQuery(event.target.value)}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
             if (event.key === "Enter") {
               event.preventDefault();
-              if (event.shiftKey) find.onPrev();
-              else find.onNext();
+              if (event.shiftKey) onFindPrev();
+              else onFindNext();
             } else if (event.key === "Escape") {
               event.preventDefault();
-              find.onClose();
+              onFindClose();
             }
           }}
           placeholder={t("Find in session…")}
@@ -153,11 +165,11 @@ export function SessionMobileDockBridge({
             aria-live="polite"
             className="console-mono inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--console-muted)] tabular-nums"
           >
-            {find.searching ? (
+            {findSearching ? (
               <LoaderCircle aria-hidden="true" className="size-3 animate-spin" />
             ) : null}
-            {find.failed ? (
-              <button type="button" className="underline" onClick={find.onRetry}>
+            {findFailed ? (
+              <button type="button" className="underline" onClick={onFindRetry}>
                 {t("Retry")}
               </button>
             ) : (
@@ -168,8 +180,8 @@ export function SessionMobileDockBridge({
         <div className="flex shrink-0 items-center gap-0.5 border-l border-[var(--console-border)] pl-1">
           <button
             type="button"
-            onClick={find.onPrev}
-            disabled={find.matchCount === 0}
+            onClick={onFindPrev}
+            disabled={findMatchCount === 0}
             aria-label={t("Previous match")}
             className="inline-flex size-8 items-center justify-center rounded-full text-[var(--console-text)] motion-press disabled:opacity-40"
           >
@@ -177,8 +189,8 @@ export function SessionMobileDockBridge({
           </button>
           <button
             type="button"
-            onClick={find.onNext}
-            disabled={find.matchCount === 0}
+            onClick={onFindNext}
+            disabled={findMatchCount === 0}
             aria-label={t("Next match")}
             className="inline-flex size-8 items-center justify-center rounded-full text-[var(--console-text)] motion-press disabled:opacity-40"
           >
@@ -186,7 +198,7 @@ export function SessionMobileDockBridge({
           </button>
           <button
             type="button"
-            onClick={find.onClose}
+            onClick={onFindClose}
             aria-label={t("Close find")}
             className="inline-flex size-8 items-center justify-center rounded-full bg-[var(--console-surface-muted)] text-[var(--console-text)] motion-press"
           >
@@ -299,7 +311,7 @@ export function SessionMobileDockBridge({
           onClick={() => {
             closeQuickNav();
             setTray(null);
-            find.onOpen();
+            onFindOpen();
           }}
           className="flex h-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-full px-1 text-[var(--console-muted)] motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
         >
@@ -310,7 +322,7 @@ export function SessionMobileDockBridge({
     );
 
     setSessionDock({
-      disableFold: find.open || tray !== null || quickNavOpen,
+      disableFold: findOpen || tray !== null || quickNavOpen,
       tray: trayContent,
       trayOpen: tray !== null,
       onCloseTray: closeTray,
@@ -330,7 +342,19 @@ export function SessionMobileDockBridge({
     closeQuickNav,
     fileChangeSummary,
     fileCount,
-    find,
+    findActiveIndex,
+    findFailed,
+    findMatchCount,
+    findOpen,
+    findQuery,
+    findSearching,
+    locale,
+    onFindChangeQuery,
+    onFindClose,
+    onFindNext,
+    onFindOpen,
+    onFindPrev,
+    onFindRetry,
     onJumpToAnchor,
     quickNavOpen,
     setSessionDock,
