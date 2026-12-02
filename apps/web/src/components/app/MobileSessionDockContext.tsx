@@ -16,9 +16,11 @@ export interface MobileSessionDockContextValue {
   toggleQuickNav: () => void;
   quickNavOpen: boolean;
   closeQuickNav: () => void;
+  isRestoringSavedScroll: () => boolean;
 }
 
 const NOOP = () => {};
+const FALSE = () => false;
 
 export const MobileSessionDockContext = createContext<MobileSessionDockContextValue>({
   setSessionDock: NOOP,
@@ -26,6 +28,7 @@ export const MobileSessionDockContext = createContext<MobileSessionDockContextVa
   toggleQuickNav: NOOP,
   quickNavOpen: false,
   closeQuickNav: NOOP,
+  isRestoringSavedScroll: FALSE,
 });
 
 export function useMobileSessionDock() {

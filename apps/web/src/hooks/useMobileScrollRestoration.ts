@@ -24,16 +24,19 @@ function scrollWindowTo(top: number) {
 
 /**
  * Restores document scroll position on mobile viewports (< 1025px), where window
- * is the scroll container: new routes open at top, same-route replace keeps its
- * offset, and browser Back/Forward waits until async route content is scrollable
- * before restoring the saved offset.
+ * is the scroll container: new routes open at top, same-route replace keeps or
+ * migrates its offset, and browser Back/Forward waits until async route content
+ * is scrollable before restoring the saved offset. Returns a getter indicating
+ * whether the active entry is restoring a saved POP reading position so route
+ * hash anchors do not override it.
  */
-export function useMobileScrollRestoration(ready: boolean) {
+export function useMobileScrollRestoration(ready: boolean): () => boolean {
   const location = useLocation();
   const navigationType = useNavigationType();
   const savedPositionsRef = useRef<Map<string, number>>(new Map());
   const prevRef = useRef<{ key: string; pathname: string } | null>(null);
   const pendingRestoreRef = useRef<{ key: string; top: number } | null>(null);
+  const restoredKeyRef = useRef<string | null>(null);
   const readyRef = useRef(ready);
   const locationKeyRef = useRef(location.key);
 
@@ -109,22 +112,41 @@ export function useMobileScrollRestoration(ready: boolean) {
 
     if (isDesktopViewport()) {
       pendingRestoreRef.current = null;
+      restoredKeyRef.current = null;
       return;
     }
 
     if (navigationType === "POP") {
-      const saved = savedPositionsRef.current.get(location.key) ?? 0;
-      pendingRestoreRef.current = { key: location.key, top: saved };
-      tryApplyPendingRestore();
+      if (savedPositionsRef.current.has(location.key)) {
+        const saved = savedPositionsRef.current.get(location.key)!;
+        pendingRestoreRef.current = { key: location.key, top: saved };
+        restoredKeyRef.current = location.key;
+        tryApplyPendingRestore();
+      } else {
+        pendingRestoreRef.current = null;
+        restoredKeyRef.current = null;
+      }
+      return;
+    }
+
+    if (navigationType === "REPLACE" && prev.pathname === location.pathname) {
+      if (restoredKeyRef.current === prev.key) {
+        restoredKeyRef.current = location.key;
+      }
+      if (pendingRestoreRef.current && pendingRestoreRef.current.key === prev.key) {
+        const migratedTop = pendingRestoreRef.current.top;
+        pendingRestoreRef.current = { key: location.key, top: migratedTop };
+        rememberPosition(location.key, migratedTop);
+        tryApplyPendingRestore();
+      } else {
+        pendingRestoreRef.current = null;
+        rememberPosition(location.key, window.scrollY);
+      }
       return;
     }
 
     pendingRestoreRef.current = null;
-    if (navigationType === "REPLACE" && prev.pathname === location.pathname) {
-      rememberPosition(location.key, window.scrollY);
-      return;
-    }
-
+    restoredKeyRef.current = null;
     if (prev.pathname !== location.pathname) {
       scrollWindowTo(0);
       rememberPosition(location.key, 0);
@@ -156,4 +178,9 @@ export function useMobileScrollRestoration(ready: boolean) {
       observer.disconnect();
     };
   }, [ready, location.key, tryApplyPendingRestore]);
+
+  return useCallback(
+    () => !isDesktopViewport() && restoredKeyRef.current === locationKeyRef.current,
+    [],
+  );
 }

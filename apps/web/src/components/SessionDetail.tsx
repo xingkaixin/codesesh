@@ -52,6 +52,7 @@ import type { LoadedSessionFindMatch } from "./session-detail/session-find";
 import { useSessionFind, useSessionFindState } from "./session-detail/useSessionFind";
 import { SessionStats } from "./session-detail/SessionStats";
 import { SessionSubSessions } from "./session-detail/SessionSubSessions";
+import { useMobileSessionDock } from "./app/MobileSessionDockContext";
 import { SessionMobileDockBridge } from "./session-detail/SessionMobileDock";
 import {
   findScrollParent,
@@ -319,8 +320,9 @@ export function SessionDetail({
     [displayModel, handleJumpToMessageAnchor],
   );
 
+  const { isRestoringSavedScroll } = useMobileSessionDock();
   const jumpToSearchMessage = useEffectEvent(() => {
-    if (targetMessageIndex == null) return;
+    if (targetMessageIndex == null || isRestoringSavedScroll()) return;
     const target = displayModel.resolveSourceMessageAnchor(targetMessageIndex);
     if (!target) return;
     let cancelled = false;
@@ -335,7 +337,7 @@ export function SessionDetail({
           ) ?? [];
       if (animations.length)
         await Promise.allSettled(animations.map((animation) => animation.finished));
-      if (!cancelled)
+      if (!cancelled && !isRestoringSavedScroll())
         frame = requestAnimationFrame(() =>
           handleJumpToMessageAnchor(target.anchorId, target.messageIndex, "auto"),
         );

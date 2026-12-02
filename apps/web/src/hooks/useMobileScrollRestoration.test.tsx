@@ -19,13 +19,18 @@ function setDocumentMetrics(scrollHeight: number, innerHeight = 844) {
   });
 }
 
-function AppShell() {
+function AppShell({ onReadRestoring }: { onReadRestoring?: (restoring: boolean) => void }) {
   const [ready, setReady] = useState(true);
-  useMobileScrollRestoration(ready);
+  const isRestoringSavedScroll = useMobileScrollRestoration(ready);
   return (
-    <button type="button" onClick={() => setReady((current) => !current)}>
-      {ready ? "ready" : "loading"}
-    </button>
+    <div>
+      <button type="button" onClick={() => setReady((current) => !current)}>
+        {ready ? "ready" : "loading"}
+      </button>
+      <button type="button" onClick={() => onReadRestoring?.(isRestoringSavedScroll())}>
+        check-restoring
+      </button>
+    </div>
   );
 }
 
@@ -49,16 +54,17 @@ afterEach(() => {
 });
 
 describe("useMobileScrollRestoration", () => {
-  it("opens new routes at top, preserves scroll on same-route replace, and restores async POP scroll once ready", async () => {
+  it("opens new routes at top, preserves scroll on same-route replace, and migrates pending POP restore across same-path replace", async () => {
+    let restoringFlag = false;
     const router = createMemoryRouter(
       [
         {
           path: "/",
-          element: <AppShell />,
+          element: <AppShell onReadRestoring={(value) => (restoringFlag = value)} />,
           children: [{ path: "*" }],
         },
       ],
-      { initialEntries: ["/codex/s1"] },
+      { initialEntries: ["/codex/s1#message-2"] },
     );
     render(<RouterProvider router={router} />);
 
@@ -69,7 +75,11 @@ describe("useMobileScrollRestoration", () => {
 
     // Same-route replace (e.g. Clear highlights) preserves scroll position.
     await act(async () => {
-      await router.navigate("/codex/s1", { replace: true, preventScrollReset: true, state: null });
+      await router.navigate("/codex/s1#message-2", {
+        replace: true,
+        preventScrollReset: true,
+        state: null,
+      });
     });
     expect(scrollYValue).toBe(3500);
 
@@ -80,16 +90,31 @@ describe("useMobileScrollRestoration", () => {
     expect(scrollYValue).toBe(0);
 
     // POP back to session while skeleton is loading (ready = false, short document).
-    fireEvent.click(screen.getByRole("button"));
+    fireEvent.click(screen.getByRole("button", { name: "ready" }));
     setDocumentMetrics(1022, 844);
     await act(async () => {
       await router.navigate(-1);
     });
     expect(scrollYValue).toBe(0);
 
+    // Same-path REPLACE (e.g. useTimeWindow syncing ?range=7d) must keep the pending restore
+    // and keep suppressing hash anchor jumps.
+    await act(async () => {
+      await router.navigate("/codex/s1?range=7d#message-2", { replace: true });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "check-restoring" }));
+    expect(restoringFlag).toBe(true);
+
     // Session finishes loading and expands -> restores saved 3500px offset.
     setDocumentMetrics(6000, 844);
-    fireEvent.click(screen.getByRole("button"));
+    fireEvent.click(screen.getByRole("button", { name: "loading" }));
     expect(scrollYValue).toBe(3500);
+
+    // Explicit PUSH to a new hash anchor on the same session stops suppressing anchor jumps.
+    await act(async () => {
+      await router.navigate("/codex/s1?range=7d#message-5");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "check-restoring" }));
+    expect(restoringFlag).toBe(false);
   });
 });

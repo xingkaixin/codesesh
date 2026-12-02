@@ -180,16 +180,6 @@ export default function App() {
     [location.pathname],
   );
   const closeQuickNav = useCallback(() => setQuickNavPath(null), []);
-  const mobileSessionDockValue = useMemo(
-    () => ({
-      setSessionDock,
-      setOpenReceipt: setOpenSessionReceipt,
-      toggleQuickNav,
-      quickNavOpen,
-      closeQuickNav,
-    }),
-    [toggleQuickNav, quickNavOpen, closeQuickNav],
-  );
   const { sidebarCollapsed, theme, setSidebarCollapsed, setTheme } = useUiPreferences();
   const resolvedTheme = useTheme(theme);
   const { copySessionAsMarkdown, sessionCopyNotice } = useCopySessionAsMarkdown();
@@ -733,7 +723,18 @@ export default function App() {
       : viewState.mode === "projects"
         ? !projectsLoading
         : true);
-  useMobileScrollRestoration(mobileScrollReady);
+  const isRestoringSavedScroll = useMobileScrollRestoration(mobileScrollReady);
+  const mobileSessionDockValue = useMemo(
+    () => ({
+      setSessionDock,
+      setOpenReceipt: setOpenSessionReceipt,
+      toggleQuickNav,
+      quickNavOpen,
+      closeQuickNav,
+      isRestoringSavedScroll,
+    }),
+    [toggleQuickNav, quickNavOpen, closeQuickNav, isRestoringSavedScroll],
+  );
 
   return (
     <ResolvedThemeContext.Provider value={resolvedTheme}>
