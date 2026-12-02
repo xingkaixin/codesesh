@@ -1,5 +1,5 @@
 import { Popover } from "@base-ui/react/popover";
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useLocale } from "../../hooks/useLocale";
 import { useNodeClock, useNodes } from "../../hooks/useNodes";
 import { useScanStatus } from "../../hooks/useScanStatus";
@@ -54,6 +54,16 @@ export function MobileUtilityMenu({
   useLocale();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open || typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 1025px)");
+    const onChange = (event: MediaQueryListEvent) => {
+      if (event.matches) setOpen(false);
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [open]);
   const { preference } = useSyncExternalStore(
     subscribeLanguage,
     getLanguageSnapshot,
@@ -100,7 +110,12 @@ export function MobileUtilityMenu({
         />
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Positioner side="bottom" align="end" sideOffset={8} className="z-50">
+        <Popover.Positioner
+          side="bottom"
+          align="end"
+          sideOffset={8}
+          className="z-50 min-[1025px]:hidden"
+        >
           <Popover.Popup
             finalFocus={triggerRef}
             className="motion-menu w-[min(340px,calc(100vw-24px))] rounded-2xl border border-[var(--console-border)] bg-[var(--console-surface)] p-3.5 shadow-[var(--shadow-overlay)] focus-visible:outline-none"

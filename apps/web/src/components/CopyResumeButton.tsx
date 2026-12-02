@@ -1,9 +1,10 @@
+import { useEffect, useState } from "react";
 import { useLocale } from "../hooks/useLocale";
 import { t } from "../i18n/translate";
-import { Check, Copy } from "./ui/icons";
-import { useEffect, useState } from "react";
 import { buildResumeCommand } from "../lib/build-resume-command";
 import { writeToClipboard } from "../lib/clipboard";
+import { cn } from "../lib/utils";
+import { Check, Copy } from "./ui/icons";
 
 interface CopyResumeButtonProps {
   /** Session ID, will be shell-quoted into the resume command. */
@@ -59,11 +60,13 @@ export function CopyResumeButton({
           : t("Copy resume command: {0}", [command])
       }
       title={copied ? t("Copied: {0}", [command]) : t("Copy: {0}", [command])}
-      className={`motion-hover motion-press inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--console-bg)] focus-visible:outline-none ${className} ${
+      className={cn(
+        "motion-hover motion-press inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--console-bg)] focus-visible:outline-none",
         copied
           ? "border-[var(--positive)] bg-[var(--positive-soft)] text-[var(--positive)]"
-          : "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-fg)] hover:border-[var(--brand-hover)] hover:bg-[var(--brand-hover)]"
-      }`}
+          : "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-fg)] hover:border-[var(--brand-hover)] hover:bg-[var(--brand-hover)]",
+        className,
+      )}
     >
       {copied ? (
         <Check className="size-3.5" strokeWidth={1.8} />

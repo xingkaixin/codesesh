@@ -10,7 +10,11 @@ const SETTLE_LOCK_MS = 320;
  * route changes, or direct tap. Ignores huge jumps (restored positions / anchors)
  * and elastic overscroll bounce.
  */
-export function useMobileDockFold(disabled: boolean, routeKey: string) {
+export function useMobileDockFold(
+  disabled: boolean,
+  routeKey: string,
+  shouldSuppressFold?: () => boolean,
+) {
   const [folded, setFolded] = useState(false);
   const foldedRef = useRef(false);
   const lastYRef = useRef(0);
@@ -18,6 +22,11 @@ export function useMobileDockFold(disabled: boolean, routeKey: string) {
   const lockedUntilRef = useRef(0);
   const pendingStateRef = useRef<boolean | null>(null);
   const unlockTimerRef = useRef<number | null>(null);
+  const shouldSuppressFoldRef = useRef(shouldSuppressFold);
+
+  useEffect(() => {
+    shouldSuppressFoldRef.current = shouldSuppressFold;
+  }, [shouldSuppressFold]);
 
   const applyFold = useCallback((next: boolean) => {
     if (foldedRef.current === next) return;
@@ -108,7 +117,9 @@ export function useMobileDockFold(disabled: boolean, routeKey: string) {
       }
 
       if (accumDeltaRef.current >= FOLD_THRESHOLD_PX) {
-        requestFold(true);
+        if (!shouldSuppressFoldRef.current?.()) {
+          requestFold(true);
+        }
       } else if (accumDeltaRef.current <= -FOLD_THRESHOLD_PX) {
         requestFold(false);
       }

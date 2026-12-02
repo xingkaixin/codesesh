@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import type { ApiProjectGroup, BookmarkView, SessionHead } from "@codesesh/contract";
 import { useLocale } from "../../hooks/useLocale";
@@ -90,7 +90,13 @@ export function MobileBottomNav({
       return resolved ? { scope: trayScopeKey, tray: resolved } : null;
     });
   };
-  const [focusWithin, setFocusWithin] = useState(false);
+  const navRef = useRef<HTMLElement>(null);
+  const isKeyboardOrInputFocused = useCallback(() => {
+    const navEl = navRef.current;
+    const active = document.activeElement;
+    if (!navEl || !(active instanceof HTMLElement) || !navEl.contains(active)) return false;
+    return active.matches(":focus-visible, input, textarea, select");
+  }, []);
 
   useEffect(() => {
     if (!openTray) return;
@@ -127,9 +133,8 @@ export function MobileBottomNav({
   const anyTrayOpen = useSessionBar
     ? Boolean(sessionDock?.trayOpen) || quickNavOpen
     : openTray !== null;
-  const foldDisabled =
-    anyTrayOpen || focusWithin || Boolean(useSessionBar && sessionDock?.disableFold);
-  const { folded, unfold } = useMobileDockFold(foldDisabled, routeKey);
+  const foldDisabled = anyTrayOpen || Boolean(useSessionBar && sessionDock?.disableFold);
+  const { folded, unfold } = useMobileDockFold(foldDisabled, routeKey, isKeyboardOrInputFocused);
 
   useEffect(() => {
     if (!quickNavOpen) return;
@@ -478,11 +483,14 @@ export function MobileBottomNav({
       ) : null}
 
       <nav
+        ref={navRef}
         aria-label={t("Navigation")}
-        onFocus={() => setFocusWithin(true)}
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-            setFocusWithin(false);
+        onFocus={(event) => {
+          if (
+            event.target instanceof HTMLElement &&
+            event.target.matches(":focus-visible, input, textarea, select")
+          ) {
+            unfold();
           }
         }}
         className="mobile-dock-inset pointer-events-none fixed z-40 flex justify-center"
