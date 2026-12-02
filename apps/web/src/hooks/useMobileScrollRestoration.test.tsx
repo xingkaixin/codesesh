@@ -117,4 +117,45 @@ describe("useMobileScrollRestoration", () => {
     fireEvent.click(screen.getByRole("button", { name: "check-restoring" }));
     expect(restoringFlag).toBe(false);
   });
+
+  it("resets scroll to top and allows hash anchor jumps on POP to an unsaved entry", async () => {
+    let restoringFlag = true;
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/",
+          element: <AppShell onReadRestoring={(value) => (restoringFlag = value)} />,
+          children: [{ path: "*" }],
+        },
+      ],
+      { initialEntries: ["/projects"] },
+    );
+    render(<RouterProvider router={router} />);
+
+    // Open session from search before it finishes loading (ready = false), then go Back and Forward.
+    fireEvent.click(screen.getByRole("button", { name: "ready" }));
+    await act(async () => {
+      await router.navigate("/codex/s2#message-2");
+    });
+    await act(async () => {
+      await router.navigate("/codex/s2?range=7d#message-2", { replace: true });
+    });
+    await act(async () => {
+      await router.navigate(-1);
+    });
+
+    // Scroll down on /projects while ready, then POP forward to the never-scrolled session.
+    fireEvent.click(screen.getByRole("button", { name: "loading" }));
+    scrollYValue = 3500;
+    act(() => {
+      window.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => {
+      await router.navigate(1);
+    });
+
+    expect(scrollYValue).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "check-restoring" }));
+    expect(restoringFlag).toBe(false);
+  });
 });

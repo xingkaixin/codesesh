@@ -125,6 +125,7 @@ export function useMobileScrollRestoration(ready: boolean): () => boolean {
       } else {
         pendingRestoreRef.current = null;
         restoredKeyRef.current = null;
+        scrollWindowTo(0);
       }
       return;
     }
@@ -140,7 +141,9 @@ export function useMobileScrollRestoration(ready: boolean): () => boolean {
         tryApplyPendingRestore();
       } else {
         pendingRestoreRef.current = null;
-        rememberPosition(location.key, window.scrollY);
+        if (readyRef.current && (savedPositionsRef.current.has(prev.key) || window.scrollY > 0)) {
+          rememberPosition(location.key, window.scrollY);
+        }
       }
       return;
     }
@@ -149,7 +152,6 @@ export function useMobileScrollRestoration(ready: boolean): () => boolean {
     restoredKeyRef.current = null;
     if (prev.pathname !== location.pathname) {
       scrollWindowTo(0);
-      rememberPosition(location.key, 0);
     }
   }, [location.key, location.pathname, navigationType, rememberPosition, tryApplyPendingRestore]);
 
