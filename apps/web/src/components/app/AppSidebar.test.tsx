@@ -24,7 +24,6 @@ const projects = [
 function createActions(overrides: Partial<AppSidebarActions> = {}): AppSidebarActions {
   return {
     onCollapse: vi.fn(),
-    onMobileNavigationOpenChange: vi.fn(),
     onToggleBookmark: vi.fn(),
     onSelectFlatSidebarSession: vi.fn(),
     onCopySessionAsMarkdown: vi.fn(),
@@ -51,7 +50,6 @@ function renderSidebar(
         <AppSidebar
           model={{
             sidebarCollapsed: false,
-            mobileNavigationOpen: false,
             viewState: { mode: "root", activeAgentKey: null, activeSessionId: null },
             agentCatalog: createAgentCatalog(agents),
             projects,

@@ -221,7 +221,10 @@ it("updates preview selection when hovering or focusing another result", () => {
   expect(within(preview).getByRole("heading", { level: 3, name: "Session s1" })).toBeTruthy();
 
   const secondLink = screen.getByRole("heading", { level: 2, name: "Session s2" }).closest("a")!;
-  fireEvent.mouseEnter(secondLink);
+  fireEvent.pointerEnter(secondLink, { pointerType: "touch" });
+  expect(onSelectIndex).not.toHaveBeenCalled();
+
+  fireEvent.pointerEnter(secondLink, { pointerType: "mouse" });
   expect(onSelectIndex).toHaveBeenLastCalledWith(1);
 
   const firstLink = screen.getByRole("heading", { level: 2, name: "Session s1" }).closest("a")!;

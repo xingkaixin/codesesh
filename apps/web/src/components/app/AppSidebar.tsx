@@ -1,7 +1,7 @@
 import { useFluidHover } from "../../hooks/useFluidHover";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
-import { lazy, Suspense, useCallback, useEffect, useMemo, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useMemo, type ReactNode } from "react";
 import { sourceName } from "../nodes/SourceBadge";
 import type { BookmarkView, ApiProjectGroup, SessionHead, SourceNode } from "@codesesh/contract";
 import { useScanStatus } from "../../hooks/useScanStatus";
@@ -34,9 +34,6 @@ import { SidebarFooter } from "./SidebarFooter";
 
 declare const __APP_VERSION__: string;
 
-const DrawerDialog = lazy(() =>
-  import("../DrawerDialog").then((module) => ({ default: module.DrawerDialog })),
-);
 const SessionTreeSidebar = lazy(() =>
   import("../SessionTreeSidebar").then((module) => ({ default: module.SessionTreeSidebar })),
 );
@@ -130,7 +127,6 @@ function ProjectNavList({
 
 export interface AppSidebarViewModel {
   sidebarCollapsed: boolean;
-  mobileNavigationOpen: boolean;
   viewState: ViewState;
   agentCatalog: AgentCatalog;
   projects: ApiProjectGroup[];
@@ -157,7 +153,6 @@ export interface AppSidebarViewModel {
 
 export interface AppSidebarActions {
   onCollapse: () => void;
-  onMobileNavigationOpenChange: (open: boolean) => void;
   onToggleBookmark: (session: BookmarkView) => void;
   onSelectFlatSidebarSession: (session: SessionHead) => void;
   onCopySessionAsMarkdown: (session: SessionHead) => void;
@@ -173,45 +168,8 @@ export interface AppSidebarActions {
   onShowShortcuts: () => void;
 }
 
-function SidebarFrame({
-  collapsed,
-  mobileOpen,
-  onMobileOpenChange,
-  children,
-}: {
-  collapsed: boolean;
-  mobileOpen: boolean;
-  onMobileOpenChange: (open: boolean) => void;
-  children: ReactNode;
-}) {
+function SidebarFrame({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
   useLocale();
-
-  useEffect(() => {
-    if (!mobileOpen || typeof window.matchMedia !== "function") return;
-    const desktop = window.matchMedia("(min-width: 1025px)");
-    const closeOnDesktop = () => {
-      if (desktop.matches) onMobileOpenChange(false);
-    };
-    desktop.addEventListener("change", closeOnDesktop);
-    closeOnDesktop();
-    return () => desktop.removeEventListener("change", closeOnDesktop);
-  }, [mobileOpen, onMobileOpenChange]);
-
-  if (mobileOpen) {
-    return (
-      <Suspense fallback={null}>
-        <DrawerDialog
-          open
-          onOpenChange={onMobileOpenChange}
-          title={t("Navigation")}
-          variant="mobile"
-          side="left"
-        >
-          {children}
-        </DrawerDialog>
-      </Suspense>
-    );
-  }
 
   return (
     <aside
@@ -226,7 +184,6 @@ function SidebarFrame({
 export function AppSidebar({
   model: {
     sidebarCollapsed,
-    mobileNavigationOpen,
     viewState,
     agentCatalog,
     projects,
@@ -251,7 +208,6 @@ export function AppSidebar({
   },
   actions: {
     onCollapse,
-    onMobileNavigationOpenChange,
     onToggleBookmark,
     onSelectFlatSidebarSession,
     onCopySessionAsMarkdown,
@@ -311,11 +267,7 @@ export function AppSidebar({
   );
 
   return (
-    <SidebarFrame
-      collapsed={sidebarCollapsed}
-      mobileOpen={mobileNavigationOpen}
-      onMobileOpenChange={onMobileNavigationOpenChange}
-    >
+    <SidebarFrame collapsed={sidebarCollapsed}>
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 pr-3 pl-3">
         <Link
           to="/"
@@ -328,18 +280,16 @@ export function AppSidebar({
             v{__APP_VERSION__}
           </small>
         </Link>
-        {!mobileNavigationOpen ? (
-          <button
-            type="button"
-            aria-expanded="true"
-            aria-label={t("Collapse sidebar")}
-            title={t("Collapse sidebar")}
-            onClick={onCollapse}
-            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--console-muted)] motion-hover hover:bg-[var(--console-sidebar-accent)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-          >
-            <PanelLeftClose className="size-4" />
-          </button>
-        ) : null}
+        <button
+          type="button"
+          aria-expanded="true"
+          aria-label={t("Collapse sidebar")}
+          title={t("Collapse sidebar")}
+          onClick={onCollapse}
+          className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--console-muted)] motion-hover hover:bg-[var(--console-sidebar-accent)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+        >
+          <PanelLeftClose className="size-4" />
+        </button>
       </div>
       <button
         type="button"

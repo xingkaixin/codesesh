@@ -43,6 +43,8 @@ import {
 } from "./components/app/AppRouteContent";
 import { AppPageHeader, AppPageHero } from "./components/app/AppPageHeader";
 import { AppToasts } from "./components/app/AppToasts";
+import { MobileBottomNav } from "./components/app/MobileBottomNav";
+import { MobileUtilityMenu } from "./components/app/MobileUtilityMenu";
 import { SessionHeaderActions } from "./components/app/SessionHeaderActions";
 import { TimeRangeControl } from "./components/app/TimeRangeControl";
 import { HubStatusNotice } from "./components/nodes/HubStatusNotice";
@@ -163,12 +165,6 @@ export default function App() {
     setPricingDrawerOpen(true);
   }, []);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
-  const [mobileNavigationPath, setMobileNavigationPath] = useState<string | null>(null);
-  const mobileNavigationOpen = mobileNavigationPath === location.pathname;
-  const setMobileNavigationOpen = useCallback(
-    (open: boolean) => setMobileNavigationPath(open ? location.pathname : null),
-    [location.pathname],
-  );
   const { sidebarCollapsed, theme, setSidebarCollapsed, setTheme } = useUiPreferences();
   const resolvedTheme = useTheme(theme);
   const { copySessionAsMarkdown, sessionCopyNotice } = useCopySessionAsMarkdown();
@@ -679,7 +675,7 @@ export default function App() {
 
   return (
     <ResolvedThemeContext.Provider value={resolvedTheme}>
-      <div className="console-ui flex h-dvh overflow-hidden bg-[var(--console-sidebar-bg)] text-[var(--console-text)]">
+      <div className="console-ui relative flex min-h-dvh flex-col bg-[var(--console-bg)] text-[var(--console-text)] min-[1025px]:h-dvh min-[1025px]:flex-row min-[1025px]:overflow-hidden min-[1025px]:bg-[var(--console-sidebar-bg)]">
         <a
           href="#main"
           className="sr-only rounded-sm border border-[var(--console-border-strong)] bg-[var(--console-surface)] px-3 py-1.5 text-xs text-[var(--console-text)] focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--console-bg)] focus-visible:outline-none"
@@ -690,7 +686,6 @@ export default function App() {
         <AppSidebar
           model={{
             sidebarCollapsed,
-            mobileNavigationOpen,
             viewState,
             agentCatalog,
             projects: resolvedProjects,
@@ -715,7 +710,6 @@ export default function App() {
           }}
           actions={{
             onCollapse: () => setSidebarCollapsed(true),
-            onMobileNavigationOpenChange: setMobileNavigationOpen,
             onToggleBookmark: toggleBookmark,
             onSelectFlatSidebarSession: handleSelectFlatSidebarSession,
             onCopySessionAsMarkdown: (sessionHead) => void copySessionAsMarkdown(sessionHead),
@@ -724,18 +718,9 @@ export default function App() {
             onRenameBookmarkedSession: sessionAliases.openBookmark,
             onRetryProjects: () => void retryProjects(),
             onRetryBookmarks: () => void refreshBookmarks(),
-            onOpenSearch: () => {
-              setMobileNavigationOpen(false);
-              openSearchAndFocus();
-            },
-            onOpenPricing: () => {
-              setMobileNavigationOpen(false);
-              openPricingDrawer(sidebarPricingTab);
-            },
-            onManageNodes: () => {
-              setMobileNavigationOpen(false);
-              setNodesPanelOpen(true);
-            },
+            onOpenSearch: openSearchAndFocus,
+            onOpenPricing: () => openPricingDrawer(sidebarPricingTab),
+            onManageNodes: () => setNodesPanelOpen(true),
             onChangeTheme: setTheme,
             onShowShortcuts: showShortcutHelp,
           }}
@@ -745,17 +730,29 @@ export default function App() {
           id="main"
           tabIndex={-1}
           className={cn(
-            "my-2 mr-2 ml-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[var(--console-border)] bg-[var(--console-bg)] outline-none",
+            "flex min-w-0 flex-1 flex-col bg-[var(--console-bg)] outline-none min-[1025px]:my-2 min-[1025px]:mr-2 min-[1025px]:ml-2 min-[1025px]:overflow-hidden min-[1025px]:rounded-lg min-[1025px]:border min-[1025px]:border-[var(--console-border)]",
             !sidebarCollapsed && "min-[1025px]:ml-0",
           )}
         >
           <AppPageHeader
             route={routeHeader}
-            mobileNavigationOpen={mobileNavigationOpen}
             sidebarCollapsed={sidebarCollapsed}
-            onOpenMobileNavigation={() => setMobileNavigationOpen(true)}
             onExpandSidebar={() => setSidebarCollapsed(false)}
             actions={headerActions}
+            mobileUtility={
+              !sessionRouteActive ? (
+                <MobileUtilityMenu
+                  hubEnabled={hubEnabled}
+                  sessionCount={sessions.length}
+                  pricingAttentionCount={pricingPending ? null : pricingAttentionCount}
+                  pricingError={pricingError}
+                  onOpenPricing={() => openPricingDrawer(sidebarPricingTab)}
+                  onManageNodes={() => setNodesPanelOpen(true)}
+                  theme={theme}
+                  onChangeTheme={setTheme}
+                />
+              ) : undefined
+            }
           />
           <AppMainContent
             locationPath={location.pathname}
@@ -767,6 +764,30 @@ export default function App() {
             {content}
           </AppMainContent>
         </main>
+        <MobileBottomNav
+          model={{
+            viewState,
+            isSearchMode,
+            projects: resolvedProjects,
+            projectCount: projectPage.summary.projects,
+            projectsLoading,
+            projectsError,
+            selectedProjectNavigationId,
+            bookmarkedSessions,
+            bookmarksLoading,
+            bookmarksError,
+            agentCatalog,
+          }}
+          actions={{
+            onOpenSearch: openSearchAndFocus,
+            onCloseSearch: closeSearch,
+            onRetryProjects: () => void retryProjects(),
+            onRetryBookmarks: () => void refreshBookmarks(),
+            onToggleBookmark: toggleBookmark,
+            onCopySessionAsMarkdown: (sessionHead) => void copySessionAsMarkdown(sessionHead),
+            onRenameBookmarkedSession: sessionAliases.openBookmark,
+          }}
+        />
         <AppToasts messages={[sessionCopyNotice, liveNotice]} />
         {nodesPanelOpen ? (
           <Suspense fallback={null}>

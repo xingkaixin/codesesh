@@ -18,7 +18,7 @@ export function AppMainContent({
   children: ReactNode;
 }) {
   return (
-    <section className="console-scrollbar min-h-0 flex-1 overflow-y-auto px-4 pt-5 pb-7 md:px-6">
+    <section className="console-scrollbar flex-1 px-3.5 pt-4 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] min-[1025px]:min-h-0 min-[1025px]:overflow-y-auto min-[1025px]:px-6 min-[1025px]:pt-5 min-[1025px]:pb-7">
       {intro ? <div className="mb-5 flex flex-col gap-4 empty:hidden">{intro}</div> : null}
       <ErrorBoundary key={locationPath}>
         <RenderProfiler
