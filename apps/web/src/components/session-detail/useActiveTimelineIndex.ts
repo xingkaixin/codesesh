@@ -37,10 +37,19 @@ export function useActiveTimelineIndex({
   anchorRegistry,
 }: ActiveTimelineIndexOptions) {
   const [activeAnchorId, setActiveAnchorId] = useState<string | null>(null);
+  const [scrollLayoutEpoch, setScrollLayoutEpoch] = useState(0);
   const entryIndexes = useMemo(
     () => new Map(entries.map((entry, index) => [entry.anchorId, index])),
     [entries],
   );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 1025px)");
+    const onChange = () => setScrollLayoutEpoch((epoch) => epoch + 1);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -142,7 +151,7 @@ export function useActiveTimelineIndex({
       scrollParent.removeEventListener("scroll", scheduleUpdate);
       window.removeEventListener("resize", scheduleUpdate);
     };
-  }, [anchorRegistry, entries, entryIndexes, rootRef]);
+  }, [anchorRegistry, entries, entryIndexes, rootRef, scrollLayoutEpoch]);
 
   return activeAnchorId == null ? 0 : (entryIndexes.get(activeAnchorId) ?? 0);
 }

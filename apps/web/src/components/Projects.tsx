@@ -324,11 +324,11 @@ export function ProjectsOverview({
               return (
                 <tr
                   key={`${project.identityKind}:${project.identityKey}`}
-                  className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 border-b border-[var(--console-border)] px-3.5 py-3 last:border-b-0 hover:bg-[var(--console-surface-muted)] md:table-row md:p-0"
+                  className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-1.5 border-b border-[var(--console-border)] px-3.5 py-3 last:border-b-0 hover:bg-[var(--console-surface-muted)] md:table-row md:p-0"
                 >
                   <th
                     scope="row"
-                    className="col-span-2 block max-w-none min-w-0 p-0 text-left font-normal md:table-cell md:max-w-0 md:px-4 md:py-2.5"
+                    className="col-span-3 block max-w-none min-w-0 p-0 text-left font-normal md:table-cell md:max-w-0 md:px-4 md:py-2.5"
                   >
                     <div className="flex items-baseline justify-between gap-2">
                       <Link
@@ -348,15 +348,13 @@ export function ProjectsOverview({
                   <td className="block p-0 md:table-cell md:px-3 md:py-2.5">
                     <ProjectAgents agents={project.agentStats} agentCatalog={agentCatalog} />
                   </td>
-                  <td className="console-mono flex items-center justify-end gap-2 p-0 text-right text-[11.5px] text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs">
-                    <span>{formatNumber(project.sessionCount)}</span>
-                    <span className="text-[var(--console-muted)] md:hidden">·</span>
-                    <span className="font-medium md:hidden">{formatMoney(project.cost)}</span>
+                  <td className="console-mono block p-0 text-right text-[11.5px] text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs">
+                    {formatNumber(project.sessionCount)}
                   </td>
                   <td className="console-mono hidden px-3 py-2.5 text-right text-[var(--console-text)] md:table-cell">
                     {formatCompact(project.tokens)}
                   </td>
-                  <td className="console-mono hidden px-3 py-2.5 text-right text-[var(--console-text)] md:table-cell">
+                  <td className="console-mono block p-0 text-right text-[11.5px] font-medium text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs md:font-normal">
                     {formatMoney(project.cost)}
                   </td>
                   <td className="hidden px-4 py-2.5 whitespace-nowrap text-[var(--console-muted)] md:table-cell">
