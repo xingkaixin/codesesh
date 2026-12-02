@@ -132,28 +132,39 @@ describe("useMobileScrollRestoration", () => {
     );
     render(<RouterProvider router={router} />);
 
-    // Open session from search before it finishes loading (ready = false), then go Back and Forward.
-    fireEvent.click(screen.getByRole("button", { name: "ready" }));
-    await act(async () => {
-      await router.navigate("/codex/s2#message-2");
-    });
-    await act(async () => {
-      await router.navigate("/codex/s2?range=7d#message-2", { replace: true });
-    });
-    await act(async () => {
-      await router.navigate(-1);
-    });
-
-    // Scroll down on /projects while ready, then POP forward to the never-scrolled session.
-    fireEvent.click(screen.getByRole("button", { name: "loading" }));
+    // Open session from a scrolled page while ready = true; programmatic scrollTo(0) fires
+    // an async scroll event at scrollY === 0, which must not create a saved position.
     scrollYValue = 3500;
     act(() => {
       window.dispatchEvent(new Event("scroll"));
     });
     await act(async () => {
+      await router.navigate("/codex/s2#message-2");
+    });
+    expect(scrollYValue).toBe(0);
+    act(() => {
+      window.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => {
+      await router.navigate(-1);
+    });
+    expect(scrollYValue).toBe(3500);
+    await act(async () => {
       await router.navigate(1);
     });
-
+    expect(scrollYValue).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "check-restoring" }));
+    expect(restoringFlag).toBe(false);
+    // Repeated round-trip after programmatic scrollTo(0) on unsaved POP must also stay false.
+    act(() => {
+      window.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => {
+      await router.navigate(-1);
+    });
+    await act(async () => {
+      await router.navigate(1);
+    });
     expect(scrollYValue).toBe(0);
     fireEvent.click(screen.getByRole("button", { name: "check-restoring" }));
     expect(restoringFlag).toBe(false);

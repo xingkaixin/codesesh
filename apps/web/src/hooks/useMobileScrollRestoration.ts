@@ -90,7 +90,9 @@ export function useMobileScrollRestoration(ready: boolean): () => boolean {
     if (typeof window === "undefined") return;
     const onScroll = () => {
       if (isDesktopViewport() || !readyRef.current || pendingRestoreRef.current) return;
-      rememberPosition(locationKeyRef.current, window.scrollY);
+      const top = window.scrollY;
+      if (top === 0 && !savedPositionsRef.current.has(locationKeyRef.current)) return;
+      rememberPosition(locationKeyRef.current, top);
     };
     const cancelPending = () => {
       pendingRestoreRef.current = null;
