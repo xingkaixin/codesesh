@@ -41,12 +41,17 @@ export function TimelineSessionRow({
 
   return (
     <>
-      <tbody>
-        <tr className="motion-hover hover:bg-[var(--console-surface-muted)]">
-          <td className={cn(TIMELINE_CELL_CLASS, TIMELINE_TIME_CLASS)}>
+      <tbody className="block md:table-row-group">
+        <tr className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-1.5 border-b border-[var(--console-border)] px-3.5 py-3 motion-hover hover:bg-[var(--console-surface-muted)] md:table-row md:border-b-0 md:p-0">
+          <td className={cn(TIMELINE_CELL_CLASS, TIMELINE_TIME_CLASS, "hidden md:table-cell")}>
             {formatClockTime(row.time)}
           </td>
-          <td className={cn(TIMELINE_CELL_CLASS, "max-w-0 min-w-[240px]")}>
+          <td
+            className={cn(
+              "block min-w-0 p-0 md:table-cell md:max-w-0 md:min-w-[240px]",
+              "md:border-b md:border-[var(--console-border)] md:px-3 md:py-2.5 md:align-middle",
+            )}
+          >
             <button
               type="button"
               onClick={() => onOpen(row.reference)}
@@ -75,10 +80,28 @@ export function TimelineSessionRow({
               </span>
             </button>
           </td>
-          <td className={TIMELINE_CELL_CLASS}>
+          <td className="console-mono row-start-1 col-start-2 flex flex-col items-end gap-0.5 p-0 text-right text-xs whitespace-nowrap md:hidden">
+            <span className="text-[11px] text-[var(--console-muted)]">
+              {formatClockTime(row.time)}
+            </span>
+            <span className="font-medium text-[var(--console-text)]">{formatUsd(row.cost)}</span>
+          </td>
+          <td
+            className={cn(
+              "col-span-2 block p-0 md:table-cell",
+              "md:border-b md:border-[var(--console-border)] md:px-3 md:py-2.5 md:align-middle",
+              row.tags.length === 0 && "hidden md:table-cell",
+            )}
+          >
             <SmartTagChips tags={row.tags} limit={3} />
           </td>
-          <td className={TIMELINE_CELL_CLASS}>
+          <td
+            className={cn(
+              "col-span-2 block p-0 md:table-cell",
+              "md:border-b md:border-[var(--console-border)] md:px-3 md:py-2.5 md:align-middle",
+              !(hasChildren && mode !== "hidden") && "hidden md:table-cell",
+            )}
+          >
             {hasChildren && mode !== "hidden" ? (
               <button
                 type="button"
@@ -106,7 +129,7 @@ export function TimelineSessionRow({
           <td
             className={cn(
               TIMELINE_CELL_CLASS,
-              "console-mono pr-[18px] text-right text-xs whitespace-nowrap",
+              "console-mono hidden pr-[18px] text-right text-xs whitespace-nowrap md:table-cell",
             )}
           >
             {formatUsd(row.cost)}
