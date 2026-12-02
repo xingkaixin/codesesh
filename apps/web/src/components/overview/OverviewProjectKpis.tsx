@@ -18,15 +18,22 @@ function Kpi({
   value,
   detail,
   warning = false,
+  className,
 }: {
   label: string;
   badge?: string;
   value: string;
   detail: string;
   warning?: boolean;
+  className?: string;
 }) {
   return (
-    <section className="flex min-w-0 flex-col gap-1 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-4 py-3.5 shadow-[var(--shadow-raised)]">
+    <section
+      className={cn(
+        "flex min-w-0 flex-col gap-1 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2.5 shadow-[var(--shadow-raised)] sm:px-4 sm:py-3.5",
+        className,
+      )}
+    >
       <div className="flex items-center justify-between gap-2 text-xs text-[var(--console-muted)]">
         <h3 className="font-normal">{label}</h3>
         {badge ? (
@@ -35,7 +42,7 @@ function Kpi({
           </span>
         ) : null}
       </div>
-      <p className="console-mono truncate text-[22px] leading-[1.25] font-light tracking-[-0.01em] text-[var(--console-text)] tabular-nums">
+      <p className="console-mono truncate text-[19px] leading-[1.25] font-light tracking-[-0.01em] text-[var(--console-text)] tabular-nums sm:text-[22px]">
         {value}
       </p>
       <p
@@ -74,7 +81,7 @@ export function OverviewProjectKpis({
     <div
       aria-label={t("Usage summary")}
       role="group"
-      className="grid grid-cols-[repeat(auto-fit,minmax(170px,1fr))] gap-3"
+      className="grid grid-cols-2 gap-2.5 sm:grid-cols-[repeat(auto-fit,minmax(170px,1fr))] sm:gap-3"
     >
       <Kpi
         label={t("Sessions")}
@@ -115,6 +122,7 @@ export function OverviewProjectKpis({
         label={t("Latest Activity")}
         value={totals.latestActivity ? formatRelativeTime(totals.latestActivity) : "—"}
         detail={latestAgent ?? ""}
+        className="col-span-2 sm:col-span-1"
       />
     </div>
   );

@@ -1,0 +1,373 @@
+import { useEffect, useState } from "react";
+import { useLocale } from "../../hooks/useLocale";
+import { t } from "../../i18n/translate";
+import { cn } from "../../lib/utils";
+import { useMobileSessionDock } from "../app/MobileSessionDockContext";
+import {
+  ChevronDown,
+  ChevronUp,
+  FileText,
+  Funnel,
+  LayoutDashboard,
+  LoaderCircle,
+  Search,
+  X,
+} from "../ui/icons";
+import { FileChangeTracker, getFileTrackerItemCount } from "./FileChangeTracker";
+import type { FileChangeSummary } from "./file-change";
+import { countActiveFilterChips } from "./FilterChips";
+import { SessionFilterPanel, type SessionFilterPanelProps } from "./FilterPanel";
+import type { SessionAnchorScrollHandler } from "./scroll-behavior";
+
+type MobileTray = "filters" | "files" | null;
+
+export interface SessionMobileFindBinding {
+  open: boolean;
+  query: string;
+  activeIndex: number;
+  matchCount: number;
+  searching: boolean;
+  failed: boolean;
+  onRetry: () => void;
+  onChangeQuery: (query: string) => void;
+  onPrev: () => void;
+  onNext: () => void;
+  onOpen: () => void;
+  onClose: () => void;
+}
+
+/**
+ * Registers the mobile session-context bottom dock (Navigation / Filters / Files / Find)
+ * and receipt opener while a session detail view is mounted. Renders nothing inline.
+ */
+export function SessionMobileDockBridge({
+  toc,
+  state,
+  actions,
+  visibleUnitCount,
+  fileChangeSummary,
+  baseDirectory,
+  onJumpToAnchor,
+  find,
+  onOpenReceipt,
+}: SessionFilterPanelProps & {
+  fileChangeSummary: FileChangeSummary;
+  baseDirectory: string;
+  onJumpToAnchor: SessionAnchorScrollHandler;
+  find: SessionMobileFindBinding;
+  onOpenReceipt: () => void;
+}) {
+  const locale = useLocale();
+  const { setSessionDock, setOpenReceipt, toggleQuickNav, quickNavOpen, closeQuickNav } =
+    useMobileSessionDock();
+  const [tray, setTray] = useState<MobileTray>(null);
+
+  const activeFilterCount = countActiveFilterChips(toc, state);
+  const fileCount = getFileTrackerItemCount(fileChangeSummary);
+  const {
+    open: findOpen,
+    query: findQuery,
+    activeIndex: findActiveIndex,
+    matchCount: findMatchCount,
+    searching: findSearching,
+    failed: findFailed,
+    onRetry: onFindRetry,
+    onChangeQuery: onFindChangeQuery,
+    onPrev: onFindPrev,
+    onNext: onFindNext,
+    onOpen: onFindOpen,
+    onClose: onFindClose,
+  } = find;
+
+  useEffect(() => {
+    setOpenReceipt(() => onOpenReceipt);
+    return () => setOpenReceipt(null);
+  }, [onOpenReceipt, setOpenReceipt]);
+
+  useEffect(() => {
+    if (!tray) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setTray(null);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [tray]);
+
+  useEffect(() => {
+    const closeTray = () => setTray(null);
+
+    const trayContent =
+      tray === "filters" ? (
+        <div
+          aria-label={t("Content filters")}
+          className="mobile-dock-tray-offset motion-menu fixed z-40 flex max-h-[min(64dvh,480px)] flex-col overflow-hidden rounded-2xl border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-overlay)]"
+        >
+          <div className="console-scrollbar overflow-y-auto overscroll-contain p-2">
+            <SessionFilterPanel
+              toc={toc}
+              state={state}
+              actions={actions}
+              visibleUnitCount={visibleUnitCount}
+            />
+          </div>
+        </div>
+      ) : tray === "files" ? (
+        <div
+          aria-label={t("File Tracker")}
+          className="mobile-dock-tray-offset motion-menu fixed z-40 flex max-h-[min(64dvh,480px)] flex-col overflow-hidden rounded-2xl border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-overlay)]"
+        >
+          <div className="console-scrollbar overflow-y-auto overscroll-contain p-2">
+            <FileChangeTracker
+              summary={fileChangeSummary}
+              baseDirectory={baseDirectory}
+              onJumpToAnchor={(anchorId, behavior) => {
+                setTray(null);
+                onJumpToAnchor(anchorId, behavior);
+              }}
+            />
+          </div>
+        </div>
+      ) : null;
+
+    const counterText = findMatchCount > 0 ? `${findActiveIndex + 1} / ${findMatchCount}` : "0 / 0";
+    const hasFindQuery = findQuery.trim().length > 0;
+
+    const bar = findOpen ? (
+      <div
+        role="search"
+        aria-label={t("Find in session")}
+        className="flex h-full items-center gap-1.5 px-2.5"
+      >
+        <Search aria-hidden="true" className="size-4 shrink-0 text-[var(--brand-ink)]" />
+        <input
+          type="search"
+          enterKeyHint="search"
+          autoFocus
+          value={findQuery}
+          onChange={(event) => onFindChangeQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Enter") {
+              event.preventDefault();
+              if (event.shiftKey) onFindPrev();
+              else onFindNext();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              onFindClose();
+            }
+          }}
+          placeholder={t("Find in session…")}
+          aria-label={t("Find in session")}
+          className="min-w-0 flex-1 bg-transparent text-base text-[var(--console-text)] placeholder:text-[var(--console-muted)] focus:outline-none"
+        />
+        {hasFindQuery ? (
+          <span
+            aria-live="polite"
+            className="console-mono inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--console-muted)] tabular-nums"
+          >
+            {findSearching ? (
+              <LoaderCircle aria-hidden="true" className="size-3 animate-spin" />
+            ) : null}
+            {findFailed ? (
+              <button type="button" className="underline" onClick={onFindRetry}>
+                {t("Retry")}
+              </button>
+            ) : (
+              counterText
+            )}
+          </span>
+        ) : null}
+        <div className="flex shrink-0 items-center gap-0.5 border-l border-[var(--console-border)] pl-1">
+          <button
+            type="button"
+            onClick={onFindPrev}
+            disabled={findMatchCount === 0}
+            aria-label={t("Previous match")}
+            className="inline-flex size-8 items-center justify-center rounded-full text-[var(--console-text)] motion-press disabled:opacity-40"
+          >
+            <ChevronUp aria-hidden="true" className="size-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onFindNext}
+            disabled={findMatchCount === 0}
+            aria-label={t("Next match")}
+            className="inline-flex size-8 items-center justify-center rounded-full text-[var(--console-text)] motion-press disabled:opacity-40"
+          >
+            <ChevronDown aria-hidden="true" className="size-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onFindClose}
+            aria-label={t("Close find")}
+            className="inline-flex size-8 items-center justify-center rounded-full bg-[var(--console-surface-muted)] text-[var(--console-text)] motion-press"
+          >
+            <X aria-hidden="true" className="size-4" />
+          </button>
+        </div>
+      </div>
+    ) : (
+      <div className="grid h-full grid-cols-4 items-center">
+        <button
+          type="button"
+          aria-expanded={quickNavOpen}
+          aria-haspopup="dialog"
+          onClick={() => {
+            setTray(null);
+            toggleQuickNav();
+          }}
+          className={cn(
+            "flex h-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-full px-1 motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
+            quickNavOpen
+              ? "bg-[var(--dock-active-pill)] font-semibold text-[var(--brand-ink)]"
+              : "text-[var(--console-muted)]",
+          )}
+        >
+          <LayoutDashboard aria-hidden="true" className="size-[19px] shrink-0" />
+          <span className="flex max-w-full items-center gap-0.5 text-[10.5px] leading-[13px]">
+            <span className="truncate">{t("Navigation")}</span>
+            {quickNavOpen ? (
+              <ChevronDown aria-hidden="true" className="size-3 shrink-0" />
+            ) : (
+              <ChevronUp aria-hidden="true" className="size-3 shrink-0" />
+            )}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          aria-expanded={tray === "filters"}
+          aria-haspopup="dialog"
+          onClick={() => {
+            closeQuickNav();
+            setTray((cur) => (cur === "filters" ? null : "filters"));
+          }}
+          className={cn(
+            "relative flex h-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-full px-1 motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
+            tray === "filters" || activeFilterCount > 0
+              ? "bg-[var(--dock-active-pill)] font-semibold text-[var(--brand-ink)]"
+              : "text-[var(--console-muted)]",
+          )}
+        >
+          <Funnel aria-hidden="true" className="size-[19px] shrink-0" />
+          <span className="flex max-w-full items-center gap-0.5 text-[10.5px] leading-[13px]">
+            <span className="truncate">{t("Filters")}</span>
+            {tray === "filters" ? (
+              <ChevronDown aria-hidden="true" className="size-3 shrink-0" />
+            ) : (
+              <ChevronUp aria-hidden="true" className="size-3 shrink-0" />
+            )}
+          </span>
+          {activeFilterCount > 0 ? (
+            <span className="console-mono absolute top-1 right-3.5 inline-flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-[var(--brand)] px-1 text-[9px] font-bold text-[var(--brand-fg)]">
+              {activeFilterCount}
+            </span>
+          ) : null}
+        </button>
+
+        <button
+          type="button"
+          disabled={fileCount === 0}
+          aria-expanded={tray === "files"}
+          aria-haspopup="dialog"
+          onClick={() => {
+            closeQuickNav();
+            setTray((cur) => (cur === "files" ? null : "files"));
+          }}
+          className={cn(
+            "relative flex h-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-full px-1 motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none disabled:opacity-40",
+            tray === "files"
+              ? "bg-[var(--dock-active-pill)] font-semibold text-[var(--brand-ink)]"
+              : "text-[var(--console-muted)]",
+          )}
+        >
+          <FileText aria-hidden="true" className="size-[19px] shrink-0" />
+          <span className="flex max-w-full items-center gap-0.5 text-[10.5px] leading-[13px]">
+            <span className="truncate">{t("Files")}</span>
+            {fileCount > 0 ? (
+              tray === "files" ? (
+                <ChevronDown aria-hidden="true" className="size-3 shrink-0" />
+              ) : (
+                <ChevronUp aria-hidden="true" className="size-3 shrink-0" />
+              )
+            ) : null}
+          </span>
+          {fileCount > 0 ? (
+            <span
+              className={cn(
+                "console-mono absolute top-1 right-3.5 inline-flex h-[15px] min-w-[15px] items-center justify-center rounded-full px-1 text-[9px] font-bold",
+                tray === "files"
+                  ? "bg-[var(--brand)] text-[var(--brand-fg)]"
+                  : "bg-[var(--console-accent)] text-[var(--console-accent-fg)]",
+              )}
+            >
+              {fileCount}
+            </span>
+          ) : null}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            closeQuickNav();
+            setTray(null);
+            onFindOpen();
+          }}
+          className="flex h-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-full px-1 text-[var(--console-muted)] motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+        >
+          <Search aria-hidden="true" className="size-[19px] shrink-0" />
+          <span className="max-w-full truncate text-[10.5px] leading-[13px]">{t("Find")}</span>
+        </button>
+      </div>
+    );
+
+    setSessionDock({
+      disableFold: findOpen || tray !== null || quickNavOpen,
+      tray: trayContent,
+      trayOpen: tray !== null,
+      onCloseTray: closeTray,
+      foldedIcon:
+        activeFilterCount > 0 ? (
+          <Funnel aria-hidden="true" className="size-4" />
+        ) : (
+          <Search aria-hidden="true" className="size-4" />
+        ),
+      foldedLabel: activeFilterCount > 0 ? t("{0} filters", [activeFilterCount]) : t("Filters"),
+      bar,
+    });
+  }, [
+    actions,
+    activeFilterCount,
+    baseDirectory,
+    closeQuickNav,
+    fileChangeSummary,
+    fileCount,
+    findActiveIndex,
+    findFailed,
+    findMatchCount,
+    findOpen,
+    findQuery,
+    findSearching,
+    locale,
+    onFindChangeQuery,
+    onFindClose,
+    onFindNext,
+    onFindOpen,
+    onFindPrev,
+    onFindRetry,
+    onJumpToAnchor,
+    quickNavOpen,
+    setSessionDock,
+    state,
+    toc,
+    toggleQuickNav,
+    tray,
+    visibleUnitCount,
+  ]);
+
+  useEffect(() => {
+    return () => setSessionDock(null);
+  }, [setSessionDock]);
+
+  return null;
+}

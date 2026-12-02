@@ -127,7 +127,7 @@ function CopyMessageButton({ msg }: { msg: Message }) {
       className={`motion-hover motion-press inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-[11px] font-medium focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none ${
         copied
           ? "opacity-100 text-[var(--positive)]"
-          : "text-[var(--console-muted)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
+          : "hover-reveal-control text-[var(--console-muted)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)]"
       }`}
     >
       {copied ? (

@@ -35,13 +35,16 @@ export function TimelineChildPanel({
   const page = useMemo(() => getTimelineChildPage(row, pageOffset), [pageOffset, row]);
 
   return (
-    <tbody id={id}>
+    <tbody id={id} className="block md:table-row-group">
       {page.rows.map((child) => (
-        <tr key={child.routeKey}>
-          <td className={cn(CHILD_CELL_CLASS, TIMELINE_TIME_CLASS)}>
+        <tr
+          key={child.routeKey}
+          className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1 border-b border-[var(--console-border)] bg-[var(--console-bg)] py-2.5 pr-3.5 pl-7 md:table-row md:border-b-0 md:p-0"
+        >
+          <td className={cn(CHILD_CELL_CLASS, TIMELINE_TIME_CLASS, "hidden md:table-cell")}>
             {formatClockTime(child.time)}
           </td>
-          <td className={cn(CHILD_CELL_CLASS, "max-w-0 pl-[30px]")}>
+          <td className="block min-w-0 p-0 md:table-cell md:max-w-0 md:border-b md:border-[var(--console-border)] md:bg-[var(--console-bg)] md:py-2.5 md:pr-3 md:pl-[30px] md:align-middle">
             <button
               type="button"
               onClick={() => onOpen(child.reference)}
@@ -60,14 +63,18 @@ export function TimelineChildPanel({
               </span>
             </button>
           </td>
-          <td className={CHILD_CELL_CLASS}>
-            <SmartTagChips tags={child.tags} limit={3} />
-          </td>
-          <td className={CHILD_CELL_CLASS} />
           <td
             className={cn(
-              CHILD_CELL_CLASS,
-              "console-mono pr-[18px] text-right text-xs whitespace-nowrap",
+              "col-span-2 block p-0 md:table-cell md:border-b md:border-[var(--console-border)] md:bg-[var(--console-bg)] md:px-3 md:py-2.5 md:align-middle",
+              child.tags.length === 0 && "hidden md:table-cell",
+            )}
+          >
+            <SmartTagChips tags={child.tags} limit={3} />
+          </td>
+          <td className={cn(CHILD_CELL_CLASS, "hidden md:table-cell")} />
+          <td
+            className={cn(
+              "console-mono row-start-1 col-start-2 block p-0 text-right text-xs whitespace-nowrap md:table-cell md:border-b md:border-[var(--console-border)] md:bg-[var(--console-bg)] md:py-2.5 md:pr-[18px] md:pl-3 md:align-middle",
             )}
           >
             {formatUsd(child.cost)}
@@ -75,8 +82,11 @@ export function TimelineChildPanel({
         </tr>
       ))}
       {page.hasPrevious || page.hasNext ? (
-        <tr>
-          <td colSpan={5} className={cn(CHILD_CELL_CLASS, "px-[18px] py-2")}>
+        <tr className="block md:table-row">
+          <td
+            colSpan={5}
+            className={cn(CHILD_CELL_CLASS, "block px-3.5 py-2 md:table-cell md:px-[18px]")}
+          >
             <div className="flex items-center justify-end gap-2">
               <span className="mr-auto text-[11px] text-[var(--console-muted)]">
                 {t("Page {0} · {1} shown", [page.pageNumber, page.rows.length])}

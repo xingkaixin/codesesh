@@ -71,10 +71,10 @@ export function ProjectTimeline({
         <SubSessionModeSwitch mode={mode} onChange={setMode} />
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[680px] border-separate border-spacing-0 text-[13px]">
+      <div className="overflow-hidden md:overflow-x-auto">
+        <table className="block w-full border-separate border-spacing-0 text-[13px] md:table md:min-w-[680px]">
           <caption className="sr-only">{t("{0} timeline", [projectName])}</caption>
-          <thead>
+          <thead className="hidden md:table-header-group">
             <tr>
               {COLUMNS.map((column) => (
                 <th

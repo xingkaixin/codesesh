@@ -47,12 +47,12 @@ function SummaryMetric({
   return (
     <div
       className={cn(
-        "flex min-w-0 flex-col gap-1 border-[var(--console-border)] px-5 py-4",
+        "flex min-w-0 flex-col gap-0.5 border-[var(--console-border)] px-3 py-3 sm:gap-1 sm:px-5 sm:py-4",
         className,
       )}
     >
-      <span className="text-xs text-[var(--console-muted)]">{label}</span>
-      <span className="console-mono text-[26px] leading-tight font-light text-[var(--console-text)]">
+      <span className="text-[11px] text-[var(--console-muted)] sm:text-xs">{label}</span>
+      <span className="console-mono truncate text-lg leading-tight font-light text-[var(--console-text)] sm:text-[26px]">
         {value}
       </span>
     </div>
@@ -259,17 +259,17 @@ export function ProjectsOverview({
           onRetry={retry}
         />
       ) : null}
-      <Panel className="grid grid-cols-1 overflow-hidden sm:grid-cols-3">
+      <Panel className="grid grid-cols-3 overflow-hidden">
         <SummaryMetric label={t("Sessions")} value={formatNumber(page.summary.sessions)} />
         <SummaryMetric
           label={t("Tokens")}
           value={formatCompact(page.summary.tokens)}
-          className="border-t sm:border-t-0 sm:border-l"
+          className="border-l"
         />
         <SummaryMetric
           label={t("Total Cost")}
           value={formatMoney(page.summary.cost)}
-          className="border-t sm:border-t-0 sm:border-l"
+          className="border-l"
         />
       </Panel>
 
@@ -287,10 +287,10 @@ export function ProjectsOverview({
         />
       </div>
 
-      <Panel className="overflow-x-auto">
-        <table className="w-full min-w-[640px] text-left text-xs">
+      <Panel className="overflow-hidden md:overflow-x-auto">
+        <table className="block w-full text-left text-xs md:table md:min-w-[640px]">
           <caption className="sr-only">{t("Projects")}</caption>
-          <thead>
+          <thead className="hidden md:table-header-group">
             <tr className="border-b border-[var(--console-border)] text-[11px] text-[var(--console-muted)]">
               <th scope="col" className="w-2/5 px-4 py-2.5 font-normal">
                 {t("Project")}
@@ -312,7 +312,7 @@ export function ProjectsOverview({
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="block md:table-row-group">
             {projects.map((project) => {
               const basePath = getProjectPath({
                 kind: project.identityKind,
@@ -324,32 +324,40 @@ export function ProjectsOverview({
               return (
                 <tr
                   key={`${project.identityKind}:${project.identityKey}`}
-                  className="border-b border-[var(--console-border)] last:border-b-0 hover:bg-[var(--console-surface-muted)]"
+                  className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-1.5 border-b border-[var(--console-border)] px-3.5 py-3 last:border-b-0 hover:bg-[var(--console-surface-muted)] md:table-row md:p-0"
                 >
-                  <th scope="row" className="max-w-0 px-4 py-2.5 font-normal">
-                    <Link
-                      to={projectTo}
-                      className="block truncate text-[13px] font-medium text-[var(--console-text)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-                    >
-                      {project.displayName}
-                    </Link>
+                  <th
+                    scope="row"
+                    className="col-span-3 block max-w-none min-w-0 p-0 text-left font-normal md:table-cell md:max-w-0 md:px-4 md:py-2.5"
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <Link
+                        to={projectTo}
+                        className="block min-w-0 flex-1 truncate text-[13.5px] font-medium text-[var(--console-text)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none md:text-[13px]"
+                      >
+                        {project.displayName}
+                      </Link>
+                      <span className="console-mono shrink-0 text-[11px] text-[var(--console-muted)] md:hidden">
+                        {formatRelativeTime(project.lastActivity)}
+                      </span>
+                    </div>
                     <span className="console-mono block truncate text-[11px] text-[var(--console-muted)]">
                       {project.identityKey}
                     </span>
                   </th>
-                  <td className="px-3 py-2.5">
+                  <td className="block p-0 md:table-cell md:px-3 md:py-2.5">
                     <ProjectAgents agents={project.agentStats} agentCatalog={agentCatalog} />
                   </td>
-                  <td className="console-mono px-3 py-2.5 text-right text-[var(--console-text)]">
+                  <td className="console-mono block p-0 text-right text-[11.5px] text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs">
                     {formatNumber(project.sessionCount)}
                   </td>
-                  <td className="console-mono px-3 py-2.5 text-right text-[var(--console-text)]">
+                  <td className="console-mono hidden px-3 py-2.5 text-right text-[var(--console-text)] md:table-cell">
                     {formatCompact(project.tokens)}
                   </td>
-                  <td className="console-mono px-3 py-2.5 text-right text-[var(--console-text)]">
+                  <td className="console-mono block p-0 text-right text-[11.5px] font-medium text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs md:font-normal">
                     {formatMoney(project.cost)}
                   </td>
-                  <td className="px-4 py-2.5 whitespace-nowrap text-[var(--console-muted)]">
+                  <td className="hidden px-4 py-2.5 whitespace-nowrap text-[var(--console-muted)] md:table-cell">
                     {formatRelativeTime(project.lastActivity)}
                   </td>
                 </tr>

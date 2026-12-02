@@ -316,7 +316,7 @@ export function SearchResultsPanel({
               ? t('{0} matches for "{1}"', [results.length, query])
               : t("{0} sessions", [results.length])}
           </span>
-          <span className="inline-flex items-center gap-1.5 text-[var(--console-muted)]">
+          <span className="pointer-fine-only items-center gap-1.5 text-[var(--console-muted)]">
             <Kbd>J</Kbd>
             <Kbd>K</Kbd> {t("Move")} <Kbd>Enter</Kbd> {t("Open")}
           </span>
@@ -348,7 +348,9 @@ export function SearchResultsPanel({
                 to={searchResultPath(result)}
                 state={{ searchQuery: query }}
                 onClick={onOpenResult}
-                onMouseEnter={() => onSelectIndex?.(index)}
+                onPointerEnter={(event) => {
+                  if (event.pointerType === "mouse") onSelectIndex?.(index);
+                }}
                 onFocus={() => onSelectIndex?.(index)}
                 data-selected={isSelected ? "true" : undefined}
                 className={cn(

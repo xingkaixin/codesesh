@@ -51,6 +51,7 @@ fn mime(path: &str) -> &'static str {
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "json" | "map" => "application/json; charset=utf-8",
+        "webmanifest" => "application/manifest+json; charset=utf-8",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -110,6 +111,10 @@ mod tests {
         assert_eq!(mime("assets/main.js"), "text/javascript; charset=utf-8");
         assert_eq!(mime("assets/main.css"), "text/css; charset=utf-8");
         assert_eq!(mime("assets/font.woff2"), "font/woff2");
+        assert_eq!(
+            mime("manifest.webmanifest"),
+            "application/manifest+json; charset=utf-8"
+        );
         assert_eq!(mime("icon/logo.svg"), "image/svg+xml");
         assert_eq!(mime("unknown.data"), "application/octet-stream");
     }

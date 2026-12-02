@@ -1,5 +1,5 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLanguagePreference } from "../../i18n/language";
 import { OverviewActiveHours } from "./OverviewActiveHours";
 
@@ -33,5 +33,16 @@ describe("active hours chart", () => {
     expect(share("Overnight")).toBe("100%");
     expect(share("Evening")).toBe("0%");
     expect(share("Weekend")).toBe("80%");
+  });
+
+  it("opens the slot tooltip on the first tap when focus precedes click", () => {
+    render(<OverviewActiveHours activity={activity} />);
+    const cell = screen.getByRole("button", { name: "Sun · 00:00–02:00 · 4 user messages" });
+    vi.spyOn(cell, "matches").mockReturnValue(false);
+
+    fireEvent.focus(cell);
+    fireEvent.click(cell);
+
+    expect(screen.getByRole("tooltip").textContent).toContain("4 user messages");
   });
 });

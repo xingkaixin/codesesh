@@ -184,8 +184,12 @@ export function OverviewDailyTokens({
                             ? "bg-[var(--console-surface-muted)]"
                             : null,
                       )}
-                      onMouseEnter={() => setActive(index)}
-                      onMouseLeave={() => setActive(null)}
+                      onPointerEnter={(event) => {
+                        if (event.pointerType === "mouse") setActive(index);
+                      }}
+                      onPointerLeave={(event) => {
+                        if (event.pointerType === "mouse") setActive(null);
+                      }}
                       onClick={
                         onSelectDay && hasActivity(bucket)
                           ? () => onSelectDay(bucket.date.slice(0, 10))

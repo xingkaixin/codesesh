@@ -12,7 +12,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useLocation, useMatches, useNavigate } from "react-router-dom";
+import { Link, useLocation, useMatches, useNavigate } from "react-router-dom";
 import type { SessionHead } from "@codesesh/contract";
 import { logClientEvent } from "./lib/api";
 import { getSessionRoutePath } from "./lib/session-indexes";
@@ -43,7 +43,14 @@ import {
 } from "./components/app/AppRouteContent";
 import { AppPageHeader, AppPageHero } from "./components/app/AppPageHeader";
 import { AppToasts } from "./components/app/AppToasts";
+import { MobileBottomNav } from "./components/app/MobileBottomNav";
+import {
+  MobileSessionDockContext,
+  type SessionDockOverride,
+} from "./components/app/MobileSessionDockContext";
+import { MobileUtilityMenu } from "./components/app/MobileUtilityMenu";
 import { SessionHeaderActions } from "./components/app/SessionHeaderActions";
+import { ChevronLeft } from "./components/ui/icons";
 import { TimeRangeControl } from "./components/app/TimeRangeControl";
 import { HubStatusNotice } from "./components/nodes/HubStatusNotice";
 import { sourceName } from "./components/nodes/SourceBadge";
@@ -60,6 +67,7 @@ import {
   sessionRoutePath,
 } from "./lib/session-indexes";
 import { useCopySessionAsMarkdown } from "./hooks/useCopySessionAsMarkdown";
+import { useMobileScrollRestoration } from "./hooks/useMobileScrollRestoration";
 import { useSessionAliasDialog } from "./hooks/useSessionAliasDialog";
 import { APP_ROUTE_IDS } from "./lib/app-routes";
 import { formatTimeWindowLabel } from "./lib/scan-format";
@@ -163,12 +171,15 @@ export default function App() {
     setPricingDrawerOpen(true);
   }, []);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
-  const [mobileNavigationPath, setMobileNavigationPath] = useState<string | null>(null);
-  const mobileNavigationOpen = mobileNavigationPath === location.pathname;
-  const setMobileNavigationOpen = useCallback(
-    (open: boolean) => setMobileNavigationPath(open ? location.pathname : null),
+  const [sessionDock, setSessionDock] = useState<SessionDockOverride | null>(null);
+  const [openSessionReceipt, setOpenSessionReceipt] = useState<(() => void) | null>(null);
+  const [quickNavPath, setQuickNavPath] = useState<string | null>(null);
+  const quickNavOpen = quickNavPath === location.pathname;
+  const toggleQuickNav = useCallback(
+    () => setQuickNavPath((cur) => (cur === location.pathname ? null : location.pathname)),
     [location.pathname],
   );
+  const closeQuickNav = useCallback(() => setQuickNavPath(null), []);
   const { sidebarCollapsed, theme, setSidebarCollapsed, setTheme } = useUiPreferences();
   const resolvedTheme = useTheme(theme);
   const { copySessionAsMarkdown, sessionCopyNotice } = useCopySessionAsMarkdown();
@@ -253,7 +264,11 @@ export default function App() {
     const nextEntries = Object.entries(location.state).filter(([key]) => key !== "searchQuery");
     navigate(
       { pathname: location.pathname, search: location.search, hash: location.hash },
-      { replace: true, state: nextEntries.length > 0 ? Object.fromEntries(nextEntries) : null },
+      {
+        replace: true,
+        preventScrollReset: true,
+        state: nextEntries.length > 0 ? Object.fromEntries(nextEntries) : null,
+      },
     );
   }, [location.hash, location.pathname, location.search, location.state, navigate]);
 
@@ -559,6 +574,7 @@ export default function App() {
         onToggleBookmark={() => toggleSessionBookmark(session, agentKey)}
         onRename={() => sessionAliases.openSession(session)}
         onCopyAsMarkdown={() => void copySessionAsMarkdown(session)}
+        onOpenReceipt={openSessionReceipt}
         resume={resumeSession}
         resumeDescriptionId={resumeDescriptionId}
       />
@@ -677,134 +693,208 @@ export default function App() {
     hubEnabled,
   );
 
+  const parentBreadcrumb =
+    routeHeader.breadcrumbs.length >= 2
+      ? routeHeader.breadcrumbs[routeHeader.breadcrumbs.length - 2]
+      : null;
+  const mobileSessionBack = sessionRouteActive
+    ? parentBreadcrumb?.to
+      ? { to: parentBreadcrumb.to, label: parentBreadcrumb.label, mono: parentBreadcrumb.mono }
+      : sessionBack
+        ? { to: sessionBack.to, label: sessionBack.label, mono: false }
+        : null
+    : null;
+  const mobileSessionBackLink = mobileSessionBack ? (
+    <Link
+      to={mobileSessionBack.to}
+      className="inline-flex min-w-0 items-center gap-1 rounded-md py-1 pr-1.5 pl-0.5 text-[13px] font-medium text-[var(--console-text)] motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+    >
+      <ChevronLeft aria-hidden="true" className="size-4 shrink-0 text-[var(--console-muted)]" />
+      <span className={mobileSessionBack.mono ? "console-mono truncate" : "truncate"}>
+        {mobileSessionBack.label}
+      </span>
+    </Link>
+  ) : undefined;
+
+  const mobileScrollReady =
+    !loading &&
+    (viewState.mode === "session"
+      ? sessionPhase.kind !== "loading"
+      : viewState.mode === "projects"
+        ? !projectsLoading
+        : true);
+  const isRestoringSavedScroll = useMobileScrollRestoration(mobileScrollReady);
+  const mobileSessionDockValue = useMemo(
+    () => ({
+      setSessionDock,
+      setOpenReceipt: setOpenSessionReceipt,
+      toggleQuickNav,
+      quickNavOpen,
+      closeQuickNav,
+      isRestoringSavedScroll,
+    }),
+    [toggleQuickNav, quickNavOpen, closeQuickNav, isRestoringSavedScroll],
+  );
+
   return (
     <ResolvedThemeContext.Provider value={resolvedTheme}>
-      <div className="console-ui flex h-dvh overflow-hidden bg-[var(--console-sidebar-bg)] text-[var(--console-text)]">
-        <a
-          href="#main"
-          className="sr-only rounded-sm border border-[var(--console-border-strong)] bg-[var(--console-surface)] px-3 py-1.5 text-xs text-[var(--console-text)] focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--console-bg)] focus-visible:outline-none"
-        >
-          {t("Skip to content")}
-        </a>
-        <ScanStatusAnnouncement visible={scanStatusVisible} issuesOnly={!isDashboardOrSearch} />
-        <AppSidebar
-          model={{
-            sidebarCollapsed,
-            mobileNavigationOpen,
-            viewState,
-            agentCatalog,
-            projects: resolvedProjects,
-            projectCount: projectPage.summary.projects,
-            projectsError,
-            projectsLoading,
-            selectedProjectNavigationId,
-            bookmarkedSessions,
-            bookmarksError,
-            bookmarksLoading,
-            sidebarSessions,
-            sidebarSessionLookup: sidebar.sidebarSessionLookup,
-            bookmarkedSidebarSessionReferences,
-            sourceNodes: sourceNodes.data?.nodes,
-            isSearchMode,
-            shortcutHelpOpen,
-            hubEnabled,
-            sessionCount: sessions.length,
-            pricingAttentionCount: pricingPending ? null : pricingAttentionCount,
-            pricingError,
-            theme,
-          }}
-          actions={{
-            onCollapse: () => setSidebarCollapsed(true),
-            onMobileNavigationOpenChange: setMobileNavigationOpen,
-            onToggleBookmark: toggleBookmark,
-            onSelectFlatSidebarSession: handleSelectFlatSidebarSession,
-            onCopySessionAsMarkdown: (sessionHead) => void copySessionAsMarkdown(sessionHead),
-            onToggleSidebarSessionBookmark: handleToggleSidebarSessionBookmark,
-            onRenameSession: sessionAliases.openSession,
-            onRenameBookmarkedSession: sessionAliases.openBookmark,
-            onRetryProjects: () => void retryProjects(),
-            onRetryBookmarks: () => void refreshBookmarks(),
-            onOpenSearch: () => {
-              setMobileNavigationOpen(false);
-              openSearchAndFocus();
-            },
-            onOpenPricing: () => {
-              setMobileNavigationOpen(false);
-              openPricingDrawer(sidebarPricingTab);
-            },
-            onManageNodes: () => {
-              setMobileNavigationOpen(false);
-              setNodesPanelOpen(true);
-            },
-            onChangeTheme: setTheme,
-            onShowShortcuts: showShortcutHelp,
-          }}
-        />
-
-        <main
-          id="main"
-          tabIndex={-1}
-          className={cn(
-            "my-2 mr-2 ml-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[var(--console-border)] bg-[var(--console-bg)] outline-none",
-            !sidebarCollapsed && "min-[1025px]:ml-0",
-          )}
-        >
-          <AppPageHeader
-            route={routeHeader}
-            mobileNavigationOpen={mobileNavigationOpen}
-            sidebarCollapsed={sidebarCollapsed}
-            onOpenMobileNavigation={() => setMobileNavigationOpen(true)}
-            onExpandSidebar={() => setSidebarCollapsed(false)}
-            actions={headerActions}
-          />
-          <AppMainContent
-            locationPath={location.pathname}
-            mode={viewState.mode}
-            searchActive={isSearchMode}
-            sessionCount={sessions.length}
-            intro={hasIntro ? intro : undefined}
+      <MobileSessionDockContext.Provider value={mobileSessionDockValue}>
+        <div className="console-ui relative flex min-h-dvh flex-col bg-[var(--console-bg)] text-[var(--console-text)] min-[1025px]:h-dvh min-[1025px]:flex-row min-[1025px]:overflow-hidden min-[1025px]:bg-[var(--console-sidebar-bg)]">
+          <a
+            href="#main"
+            className="sr-only rounded-sm border border-[var(--console-border-strong)] bg-[var(--console-surface)] px-3 py-1.5 text-xs text-[var(--console-text)] focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--console-bg)] focus-visible:outline-none"
           >
-            {content}
-          </AppMainContent>
-        </main>
-        <AppToasts messages={[sessionCopyNotice, liveNotice]} />
-        {nodesPanelOpen ? (
-          <Suspense fallback={null}>
-            <NodePanel onClose={() => setNodesPanelOpen(false)} />
-          </Suspense>
-        ) : null}
-        {pricingDrawerMounted ? (
-          <Suspense fallback={null}>
-            <PricingDrawer
-              open={pricingDrawerOpen}
-              onOpenChange={setPricingDrawerOpen}
-              initialTab={pricingDrawerTab}
-              agentCatalog={agentCatalog}
-              pricing={modelPricing}
-              scopeLabel={formatTimeWindowLabel(timeWindow)}
+            {t("Skip to content")}
+          </a>
+          <ScanStatusAnnouncement visible={scanStatusVisible} issuesOnly={!isDashboardOrSearch} />
+          <AppSidebar
+            model={{
+              sidebarCollapsed,
+              viewState,
+              agentCatalog,
+              projects: resolvedProjects,
+              projectCount: projectPage.summary.projects,
+              projectsError,
+              projectsLoading,
+              selectedProjectNavigationId,
+              bookmarkedSessions,
+              bookmarksError,
+              bookmarksLoading,
+              sidebarSessions,
+              sidebarSessionLookup: sidebar.sidebarSessionLookup,
+              bookmarkedSidebarSessionReferences,
+              sourceNodes: sourceNodes.data?.nodes,
+              isSearchMode,
+              shortcutHelpOpen,
+              hubEnabled,
+              sessionCount: sessions.length,
+              pricingAttentionCount: pricingPending ? null : pricingAttentionCount,
+              pricingError,
+              theme,
+            }}
+            actions={{
+              onCollapse: () => setSidebarCollapsed(true),
+              onToggleBookmark: toggleBookmark,
+              onSelectFlatSidebarSession: handleSelectFlatSidebarSession,
+              onCopySessionAsMarkdown: (sessionHead) => void copySessionAsMarkdown(sessionHead),
+              onToggleSidebarSessionBookmark: handleToggleSidebarSessionBookmark,
+              onRenameSession: sessionAliases.openSession,
+              onRenameBookmarkedSession: sessionAliases.openBookmark,
+              onRetryProjects: () => void retryProjects(),
+              onRetryBookmarks: () => void refreshBookmarks(),
+              onOpenSearch: openSearchAndFocus,
+              onOpenPricing: () => openPricingDrawer(sidebarPricingTab),
+              onManageNodes: () => setNodesPanelOpen(true),
+              onChangeTheme: setTheme,
+              onShowShortcuts: showShortcutHelp,
+            }}
+          />
+
+          <main
+            id="main"
+            tabIndex={-1}
+            className={cn(
+              "flex min-w-0 flex-1 flex-col bg-[var(--console-bg)] outline-none min-[1025px]:my-2 min-[1025px]:mr-2 min-[1025px]:ml-2 min-[1025px]:overflow-hidden min-[1025px]:rounded-lg min-[1025px]:border min-[1025px]:border-[var(--console-border)]",
+              !sidebarCollapsed && "min-[1025px]:ml-0",
+            )}
+          >
+            <AppPageHeader
+              route={routeHeader}
+              sidebarCollapsed={sidebarCollapsed}
+              onExpandSidebar={() => setSidebarCollapsed(false)}
+              mobileLeft={mobileSessionBackLink}
+              actions={headerActions}
+              mobileUtility={
+                !sessionRouteActive ? (
+                  <MobileUtilityMenu
+                    hubEnabled={hubEnabled}
+                    sessionCount={sessions.length}
+                    pricingAttentionCount={pricingPending ? null : pricingAttentionCount}
+                    pricingError={pricingError}
+                    onOpenPricing={() => openPricingDrawer(sidebarPricingTab)}
+                    onManageNodes={() => setNodesPanelOpen(true)}
+                    theme={theme}
+                    onChangeTheme={setTheme}
+                  />
+                ) : undefined
+              }
+            />
+            <AppMainContent
+              locationPath={location.pathname}
+              mode={viewState.mode}
+              searchActive={isSearchMode}
               sessionCount={sessions.length}
-            />
-          </Suspense>
-        ) : null}
-        {shortcutHelpOpen ? (
-          <Suspense fallback={null}>
-            <ShortcutHelpDialog
-              open={shortcutHelpOpen}
-              onClose={() => setShortcutHelpOpen(false)}
-            />
-          </Suspense>
-        ) : null}
-        {sessionAliases.target ? (
-          <Suspense fallback={null}>
-            <SessionAliasDialog
-              target={sessionAliases.target}
-              onClose={sessionAliases.close}
-              onSave={sessionAliases.save}
-              onRemove={sessionAliases.remove}
-            />
-          </Suspense>
-        ) : null}
-      </div>
+              intro={hasIntro ? intro : undefined}
+            >
+              {content}
+            </AppMainContent>
+          </main>
+          <MobileBottomNav
+            model={{
+              viewState,
+              isSearchMode,
+              projects: resolvedProjects,
+              projectCount: projectPage.summary.projects,
+              projectsLoading,
+              projectsError,
+              selectedProjectNavigationId,
+              bookmarkedSessions,
+              bookmarksLoading,
+              bookmarksError,
+              agentCatalog,
+            }}
+            actions={{
+              onOpenSearch: openSearchAndFocus,
+              onCloseSearch: closeSearch,
+              onRetryProjects: () => void retryProjects(),
+              onRetryBookmarks: () => void refreshBookmarks(),
+              onToggleBookmark: toggleBookmark,
+              onCopySessionAsMarkdown: (sessionHead) => void copySessionAsMarkdown(sessionHead),
+              onRenameBookmarkedSession: sessionAliases.openBookmark,
+            }}
+            sessionDock={sessionRouteActive ? sessionDock : null}
+            quickNavOpen={quickNavOpen}
+            onCloseQuickNav={closeQuickNav}
+          />
+          <AppToasts messages={[sessionCopyNotice, liveNotice]} />
+          {nodesPanelOpen ? (
+            <Suspense fallback={null}>
+              <NodePanel onClose={() => setNodesPanelOpen(false)} />
+            </Suspense>
+          ) : null}
+          {pricingDrawerMounted ? (
+            <Suspense fallback={null}>
+              <PricingDrawer
+                open={pricingDrawerOpen}
+                onOpenChange={setPricingDrawerOpen}
+                initialTab={pricingDrawerTab}
+                agentCatalog={agentCatalog}
+                pricing={modelPricing}
+                scopeLabel={formatTimeWindowLabel(timeWindow)}
+                sessionCount={sessions.length}
+              />
+            </Suspense>
+          ) : null}
+          {shortcutHelpOpen ? (
+            <Suspense fallback={null}>
+              <ShortcutHelpDialog
+                open={shortcutHelpOpen}
+                onClose={() => setShortcutHelpOpen(false)}
+              />
+            </Suspense>
+          ) : null}
+          {sessionAliases.target ? (
+            <Suspense fallback={null}>
+              <SessionAliasDialog
+                target={sessionAliases.target}
+                onClose={sessionAliases.close}
+                onSave={sessionAliases.save}
+                onRemove={sessionAliases.remove}
+              />
+            </Suspense>
+          ) : null}
+        </div>
+      </MobileSessionDockContext.Provider>
     </ResolvedThemeContext.Provider>
   );
 }

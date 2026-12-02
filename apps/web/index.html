@@ -2,11 +2,23 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f9f8f5" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111113" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="CodeSesh" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta
       name="description"
       content="Discover, aggregate, and visualize AI coding agent sessions."
     />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/logo.svg?v=3" />
     <title>CodeSesh</title>
     <script src="/theme-bootstrap.js"></script>
@@ -35,9 +47,20 @@
         --console-muted: #8e8e98;
       }
 
+      html {
+        background: var(--console-bg);
+        -webkit-tap-highlight-color: transparent;
+      }
+
+      @media (min-width: 1025px) {
+        html {
+          background: var(--console-sidebar-bg);
+        }
+      }
+
       body {
         margin: 0;
-        background: var(--console-sidebar-bg);
+        background: var(--console-bg);
         color: var(--console-text);
         font-family:
           "Montserrat Variable",
@@ -49,11 +72,23 @@
           sans-serif;
       }
 
+      @media (min-width: 1025px) {
+        body {
+          background: var(--console-sidebar-bg);
+        }
+      }
+
       .app-shell {
         display: flex;
-        height: 100vh;
+        min-height: 100dvh;
         flex-direction: column;
-        overflow: hidden;
+      }
+
+      @media (min-width: 1025px) {
+        .app-shell {
+          height: 100dvh;
+          overflow: hidden;
+        }
       }
 
       .app-header {

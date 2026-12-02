@@ -6,7 +6,7 @@ export function AppToasts({ messages }: { messages: (string | null)[] }) {
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed right-4 bottom-4 z-50 flex w-[min(400px,calc(100vw-32px))] flex-col gap-2.5"
+      className={`pointer-events-none fixed right-4 bottom-[calc(82px+env(safe-area-inset-bottom,0px))] z-50 flex w-[min(400px,calc(100vw-32px))] flex-col gap-2.5 min-[1025px]:bottom-4 ${visible.length === 0 ? "invisible" : ""}`}
     >
       {visible.map((message) => (
         <div

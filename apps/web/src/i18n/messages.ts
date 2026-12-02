@@ -1144,4 +1144,8 @@ export const messages = {
   finish: ["完成任务", "完了"],
   Log: ["日志", "ログ"],
   Step: ["步骤", "ステップ"],
+  Find: ["查找", "検索"],
+  "Switch project": ["切换项目", "プロジェクト切替"],
+  "Status & preferences": ["状态与偏好", "ステータスと設定"],
+  "Expand navigation": ["展开导航栏", "ナビゲーションを展開"],
 } as const;

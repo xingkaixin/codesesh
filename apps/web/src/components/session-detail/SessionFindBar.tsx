@@ -48,6 +48,7 @@ export function SessionFindBar({
       <input
         ref={inputRef}
         type="search"
+        enterKeyHint="search"
         value={query}
         onChange={(event) => onChangeQuery(event.target.value)}
         onKeyDown={(event) => {

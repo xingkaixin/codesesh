@@ -31,13 +31,22 @@ function ReceiptPlaceholder() {
 export function DeferredInteractiveReceipt({
   session,
   messagePaging,
+  open: controlledOpen,
+  onOpenChange,
 }: {
   session: SessionDetail;
   messagePaging?: SessionMessagePaging;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   useLocale();
 
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const setOpen = (next: boolean) => {
+    if (onOpenChange) onOpenChange(next);
+    else setUncontrolledOpen(next);
+  };
   const [ready, setReady] = useState(false);
   const loadMore = messagePaging?.loadMore;
   const pageLoading = messagePaging?.loading ?? false;
@@ -70,7 +79,7 @@ export function DeferredInteractiveReceipt({
           setReady(false);
           setOpen(true);
         }}
-        className="console-mono fixed right-0 top-1/2 z-40 flex h-24 w-8 -translate-y-1/2 items-center justify-center rounded-l-sm border border-r-0 border-[var(--console-border)] bg-[var(--console-surface)] text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--console-text)] shadow-[var(--shadow-overlay)] motion-hover hover:bg-[var(--console-surface-muted)] min-[1025px]:h-32 min-[1025px]:w-10"
+        className="console-mono fixed top-1/2 right-0 z-40 hidden h-32 w-10 -translate-y-1/2 items-center justify-center rounded-l-sm border border-r-0 border-[var(--console-border)] bg-[var(--console-surface)] text-[10px] font-semibold tracking-[0.14em] text-[var(--console-text)] uppercase shadow-[var(--shadow-overlay)] motion-hover hover:bg-[var(--console-surface-muted)] min-[1025px]:flex"
       >
         <span className="[writing-mode:vertical-rl]">{t("Receipt")}</span>
       </button>
@@ -141,7 +150,7 @@ export function SessionDetailAuxControls({
   const chipCount = countActiveFilterChips(toc, state);
 
   return (
-    <div className="flex flex-wrap gap-2 min-[1280px]:hidden">
+    <div className="hidden flex-wrap gap-2 min-[1025px]:flex min-[1280px]:hidden">
       <button type="button" onClick={() => onOpen("toc")} className={AUX_BUTTON_CLASS}>
         <Funnel className="size-3.5 text-[var(--brand)]" />
         {chipCount > 0 ? t("{0} filters", [chipCount]) : t("Content filters")}

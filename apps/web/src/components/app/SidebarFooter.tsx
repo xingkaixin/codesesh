@@ -25,14 +25,14 @@ const NodePanel = lazy(() =>
   import("../nodes/NodePanel").then((module) => ({ default: module.NodePanel })),
 );
 
-const LANGUAGE_OPTIONS: { value: LanguagePreference; label: string }[] = [
+export const LANGUAGE_OPTIONS: { value: LanguagePreference; label: string }[] = [
   { value: "system", label: "Follow system" },
   { value: "zh-CN", label: "简体中文" },
   { value: "en", label: "English" },
   { value: "ja", label: "日本語" },
 ];
 
-const THEME_OPTIONS: { value: Theme; label: string }[] = [
+export const THEME_OPTIONS: { value: Theme; label: string }[] = [
   { value: "light", label: "Light" },
   { value: "dark", label: "Dark" },
   { value: "system", label: "System" },
@@ -152,7 +152,7 @@ export function NodeSummary({
   );
 }
 
-const STATUS_DOT_CLASS: Record<HubNodesHealth, string> = {
+export const STATUS_DOT_CLASS: Record<HubNodesHealth, string> = {
   healthy:
     "bg-[var(--ember-live)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--ember-live)_22%,transparent)]",
   degraded:
@@ -174,7 +174,7 @@ function StatusDot({ status }: { status: HubNodesHealth }) {
   );
 }
 
-function LocalSummary({
+export function LocalSummary({
   sessionCount,
   pricingAttentionCount = 0,
   pricingError = false,

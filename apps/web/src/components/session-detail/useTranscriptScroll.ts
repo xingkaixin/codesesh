@@ -19,7 +19,7 @@ export function useTranscriptScroll(content: unknown, followTail = true, layoutV
   useLayoutEffect(() => {
     const node = containerRef.current;
     if (!node) return;
-    const parent = findScrollParent(node);
+    let parent = findScrollParent(node);
     let atBottom = false;
     let scrollHeight = getScrollHeight(parent);
     // Track both viewport-relative and content-relative positions so browser scroll-clamping
@@ -31,7 +31,18 @@ export function useTranscriptScroll(content: unknown, followTail = true, layoutV
     const getParentTop = () =>
       parent === window ? 0 : (parent as HTMLElement).getBoundingClientRect().top;
 
+    const syncParent = () => {
+      const next = findScrollParent(node);
+      if (next === parent) return false;
+      parent.removeEventListener("scroll", handleScroll);
+      parent = next;
+      programmaticScrollTop = null;
+      parent.addEventListener("scroll", handleScroll, { passive: true });
+      return true;
+    };
+
     const capture = () => {
+      syncParent();
       scrollHeight = getScrollHeight(parent);
       const currentScrollTop = getScrollTop(parent);
       atBottom =
@@ -80,6 +91,10 @@ export function useTranscriptScroll(content: unknown, followTail = true, layoutV
     };
 
     const restore = () => {
+      if (syncParent()) {
+        capture();
+        return;
+      }
       const previousScrollHeight = scrollHeight;
       const currentScrollTop = getScrollTop(parent);
       const viewportHeight = getViewportHeight(parent);
@@ -120,15 +135,21 @@ export function useTranscriptScroll(content: unknown, followTail = true, layoutV
       scheduleCapture();
     };
 
+    const handleResize = () => {
+      if (syncParent()) capture();
+    };
+
     capture();
     restoreRef.current = restore;
     captureRef.current = flushCapture;
     parent.addEventListener("scroll", handleScroll, { passive: true });
+    window.addEventListener("resize", handleResize);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(restore);
     observer?.observe(node);
     return () => {
       if (captureFrame) cancelAnimationFrame(captureFrame);
       parent.removeEventListener("scroll", handleScroll);
+      window.removeEventListener("resize", handleResize);
       observer?.disconnect();
       restoreRef.current = () => {};
       captureRef.current = () => undefined;

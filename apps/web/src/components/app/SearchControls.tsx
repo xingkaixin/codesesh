@@ -56,6 +56,7 @@ export const SearchControls = forwardRef<
           <input
             ref={inputRef}
             type="search"
+            enterKeyHint="search"
             name="session-search"
             autoComplete="off"
             autoFocus={autoFocus}
@@ -66,7 +67,7 @@ export const SearchControls = forwardRef<
           />
           <button
             type="submit"
-            className="inline-flex h-[22px] shrink-0 items-center rounded-[4px] border border-b-2 border-[var(--console-border)] bg-[var(--console-surface)] px-1.5 text-[10px] font-semibold text-[var(--console-muted)] motion-hover hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+            className="pointer-fine-only h-[22px] shrink-0 items-center rounded-[4px] border border-b-2 border-[var(--console-border)] bg-[var(--console-surface)] px-1.5 text-[10px] font-semibold text-[var(--console-muted)] motion-hover hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
           >
             <span aria-hidden="true">Enter</span>
             <span className="sr-only">{t("Search")}</span>

@@ -238,6 +238,11 @@
     /* Scrim */
     --scrim: rgba(20, 20, 25, 0.35);
 
+    /* Mobile floating dock surface (rendered on ::before so Safari samples page underneath) */
+    --dock-plate: rgb(255 255 255 / 0.84);
+    --dock-shadow: 0 4px 16px -2px rgb(20 20 25 / 0.14), 0 0 0 0.5px rgb(22 22 26 / 0.08);
+    --dock-active-pill: rgb(232 98 46 / 0.12);
+
     /* Code highlighting (consumed by the CodeSesh Prism theme) */
     --code-bg: transparent;
     --code-fg: #16161a;
@@ -361,6 +366,10 @@
 
     --scrim: rgba(0, 0, 0, 0.55);
 
+    --dock-plate: rgb(28 28 32 / 0.84);
+    --dock-shadow: 0 8px 24px -4px rgb(0 0 0 / 0.52), 0 0 0 0.5px rgb(255 255 255 / 0.1);
+    --dock-active-pill: rgb(255 122 69 / 0.16);
+
     --code-fg: #f3f2ef;
     --code-comment: #7b7a84;
     --code-keyword: #ff8ab8;
@@ -387,8 +396,33 @@
     @apply border-border;
   }
 
+  html {
+    background-color: var(--console-bg);
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  @media (min-width: 1025px) {
+    html {
+      background-color: var(--console-sidebar-bg);
+    }
+  }
+
   body {
     @apply bg-background text-foreground;
+  }
+
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+
+  button,
+  [role="button"] {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
   }
 }
 
@@ -624,16 +658,86 @@
       transform var(--tt-out-dur) var(--tt-out-ease);
   }
 
-  /* The appear delay belongs ONLY to the hover rule so leaving
-     the trigger snaps the delay back to 0 and the disappear
-     plays immediately. */
-  .t-tt-wrap:hover .t-tt,
+  /* Focus stays outside the hover media query so keyboard users keep tooltip access. */
   .t-tt-trigger:focus-visible + .t-tt {
     opacity: 1;
     transform: translate(-50%, 0) scale(1);
     transition-duration: var(--tt-in-dur);
     transition-timing-function: var(--tt-in-ease);
     transition-delay: var(--tt-delay);
+  }
+
+  /* Frosted dock surface rendered on ::before so Safari's toolbar samples the page underneath. */
+  .mobile-dock-surface {
+    position: relative;
+    background: transparent;
+  }
+
+  .mobile-dock-surface::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: var(--dock-plate);
+    backdrop-filter: blur(18px) saturate(1.4);
+    -webkit-backdrop-filter: blur(18px) saturate(1.4);
+    box-shadow: var(--dock-shadow);
+    transition:
+      opacity 220ms var(--ease-out),
+      transform 280ms var(--ease-out);
+  }
+
+  /* Hide hover-only controls only on devices with fine hover pointers, never by viewport width. */
+  .hover-reveal-control {
+    opacity: 1;
+  }
+
+  .pointer-fine-only {
+    display: none;
+  }
+
+  .mobile-dock-inset {
+    right: max(12px, env(safe-area-inset-right, 0px));
+    left: max(12px, env(safe-area-inset-left, 0px));
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .mobile-dock-bar {
+    height: 56px;
+  }
+
+  .mobile-dock-folded {
+    height: 40px;
+  }
+
+  .mobile-dock-tray-offset {
+    right: max(12px, env(safe-area-inset-right, 0px));
+    left: max(12px, env(safe-area-inset-left, 0px));
+    bottom: calc(78px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Installed standalone PWAs have no Safari bottom toolbar, so match iOS's own tab bar measure. */
+  @media (display-mode: standalone) {
+    .mobile-dock-inset {
+      right: max(21px, env(safe-area-inset-right, 0px));
+      left: max(21px, env(safe-area-inset-left, 0px));
+      bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .mobile-dock-bar {
+      height: 62px;
+    }
+
+    .mobile-dock-folded {
+      height: 44px;
+    }
+
+    .mobile-dock-tray-offset {
+      right: max(21px, env(safe-area-inset-right, 0px));
+      left: max(21px, env(safe-area-inset-left, 0px));
+      bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+    }
   }
 
   .session-timeline-floating-tooltip {
@@ -719,9 +823,48 @@
   --tw-ring-offset-color: var(--console-bg);
 }
 
+/* Unlayered so coarse-pointer 16px floor beats Tailwind text-xs/text-sm utilities and prevents iOS zoom on mobile viewports. */
+@media (pointer: coarse) and (max-width: 1024px) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
 @media (hover: hover) and (pointer: fine) {
   .session-timeline-segment:hover {
     opacity: 0.88;
+  }
+
+  .t-tt-wrap:hover .t-tt {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+    transition-duration: var(--tt-in-dur);
+    transition-timing-function: var(--tt-in-ease);
+    transition-delay: var(--tt-delay);
+  }
+
+  .console-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: var(--console-muted);
+  }
+
+  .console-markdown a:hover {
+    color: var(--brand-hover);
+  }
+
+  .hover-reveal-control {
+    opacity: 0;
+  }
+
+  .group:hover .hover-reveal-control,
+  .group:focus-within .hover-reveal-control,
+  .hover-reveal-control:focus-visible {
+    opacity: 1;
+  }
+
+  .pointer-fine-only {
+    display: inline-flex;
   }
 }
 
@@ -810,10 +953,6 @@
 .console-scrollbar::-webkit-scrollbar-thumb {
   background: var(--console-border-strong);
   border-radius: 2px;
-}
-
-.console-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: var(--console-muted);
 }
 
 .console-scrollbar {
@@ -941,10 +1080,6 @@
 .console-markdown a {
   color: var(--brand-ink);
   text-decoration: underline;
-}
-
-.console-markdown a:hover {
-  color: var(--brand-hover);
 }
 
 .console-markdown-link {

@@ -52,6 +52,8 @@ import type { LoadedSessionFindMatch } from "./session-detail/session-find";
 import { useSessionFind, useSessionFindState } from "./session-detail/useSessionFind";
 import { SessionStats } from "./session-detail/SessionStats";
 import { SessionSubSessions } from "./session-detail/SessionSubSessions";
+import { useMobileSessionDock } from "./app/MobileSessionDockContext";
+import { SessionMobileDockBridge } from "./session-detail/SessionMobileDock";
 import {
   findScrollParent,
   isWindowScrollParent,
@@ -184,6 +186,8 @@ export function SessionDetail({
   const sessionReference = formatSessionReference(session.reference);
   const { state: filterState, actions: filterActions } = useSessionFilters(toc, sessionReference);
   const [openAuxPanel, setOpenAuxPanel] = useState<"toc" | "files" | null>(null);
+  const [receiptOpen, setReceiptOpen] = useState(false);
+  const openReceipt = useCallback(() => setReceiptOpen(true), []);
   const findState = useSessionFindState(sessionReference);
   const searchingAll = findState.state.open && Boolean(findState.state.query.trim());
   const selection = useMemo(
@@ -316,8 +320,9 @@ export function SessionDetail({
     [displayModel, handleJumpToMessageAnchor],
   );
 
+  const { isRestoringSavedScroll } = useMobileSessionDock();
   const jumpToSearchMessage = useEffectEvent(() => {
-    if (targetMessageIndex == null) return;
+    if (targetMessageIndex == null || isRestoringSavedScroll()) return;
     const target = displayModel.resolveSourceMessageAnchor(targetMessageIndex);
     if (!target) return;
     let cancelled = false;
@@ -332,7 +337,7 @@ export function SessionDetail({
           ) ?? [];
       if (animations.length)
         await Promise.allSettled(animations.map((animation) => animation.finished));
-      if (!cancelled)
+      if (!cancelled && !isRestoringSavedScroll())
         frame = requestAnimationFrame(() =>
           handleJumpToMessageAnchor(target.anchorId, target.messageIndex, "auto"),
         );
@@ -501,7 +506,7 @@ export function SessionDetail({
                   type="button"
                   aria-expanded={sessionFind.open}
                   onClick={sessionFind.open ? sessionFind.closeFind : sessionFind.openFind}
-                  className="motion-hover inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+                  className="motion-hover hidden h-7 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none min-[1025px]:inline-flex"
                 >
                   <Search aria-hidden="true" className="size-3.5 text-[var(--console-muted)]" />
                   {t("Find in session")}
@@ -526,21 +531,23 @@ export function SessionDetail({
             </div>
           </div>
           {sessionFind.open || filteredMessages.length > 0 ? (
-            <div className="sticky top-0 z-20 -mx-2 flex flex-col gap-2 bg-[var(--console-bg)] px-2 py-3">
+            <div className="sticky top-[calc(46px+env(safe-area-inset-top,0px))] z-20 -mx-2 flex flex-col gap-2 bg-[var(--console-bg)] px-2 py-2.5 min-[1025px]:top-0 min-[1025px]:py-3">
               {sessionFind.open ? (
-                <SessionFindBar
-                  query={sessionFind.query}
-                  inputRef={sessionFind.inputRef}
-                  activeIndex={sessionFind.activeIndex}
-                  matchCount={sessionFind.matchCount}
-                  searching={sessionFind.searching}
-                  failed={sessionFind.failed}
-                  onRetry={sessionFind.retry}
-                  onChangeQuery={sessionFind.updateQuery}
-                  onPrev={sessionFind.goPrev}
-                  onNext={sessionFind.goNext}
-                  onClose={sessionFind.closeFind}
-                />
+                <div className="hidden min-[1025px]:block">
+                  <SessionFindBar
+                    query={sessionFind.query}
+                    inputRef={sessionFind.inputRef}
+                    activeIndex={sessionFind.activeIndex}
+                    matchCount={sessionFind.matchCount}
+                    searching={sessionFind.searching}
+                    failed={sessionFind.failed}
+                    onRetry={sessionFind.retry}
+                    onChangeQuery={sessionFind.updateQuery}
+                    onPrev={sessionFind.goPrev}
+                    onNext={sessionFind.goNext}
+                    onClose={sessionFind.closeFind}
+                  />
+                </div>
               ) : null}
               {filteredMessages.length > 0 && (
                 <SessionMessageTimeline
@@ -593,7 +600,36 @@ export function SessionDetail({
           {pagingFooter}
         </div>
       </div>
-      <DeferredInteractiveReceipt session={session} messagePaging={messagePaging} />
+      <DeferredInteractiveReceipt
+        session={session}
+        messagePaging={messagePaging}
+        open={receiptOpen}
+        onOpenChange={setReceiptOpen}
+      />
+      <SessionMobileDockBridge
+        toc={toc}
+        state={filterState}
+        actions={filterActions}
+        visibleUnitCount={visibleUnitCount}
+        fileChangeSummary={fileChangeSummary}
+        baseDirectory={session.directory}
+        onJumpToAnchor={handleJumpToAnchor}
+        onOpenReceipt={openReceipt}
+        find={{
+          open: sessionFind.open,
+          query: sessionFind.query,
+          activeIndex: sessionFind.activeIndex,
+          matchCount: sessionFind.matchCount,
+          searching: sessionFind.searching,
+          failed: sessionFind.failed,
+          onRetry: sessionFind.retry,
+          onChangeQuery: sessionFind.updateQuery,
+          onPrev: sessionFind.goPrev,
+          onNext: sessionFind.goNext,
+          onOpen: sessionFind.openFind,
+          onClose: sessionFind.closeFind,
+        }}
+      />
     </div>
   );
 }
