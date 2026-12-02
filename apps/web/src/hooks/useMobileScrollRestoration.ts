@@ -1,0 +1,159 @@
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useLocation, useNavigationType } from "react-router-dom";
+
+const MAX_SAVED_ENTRIES = 64;
+const DESKTOP_MEDIA_QUERY = "(min-width: 1025px)";
+const RESTORE_SETTLE_TIMEOUT_MS = 1500;
+
+function isDesktopViewport(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia(DESKTOP_MEDIA_QUERY).matches
+  );
+}
+
+function scrollWindowTo(top: number) {
+  if (typeof window === "undefined" || typeof window.scrollTo !== "function") return;
+  try {
+    window.scrollTo({ top, left: 0, behavior: "auto" });
+  } catch {
+    // jsdom does not implement window.scrollTo.
+  }
+}
+
+/**
+ * Restores document scroll position on mobile viewports (< 1025px), where window
+ * is the scroll container: new routes open at top, same-route replace keeps its
+ * offset, and browser Back/Forward waits until async route content is scrollable
+ * before restoring the saved offset.
+ */
+export function useMobileScrollRestoration(ready: boolean) {
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const savedPositionsRef = useRef<Map<string, number>>(new Map());
+  const prevRef = useRef<{ key: string; pathname: string } | null>(null);
+  const pendingRestoreRef = useRef<{ key: string; top: number } | null>(null);
+  const readyRef = useRef(ready);
+  const locationKeyRef = useRef(location.key);
+
+  useLayoutEffect(() => {
+    readyRef.current = ready;
+    locationKeyRef.current = location.key;
+  }, [ready, location.key]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("scrollRestoration" in window.history)) return;
+    const previous = window.history.scrollRestoration;
+    window.history.scrollRestoration = "manual";
+    return () => {
+      window.history.scrollRestoration = previous;
+    };
+  }, []);
+
+  const rememberPosition = useCallback((key: string, top: number) => {
+    const map = savedPositionsRef.current;
+    map.delete(key);
+    map.set(key, top);
+    while (map.size > MAX_SAVED_ENTRIES) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }, []);
+
+  const tryApplyPendingRestore = useCallback(() => {
+    const pending = pendingRestoreRef.current;
+    if (!pending || pending.key !== locationKeyRef.current || !readyRef.current) return;
+    if (isDesktopViewport()) {
+      pendingRestoreRef.current = null;
+      return;
+    }
+    if (pending.top <= 0) {
+      scrollWindowTo(0);
+      pendingRestoreRef.current = null;
+      return;
+    }
+    const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    if (maxScroll >= pending.top) {
+      scrollWindowTo(pending.top);
+      pendingRestoreRef.current = null;
+    } else if (maxScroll > 0) {
+      scrollWindowTo(maxScroll);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onScroll = () => {
+      if (isDesktopViewport() || !readyRef.current || pendingRestoreRef.current) return;
+      rememberPosition(locationKeyRef.current, window.scrollY);
+    };
+    const cancelPending = () => {
+      pendingRestoreRef.current = null;
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("wheel", cancelPending, { passive: true });
+    window.addEventListener("touchstart", cancelPending, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("wheel", cancelPending);
+      window.removeEventListener("touchstart", cancelPending);
+    };
+  }, [rememberPosition]);
+
+  useLayoutEffect(() => {
+    const prev = prevRef.current;
+    prevRef.current = { key: location.key, pathname: location.pathname };
+    if (!prev || prev.key === location.key) return;
+
+    if (isDesktopViewport()) {
+      pendingRestoreRef.current = null;
+      return;
+    }
+
+    if (navigationType === "POP") {
+      const saved = savedPositionsRef.current.get(location.key) ?? 0;
+      pendingRestoreRef.current = { key: location.key, top: saved };
+      tryApplyPendingRestore();
+      return;
+    }
+
+    pendingRestoreRef.current = null;
+    if (navigationType === "REPLACE" && prev.pathname === location.pathname) {
+      rememberPosition(location.key, window.scrollY);
+      return;
+    }
+
+    if (prev.pathname !== location.pathname) {
+      scrollWindowTo(0);
+      rememberPosition(location.key, 0);
+    }
+  }, [location.key, location.pathname, navigationType, rememberPosition, tryApplyPendingRestore]);
+
+  useEffect(() => {
+    if (!ready || !pendingRestoreRef.current) return;
+    tryApplyPendingRestore();
+    if (!pendingRestoreRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      pendingRestoreRef.current = null;
+    }, RESTORE_SETTLE_TIMEOUT_MS);
+
+    if (typeof ResizeObserver === "undefined") {
+      return () => window.clearTimeout(timer);
+    }
+    const observer = new ResizeObserver(() => {
+      tryApplyPendingRestore();
+      if (!pendingRestoreRef.current) {
+        window.clearTimeout(timer);
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.body);
+    return () => {
+      window.clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [ready, location.key, tryApplyPendingRestore]);
+}

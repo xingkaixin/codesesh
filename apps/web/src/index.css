@@ -823,8 +823,8 @@
   --tw-ring-offset-color: var(--console-bg);
 }
 
-/* Unlayered so coarse-pointer 16px floor beats Tailwind text-xs/text-sm utilities and prevents iOS zoom. */
-@media (pointer: coarse) {
+/* Unlayered so coarse-pointer 16px floor beats Tailwind text-xs/text-sm utilities and prevents iOS zoom on mobile viewports. */
+@media (pointer: coarse) and (max-width: 1024px) {
   input:not([type="checkbox"]):not([type="radio"]),
   textarea,
   select {

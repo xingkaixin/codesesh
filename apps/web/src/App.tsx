@@ -12,7 +12,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Link, ScrollRestoration, useLocation, useMatches, useNavigate } from "react-router-dom";
+import { Link, useLocation, useMatches, useNavigate } from "react-router-dom";
 import type { SessionHead } from "@codesesh/contract";
 import { logClientEvent } from "./lib/api";
 import { getSessionRoutePath } from "./lib/session-indexes";
@@ -67,6 +67,7 @@ import {
   sessionRoutePath,
 } from "./lib/session-indexes";
 import { useCopySessionAsMarkdown } from "./hooks/useCopySessionAsMarkdown";
+import { useMobileScrollRestoration } from "./hooks/useMobileScrollRestoration";
 import { useSessionAliasDialog } from "./hooks/useSessionAliasDialog";
 import { APP_ROUTE_IDS } from "./lib/app-routes";
 import { formatTimeWindowLabel } from "./lib/scan-format";
@@ -273,7 +274,11 @@ export default function App() {
     const nextEntries = Object.entries(location.state).filter(([key]) => key !== "searchQuery");
     navigate(
       { pathname: location.pathname, search: location.search, hash: location.hash },
-      { replace: true, state: nextEntries.length > 0 ? Object.fromEntries(nextEntries) : null },
+      {
+        replace: true,
+        preventScrollReset: true,
+        state: nextEntries.length > 0 ? Object.fromEntries(nextEntries) : null,
+      },
     );
   }, [location.hash, location.pathname, location.search, location.state, navigate]);
 
@@ -721,10 +726,18 @@ export default function App() {
     </Link>
   ) : undefined;
 
+  const mobileScrollReady =
+    !loading &&
+    (viewState.mode === "session"
+      ? sessionPhase.kind !== "loading"
+      : viewState.mode === "projects"
+        ? !projectsLoading
+        : true);
+  useMobileScrollRestoration(mobileScrollReady);
+
   return (
     <ResolvedThemeContext.Provider value={resolvedTheme}>
       <MobileSessionDockContext.Provider value={mobileSessionDockValue}>
-        <ScrollRestoration />
         <div className="console-ui relative flex min-h-dvh flex-col bg-[var(--console-bg)] text-[var(--console-text)] min-[1025px]:h-dvh min-[1025px]:flex-row min-[1025px]:overflow-hidden min-[1025px]:bg-[var(--console-sidebar-bg)]">
           <a
             href="#main"
