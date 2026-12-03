@@ -28,7 +28,11 @@ import { OverviewAgentBreakdown, OverviewModelBreakdown } from "./OverviewBreakd
 import { OverviewDailyTokens } from "./OverviewDailyTokens";
 import { OverviewFilterBar } from "./OverviewFilterBar";
 import { OverviewProjectKpis } from "./OverviewProjectKpis";
-import { OverviewSkeleton } from "./OverviewSkeleton";
+import {
+  OverviewChartsSkeleton,
+  OverviewProjectKpisSkeleton,
+  OverviewSkeleton,
+} from "./OverviewSkeleton";
 import { OverviewSummary } from "./OverviewSummary";
 
 export function OverviewScreen({
@@ -179,10 +183,20 @@ export function OverviewScreen({
           </div>
           <OverviewActiveHours activity={dashboard.activeHours} />
         </>
-      ) : error ? null : (
-        <OverviewSkeleton />
+      ) : error ? (
+        children
+      ) : project ? (
+        <>
+          <OverviewProjectKpisSkeleton />
+          {children}
+          <OverviewChartsSkeleton />
+        </>
+      ) : (
+        <>
+          <OverviewSkeleton embedded />
+          {children}
+        </>
       )}
-      {!dashboard ? children : null}
     </div>
   );
 }

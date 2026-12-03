@@ -622,42 +622,41 @@ export default function App() {
           (officialAvailableCount > 0 || pricingOverrides.length > 0)
         ? "overrides"
         : "unmatched";
-  const intro = (
-    <>
-      {routeHeader.hero ? (
-        <AppPageHero hero={routeHeader.hero}>
-          {sessionSourceNodeId ? (
-            <Suspense fallback={null}>
-              <SessionSourceDetails
-                sourceNodeId={sessionSourceNodeId}
-                canResume={Boolean(resumeSession?.resumeCommandPrefix)}
-                resumeDescriptionId={resumeDescriptionId}
-              />
-            </Suspense>
-          ) : null}
-        </AppPageHero>
+  const intro = routeHeader.hero ? (
+    <AppPageHero hero={routeHeader.hero}>
+      {sessionSourceNodeId ? (
+        <Suspense fallback={<div aria-hidden="true" className="mt-2 h-16" />}>
+          <SessionSourceDetails
+            sourceNodeId={sessionSourceNodeId}
+            canResume={Boolean(resumeSession?.resumeCommandPrefix)}
+            resumeDescriptionId={resumeDescriptionId}
+          />
+        </Suspense>
       ) : null}
-      {scanStatusVisible || pricingNoticeVisible ? (
-        <div className="flex flex-wrap items-start gap-2">
-          {scanStatusVisible ? (
-            <Suspense fallback={null}>
-              <ScanStatusNotice visible issuesOnly={!isDashboardOrSearch} />
-            </Suspense>
-          ) : null}
-          {pricingNoticeVisible ? (
-            <PricingNotice
-              visible
-              attentionCount={pricingAttentionCount}
-              unmatchedCount={unmatchedModelCount ?? 0}
-              officialAvailableCount={officialAvailableCount}
-              unmatchedError={pricingUnmatchedError}
-              overridesError={pricingOverridesError}
-              onRetry={retryPricing}
-              onOpenPricing={openPricingDrawer}
-              onDismiss={() => setPricingNoticeDismissed(true)}
-            />
-          ) : null}
-        </div>
+    </AppPageHero>
+  ) : undefined;
+  const hasFloatingNotices = Boolean(
+    scanStatusVisible || pricingNoticeVisible || hubEnabled || sessionLoadNotice,
+  );
+  const floatingNotices = hasFloatingNotices ? (
+    <>
+      {scanStatusVisible ? (
+        <Suspense fallback={null}>
+          <ScanStatusNotice visible issuesOnly={!isDashboardOrSearch} />
+        </Suspense>
+      ) : null}
+      {pricingNoticeVisible ? (
+        <PricingNotice
+          visible
+          attentionCount={pricingAttentionCount}
+          unmatchedCount={unmatchedModelCount ?? 0}
+          officialAvailableCount={officialAvailableCount}
+          unmatchedError={pricingUnmatchedError}
+          overridesError={pricingOverridesError}
+          onRetry={retryPricing}
+          onOpenPricing={openPricingDrawer}
+          onDismiss={() => setPricingNoticeDismissed(true)}
+        />
       ) : null}
       {hubEnabled ? (
         <HubStatusNotice
@@ -668,7 +667,7 @@ export default function App() {
       {sessionLoadNotice ? (
         <div
           role={sessionLoadNotice.status === "failed" ? "alert" : "status"}
-          className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--console-warning-border)] bg-[var(--console-warning-bg)] px-3 py-2 text-xs text-[var(--console-warning)]"
+          className="flex max-w-full flex-wrap items-center gap-2 rounded-[10px] border border-[var(--console-warning-border)] bg-[var(--console-warning-bg)] px-3 py-2 text-xs text-[var(--console-warning)] shadow-[var(--shadow-overlay)]"
         >
           <span>{sessionsError ?? t("Loading sessions… Results are not yet complete.")}</span>
           {sessionLoadNotice.status === "failed" ? (
@@ -684,14 +683,7 @@ export default function App() {
         </div>
       ) : null}
     </>
-  );
-  const hasIntro = Boolean(
-    routeHeader.hero ||
-    scanStatusVisible ||
-    pricingNoticeVisible ||
-    sessionLoadNotice ||
-    hubEnabled,
-  );
+  ) : null;
 
   const parentBreadcrumb =
     routeHeader.breadcrumbs.length >= 2
@@ -824,10 +816,11 @@ export default function App() {
               mode={viewState.mode}
               searchActive={isSearchMode}
               sessionCount={sessions.length}
-              intro={hasIntro ? intro : undefined}
+              intro={intro}
             >
               {content}
             </AppMainContent>
+            <AppToasts messages={[sessionCopyNotice, liveNotice]} notices={floatingNotices} />
           </main>
           <MobileBottomNav
             model={{
@@ -856,7 +849,6 @@ export default function App() {
             quickNavOpen={quickNavOpen}
             onCloseQuickNav={closeQuickNav}
           />
-          <AppToasts messages={[sessionCopyNotice, liveNotice]} />
           {nodesPanelOpen ? (
             <Suspense fallback={null}>
               <NodePanel onClose={() => setNodesPanelOpen(false)} />

@@ -16,6 +16,7 @@ import { sessionRoutePath, type IndexedSession } from "../lib/session-indexes";
 import type { TimeWindowPreset } from "../lib/time-window";
 import { AgentIcon } from "./AgentIcon";
 import { OverviewScreen } from "./overview/OverviewScreen";
+import { OverviewProjectKpisSkeleton } from "./overview/OverviewSkeleton";
 import { ProjectTimeline } from "./project-timeline/ProjectTimeline";
 import { ResourceLoadFailure } from "./ResourceLoadFailure";
 import { Panel } from "./ui/panel";
@@ -216,9 +217,35 @@ export function ProjectsOverview({
             onRetry={retry}
           />
         ) : (
-          <Panel className="p-6 text-sm text-[var(--console-muted)]">
-            {t("Loading projects...")}
-          </Panel>
+          <div className="space-y-4">
+            <span className="sr-only">{t("Loading projects...")}</span>
+            <Panel aria-hidden="true" className="grid grid-cols-3 overflow-hidden">
+              {[0, 1, 2].map((slot) => (
+                <div
+                  key={slot}
+                  className={
+                    slot > 0 ? "border-l border-[var(--console-border)] px-5 py-4" : "px-5 py-4"
+                  }
+                >
+                  <div className="skeleton-shimmer h-3 w-16 rounded-sm" />
+                  <div className="skeleton-shimmer mt-2 h-7 w-24 rounded-sm" />
+                </div>
+              ))}
+            </Panel>
+            <Panel aria-hidden="true" className="overflow-hidden">
+              {Array.from({ length: 6 }, (_, index) => (
+                <div
+                  key={index}
+                  className="flex items-center justify-between gap-4 border-b border-[var(--console-border)] px-4 py-3 last:border-b-0"
+                >
+                  <div className="skeleton-shimmer h-4 w-2/5 rounded-sm" />
+                  <div className="skeleton-shimmer h-3.5 w-16 rounded-sm" />
+                  <div className="skeleton-shimmer h-3.5 w-14 rounded-sm" />
+                  <div className="skeleton-shimmer h-3.5 w-16 rounded-sm" />
+                </div>
+              ))}
+            </Panel>
+          </div>
         )}
       </div>
     );
@@ -288,11 +315,19 @@ export function ProjectsOverview({
       </div>
 
       <Panel className="overflow-hidden md:overflow-x-auto">
-        <table className="block w-full text-left text-xs md:table md:min-w-[640px]">
+        <table className="block w-full text-left text-xs md:table md:min-w-[640px] md:table-fixed">
           <caption className="sr-only">{t("Projects")}</caption>
+          <colgroup className="hidden md:table-column-group">
+            <col className="w-[40%]" />
+            <col className="w-[16%]" />
+            <col className="w-[10%]" />
+            <col className="w-[10%]" />
+            <col className="w-[10%]" />
+            <col className="w-[14%]" />
+          </colgroup>
           <thead className="hidden md:table-header-group">
             <tr className="border-b border-[var(--console-border)] text-[11px] text-[var(--console-muted)]">
-              <th scope="col" className="w-2/5 px-4 py-2.5 font-normal">
+              <th scope="col" className="px-4 py-2.5 font-normal">
                 {t("Project")}
               </th>
               <th scope="col" className="px-3 py-2.5 font-normal">
@@ -357,7 +392,7 @@ export function ProjectsOverview({
                   <td className="console-mono block p-0 text-right text-[11.5px] font-medium text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs md:font-normal">
                     {formatMoney(project.cost)}
                   </td>
-                  <td className="hidden px-4 py-2.5 whitespace-nowrap text-[var(--console-muted)] md:table-cell">
+                  <td className="console-mono hidden px-4 py-2.5 whitespace-nowrap text-[var(--console-muted)] md:table-cell">
                     {formatRelativeTime(project.lastActivity)}
                   </td>
                 </tr>
@@ -368,7 +403,7 @@ export function ProjectsOverview({
       </Panel>
 
       <div className="flex items-center justify-between gap-3 text-xs text-[var(--console-muted)]">
-        <span>
+        <span className="tabular-nums">
           {t("Page {0} · {1} shown", [pagination.pageNumber, formatNumber(projects.length)])}
         </span>
         <div className="flex items-center gap-2">
@@ -526,9 +561,20 @@ export function ProjectDashboardView({
 
   if (loading) {
     return (
-      <Panel className="mx-auto max-w-4xl p-6 text-sm text-[var(--console-muted)]">
-        {t("Loading project...")}
-      </Panel>
+      <div className="mx-auto flex max-w-6xl flex-col gap-5">
+        <span className="sr-only">{t("Loading project...")}</span>
+        <div aria-hidden="true" className="space-y-2">
+          <div className="skeleton-shimmer h-7 w-56 rounded-sm" />
+          <div className="skeleton-shimmer h-3.5 w-80 max-w-full rounded-sm" />
+        </div>
+        <OverviewProjectKpisSkeleton />
+        <Panel aria-hidden="true" className="space-y-3 p-5">
+          <div className="skeleton-shimmer h-4 w-32 rounded-sm" />
+          <div className="skeleton-shimmer h-12 w-full rounded-sm" />
+          <div className="skeleton-shimmer h-12 w-full rounded-sm" />
+          <div className="skeleton-shimmer h-12 w-full rounded-sm" />
+        </Panel>
+      </div>
     );
   }
 
