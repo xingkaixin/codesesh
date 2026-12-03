@@ -72,7 +72,15 @@ function terminalBlock(source: string, meta: string | null | undefined, locale: 
             el("span", { dataCopyIcon: "idle", dataActive: "true" }, [svg(CopyIcon)]),
             el("span", { dataCopyIcon: "done" }, [svg(CheckIcon)]),
           ]),
-          el("span", { dataCopyText: "" }, [text(labels.copyCommand)]),
+          el("span", { className: ["copy-label-stack"] }, [
+            el("span", { className: ["copy-label-ghost"], ariaHidden: "true" }, [
+              text(labels.copyCommand),
+            ]),
+            el("span", { className: ["copy-label-ghost"], ariaHidden: "true" }, [
+              text(labels.copied),
+            ]),
+            el("span", { dataCopyText: "" }, [text(labels.copyCommand)]),
+          ]),
         ],
       ),
     ]),

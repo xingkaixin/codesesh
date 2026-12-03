@@ -98,41 +98,45 @@ const methods = [
       </button>
     ))}
   </div>
-  {methods.map((method, index) => (
-    <div
-      class="ipanel"
-      role="tabpanel"
-      id={`${id}-panel-${method.id}`}
-      aria-labelledby={`${id}-tab-${method.id}`}
-      data-install-panel={method.id}
-      hidden={index !== 0}
-    >
-      <InstallCommand
-        locale={locale}
-        command={method.command}
-        method={method.id}
-        placement={id}
-        tone={tone}
-      />
-      <p class="cnote">
-        {method.note}
-        {method.id !== "npm" && (
-          <>
-            <br />
-            {startBefore}
-            <code>codesesh</code>
-            {startAfter}
-          </>
-        )}
-        {method.update && (
-          <>
-            <br />
-            {labels.update} <code>{method.update}</code>
-          </>
-        )}
-      </p>
-    </div>
-  ))}
+  <div class="ipanels">
+    {methods.map((method, index) => (
+      <div
+        class="ipanel"
+        role="tabpanel"
+        id={`${id}-panel-${method.id}`}
+        aria-labelledby={`${id}-tab-${method.id}`}
+        data-install-panel={method.id}
+        data-active={index === 0 ? "true" : "false"}
+        aria-hidden={index !== 0 ? "true" : undefined}
+        inert={index !== 0 || undefined}
+      >
+        <InstallCommand
+          locale={locale}
+          command={method.command}
+          method={method.id}
+          placement={id}
+          tone={tone}
+        />
+        <p class="cnote">
+          {method.note}
+          {method.id !== "npm" && (
+            <>
+              <br />
+              {startBefore}
+              <code>codesesh</code>
+              {startAfter}
+            </>
+          )}
+          {method.update && (
+            <>
+              <br />
+              {labels.update} <code>{method.update}</code>
+            </>
+          )}
+        </p>
+      </div>
+    ))}
+  </div>
 </div>
 
 <script>
@@ -156,7 +160,10 @@ const methods = [
           tab.tabIndex = active ? 0 : -1;
         });
         panels.forEach((panel) => {
-          panel.hidden = panel.dataset.installPanel !== method;
+          const active = panel.dataset.installPanel === method;
+          panel.dataset.active = String(active);
+          panel.setAttribute("aria-hidden", String(!active));
+          panel.inert = !active;
         });
         if (changed && method) {
           void trackEvent("install-tab", {
@@ -252,8 +259,17 @@ const methods = [
   .is-monolith [role="tab"]:focus-visible {
     outline-color: #ff7a45;
   }
-  .ipanel {
+  .ipanels {
+    display: grid;
     margin-top: 12px;
+  }
+  .ipanel {
+    grid-area: 1 / 1;
+    min-width: 0;
+  }
+  .ipanel[data-active="false"] {
+    visibility: hidden;
+    pointer-events: none;
   }
   .cnote {
     margin: 12px 0 0;
