@@ -110,14 +110,14 @@ function Metric({
         divided ? "border-t border-[var(--console-border)] md:border-t-0 md:border-l" : null,
       )}
     >
-      <div className="flex items-center gap-2 text-xs text-[var(--console-muted)]">
-        <h3 className="font-normal">{label}</h3>
+      <div className="flex min-h-5 items-center gap-1.5 text-xs text-[var(--console-muted)]">
+        <h3 className="min-w-0 truncate font-normal whitespace-nowrap">{label}</h3>
         {badge}
         {delta === null ? null : (
           <span
             data-testid="overview-kpi-trend"
             className={cn(
-              "console-mono ml-auto rounded-full bg-[var(--console-surface-muted)] px-[7px] text-[11px] shadow-[inset_0_0_0_1px_var(--console-border)]",
+              "console-mono ml-auto shrink-0 rounded-full bg-[var(--console-surface-muted)] px-[7px] text-[11px] shadow-[inset_0_0_0_1px_var(--console-border)]",
               deltaTone === "warning"
                 ? "text-[var(--console-warning)]"
                 : deltaTone === "positive"
@@ -132,7 +132,9 @@ function Metric({
       <p className="console-mono text-[34px] leading-[1.15] font-light tracking-[-0.02em] whitespace-nowrap text-[var(--console-text)]">
         {value}
       </p>
-      {detail ? <p className="text-[11px] text-[var(--console-muted)]">{detail}</p> : null}
+      {detail ? (
+        <p className="text-[11px] text-[var(--console-muted)] tabular-nums">{detail}</p>
+      ) : null}
       {children}
     </section>
   );
@@ -198,13 +200,13 @@ export function OverviewSummary({
           label={t("API value")}
           badge={
             showEstimatedBadge || showUnmatchedBadge ? (
-              <span className="inline-flex flex-wrap items-center gap-1">
+              <span className="inline-flex shrink-0 items-center gap-1">
                 {showEstimatedBadge ? (
                   <span
                     title={t(
                       "API value prices this usage at public model rates where an agent records no cost. It is not a bill.",
                     )}
-                    className="rounded-full bg-[var(--console-warning-bg)] px-2 text-[11px] font-medium text-[var(--console-warning)]"
+                    className="whitespace-nowrap rounded-full bg-[var(--console-warning-bg)] px-1.5 text-[11px] font-medium text-[var(--console-warning)]"
                   >
                     {t("Estimated")}
                   </span>
@@ -214,7 +216,7 @@ export function OverviewSummary({
                     type="button"
                     onClick={onOpenPricing}
                     aria-haspopup="dialog"
-                    className="console-mono rounded-full border border-[var(--console-warning-border)] bg-[var(--console-warning-bg)] px-2 text-[11px] font-medium text-[var(--console-warning)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+                    className="console-mono whitespace-nowrap rounded-full border border-[var(--console-warning-border)] bg-[var(--console-warning-bg)] px-1.5 text-[11px] font-medium text-[var(--console-warning)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
                   >
                     {t("{0} unmatched", [formatCompact(unmatchedModelCount ?? 0)])}
                   </button>

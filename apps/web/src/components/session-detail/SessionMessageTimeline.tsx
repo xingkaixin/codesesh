@@ -1,6 +1,7 @@
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
 import { memo, useCallback, useMemo, useRef } from "react";
+import { Collapsible } from "../ui/collapsible";
 import { ChevronLeft, ChevronRight } from "../ui/icons";
 import type { SessionAnchorScrollBehavior } from "./scroll-behavior";
 import type { SessionTimelineEntry, SessionTimelineEntryKind } from "./timeline";
@@ -219,13 +220,17 @@ export function SessionMessageTimeline({
             </button>
           )}
         </div>
-        {minimapWindow && (
-          <SessionMessageTimelineMinimap
-            entries={entries}
-            viewportRef={scrollRef}
-            visibleWindow={minimapWindow}
-          />
-        )}
+        <Collapsible open={Boolean(minimapWindow)}>
+          {() =>
+            minimapWindow ? (
+              <SessionMessageTimelineMinimap
+                entries={entries}
+                viewportRef={scrollRef}
+                visibleWindow={minimapWindow}
+              />
+            ) : null
+          }
+        </Collapsible>
         <SessionMessageTimelineTooltip tooltip={tooltip} tooltipRef={tooltipRef} />
       </div>
     </>

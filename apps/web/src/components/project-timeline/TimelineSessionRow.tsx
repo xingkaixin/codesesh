@@ -13,7 +13,7 @@ import type { SubSessionMode, TimelineRow } from "../../lib/session-timeline";
 import { cn } from "../../lib/utils";
 import { AgentIcon } from "../AgentIcon";
 import { SmartTagChips } from "../SmartTagChips";
-import { ChevronDown, ChevronRight, GitBranch } from "../ui/icons";
+import { ChevronDown, GitBranch } from "../ui/icons";
 import { TIMELINE_CELL_CLASS, TIMELINE_TIME_CLASS } from "./timeline-cells";
 import { TimelineChildPanel } from "./TimelineChildPanel";
 
@@ -73,7 +73,7 @@ export function TimelineSessionRow({
                 ) : null}
                 <span className="truncate">{row.title}</span>
               </span>
-              <span className="mt-0.5 block truncate text-[11px] leading-[1.4] text-[var(--console-muted)]">
+              <span className="mt-0.5 block truncate text-[11px] leading-[1.4] text-[var(--console-muted)] tabular-nums">
                 {agentName} · {formatInt(row.messageCount)} {t("msgs ·")}{" "}
                 {formatCompact(row.tokens)} {t("tok")}
                 {hasChildren ? t(" · {0} sub-sessions", [row.childCount]) : ""}
@@ -118,11 +118,11 @@ export function TimelineSessionRow({
               >
                 <GitBranch aria-hidden="true" className="size-3" />
                 {row.childCount}
-                {expanded ? (
-                  <ChevronDown aria-hidden="true" className="size-3" />
-                ) : (
-                  <ChevronRight aria-hidden="true" className="size-3" />
-                )}
+                <ChevronDown
+                  aria-hidden="true"
+                  data-open={expanded || undefined}
+                  className="motion-chevron size-3"
+                />
               </button>
             ) : null}
           </td>

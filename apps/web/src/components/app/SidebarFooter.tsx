@@ -62,7 +62,7 @@ function PricingTriggerButton({
             ? t("Counting unmatched models")
             : undefined
       }
-      className="motion-hover inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--ember-glass)] px-2.5 py-0.5 text-xs font-medium hover:bg-[var(--ember-glass-hover)] focus-visible:ring-2 focus-visible:ring-[var(--ember-fg)] focus-visible:outline-none"
+      className="motion-hover inline-flex min-w-[84px] shrink-0 items-center justify-center gap-1.5 rounded-full bg-[var(--ember-glass)] px-2.5 py-0.5 text-xs font-medium hover:bg-[var(--ember-glass-hover)] focus-visible:ring-2 focus-visible:ring-[var(--ember-fg)] focus-visible:outline-none"
     >
       <span>{t("Pricing")}</span>
       {pricingError ? (
@@ -120,7 +120,9 @@ export function NodeSummary({
     <>
       <div className="flex items-center gap-2">
         <StatusDot status={summary.health} />
-        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{title}</span>
+        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold tabular-nums">
+          {title}
+        </span>
         <button
           type="button"
           onClick={onManage}
@@ -133,7 +135,7 @@ export function NodeSummary({
       {subtitle !== null || onOpenPricing ? (
         <div className="flex items-center justify-between gap-2">
           {subtitle !== null ? (
-            <p className="min-w-0 truncate text-[11px] leading-snug text-[var(--ember-muted)]">
+            <p className="min-w-0 truncate text-[11px] leading-snug text-[var(--ember-muted)] tabular-nums">
               {subtitle}
             </p>
           ) : (
@@ -203,7 +205,7 @@ export function LocalSummary({
           />
         ) : null}
       </div>
-      <p className="text-[11px] leading-snug text-[var(--ember-muted)]">
+      <p className="text-[11px] leading-snug text-[var(--ember-muted)] tabular-nums">
         {scanStatus?.active
           ? t("Scanning · {0} sessions so far", [formatInt(sessionCount)])
           : t("{0} sessions in range", [formatInt(sessionCount)])}

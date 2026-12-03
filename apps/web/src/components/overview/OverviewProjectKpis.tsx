@@ -47,7 +47,7 @@ function Kpi({
       </p>
       <p
         className={cn(
-          "truncate text-[11px]",
+          "truncate text-[11px] tabular-nums",
           warning ? "font-medium text-[var(--console-warning)]" : "text-[var(--console-muted)]",
         )}
       >

@@ -52,7 +52,7 @@ function navItemClass(isSelected: boolean, size: "md" | "sm" = "md"): string {
 
 function NavCount({ value }: { value: number }) {
   return (
-    <span className="ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--console-sidebar-accent)] px-[5px] text-[10px] font-semibold text-[var(--console-muted)]">
+    <span className="console-mono ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--console-sidebar-accent)] px-[5px] text-[10px] font-semibold text-[var(--console-muted)]">
       {value}
     </span>
   );
@@ -349,6 +349,14 @@ export function AppSidebar({
                   className="px-3 py-2"
                 />
               </li>
+            ) : projects.length === 0 && projectsLoading ? (
+              Array.from({ length: 5 }, (_, index) => (
+                <li key={index} aria-hidden="true" className="flex h-8 items-center gap-2.5 px-2">
+                  <span className="skeleton-shimmer size-4 shrink-0 rounded-sm" />
+                  <span className="skeleton-shimmer h-3 flex-1 rounded-sm" />
+                  <span className="skeleton-shimmer h-4 w-6 shrink-0 rounded-full" />
+                </li>
+              ))
             ) : projects.length === 0 && !projectsLoading ? (
               <li>
                 <ScanAwareEmptyState
@@ -497,7 +505,15 @@ export function AppSidebar({
               />
             ) : (
               <RenderProfiler id="SessionTreeSidebar" detail={{ sessions: sidebarSessions.length }}>
-                <Suspense fallback={null}>
+                <Suspense
+                  fallback={
+                    <div aria-hidden="true" className="h-56 space-y-1.5 px-2 py-1">
+                      {Array.from({ length: 6 }, (_, index) => (
+                        <div key={index} className="skeleton-shimmer h-7 w-full rounded-md" />
+                      ))}
+                    </div>
+                  }
+                >
                   <SessionTreeSidebar
                     sessions={sidebarSessions}
                     activeSessionReference={activeSessionReference}

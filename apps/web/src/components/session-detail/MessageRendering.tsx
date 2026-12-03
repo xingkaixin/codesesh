@@ -34,6 +34,7 @@ import { MarkdownContent } from "../MarkdownContent";
 import { ProgressiveText } from "../ProgressiveContent";
 import { ToolOutputRenderer } from "../tool-output/ToolOutputRenderer";
 import { Collapsible } from "../ui/collapsible";
+import { StableSwapLabel } from "../ui/stable-button-label";
 import { Link } from "react-router-dom";
 import type { MessageBlock } from "./blocks";
 import { isCodexTurnAbortedMessage } from "./codex-abort";
@@ -131,11 +132,11 @@ function CopyMessageButton({ msg }: { msg: Message }) {
       }`}
     >
       {copied ? (
-        <Check className="size-3" aria-hidden="true" />
+        <Check className="size-3 shrink-0" aria-hidden="true" />
       ) : (
-        <Copy className="size-3" aria-hidden="true" />
+        <Copy className="size-3 shrink-0" aria-hidden="true" />
       )}
-      <span>{copied ? t("Copied") : t("Copy")}</span>
+      <StableSwapLabel active={copied} activeLabel={t("Copied")} inactiveLabel={t("Copy")} />
       <span className="sr-only" aria-live="polite">
         {copied ? t("Message copied") : ""}
       </span>

@@ -7,6 +7,7 @@ import { formatCompact, formatInt } from "../../lib/format";
 import { AgentIcon } from "../AgentIcon";
 import { EmptyState } from "../ui/empty-state";
 import { CheckCircle2 } from "../ui/icons";
+import { StableSwapLabel } from "../ui/stable-button-label";
 import { PricingRuleEditor } from "./PricingRuleEditor";
 
 export interface PricingUnmatchedTabProps {
@@ -86,7 +87,11 @@ export function PricingUnmatchedTab({
                 onClick={() => setEditingModel(isEditing ? null : stat.modelKey)}
                 className="shrink-0 rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 py-1 text-xs font-medium text-[var(--console-text)] hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
               >
-                {isEditing ? t("Close") : t("Set price")}
+                <StableSwapLabel
+                  active={isEditing}
+                  activeLabel={t("Close")}
+                  inactiveLabel={t("Set price")}
+                />
               </button>
             </div>
 

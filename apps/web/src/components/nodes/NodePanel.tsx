@@ -5,6 +5,7 @@ import { t } from "../../i18n/translate";
 import { createPairingToken, setSourceIgnored } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
 import { Plug, Pencil } from "../ui/icons";
+import { BusyButtonLabel } from "../ui/stable-button-label";
 import { NodeDialog, nodeButton, nodePrimary } from "./NodeDialog";
 import { NodeActions, type NodeAction } from "./NodeActions";
 import { CollectionSources } from "../CollectionStatus";
@@ -83,8 +84,10 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
             void pair();
           }}
         >
-          <Plug aria-hidden="true" className="size-4" />
-          {pairing ? t("Working…") : t("Pair a Worker")}
+          <BusyButtonLabel busy={pairing} busyLabel={t("Working…")}>
+            <Plug aria-hidden="true" className="size-4" />
+            {t("Pair a Worker")}
+          </BusyButtonLabel>
         </button>
       }
     >
@@ -105,9 +108,16 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
         </p>
       )}
       {query.isPending && (
-        <p role="status" className="py-8 text-center text-sm text-[var(--console-muted)]">
-          {t("Loading...")}
-        </p>
+        <div
+          role="status"
+          className="mt-4 min-h-[320px] space-y-3 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] p-5"
+        >
+          <span className="sr-only">{t("Loading...")}</span>
+          <div aria-hidden="true" className="skeleton-shimmer h-5 w-40 rounded-sm" />
+          <div aria-hidden="true" className="skeleton-shimmer h-3.5 w-64 rounded-sm" />
+          <div aria-hidden="true" className="skeleton-shimmer mt-4 h-24 w-full rounded-md" />
+          <div aria-hidden="true" className="skeleton-shimmer h-20 w-full rounded-md" />
+        </div>
       )}
       {query.isSuccess && nodes.length === 0 && (
         <p className="py-8 text-center text-sm text-[var(--console-muted)]">
@@ -138,7 +148,7 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
                       <span className="console-mono block truncate text-sm font-medium">
                         {node.name}
                       </span>
-                      <span className="mt-1 flex items-center gap-1.5 text-xs text-[var(--console-muted)]">
+                      <span className="mt-1 flex items-center gap-1.5 text-xs text-[var(--console-muted)] tabular-nums">
                         <span
                           aria-hidden="true"
                           className={`size-1.5 shrink-0 rounded-full ${attention ? "bg-[var(--console-warning)]" : online ? "bg-[var(--console-success)]" : "bg-[var(--console-muted)]"}`}
@@ -158,7 +168,7 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
                                 : t("Offline · last seen {0}", [formatRelativeTime(node.lastSeen)])}
                       </span>
                       {!node.error && attention && (
-                        <span className="mt-1 block text-xs text-[var(--console-warning)]">
+                        <span className="mt-1 block text-xs text-[var(--console-warning)] tabular-nums">
                           {t("{0} sources need attention", [missingSources(node).length])}
                         </span>
                       )}

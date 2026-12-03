@@ -3,6 +3,7 @@ import { t } from "../../i18n/translate";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { formatSessionReference, type SessionDetail } from "@codesesh/contract";
 import { FileText, Funnel } from "../ui/icons";
+import { StableSwapLabel } from "../ui/stable-button-label";
 import type { SessionMessagePaging } from "../../hooks/useSessionDetail";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { RenderProfiler } from "../RenderProfiler";
@@ -152,13 +153,17 @@ export function SessionDetailAuxControls({
   return (
     <div className="hidden flex-wrap gap-2 min-[1025px]:flex min-[1280px]:hidden">
       <button type="button" onClick={() => onOpen("toc")} className={AUX_BUTTON_CLASS}>
-        <Funnel className="size-3.5 text-[var(--brand)]" />
-        {chipCount > 0 ? t("{0} filters", [chipCount]) : t("Content filters")}
+        <Funnel className="size-3.5 shrink-0 text-[var(--brand)]" />
+        <StableSwapLabel
+          active={chipCount > 0}
+          activeLabel={t("{0} filters", [chipCount])}
+          inactiveLabel={t("Content filters")}
+        />
       </button>
       {fileCount > 0 ? (
         <button type="button" onClick={() => onOpen("files")} className={AUX_BUTTON_CLASS}>
-          <FileText className="size-3.5 text-[var(--console-accent)]" /> {t("Files")}{" "}
-          <span className="text-[var(--console-muted)]">{fileCount}</span>
+          <FileText className="size-3.5 shrink-0 text-[var(--console-accent)]" /> {t("Files")}{" "}
+          <span className="tabular-nums text-[var(--console-muted)]">{fileCount}</span>
         </button>
       ) : null}
     </div>

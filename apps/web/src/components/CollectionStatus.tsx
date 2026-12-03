@@ -72,7 +72,7 @@ export function CollectionSources({
           </div>
           {stats && stats.sessions > 0 && (
             <p
-              className="mt-0.5 text-xs text-muted-foreground"
+              className="mt-0.5 text-xs text-muted-foreground tabular-nums"
               title={stats.lastActivity ? new Date(stats.lastActivity).toLocaleString() : undefined}
             >
               {t("{0} sessions · last active {1}", [
@@ -122,7 +122,9 @@ export function CollectionSources({
       {visible.length > 0 && <ul className="divide-y divide-border">{visible.map(row)}</ul>}
       {absent.length > 0 && (
         <details className="mt-2 border-t border-border pt-3 text-xs text-muted-foreground">
-          <summary className="cursor-pointer">{t("Not discovered · {0}", [absent.length])}</summary>
+          <summary className="cursor-pointer tabular-nums">
+            {t("Not discovered · {0}", [absent.length])}
+          </summary>
           <p className="mt-2">{t("No records found in the configured source locations.")}</p>
           <ul className="mt-1 divide-y divide-border">{absent.map(row)}</ul>
         </details>

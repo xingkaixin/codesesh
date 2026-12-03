@@ -105,23 +105,18 @@ export function NodePairing({
           spellCheck={false}
           className="w-full rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2 text-sm"
         />
-        <span className="block text-xs text-[var(--console-muted)]">
+        <span className="block min-h-12 text-xs leading-4 text-[var(--console-muted)]">
           {scope === "local"
             ? t("Loopback addresses work only on the Hub machine.")
             : scope === "lan"
-              ? t(
+              ? `${t(
                   "Use a LAN IP or hostname. HTTP is unencrypted; use it only on a trusted network. Worker verifies the resolved addresses.",
-                )
+                )} ${t(
+                  "Hub must listen on a LAN interface with --remote-access. Allow its port through the firewall.",
+                )}`
               : t("Public connections require HTTPS with a trusted certificate.")}
         </span>
       </label>
-      {scope === "lan" && (
-        <p className="text-xs text-[var(--console-muted)]">
-          {t(
-            "Hub must listen on a LAN interface with --remote-access. Allow its port through the firewall.",
-          )}
-        </p>
-      )}
       <label className="block space-y-2 text-sm">
         <span className="block">{t("Run mode")}</span>
         <NativeSelect
@@ -132,7 +127,7 @@ export function NodePairing({
           <option value="foreground">{t("Foreground — try the connection")}</option>
           <option value="background">{t("Background service — keep collecting")}</option>
         </NativeSelect>
-        <span className="block text-xs text-[var(--console-muted)]">
+        <span className="block min-h-8 text-xs leading-4 text-[var(--console-muted)]">
           {background
             ? t(
                 "Continues after closing the terminal. Manage it with codesesh worker status, stop, or restart. Autostart is not enabled.",
@@ -140,7 +135,7 @@ export function NodePairing({
             : t("Runs in this terminal. Press Ctrl+C to stop.")}
         </span>
       </label>
-      <div className="space-y-3 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] p-4">
+      <div className="flex min-h-[96px] flex-col justify-between space-y-3 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] p-4">
         {command ? (
           <>
             <code className="block break-all text-xs">{command}</code>

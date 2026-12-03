@@ -8,6 +8,7 @@ import {
   createInteractiveReceiptSimulation,
   type InteractiveReceiptSimulation,
 } from "./interactive-receipt-simulation";
+import { BusyButtonLabel } from "./ui/stable-button-label";
 
 interface InteractiveReceiptProps {
   session: SessionDetail;
@@ -87,21 +88,23 @@ export function InteractiveReceipt({
 
   return (
     <>
-      <div className="mb-2 flex justify-end">
+      <div className="mb-2 flex items-center justify-end gap-3">
+        {exportError ? (
+          <p role="alert" className="mr-auto text-xs text-[var(--console-error)]">
+            {t("Could not save receipt image. Reopen the receipt to retry.")}
+          </p>
+        ) : null}
         <button
           type="button"
           disabled={!ready || saving}
           onClick={saveImage}
-          className="console-mono rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2 text-xs text-[var(--console-text)] hover:bg-[var(--console-surface-muted)] disabled:cursor-not-allowed disabled:opacity-50"
+          className="console-mono shrink-0 rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2 text-xs text-[var(--console-text)] hover:bg-[var(--console-surface-muted)] disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {saving ? t("Saving image…") : t("Save image")}
+          <BusyButtonLabel busy={saving} busyLabel={t("Saving image…")}>
+            {t("Save image")}
+          </BusyButtonLabel>
         </button>
       </div>
-      {exportError && (
-        <p role="alert" className="mb-2 text-xs text-[var(--console-text-secondary)]">
-          {t("Could not save receipt image. Reopen the receipt to retry.")}
-        </p>
-      )}
       <div
         className="console-scrollbar h-[calc(100dvh-8.5rem)] overflow-y-auto"
         tabIndex={0}

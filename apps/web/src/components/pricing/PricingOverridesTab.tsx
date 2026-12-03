@@ -7,6 +7,8 @@ import { useState } from "react";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
 import { EmptyState } from "../ui/empty-state";
+import { Collapsible } from "../ui/collapsible";
+import { StableSwapLabel } from "../ui/stable-button-label";
 import { Receipt } from "../ui/icons";
 import { PricingRuleEditor } from "./PricingRuleEditor";
 import { formatRateSummaryValues, sortOverridesByAttention } from "./pricing-format";
@@ -122,7 +124,11 @@ export function PricingOverridesTab({
                   onClick={() => setEditingModel(isEditing ? null : item.modelKey)}
                   className="rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] px-2 py-1 text-xs font-medium text-[var(--console-text)] hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none disabled:opacity-50"
                 >
-                  {isEditing ? t("Close") : t("Edit")}
+                  <StableSwapLabel
+                    active={isEditing}
+                    activeLabel={t("Close")}
+                    inactiveLabel={t("Edit")}
+                  />
                 </button>
                 <button
                   type="button"
@@ -202,14 +208,16 @@ export function PricingOverridesTab({
               </div>
             ) : null}
 
-            {cardError ? (
-              <p
-                role="alert"
-                className="mt-2 rounded-sm border border-[var(--console-error-border)] bg-[var(--console-error-bg)] px-2.5 py-1.5 text-xs text-[var(--console-error)]"
-              >
-                {cardError}
-              </p>
-            ) : null}
+            <Collapsible open={Boolean(cardError)}>
+              {() => (
+                <p
+                  role="alert"
+                  className="mt-2 rounded-sm border border-[var(--console-error-border)] bg-[var(--console-error-bg)] px-2.5 py-1.5 text-xs text-[var(--console-error)]"
+                >
+                  {cardError}
+                </p>
+              )}
+            </Collapsible>
 
             {isEditing ? (
               <PricingRuleEditor

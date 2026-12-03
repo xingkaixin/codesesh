@@ -37,7 +37,7 @@ export function TimelineDayGroup({
           <th
             scope="colgroup"
             colSpan={5}
-            className="block border-b border-[var(--console-border)] bg-[var(--console-bg)] px-3.5 py-[7px] text-left text-xs font-normal text-[var(--console-muted)] md:table-cell md:px-[18px]"
+            className="block border-b border-[var(--console-border)] bg-[var(--console-bg)] px-3.5 py-[7px] text-left text-xs font-normal text-[var(--console-muted)] tabular-nums md:table-cell md:px-[18px]"
           >
             {t("{0} · {1} main sessions", [day.label, day.mainCount])}
             {day.subCount > 0 ? t(" · {0} sub-sessions", [day.subCount]) : null}

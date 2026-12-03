@@ -4,6 +4,7 @@ import { t } from "./pairing-messages";
 import { createPairingToken, requestRescan, updateNode } from "../../lib/api";
 import { NodePairing } from "./NodePairing";
 import { NativeSelect } from "../ui/native-select";
+import { BusyButtonLabel } from "../ui/stable-button-label";
 import { NodeDialog, nodeButton, nodePrimary } from "./NodeDialog";
 
 export type NodeAction =
@@ -148,11 +149,16 @@ export function NodeActions({
               className="w-full rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2 text-sm"
             />
           )}
-          {error && (
-            <p role="alert" className="text-sm text-[var(--console-error)]">
-              {error}
-            </p>
-          )}
+          <p
+            role={error ? "alert" : undefined}
+            className={
+              error
+                ? "min-h-5 text-sm leading-5 text-[var(--console-error)]"
+                : "min-h-5 text-sm leading-5 text-transparent select-none"
+            }
+          >
+            {error ?? "\u00a0"}
+          </p>
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -170,15 +176,15 @@ export function NodeActions({
                   : nodePrimary
               }
             >
-              {busy
-                ? t("Working…")
-                : action.kind === "revoke"
+              <BusyButtonLabel busy={busy} busyLabel={t("Working…")}>
+                {action.kind === "revoke"
                   ? t("Confirm revoke")
                   : action.kind === "replace"
                     ? t("Create replacement token")
                     : action.kind === "rename"
                       ? t("Save")
                       : t("Confirm rescan")}
+              </BusyButtonLabel>
             </button>
           </div>
         </form>

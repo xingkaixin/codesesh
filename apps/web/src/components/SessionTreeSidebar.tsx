@@ -556,6 +556,27 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
     return map;
   }, [visibleRows]);
 
+  const scrollAnchorRef = useRef<{ id: string; index: number } | null>(null);
+  useLayoutEffect(() => {
+    const treeEl = treeRef.current;
+    if (!treeEl) return;
+    const prev = scrollAnchorRef.current;
+    if (prev && treeEl.scrollTop > 0) {
+      const nextIndex = visibleRowIndexById.get(prev.id);
+      if (nextIndex !== undefined && nextIndex !== prev.index) {
+        const nextTop = Math.max(0, treeEl.scrollTop + (nextIndex - prev.index) * TREE_ROW_STRIDE);
+        treeEl.scrollTop = nextTop;
+        setScrollRow(Math.floor(nextTop / TREE_ROW_STRIDE));
+      }
+    }
+    const topIndex = Math.min(
+      Math.max(0, Math.floor(treeEl.scrollTop / TREE_ROW_STRIDE)),
+      visibleRows.length - 1,
+    );
+    const topRow = visibleRows[topIndex];
+    scrollAnchorRef.current = topRow ? { id: topRow.item.id, index: topIndex } : null;
+  }, [visibleRows, visibleRowIndexById]);
+
   const targetItemId = targetReference ? `session:${targetReference}` : null;
   const tabbableItemId =
     (focusedItemId && visibleRowIndexById.has(focusedItemId) ? focusedItemId : null) ??
@@ -681,9 +702,12 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
       ref={treeRef}
       aria-label={t("Sessions")}
       className="session-tree h-[min(560px,calc(100vh-410px))] min-h-56 overflow-y-auto"
-      onScroll={(event) =>
-        setScrollRow(Math.floor(event.currentTarget.scrollTop / TREE_ROW_STRIDE))
-      }
+      onScroll={(event) => {
+        const nextRow = Math.floor(event.currentTarget.scrollTop / TREE_ROW_STRIDE);
+        setScrollRow(nextRow);
+        const topRow = visibleRows[Math.min(Math.max(0, nextRow), visibleRows.length - 1)];
+        scrollAnchorRef.current = topRow ? { id: topRow.item.id, index: nextRow } : null;
+      }}
     >
       <div
         role="presentation"

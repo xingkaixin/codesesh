@@ -6,7 +6,8 @@ import { t } from "../../i18n/translate";
 import { formatInt, formatRelativeTime } from "../../lib/format";
 import { getSessionReferenceKey, getSessionRoutePath } from "../../lib/session-indexes";
 import { getSessionDisplayTitle } from "../../lib/session-title";
-import { ArrowUpRight, ChevronDown, ChevronUp, GitBranch } from "../ui/icons";
+import { Collapsible } from "../ui/collapsible";
+import { ArrowUpRight, ChevronDown, GitBranch } from "../ui/icons";
 
 export function SessionSubSessions({ childSessions }: { childSessions: SessionHead[] }) {
   useLocale();
@@ -32,41 +33,43 @@ export function SessionSubSessions({ childSessions }: { childSessions: SessionHe
             {formatInt(childSessions.length)}
           </span>
         </span>
-        {expanded ? (
-          <ChevronUp aria-hidden="true" className="size-3.5 text-[var(--console-muted)]" />
-        ) : (
-          <ChevronDown aria-hidden="true" className="size-3.5 text-[var(--console-muted)]" />
-        )}
+        <ChevronDown
+          aria-hidden="true"
+          data-open={expanded || undefined}
+          className="motion-chevron size-3.5 text-[var(--console-muted)]"
+        />
       </button>
-      {expanded ? (
-        <ul className="divide-y divide-[var(--console-border)] border-t border-[var(--console-border)]">
-          {childSessions.map((child) => {
-            const updated = child.time_updated || child.time_created;
-            return (
-              <li key={getSessionReferenceKey(child)}>
-                <Link
-                  to={getSessionRoutePath(child)}
-                  className="motion-hover flex items-center justify-between gap-4 px-[18px] py-2.5 text-sm text-[var(--console-text)] hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none focus-visible:ring-inset"
-                >
-                  <span className="min-w-0 truncate font-medium">
-                    {getSessionDisplayTitle(child)}
-                  </span>
-                  <span className="console-mono flex shrink-0 items-center gap-2 text-xs text-[var(--console-muted)]">
-                    <span>{t("{0} messages", [formatInt(child.stats.message_count)])}</span>
-                    {updated ? (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>{formatRelativeTime(updated)}</span>
-                      </>
-                    ) : null}
-                    <ArrowUpRight aria-hidden="true" className="size-3.5" />
-                  </span>
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
+      <Collapsible open={expanded}>
+        {() => (
+          <ul className="divide-y divide-[var(--console-border)] border-t border-[var(--console-border)]">
+            {childSessions.map((child) => {
+              const updated = child.time_updated || child.time_created;
+              return (
+                <li key={getSessionReferenceKey(child)}>
+                  <Link
+                    to={getSessionRoutePath(child)}
+                    className="motion-hover flex items-center justify-between gap-4 px-[18px] py-2.5 text-sm text-[var(--console-text)] hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none focus-visible:ring-inset"
+                  >
+                    <span className="min-w-0 truncate font-medium">
+                      {getSessionDisplayTitle(child)}
+                    </span>
+                    <span className="console-mono flex shrink-0 items-center gap-2 text-xs text-[var(--console-muted)]">
+                      <span>{t("{0} messages", [formatInt(child.stats.message_count)])}</span>
+                      {updated ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{formatRelativeTime(updated)}</span>
+                        </>
+                      ) : null}
+                      <ArrowUpRight aria-hidden="true" className="size-3.5" />
+                    </span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Collapsible>
     </section>
   );
 }

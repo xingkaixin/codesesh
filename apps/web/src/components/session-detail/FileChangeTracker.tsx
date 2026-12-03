@@ -175,7 +175,10 @@ function FileTrackerItem({
           >
             <ChevronUp className="size-3" />
           </button>
-          <span className="console-mono text-[10px] text-[var(--console-muted)]">
+          <span
+            className="console-mono text-center text-[10px] text-[var(--console-muted)]"
+            style={{ minWidth: `${String(item.anchors.length).length * 2 + 1}ch` }}
+          >
             {currentIndex + 1}/{item.anchors.length}
           </span>
           <button

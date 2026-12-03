@@ -174,11 +174,11 @@ export function SearchFilterBar({
           ))}
         </FilterRow>
       </div>
-      {activeCount > 0 ? (
-        <div className="flex items-center justify-between gap-2 border-t border-[var(--console-border)] px-[18px] py-3">
-          <span className="text-xs text-[var(--console-muted)]">
-            {t("{0} filters", [activeCount])}
-          </span>
+      <div className="flex min-h-[49px] items-center justify-between gap-2 border-t border-[var(--console-border)] px-[18px] py-3">
+        <span className="text-xs text-[var(--console-muted)] tabular-nums">
+          {activeCount > 0 ? t("{0} filters", [activeCount]) : "\u00a0"}
+        </span>
+        {activeCount > 0 ? (
           <button
             type="button"
             onClick={() => onChangeFilters({})}
@@ -186,8 +186,10 @@ export function SearchFilterBar({
           >
             {t("Clear")}
           </button>
-        </div>
-      ) : null}
+        ) : (
+          <span aria-hidden="true" className="h-6" />
+        )}
+      </div>
     </Panel>
   );
 }

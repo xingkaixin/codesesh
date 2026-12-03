@@ -4,6 +4,8 @@ import type { NodeTask, SourceNode } from "@codesesh/contract";
 import { cancelRescan, fetchRescanHistory } from "../../lib/api";
 import { isNodeOnline } from "../../hooks/useNodes";
 import { t } from "../../i18n/translate";
+import { Collapsible } from "../ui/collapsible";
+import { StableSwapLabel } from "../ui/stable-button-label";
 import { nodeButton } from "./NodeDialog";
 import { isActiveTask, taskLabel, taskReason } from "./node-status";
 
@@ -123,11 +125,15 @@ export function NodeTasks({
           aria-expanded={showHistory}
           onClick={() => setShowHistory(!showHistory)}
         >
-          {showHistory ? t("Hide task history") : t("Task history")}
+          <StableSwapLabel
+            active={showHistory}
+            activeLabel={t("Hide task history")}
+            inactiveLabel={t("Task history")}
+          />
         </button>
       </div>
       {active.some((task) => task.status === "waiting") && (
-        <p className="mt-2 text-xs text-[var(--console-muted)]">
+        <p className="mt-2 text-xs text-[var(--console-muted)] tabular-nums">
           {t("Queued tasks: {0}", [active.filter((task) => task.status === "waiting").length])}
         </p>
       )}
@@ -137,43 +143,45 @@ export function NodeTasks({
           {error}
         </p>
       )}
-      {showHistory && (
-        <div className="mt-3">
-          {history.isPending && (
-            <p role="status" className="text-sm">
-              {t("Loading...")}
-            </p>
-          )}
-          {history.isError && (
-            <p role="alert" className="text-sm">
-              {t("Unable to load task history.")}{" "}
+      <Collapsible open={showHistory}>
+        {() => (
+          <div className="mt-3">
+            {history.isPending && (
+              <p role="status" className="text-sm">
+                {t("Loading...")}
+              </p>
+            )}
+            {history.isError && (
+              <p role="alert" className="text-sm">
+                {t("Unable to load task history.")}{" "}
+                <button
+                  className={nodeButton}
+                  onClick={() => {
+                    void history.refetch();
+                  }}
+                >
+                  {t("Retry")}
+                </button>
+              </p>
+            )}
+            <ul>{history.data?.pages.flatMap((page) => page.tasks).map(row)}</ul>
+            {history.data?.pages[0]?.tasks.length === 0 && (
+              <p className="text-sm text-[var(--console-muted)]">{t("No completed tasks yet.")}</p>
+            )}
+            {history.hasNextPage && (
               <button
                 className={nodeButton}
+                disabled={history.isFetchingNextPage}
                 onClick={() => {
-                  void history.refetch();
+                  void history.fetchNextPage();
                 }}
               >
-                {t("Retry")}
+                {t("Load older tasks")}
               </button>
-            </p>
-          )}
-          <ul>{history.data?.pages.flatMap((page) => page.tasks).map(row)}</ul>
-          {history.data?.pages[0]?.tasks.length === 0 && (
-            <p className="text-sm text-[var(--console-muted)]">{t("No completed tasks yet.")}</p>
-          )}
-          {history.hasNextPage && (
-            <button
-              className={nodeButton}
-              disabled={history.isFetchingNextPage}
-              onClick={() => {
-                void history.fetchNextPage();
-              }}
-            >
-              {t("Load older tasks")}
-            </button>
-          )}
-        </div>
-      )}
+            )}
+          </div>
+        )}
+      </Collapsible>
     </section>
   );
 }

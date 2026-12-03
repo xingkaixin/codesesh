@@ -4,6 +4,7 @@ import { useLocale } from "../hooks/useLocale";
 import { t } from "../i18n/translate";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "./ui/icons";
+import { StableSwapLabel } from "./ui/stable-button-label";
 import { writeToClipboard } from "../lib/clipboard";
 import {
   buildTextRenderPreview,
@@ -40,7 +41,7 @@ export function ContentRenderControls({
 
   return (
     <div className="console-mono mt-2 flex flex-wrap items-center gap-2 rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-muted)] px-2.5 py-2 text-[11px] text-[var(--console-muted)]">
-      <span>
+      <span className="mr-auto tabular-nums">
         {t("Showing {0} of {1}", [formatNumber(rendered), formatNumber(total)])} {t(unit)}
       </span>
       <button
@@ -62,8 +63,8 @@ export function ContentRenderControls({
         aria-label={copied ? t("Full content copied") : t("Copy full content")}
         className="motion-hover motion-press inline-flex items-center gap-1 rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] px-2 py-1 font-semibold text-[var(--console-text)] hover:border-[var(--console-border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
       >
-        {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
-        {copied ? t("Copied") : t("Copy full")}
+        {copied ? <Check className="size-3 shrink-0" /> : <Copy className="size-3 shrink-0" />}
+        <StableSwapLabel active={copied} activeLabel={t("Copied")} inactiveLabel={t("Copy full")} />
       </button>
       <span className="sr-only" aria-live="polite">
         {copied ? t("Full content copied") : ""}

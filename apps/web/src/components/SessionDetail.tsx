@@ -1,7 +1,9 @@
 import type { SessionMessagePaging } from "../hooks/useSessionDetail";
 import { useLocale } from "../hooks/useLocale";
 import { t } from "../i18n/translate";
-import { ChevronDown, ChevronUp, ChevronsUpDown, FileText, Search, X } from "./ui/icons";
+import { ChevronDown, ChevronsUpDown, FileText, Search, X } from "./ui/icons";
+import { Collapsible } from "./ui/collapsible";
+import { StableSwapLabel } from "./ui/stable-button-label";
 import { Kbd } from "./ui/kbd";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
@@ -523,8 +525,12 @@ export function SessionDetail({
                     }
                     className="motion-hover inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
                   >
-                    <ChevronsUpDown className="size-3.5 text-[var(--console-muted)]" />
-                    {allExpanded ? t("Collapse all") : t("Expand all")}
+                    <ChevronsUpDown className="size-3.5 shrink-0 text-[var(--console-muted)]" />
+                    <StableSwapLabel
+                      active={allExpanded}
+                      activeLabel={t("Collapse all")}
+                      inactiveLabel={t("Expand all")}
+                    />
                   </button>
                 ) : null}
               </div>
@@ -532,8 +538,8 @@ export function SessionDetail({
           </div>
           {sessionFind.open || filteredMessages.length > 0 ? (
             <div className="sticky top-[calc(46px+env(safe-area-inset-top,0px))] z-20 -mx-2 flex flex-col gap-2 bg-[var(--console-bg)] px-2 py-2.5 min-[1025px]:top-0 min-[1025px]:py-3">
-              {sessionFind.open ? (
-                <div className="hidden min-[1025px]:block">
+              <Collapsible open={sessionFind.open} className="hidden min-[1025px]:grid">
+                {() => (
                   <SessionFindBar
                     query={sessionFind.query}
                     inputRef={sessionFind.inputRef}
@@ -547,8 +553,8 @@ export function SessionDetail({
                     onNext={sessionFind.goNext}
                     onClose={sessionFind.closeFind}
                   />
-                </div>
-              ) : null}
+                )}
+              </Collapsible>
               {filteredMessages.length > 0 && (
                 <SessionMessageTimeline
                   entries={timelineEntries}
@@ -665,19 +671,21 @@ export function SessionSummarySection({
         <span className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--console-text)]">
           <FileText className="size-4 text-[var(--console-muted)]" /> {t("Session Summary")}
         </span>
-        {expanded ? (
-          <ChevronUp className="size-3.5 text-[var(--console-muted)]" />
-        ) : (
-          <ChevronDown className="size-3.5 text-[var(--console-muted)]" />
-        )}
+        <ChevronDown
+          aria-hidden="true"
+          data-open={expanded || undefined}
+          className="motion-chevron size-3.5 text-[var(--console-muted)]"
+        />
       </button>
-      {expanded ? (
-        <div className="border-t border-[var(--console-border)] px-[18px] py-4">
-          <div className="console-markdown text-sm leading-relaxed text-[var(--console-text)]">
-            <MarkdownContent text={content} />
+      <Collapsible open={expanded}>
+        {() => (
+          <div className="border-t border-[var(--console-border)] px-[18px] py-4">
+            <div className="console-markdown text-sm leading-relaxed text-[var(--console-text)]">
+              <MarkdownContent text={content} />
+            </div>
           </div>
-        </div>
-      ) : null}
+        )}
+      </Collapsible>
     </section>
   );
 }
