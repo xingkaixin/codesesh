@@ -217,6 +217,9 @@ function parseExifOrientation(bytes: Uint8Array, start: number, end: number): nu
     const entryOffset = ifdStart + 2 + i * 12;
     if (entryOffset + 12 > end) break;
     if (read16(bytes, entryOffset) === 0x0112) {
+      if (read16(bytes, entryOffset + 2) !== 3 || read32(bytes, entryOffset + 4) !== 1) {
+        return null;
+      }
       return read16(bytes, entryOffset + 8);
     }
   }

@@ -122,6 +122,20 @@ describe("extractInlineImageDimensions", () => {
       width: 200,
       height: 400,
     });
+
+    // Malformed EXIF Orientation (type != SHORT or count != 1) is ignored -> raw 400x200
+    const badType = [...exifLe];
+    badType[24] = 0x01; // BYTE instead of SHORT
+    expect(extractInlineImageDimensions(`data:image/jpeg;base64,${toBase64(badType)}`)).toEqual({
+      width: 400,
+      height: 200,
+    });
+    const badCount = [...exifLe];
+    badCount[26] = 0x00; // count 0 instead of 1
+    expect(extractInlineImageDimensions(`data:image/jpeg;base64,${toBase64(badCount)}`)).toEqual({
+      width: 400,
+      height: 200,
+    });
   });
 
   it("parses SVG dimensions from width/height or viewBox", () => {
