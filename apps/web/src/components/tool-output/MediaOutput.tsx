@@ -1,26 +1,50 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { MediaItem } from "./types";
 import { renderHighlightedText } from "../HighlightedText";
 import { ProgressiveText } from "../ProgressiveContent";
 import { INITIAL_CONTENT_RENDER_BUDGETS } from "../../lib/content-render-budget";
+import { extractInlineImageDimensions } from "../../lib/local-media-policy";
 
 function MediaFigure({ item, highlightQuery }: { item: MediaItem; highlightQuery?: string }) {
   const [loaded, setLoaded] = useState(false);
+  const intrinsic = useMemo(() => extractInlineImageDimensions(item.src), [item.src]);
+
   return (
     <figure className="overflow-hidden rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-muted)]">
-      <div className={loaded ? "relative w-full" : "relative min-h-[160px] w-full"}>
-        {!loaded ? <div aria-hidden="true" className="skeleton-shimmer absolute inset-0" /> : null}
+      {intrinsic ? (
+        <div className="flex w-full justify-center">
+          <div
+            className="relative max-h-[520px] max-w-full overflow-hidden"
+            style={{
+              aspectRatio: `${intrinsic.width} / ${intrinsic.height}`,
+              width: `${Math.min(intrinsic.width, Math.max(1, Math.round((520 * intrinsic.width) / intrinsic.height)))}px`,
+            }}
+          >
+            {!loaded ? (
+              <div aria-hidden="true" className="skeleton-shimmer absolute inset-0" />
+            ) : null}
+            <img
+              src={item.src}
+              alt={item.alt}
+              width={intrinsic.width}
+              height={intrinsic.height}
+              onLoad={() => setLoaded(true)}
+              onError={() => setLoaded(true)}
+              className={`h-full w-full object-contain transition-opacity duration-200 motion-reduce:transition-none ${
+                loaded ? "opacity-100" : "opacity-0"
+              }`}
+              loading="lazy"
+            />
+          </div>
+        </div>
+      ) : (
         <img
           src={item.src}
           alt={item.alt}
-          onLoad={() => setLoaded(true)}
-          onError={() => setLoaded(true)}
-          className={`max-h-[520px] w-full object-contain transition-opacity duration-200 motion-reduce:transition-none ${
-            loaded ? "opacity-100" : "opacity-0"
-          }`}
+          className="max-h-[520px] w-full object-contain"
           loading="lazy"
         />
-      </div>
+      )}
       {item.caption ? (
         <figcaption className="console-mono border-t border-[var(--console-border)] px-3 py-2 text-[11px] text-[var(--console-muted)]">
           {renderHighlightedText(item.caption, highlightQuery)}

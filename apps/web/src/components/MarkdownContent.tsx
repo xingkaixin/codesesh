@@ -13,7 +13,11 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Components, Options, UrlTransform } from "react-markdown";
 import { writeToClipboard } from "../lib/clipboard";
-import { resolveLocalMediaSource, resolveSafeExternalLink } from "../lib/local-media-policy";
+import {
+  extractInlineImageDimensions,
+  resolveLocalMediaSource,
+  resolveSafeExternalLink,
+} from "../lib/local-media-policy";
 import { buildHighlightPattern } from "../lib/search-highlight";
 import { INITIAL_CONTENT_RENDER_BUDGETS } from "../lib/content-render-budget";
 import { renderHighlightedText } from "./HighlightedText";
@@ -179,15 +183,23 @@ function MarkdownLocalImage({
   height?: string | number;
 }) {
   const [loaded, setLoaded] = useState(false);
-  const w = parsePositiveDimension(width);
-  const h = parsePositiveDimension(height);
-  const hasDimensions = w !== undefined && h !== undefined;
+  const explicitW = parsePositiveDimension(width);
+  const explicitH = parsePositiveDimension(height);
+  const intrinsic = useMemo(
+    () =>
+      explicitW !== undefined && explicitH !== undefined
+        ? { width: explicitW, height: explicitH }
+        : extractInlineImageDimensions(src),
+    [explicitW, explicitH, src],
+  );
 
-  if (hasDimensions) {
+  if (intrinsic) {
+    const { width: w, height: h } = intrinsic;
+    const maxDisplayWidth = Math.min(w, Math.max(1, Math.round((520 * w) / h)));
     return (
       <span
         className="relative my-2 inline-block max-h-[520px] max-w-full overflow-hidden rounded-md bg-[var(--console-surface-muted)] align-top"
-        style={{ aspectRatio: `${w} / ${h}`, width: `${w}px` }}
+        style={{ aspectRatio: `${w} / ${h}`, width: `${maxDisplayWidth}px` }}
       >
         {!loaded ? (
           <span aria-hidden="true" className="skeleton-shimmer absolute inset-0 block" />
@@ -210,28 +222,13 @@ function MarkdownLocalImage({
   }
 
   return (
-    <span
-      className={
-        loaded
-          ? "inline-block max-w-full"
-          : "relative my-2 block min-h-[160px] w-full overflow-hidden rounded-md bg-[var(--console-surface-muted)]"
-      }
-    >
-      {!loaded ? (
-        <span aria-hidden="true" className="skeleton-shimmer absolute inset-0 block" />
-      ) : null}
-      <img
-        src={src}
-        alt={alt}
-        title={title}
-        loading="lazy"
-        onLoad={() => setLoaded(true)}
-        onError={() => setLoaded(true)}
-        className={`max-h-[520px] max-w-full rounded-md object-contain transition-opacity duration-200 motion-reduce:transition-none ${
-          loaded ? "opacity-100" : "opacity-0"
-        }`}
-      />
-    </span>
+    <img
+      src={src}
+      alt={alt}
+      title={title}
+      loading="lazy"
+      className="max-h-[520px] max-w-full rounded-md object-contain"
+    />
   );
 }
 

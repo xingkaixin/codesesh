@@ -824,7 +824,6 @@ export default function App() {
               mode={viewState.mode}
               searchActive={isSearchMode}
               sessionCount={sessions.length}
-              hasFloatingNotices={hasFloatingNotices}
               intro={intro}
             >
               {content}

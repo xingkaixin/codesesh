@@ -985,6 +985,33 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
       });
     });
 
+    const tabsList = tour.querySelector<HTMLElement>(".tabs");
+    const tabDescs = [...tour.querySelectorAll<HTMLElement>(".tab-d")];
+    const syncNarrowTabDescHeight = () => {
+      if (!tabsList) return;
+      tabsList.style.removeProperty("--tab-desc-h");
+      if (!window.matchMedia("(max-width: 1023px)").matches) {
+        return;
+      }
+      const maxHeight = tabDescs.reduce(
+        (max, el) => Math.max(max, el.scrollHeight),
+        0,
+      );
+      if (maxHeight > 0) {
+        tabsList.style.setProperty("--tab-desc-h", `${Math.ceil(maxHeight)}px`);
+      }
+    };
+    syncNarrowTabDescHeight();
+    void document.fonts?.ready.then(syncNarrowTabDescHeight);
+    if (tabsList && typeof ResizeObserver !== "undefined") {
+      let lastWidth = tabsList.clientWidth;
+      new ResizeObserver(() => {
+        if (tabsList.clientWidth === lastWidth) return;
+        lastWidth = tabsList.clientWidth;
+        syncNarrowTabDescHeight();
+      }).observe(tabsList);
+    }
+
     const tourBody = tour.querySelector<HTMLElement>(".tour");
     ["pointerenter", "focusin", "pointerdown"].forEach((type) =>
       tourBody?.addEventListener(type, stopAuto),
@@ -1960,8 +1987,11 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
     .tour {
       grid-template-columns: minmax(0, 1fr);
     }
-    .tab-d {
-      min-height: calc(4 * 1.7em + 8px);
+    .tab-more {
+      grid-template-rows: 0px;
+    }
+    .tab[aria-selected="true"] .tab-more {
+      grid-template-rows: var(--tab-desc-h, 1fr);
     }
   }
   @media (max-width: 760px) {
