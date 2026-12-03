@@ -34,7 +34,10 @@ pub struct StorageProgress {
 pub(crate) use read::detail as detail_from_connection;
 #[cfg(test)]
 pub(crate) use read::detail_with_cursor;
-pub use read::{cursor_message_count, visit_detail_message_page};
+pub use read::{
+    DetailEtagInputs, RawMessage, RawMessageParts, cursor_message_count, visit_detail_message_page,
+    visit_detail_message_page_raw,
+};
 pub use snapshot::load as snapshot_from_connection;
 
 pub fn analytics_revision_from_connection(connection: &Connection) -> Result<i64> {

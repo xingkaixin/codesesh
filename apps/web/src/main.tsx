@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { preloadRouteChunk } from "./components/app/AppRouteContent.tsx";
 import { RenderProfiler } from "./components/RenderProfiler.tsx";
 import { queryClient } from "./lib/query-client.ts";
 import { AppRouter } from "./router.tsx";
@@ -27,6 +28,10 @@ function mountApp() {
 // iOS Safari only applies :active press feedback on touch when a touchstart listener exists.
 if (typeof document !== "undefined") {
   document.addEventListener("touchstart", () => {}, { passive: true });
+}
+
+if (typeof window !== "undefined") {
+  preloadRouteChunk(window.location.pathname);
 }
 
 const initialLocale = getLocale();

@@ -124,7 +124,7 @@ pub struct SnapshotView {
     pub revision: u64,
     pub analytics_revision: i64,
     pub heads: Arc<Vec<Arc<SessionHead>>>,
-    root_times: Arc<OnceLock<Vec<f64>>>,
+    tree_index: Arc<OnceLock<crate::session_list::SessionTreeIndex>>,
 }
 
 impl SnapshotView {
@@ -133,13 +133,17 @@ impl SnapshotView {
             revision,
             analytics_revision,
             heads,
-            root_times: Arc::new(OnceLock::new()),
+            tree_index: Arc::new(OnceLock::new()),
         }
     }
 
+    pub fn tree_index(&self) -> &crate::session_list::SessionTreeIndex {
+        self.tree_index
+            .get_or_init(|| crate::session_list::SessionTreeIndex::build(&self.heads))
+    }
+
     pub fn root_times(&self) -> &[f64] {
-        self.root_times
-            .get_or_init(|| crate::session_list::compute_root_activity_times(&self.heads))
+        &self.tree_index().root_times
     }
 }
 

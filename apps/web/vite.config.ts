@@ -124,8 +124,36 @@ function precompressAssets(): Plugin {
   };
 }
 
+// react-markdown only parses markdown; stripping gfmToMarkdown drops the
+// unused mdast-util-to-markdown serializer (~72 KB raw) from SessionDetail.
+function stripRemarkGfmStringify(): Plugin {
+  return {
+    name: "codesesh-strip-remark-gfm-stringify",
+    apply: "build",
+    transform(code, id) {
+      if (!id.replaceAll("\\", "/").endsWith("/remark-gfm/lib/index.js")) return null;
+      return {
+        code: code
+          .replace(
+            "import {gfmFromMarkdown, gfmToMarkdown} from 'mdast-util-gfm'",
+            "import {gfmFromMarkdown} from 'mdast-util-gfm'",
+          )
+          .replace("toMarkdownExtensions.push(gfmToMarkdown(settings))", ""),
+        map: null,
+      };
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), splitI18nCatalogs(), preloadCoreFonts(), precompressAssets()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    splitI18nCatalogs(),
+    stripRemarkGfmStringify(),
+    preloadCoreFonts(),
+    precompressAssets(),
+  ],
   build: {
     // No manual chunk map: naming chunks does not make a static dependency
     // async, and pinning vendors into shared chunks pulls them into the entry

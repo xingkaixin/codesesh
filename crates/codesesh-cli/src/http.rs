@@ -138,6 +138,8 @@ pub struct State {
     catalog_cache: Arc<Mutex<catalog::CatalogCache>>,
     dashboard_cache: Arc<Mutex<catalog::CatalogCache<DashboardData>>>,
     pricing_unmatched_cache: Arc<Mutex<catalog::CatalogCache<UnmatchedModelsResponse>>>,
+    all_facts_cache:
+        Arc<Mutex<catalog::CatalogCache<Arc<codesesh_core::analytics::CompactCostFacts>>>>,
     pricing_write_lock: Arc<AsyncMutex<()>>,
     query_scope: codesesh_core::search::QueryScope,
 }
@@ -187,6 +189,7 @@ impl State {
             catalog_cache: Arc::new(Mutex::new(catalog::CatalogCache::default())),
             dashboard_cache: Arc::new(Mutex::new(catalog::CatalogCache::default())),
             pricing_unmatched_cache: Arc::new(Mutex::new(catalog::CatalogCache::default())),
+            all_facts_cache: Arc::new(Mutex::new(catalog::CatalogCache::default())),
             pricing_write_lock: Arc::new(AsyncMutex::new(())),
         }
     }

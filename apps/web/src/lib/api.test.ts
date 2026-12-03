@@ -1,7 +1,16 @@
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SAMPLE_DASHBOARD_DATA, SAMPLE_SESSION_HEAD } from "@codesesh/contract/test-fixtures";
+import { useLiveSync } from "../hooks/useLiveSync";
 import type { DashboardFilters } from "./api";
-import { fetchDashboard, fetchSessionData, fetchSessions, subscribeSessionUpdates } from "./api";
+import {
+  fetchDashboard,
+  fetchProjects,
+  fetchSessionData,
+  fetchSessions,
+  reconcileLiveSnapshotRevision,
+  subscribeSessionUpdates,
+} from "./api";
 import { createApiClient } from "./api-client";
 import { resolveRemoteAccess } from "./remote-access";
 import { createSessionUpdateSubscriber } from "./session-updates";
@@ -195,6 +204,17 @@ class FakeEventSource {
     this.onopen?.();
   }
 
+  emit(type: string, data: unknown) {
+    for (const cb of this.listeners[type] ?? []) {
+      cb({ data: JSON.stringify(data) });
+    }
+  }
+
+  interrupt() {
+    this.readyState = FakeEventSource.CONNECTING;
+    this.onerror?.();
+  }
+
   fail() {
     this.readyState = FakeEventSource.CLOSED;
     this.onerror?.();
@@ -209,6 +229,7 @@ describe("subscribeSessionUpdates", () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -235,5 +256,92 @@ describe("subscribeSessionUpdates", () => {
 
     expect(onReconnect).toHaveBeenCalledTimes(1);
     expect(onDisconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("lowers the revision floor on reconnect after a server restart without looping", async () => {
+    vi.useRealTimers();
+    const fetchMock = vi.fn().mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            projects: [],
+            summary: { projects: 0, sessions: 0, tokens: 0, cost: 0, latestActivity: null },
+          }),
+          {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "x-codesesh-revision": "1",
+            },
+          },
+        ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onStale = vi.fn();
+    let cleanup = reconcileLiveSnapshotRevision(2, onStale, true);
+    // Reconnect after server restart resets server revision back to 1.
+    cleanup();
+    cleanup = reconcileLiveSnapshotRevision(1, onStale, false);
+
+    await fetchProjects({});
+    await Promise.resolve();
+    expect(onStale).not.toHaveBeenCalled();
+    cleanup();
+  });
+
+  it("recovers once when reconnect open and HTTP responses arrive before connected after server restart", async () => {
+    vi.useRealTimers();
+    const fetchMock = vi.fn().mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            projects: [],
+            summary: { projects: 0, sessions: 0, tokens: 0, cost: 0, latestActivity: null },
+          }),
+          {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "x-codesesh-revision": "1",
+            },
+          },
+        ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const resyncLiveState = vi.fn(async () => {
+      await fetchProjects({});
+      await fetchProjects({});
+    });
+
+    const { unmount } = renderHook(() =>
+      useLiveSync({
+        applyLiveEvent: vi.fn().mockResolvedValue({ visibleNewSessions: 0 }),
+        resyncLiveState,
+        setScanStatus: vi.fn(),
+      }),
+    );
+
+    const source = latest();
+    await act(async () => {
+      source.open();
+      source.emit("connected", { timestamp: Date.now(), revision: 2 });
+    });
+    expect(resyncLiveState).not.toHaveBeenCalled();
+
+    // Fast server restart (CONNECTING without onDisconnect): open + rev=1 HTTP responses arrive before connected(1).
+    await act(async () => {
+      source.interrupt();
+      await fetchProjects({});
+      source.open();
+      await Promise.resolve();
+      await Promise.resolve();
+      source.emit("connected", { timestamp: Date.now(), revision: 1 });
+      await Promise.resolve();
+    });
+
+    expect(resyncLiveState).toHaveBeenCalledTimes(1);
+    unmount();
   });
 });

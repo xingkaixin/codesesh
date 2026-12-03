@@ -41,17 +41,17 @@ fn better_display_candidate(
         .is_gt()
 }
 
-pub(crate) fn preferred_project_display_names_refs(
-    sessions: &[&SessionHead],
-) -> HashMap<String, String> {
-    let mut best = HashMap::<String, (bool, f64, &SessionReference, &str)>::new();
+pub(crate) fn preferred_project_display_names_borrowed<'a>(
+    sessions: &[&'a SessionHead],
+) -> HashMap<(&'a str, &'a str), &'a str> {
+    let mut best = HashMap::<(&'a str, &'a str), (bool, f64, &'a SessionReference, &'a str)>::new();
     for &session in sessions {
         let identity = &session.project_identity;
         let name = identity.display_name.as_str();
         if name.is_empty() {
             continue;
         }
-        let group_key = get_project_identity_key(identity);
+        let group_key = (identity.kind.as_str(), identity.key.as_str());
         let non_fallback = !is_fallback_display_name(identity);
         let replace = match best.get(&group_key) {
             None => true,
@@ -68,7 +68,16 @@ pub(crate) fn preferred_project_display_names_refs(
         }
     }
     best.into_iter()
-        .map(|(key, (_, _, _, name))| (key, name.to_owned()))
+        .map(|(key, (_, _, _, name))| (key, name))
+        .collect()
+}
+
+pub(crate) fn preferred_project_display_names_refs(
+    sessions: &[&SessionHead],
+) -> HashMap<String, String> {
+    preferred_project_display_names_borrowed(sessions)
+        .into_iter()
+        .map(|((kind, key), name)| (format!("{kind}:{key}"), name.to_owned()))
         .collect()
 }
 

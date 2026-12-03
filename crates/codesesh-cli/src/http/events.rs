@@ -41,9 +41,10 @@ pub async fn events(AxumState(state): AxumState<Arc<State>>) -> Response {
         );
     };
     let mut shutdown = state.runtime.shutdown_receiver();
-    let mut known: HashSet<_> = state
-        .runtime
-        .snapshot()
+    let snapshot_view = state.runtime.snapshot_view();
+    let initial_revision = snapshot_view.revision;
+    let mut known: HashSet<_> = snapshot_view
+        .heads
         .iter()
         .filter(|s| super::matches_scope(s, &state.query_scope))
         .map(|s| s.reference.clone())
@@ -54,7 +55,10 @@ pub async fn events(AxumState(state): AxumState<Arc<State>>) -> Response {
         let mut buffer = lock_buffer(&queue);
         buffer.event(
             "connected",
-            &json!({"timestamp":chrono::Utc::now().timestamp_millis()}),
+            &json!({
+                "timestamp": chrono::Utc::now().timestamp_millis(),
+                "revision": initial_revision,
+            }),
         );
         buffer.status(&initial_status);
     }

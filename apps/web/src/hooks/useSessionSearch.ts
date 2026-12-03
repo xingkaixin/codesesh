@@ -53,6 +53,7 @@ function areProjectOptionsEqual(
 export function useSessionSearch(
   sessionIndexes: SessionIndexes,
   timeWindow: AppConfig["window"] | null = null,
+  localSessionsPending = false,
 ) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -133,7 +134,11 @@ export function useSessionSearch(
   });
   const searchState = useMemo<SearchLoadState>(() => {
     if (!searchMode) return { status: "idle" };
-    if (!usesServerSearch) return { status: "loaded", results: recentSearchResults };
+    if (!usesServerSearch) {
+      return localSessionsPending
+        ? { status: "loading" }
+        : { status: "loaded", results: recentSearchResults };
+    }
     if (serverSearchQuery.isPending) return { status: "loading" };
     if (serverSearchQuery.isError) {
       return {
@@ -145,7 +150,7 @@ export function useSessionSearch(
       };
     }
     return { status: "loaded", results: serverSearchQuery.data };
-  }, [recentSearchResults, searchMode, serverSearchQuery, usesServerSearch]);
+  }, [localSessionsPending, recentSearchResults, searchMode, serverSearchQuery, usesServerSearch]);
   const searchResults = useMemo(
     () => (searchState.status === "loaded" ? searchState.results : EMPTY_SEARCH_RESULTS),
     [searchState],

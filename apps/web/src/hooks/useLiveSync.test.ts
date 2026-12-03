@@ -10,6 +10,8 @@ let disconnectCallback: (() => void) | undefined;
 
 // oxlint-disable-next-line anti-slop/no-module-mocking -- Drive subscription events and observe telemetry without a live SSE server.
 vi.mock("../lib/api", () => ({
+  reconcileLiveSnapshotRevision: vi.fn(() => () => {}),
+  resetLiveSnapshotRevision: vi.fn(),
   subscribeSessionUpdates: vi.fn(
     (
       onSessions: (event: SessionsUpdatedEvent) => void,

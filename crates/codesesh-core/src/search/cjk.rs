@@ -17,6 +17,72 @@ static HAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Han}").unwrap());
 
 const CANDIDATE_CHUNK_SIZE: usize = 500;
 const NON_HAN_HIT_CAP: usize = 2000;
+const DENSE_ROWID_LIMIT: usize = 2_000_000;
+
+enum EligibleSessions {
+    Dense { activity: Vec<f64>, count: usize },
+    Sparse(HashMap<i64, f64>),
+}
+
+impl EligibleSessions {
+    fn load(connection: &Connection, parts: &sql::FilterParts) -> Result<Self> {
+        let sql = format!(
+            "SELECT s.rowid, s.activity_time FROM sessions s WHERE s.publication_id IS NULL {}",
+            parts.session_cheap.where_sql()
+        );
+        let mut stmt = connection.prepare_cached(&sql)?;
+        let mut rows = stmt.query(params_from_iter(parts.session_cheap.params.iter()))?;
+        let mut pairs: Vec<(i64, f64)> = Vec::new();
+        let mut max_rowid: i64 = 0;
+        let mut non_negative = true;
+        while let Some(row) = rows.next()? {
+            let rowid: i64 = row.get(0)?;
+            let time: f64 = row.get(1)?;
+            if rowid < 0 {
+                non_negative = false;
+            } else if rowid > max_rowid {
+                max_rowid = rowid;
+            }
+            pairs.push((rowid, time));
+        }
+        let count = pairs.len();
+        if non_negative && (max_rowid as usize) < DENSE_ROWID_LIMIT {
+            let mut activity = vec![f64::NAN; max_rowid as usize + 1];
+            for (rowid, time) in pairs {
+                activity[rowid as usize] = time;
+            }
+            Ok(Self::Dense { activity, count })
+        } else {
+            Ok(Self::Sparse(pairs.into_iter().collect()))
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Dense { count, .. } => *count == 0,
+            Self::Sparse(map) => map.is_empty(),
+        }
+    }
+
+    #[inline]
+    fn activity_time(&self, rowid: i64) -> Option<f64> {
+        match self {
+            Self::Dense { activity, .. } => {
+                let idx = usize::try_from(rowid).ok()?;
+                let t = *activity.get(idx)?;
+                (!t.is_nan()).then_some(t)
+            }
+            Self::Sparse(map) => map.get(&rowid).copied(),
+        }
+    }
+
+    fn dense_len(&self) -> Option<usize> {
+        match self {
+            Self::Dense { activity, .. } => Some(activity.len()),
+            Self::Sparse(_) => None,
+        }
+    }
+}
 
 pub(super) fn contains_han(text: &str) -> bool {
     !text.is_ascii() && HAN.is_match(text)
@@ -126,8 +192,10 @@ fn fts_expr(term: &QueryTerm, primary_col: &str) -> String {
 
 pub(super) struct MatchedSession {
     pub session: SessionHead,
+    pub session_rowid: i64,
     pub title_match: bool,
     pub message_hits: Vec<(i64, i64)>,
+    pub single_term_fts_query: Option<String>,
 }
 
 struct TermData {
@@ -222,6 +290,10 @@ pub(super) fn search_candidates(
     if parts.impossible {
         return Ok(Vec::new());
     }
+    let eligible = EligibleSessions::load(connection, &parts)?;
+    if eligible.is_empty() {
+        return Ok(Vec::new());
+    }
 
     let mut unique_terms: Vec<QueryTerm> = Vec::new();
     let mut term_index: HashMap<(String, bool), usize> = HashMap::new();
@@ -245,7 +317,17 @@ pub(super) fn search_candidates(
     }
 
     let mut extra_cache = ExtraFilterCache::new(&parts);
-    let mut activity_times: HashMap<i64, f64> = HashMap::new();
+    // Fast path for single-term non-Han queries: avoid building a 150k-entry HashMap<i64, Vec>.
+    if unique_terms.len() == 1 && !contains_han(&unique_terms[0].text) {
+        return search_single_non_han_term(
+            connection,
+            &unique_terms[0],
+            &eligible,
+            &mut extra_cache,
+            limit,
+        );
+    }
+
     let mut term_data: Vec<Option<TermData>> = (0..unique_terms.len()).map(|_| None).collect();
     for group in &groups {
         for &idx in group {
@@ -253,9 +335,8 @@ pub(super) fn search_candidates(
                 term_data[idx] = Some(fetch_term(
                     connection,
                     &unique_terms[idx],
-                    &parts,
+                    &eligible,
                     &mut extra_cache,
-                    &mut activity_times,
                 )?);
             }
             if term_data[idx].as_ref().is_some_and(TermData::is_empty) {
@@ -330,7 +411,7 @@ pub(super) fn search_candidates(
 
     let mut ranked = Vec::with_capacity(candidate_rowids.len());
     for rowid in candidate_rowids {
-        let Some(&activity_time) = activity_times.get(&rowid) else {
+        let Some(activity_time) = eligible.activity_time(rowid) else {
             continue;
         };
         let title = title_texts.get(&rowid).cloned();
@@ -390,8 +471,10 @@ pub(super) fn search_candidates(
         };
         results.push(MatchedSession {
             session,
+            session_rowid: candidate.rowid,
             title_match: candidate.title_match,
             message_hits,
+            single_term_fts_query: None,
         });
     }
     Ok(results)
@@ -451,12 +534,167 @@ impl<'a> ExtraFilterCache<'a> {
     }
 }
 
+fn search_single_non_han_term(
+    connection: &Connection,
+    term: &QueryTerm,
+    eligible: &EligibleSessions,
+    extra_cache: &mut ExtraFilterCache<'_>,
+    limit: usize,
+) -> Result<Vec<MatchedSession>> {
+    let title_query = fts_expr(term, "title");
+    let title_hits = query_title_hits(connection, &title_query, eligible, extra_cache)?;
+    let message_query = fts_expr(term, "content_text");
+
+    type SingleTermCandidate = (bool, f64, i64, Option<(i64, i64)>);
+    let mut ranked: Vec<SingleTermCandidate> = Vec::new();
+    for &rowid in &title_hits {
+        if let Some(time) = eligible.activity_time(rowid) {
+            ranked.push((true, time, rowid, None));
+        }
+    }
+
+    let mut stmt = connection.prepare_cached(
+        "SELECT l.message_rowid, l.message_index, l.session_rowid \
+         FROM message_fts \
+         CROSS JOIN message_locator l ON l.message_rowid = message_fts.rowid \
+         WHERE message_fts MATCH ?",
+    )?;
+    let mut rows = stmt.query([message_query.as_str()])?;
+    if let Some(dense_len) = eligible.dense_len() {
+        let mut best_msg: Vec<(i64, i64)> = vec![(i64::MAX, 0); dense_len];
+        let mut matched_sessions: Vec<i64> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let session_rowid: i64 = row.get(2)?;
+            if eligible.activity_time(session_rowid).is_none()
+                || title_hits.contains(&session_rowid)
+            {
+                continue;
+            }
+            if !extra_cache.accepts(connection, session_rowid)? {
+                continue;
+            }
+            let msg_rowid: i64 = row.get(0)?;
+            let msg_index: i64 = row.get(1)?;
+            let slot = &mut best_msg[session_rowid as usize];
+            if slot.0 == i64::MAX {
+                matched_sessions.push(session_rowid);
+                *slot = (msg_index, msg_rowid);
+            } else if (msg_index, msg_rowid) < *slot {
+                *slot = (msg_index, msg_rowid);
+            }
+        }
+        for session_rowid in matched_sessions {
+            let time = eligible.activity_time(session_rowid).unwrap();
+            let hit = best_msg[session_rowid as usize];
+            ranked.push((false, time, session_rowid, Some(hit)));
+        }
+    } else {
+        let mut best_msg: HashMap<i64, (i64, i64)> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let session_rowid: i64 = row.get(2)?;
+            if eligible.activity_time(session_rowid).is_none()
+                || title_hits.contains(&session_rowid)
+            {
+                continue;
+            }
+            if !extra_cache.accepts(connection, session_rowid)? {
+                continue;
+            }
+            let msg_rowid: i64 = row.get(0)?;
+            let msg_index: i64 = row.get(1)?;
+            best_msg
+                .entry(session_rowid)
+                .and_modify(|slot| {
+                    if (msg_index, msg_rowid) < *slot {
+                        *slot = (msg_index, msg_rowid);
+                    }
+                })
+                .or_insert((msg_index, msg_rowid));
+        }
+        for (session_rowid, hit) in best_msg {
+            let time = eligible.activity_time(session_rowid).unwrap();
+            ranked.push((false, time, session_rowid, Some(hit)));
+        }
+    }
+
+    if ranked.len() > limit {
+        ranked.select_nth_unstable_by(limit, |a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.total_cmp(&a.1))
+                .then_with(|| b.2.cmp(&a.2))
+        });
+        ranked.truncate(limit);
+    }
+    ranked.sort_unstable_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+    });
+
+    let mut head_stmt = connection.prepare_cached(&format!(
+        "SELECT {HEAD_COLUMNS} FROM sessions s WHERE s.rowid=?"
+    ))?;
+    let mut results = Vec::with_capacity(ranked.len());
+    for (title_match, _, rowid, best_hit) in ranked {
+        let session = head_stmt.query_row([rowid], super::reader::head)?;
+        let message_hits = best_hit.into_iter().collect();
+        results.push(MatchedSession {
+            session,
+            session_rowid: rowid,
+            title_match,
+            message_hits,
+            single_term_fts_query: (!title_match).then(|| message_query.clone()),
+        });
+    }
+    Ok(results)
+}
+
+pub(super) fn fetch_sessions_message_hits(
+    connection: &Connection,
+    session_rowids: &HashSet<i64>,
+    fts_query: &str,
+    per_session_limit: usize,
+) -> Result<HashMap<i64, Vec<(i64, i64)>>> {
+    if session_rowids.is_empty() || per_session_limit == 0 {
+        return Ok(HashMap::new());
+    }
+    let mut stmt = connection.prepare_cached(
+        "SELECT l.session_rowid, l.message_index, l.message_rowid \
+         FROM message_fts \
+         CROSS JOIN message_locator l ON l.message_rowid = message_fts.rowid \
+         WHERE message_fts MATCH ?",
+    )?;
+    let mut rows = stmt.query([fts_query])?;
+    // Bounded max-heap per session keeps only the earliest `per_session_limit` hits in memory.
+    let mut heaps: HashMap<i64, std::collections::BinaryHeap<(i64, i64)>> =
+        HashMap::with_capacity(session_rowids.len());
+    while let Some(row) = rows.next()? {
+        let session_rowid: i64 = row.get(0)?;
+        if !session_rowids.contains(&session_rowid) {
+            continue;
+        }
+        let pair = (row.get(1)?, row.get(2)?);
+        let heap = heaps.entry(session_rowid).or_default();
+        if heap.len() < per_session_limit {
+            heap.push(pair);
+        } else if let Some(&max_pair) = heap.peek()
+            && pair < max_pair
+        {
+            heap.pop();
+            heap.push(pair);
+        }
+    }
+    Ok(heaps
+        .into_iter()
+        .map(|(session_rowid, heap)| (session_rowid, heap.into_sorted_vec()))
+        .collect())
+}
+
 fn fetch_term(
     connection: &Connection,
     term: &QueryTerm,
-    parts: &sql::FilterParts,
+    eligible: &EligibleSessions,
     extra_cache: &mut ExtraFilterCache<'_>,
-    activity_times: &mut HashMap<i64, f64>,
 ) -> Result<TermData> {
     let han_pattern = if contains_han(&term.text) {
         Some(
@@ -469,17 +707,15 @@ fn fetch_term(
     };
 
     let title_query = fts_expr(term, "title");
-    let title_hits =
-        query_title_hits(connection, &title_query, parts, extra_cache, activity_times)?;
+    let title_hits = query_title_hits(connection, &title_query, eligible, extra_cache)?;
 
     let message_query = fts_expr(term, "content_text");
     let message_hits = query_message_hits(
         connection,
         &message_query,
         han_pattern.is_none(),
-        parts,
+        eligible,
         extra_cache,
-        activity_times,
     )?;
 
     Ok(TermData {
@@ -492,30 +728,21 @@ fn fetch_term(
 fn query_title_hits(
     connection: &Connection,
     fts_query: &str,
-    parts: &sql::FilterParts,
+    eligible: &EligibleSessions,
     extra_cache: &mut ExtraFilterCache<'_>,
-    activity_times: &mut HashMap<i64, f64>,
 ) -> Result<HashSet<i64>> {
-    let sql = format!(
-        "SELECT s.rowid, s.activity_time \
-         FROM session_title_fts \
-         CROSS JOIN sessions s ON s.rowid = session_title_fts.rowid \
-         WHERE session_title_fts MATCH ? AND s.publication_id IS NULL {}",
-        parts.session_cheap.where_sql()
-    );
-    let mut params = Vec::with_capacity(1 + parts.session_cheap.params.len());
-    params.push(Value::Text(fts_query.to_owned()));
-    params.extend(parts.session_cheap.params.iter().cloned());
-    let mut statement = connection.prepare_cached(&sql)?;
-    let mut rows = statement.query(params_from_iter(params))?;
+    let mut statement = connection
+        .prepare_cached("SELECT rowid FROM session_title_fts WHERE session_title_fts MATCH ?")?;
+    let mut rows = statement.query([fts_query])?;
     let mut rowids = HashSet::new();
     while let Some(row) = rows.next()? {
         let session_rowid: i64 = row.get(0)?;
+        if eligible.activity_time(session_rowid).is_none() {
+            continue;
+        }
         if !extra_cache.accepts(connection, session_rowid)? {
             continue;
         }
-        let activity_time: f64 = row.get(1)?;
-        activity_times.entry(session_rowid).or_insert(activity_time);
         rowids.insert(session_rowid);
     }
     Ok(rowids)
@@ -525,35 +752,27 @@ fn query_message_hits(
     connection: &Connection,
     fts_query: &str,
     cap_hits: bool,
-    parts: &sql::FilterParts,
+    eligible: &EligibleSessions,
     extra_cache: &mut ExtraFilterCache<'_>,
-    activity_times: &mut HashMap<i64, f64>,
 ) -> Result<HashMap<i64, Vec<(i64, i64)>>> {
-    // Drive from message_fts into message_locator and sessions (CROSS JOIN preserves FTS-first plan)
-    // so publication/project/agent/node/time filters reject out-of-scope hits before Rust collects them.
-    let sql = format!(
-        "SELECT l.message_rowid, l.message_index, l.session_rowid, s.activity_time \
+    let mut statement = connection.prepare_cached(
+        "SELECT l.message_rowid, l.message_index, l.session_rowid \
          FROM message_fts \
          CROSS JOIN message_locator l ON l.message_rowid = message_fts.rowid \
-         CROSS JOIN sessions s ON s.rowid = l.session_rowid \
-         WHERE message_fts MATCH ? AND s.publication_id IS NULL {}",
-        parts.session_cheap.where_sql()
-    );
-    let mut params = Vec::with_capacity(1 + parts.session_cheap.params.len());
-    params.push(Value::Text(fts_query.to_owned()));
-    params.extend(parts.session_cheap.params.iter().cloned());
-    let mut statement = connection.prepare_cached(&sql)?;
-    let mut rows = statement.query(params_from_iter(params))?;
+         WHERE message_fts MATCH ?",
+    )?;
+    let mut rows = statement.query([fts_query])?;
     let mut hits: HashMap<i64, Vec<(i64, i64)>> = HashMap::new();
     while let Some(row) = rows.next()? {
         let session_rowid: i64 = row.get(2)?;
+        if eligible.activity_time(session_rowid).is_none() {
+            continue;
+        }
         if !extra_cache.accepts(connection, session_rowid)? {
             continue;
         }
         let msg_rowid: i64 = row.get(0)?;
         let msg_index: i64 = row.get(1)?;
-        let activity_time: f64 = row.get(3)?;
-        activity_times.entry(session_rowid).or_insert(activity_time);
         let entry = hits.entry(session_rowid).or_default();
         entry.push((msg_index, msg_rowid));
         if cap_hits && entry.len() >= NON_HAN_HIT_CAP * 2 {

@@ -1,8 +1,10 @@
-import { Popover } from "@base-ui/react/popover";
+import { useCallback, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { t } from "../../i18n/translate";
 import { CollectionSources } from "../CollectionStatus";
 import { X } from "../ui/icons";
 import { useLocale } from "../../hooks/useLocale";
+import { usePopoverDialog } from "../../hooks/usePopoverDialog";
 import { useScanStatus } from "../../hooks/useScanStatus";
 import { formatScanStatusLabel, hasScanStatusIssue } from "../../lib/scan-format";
 
@@ -16,6 +18,41 @@ export function ScanStatusNotice({
   useLocale();
 
   const scanStatus = useScanStatus();
+  const [open, setOpen] = useState(false);
+  const [anchor, setAnchor] = useState<{ bottom: number; right: number; maxHeight: number }>({
+    bottom: 64,
+    right: 16,
+    maxHeight: 512,
+  });
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
+  const popupId = useId();
+  const titleId = useId();
+  const descriptionId = useId();
+
+  const closePopup = useCallback((restoreFocus = false) => {
+    setOpen(false);
+    if (restoreFocus) {
+      queueMicrotask(() => triggerRef.current?.focus());
+    }
+  }, []);
+
+  const togglePopup = useCallback(() => {
+    setOpen((previous) => {
+      if (!previous && triggerRef.current) {
+        const rect = triggerRef.current.getBoundingClientRect();
+        setAnchor({
+          bottom: Math.max(16, Math.round(window.innerHeight - rect.top + 8)),
+          right: Math.max(16, Math.round(window.innerWidth - rect.right)),
+          maxHeight: Math.max(160, Math.min(512, Math.round(rect.top - 24))),
+        });
+      }
+      return !previous;
+    });
+  }, []);
+
+  usePopoverDialog(open, triggerRef, popupRef, closePopup);
+
   const label = formatScanStatusLabel(scanStatus, issuesOnly);
   const hasSources = scanStatus?.sources != null;
   const hasIssue = hasScanStatusIssue(scanStatus);
@@ -31,8 +68,14 @@ export function ScanStatusNotice({
   if (!show) return null;
 
   return (
-    <Popover.Root>
-      <Popover.Trigger
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-controls={open ? popupId : undefined}
+        onClick={togglePopup}
         className={`block w-fit max-w-full rounded-[10px] px-2.5 py-1.5 text-left text-xs leading-relaxed shadow-[var(--shadow-overlay)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${backfillActive ? "min-w-[260px]" : ""} ${hasIssue ? "border border-[var(--console-warning-border)] bg-[var(--console-warning-bg)] text-[var(--console-warning)]" : "border border-[var(--console-border)] bg-[var(--console-surface)] text-[var(--console-text-secondary)] hover:text-[var(--console-text)]"}`}
       >
         <div className="flex items-center justify-between gap-2">
@@ -58,28 +101,42 @@ export function ScanStatusNotice({
             )}
           </div>
         ) : null}
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Positioner side="top" sideOffset={8} align="end" className="z-50">
-          <Popover.Popup className="console-scrollbar max-h-[min(32rem,var(--available-height))] w-[min(24rem,calc(100vw-2rem))] overflow-y-auto rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-[var(--shadow-overlay)] focus:outline-none">
-            <div className="flex items-center justify-between gap-3">
-              <Popover.Title className="console-display text-sm font-semibold">
-                {t("Local collection")}
-              </Popover.Title>
-              <Popover.Close
-                aria-label={t("Close")}
-                className="rounded-sm p-1 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+      </button>
+      {open && typeof document !== "undefined"
+        ? createPortal(
+            <div className="fixed z-50" style={{ bottom: anchor.bottom, right: anchor.right }}>
+              <div
+                ref={popupRef}
+                id={popupId}
+                role="dialog"
+                tabIndex={-1}
+                aria-labelledby={titleId}
+                aria-describedby={descriptionId}
+                style={{ maxHeight: anchor.maxHeight }}
+                className="console-scrollbar w-[min(24rem,calc(100vw-2rem))] overflow-y-auto rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-[var(--shadow-overlay)] focus:outline-none"
               >
-                <X aria-hidden="true" className="size-4" />
-              </Popover.Close>
-            </div>
-            <Popover.Description className="mb-2 mt-1 text-xs text-muted-foreground">
-              {t("Available history remains searchable.")}
-            </Popover.Description>
-            <CollectionSources sources={scanStatus?.sources} />
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
+                <div className="flex items-center justify-between gap-3">
+                  <h2 id={titleId} className="console-display text-sm font-semibold">
+                    {t("Local collection")}
+                  </h2>
+                  <button
+                    type="button"
+                    aria-label={t("Close")}
+                    onClick={() => closePopup(true)}
+                    className="rounded-sm p-1 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  >
+                    <X aria-hidden="true" className="size-4" />
+                  </button>
+                </div>
+                <p id={descriptionId} className="mb-2 mt-1 text-xs text-muted-foreground">
+                  {t("Available history remains searchable.")}
+                </p>
+                <CollectionSources sources={scanStatus?.sources} />
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+    </>
   );
 }

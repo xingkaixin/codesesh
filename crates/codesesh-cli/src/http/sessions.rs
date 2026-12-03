@@ -252,7 +252,11 @@ pub async fn list(
         ]),
     );
     if etag::matches_if_none_match(&headers, &tag) {
-        return etag::not_modified(&tag);
+        let mut response = etag::not_modified(&tag);
+        if let Ok(value) = axum::http::HeaderValue::from_str(&pinned_revision.to_string()) {
+            response.headers_mut().insert("x-codesesh-revision", value);
+        }
+        return response;
     }
 
     let filter = SessionFilter {
@@ -279,7 +283,7 @@ pub async fn list(
             Ok(v) => v,
             Err(response) => return response,
         };
-        return session_page(&items, &live_aliases, None, &tag, true);
+        return session_page(&items, &live_aliases, None, &tag, pinned_revision, true);
     }
 
     let (items, aliases) = if let Some(entry) = retained {
@@ -342,13 +346,21 @@ pub async fn list(
             end,
         )
     });
-    session_page(&items[offset..end], &aliases, next_cursor, &tag, false)
+    session_page(
+        &items[offset..end],
+        &aliases,
+        next_cursor,
+        &tag,
+        pinned_revision,
+        false,
+    )
 }
 
 pub async fn detail(
     AxumState(state): AxumState<Arc<State>>,
     Path(path): Path<super::params::SessionPath>,
     RawQuery(raw): RawQuery,
+    headers: HeaderMap,
 ) -> Response {
     let reference = path.reference();
     if !state.options.enabled_agents.contains(&reference.agent_name) {
@@ -378,13 +390,16 @@ pub async fn detail(
         Ok(snapshot) => snapshot.pricing,
         Err(_) => return retry("Pricing unavailable; retry later"),
     };
-    super::streaming::detail(
+    let aliases = state.aliases().await;
+    super::streaming::detail_with_etag(
         state.runtime.clone(),
         pricing,
         reference,
         cursor,
         message_limit,
-        (*state.aliases().await).clone(),
+        aliases,
+        headers,
+        state.etag_namespace,
         _permit,
     )
     .await
@@ -447,40 +462,175 @@ pub async fn matches(
     }
 }
 
+#[derive(Serialize)]
+struct BorrowedWireProjectIdentity<'a> {
+    kind: codesesh_core::model::ProjectIdentityKind,
+    key: &'a str,
+    #[serde(rename = "displayName")]
+    display_name: &'a str,
+}
+
+#[derive(Serialize)]
+struct BorrowedWireSessionHead<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary_files: Option<&'a serde_json::Value>,
+    reference: &'a SessionReference,
+    title: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_title: Option<&'a str>,
+    directory: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_reference: Option<&'a SessionReference>,
+    project_identity: BorrowedWireProjectIdentity<'a>,
+    time_created: f64,
+    time_updated: f64,
+    stats: &'a codesesh_core::model::SessionStats,
+    smart_tags: Vec<codesesh_core::model::SmartTag>,
+}
+
+#[derive(Serialize)]
+struct BorrowedSessionListPage<'a> {
+    sessions: Vec<BorrowedWireSessionHead<'a>>,
+    #[serde(rename = "nextCursor", skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<&'a str>,
+}
+
+fn parse_project_kind(raw: &str) -> Option<codesesh_core::model::ProjectIdentityKind> {
+    use codesesh_core::model::ProjectIdentityKind;
+    match raw {
+        "git_remote" => Some(ProjectIdentityKind::GitRemote),
+        "git_common_dir" => Some(ProjectIdentityKind::GitCommonDir),
+        "manifest_path" => Some(ProjectIdentityKind::ManifestPath),
+        "synthetic" => Some(ProjectIdentityKind::Synthetic),
+        "path" => Some(ProjectIdentityKind::Path),
+        "loose" => Some(ProjectIdentityKind::Loose),
+        _ => None,
+    }
+}
+
+fn parse_smart_tag(raw: &str) -> Option<codesesh_core::model::SmartTag> {
+    use codesesh_core::model::SmartTag;
+    match raw {
+        "bugfix" => Some(SmartTag::Bugfix),
+        "refactoring" => Some(SmartTag::Refactoring),
+        "feature-dev" => Some(SmartTag::FeatureDev),
+        "testing" => Some(SmartTag::Testing),
+        "docs" => Some(SmartTag::Docs),
+        "git-ops" => Some(SmartTag::GitOps),
+        "build-deploy" => Some(SmartTag::BuildDeploy),
+        "exploration" => Some(SmartTag::Exploration),
+        "planning" => Some(SmartTag::Planning),
+        _ => None,
+    }
+}
+
 fn session_page(
     items: &[Arc<SessionHead>],
     aliases: &HashMap<SessionReference, String>,
     next_cursor: Option<String>,
     tag: &str,
+    revision: u64,
     stream: bool,
 ) -> Response {
-    match items
-        .iter()
-        .map(|head| {
-            let mut item = (**head).clone();
-            if let Some(alias) = aliases.get(&item.reference) {
-                item.display_title = Some(alias.clone());
+    if stream {
+        return match items
+            .iter()
+            .map(|head| {
+                let mut item = (**head).clone();
+                if let Some(alias) = aliases.get(&item.reference) {
+                    item.display_title = Some(alias.clone());
+                }
+                super::wire::head(item.public())
+            })
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(sessions) => {
+                let payload = WireSessionListPage {
+                    sessions,
+                    next_cursor,
+                };
+                let mut response = super::streaming::json_stream_with_guard(payload, ());
+                if let Ok(value) = axum::http::HeaderValue::from_str(&revision.to_string()) {
+                    response.headers_mut().insert("x-codesesh-revision", value);
+                }
+                etag::apply_headers(&mut response, tag);
+                response
             }
-            super::wire::head(item.public())
-        })
-        .collect::<Result<Vec<_>, _>>()
-    {
-        Ok(sessions) => {
-            let payload = WireSessionListPage {
-                sessions,
-                next_cursor,
-            };
-            let mut response = if stream {
-                super::streaming::json_stream_with_guard(payload, ())
-            } else {
-                super::streaming::json_with_guard(payload, ())
-            };
-            etag::apply_headers(&mut response, tag);
-            response
-        }
-        Err(_) => error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Invalid session contract",
-        ),
+            Err(_) => error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Invalid session contract",
+            ),
+        };
     }
+    let mut borrowed = Vec::with_capacity(items.len());
+    for head in items {
+        let Some(kind) = parse_project_kind(&head.project_identity.kind) else {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Invalid session contract",
+            );
+        };
+        let mut smart_tags = Vec::with_capacity(head.smart_tags.len());
+        for raw_tag in &head.smart_tags {
+            let Some(parsed) = parse_smart_tag(raw_tag) else {
+                return error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Invalid session contract",
+                );
+            };
+            smart_tags.push(parsed);
+        }
+        let display_title = aliases
+            .get(&head.reference)
+            .map(String::as_str)
+            .or(head.display_title.as_deref());
+        borrowed.push(BorrowedWireSessionHead {
+            version: head.version.as_deref(),
+            summary_files: head.summary_files.as_ref(),
+            reference: &head.reference,
+            title: &head.title,
+            display_title,
+            directory: &head.directory,
+            parent_reference: head.parent_reference.as_ref(),
+            project_identity: BorrowedWireProjectIdentity {
+                kind,
+                key: &head.project_identity.key,
+                display_name: &head.project_identity.display_name,
+            },
+            time_created: head.time_created,
+            time_updated: head.time_updated,
+            stats: &head.stats,
+            smart_tags,
+        });
+    }
+    let payload = BorrowedSessionListPage {
+        sessions: borrowed,
+        next_cursor: next_cursor.as_deref(),
+    };
+    let mut bytes = Vec::with_capacity(items.len() * 640 + 64);
+    if serde_json::to_writer(&mut bytes, &payload).is_err() {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to serialize response",
+        );
+    }
+    let len = bytes.len();
+    let mut response = Response::builder()
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/json; charset=UTF-8",
+        )
+        .header(
+            axum::http::header::CONTENT_LENGTH,
+            axum::http::HeaderValue::from(len),
+        )
+        .body(axum::body::Body::from(bytes))
+        .unwrap();
+    if let Ok(value) = axum::http::HeaderValue::from_str(&revision.to_string()) {
+        response.headers_mut().insert("x-codesesh-revision", value);
+    }
+    etag::apply_headers(&mut response, tag);
+    response
 }

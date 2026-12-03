@@ -55,7 +55,7 @@ async fn sqlite_detail_stream_preserves_alias_cursor_and_large_transcript() {
     }
     expected.head.display_title = Some("Local Alias".into());
     let cursor = expected.message_cursor.clone();
-    let expected = serde_json::to_value(super::super::wire::detail(expected).unwrap()).unwrap();
+    let expected = super::super::wire::detail(expected).unwrap();
     drop(cache);
     let runtime = codesesh_core::runtime::Runtime::start(path, vec![], 1)
         .await
@@ -85,11 +85,11 @@ async fn sqlite_detail_stream_preserves_alias_cursor_and_large_transcript() {
     }
     assert!(chunks > 10);
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        serde_json::from_slice::<codesesh_core::wire::WireSessionDetail>(&bytes).unwrap(),
         expected
     );
     assert_eq!(semaphore.available_permits(), 1);
-    let mut paged_messages = Vec::new();
+    let mut paged_messages: Vec<codesesh_core::wire::WireMessage> = Vec::new();
     let mut page_cursor = None;
     while paged_messages.len() < 300 {
         let response = detail(
@@ -105,26 +105,22 @@ async fn sqlite_detail_stream_preserves_alias_cursor_and_large_transcript() {
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
-        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(page["message_total"].as_f64(), Some(300.0));
-        assert_eq!(page["display_title"], "Local Alias");
+        let page: codesesh_core::wire::WireSessionDetail = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page.message_total, Some(300.0));
+        assert_eq!(page.head.display_title.as_deref(), Some("Local Alias"));
         assert_eq!(
-            page["message_update"],
-            if paged_messages.is_empty() {
-                "reset"
+            page.message_update,
+            Some(if paged_messages.is_empty() {
+                codesesh_core::wire::MessageUpdate::Reset
             } else {
-                "append"
-            }
+                codesesh_core::wire::MessageUpdate::Append
+            })
         );
-        let messages = page["messages"].as_array().unwrap();
-        assert!(!messages.is_empty() && messages.len() <= 64);
-        paged_messages.extend(messages.iter().cloned());
-        page_cursor = Some(page["message_cursor"].as_str().unwrap().to_owned());
+        assert!(!page.messages.is_empty() && page.messages.len() <= 64);
+        paged_messages.extend(page.messages);
+        page_cursor = page.message_cursor;
     }
-    assert_eq!(
-        serde_json::Value::Array(paged_messages),
-        expected["messages"]
-    );
+    assert_eq!(paged_messages, expected.messages);
     assert_eq!(page_cursor, cursor);
     let response = detail(
         runtime.clone(),
@@ -224,5 +220,134 @@ async fn slow_detail_stream_does_not_hold_sqlite_reader_across_backpressure() {
         .unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(parsed["messages"].as_array().unwrap().len(), 300);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn detail_etag_invalidates_when_directory_or_pricing_changes() {
+    use codesesh_core::{
+        agents::{ParsedSession, parse_codex},
+        pricing::Pricing,
+        storage::Cache,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("rollout-etag.jsonl");
+    std::fs::write(&source, concat!(
+        "{\"timestamp\":\"2026-09-01T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/dir-a\"}}\n",
+        "{\"timestamp\":\"2026-09-01T10:00:01Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"text\":\"hello\"}]}}\n"
+    )).unwrap();
+    let data = parse_codex(&source, &Default::default(), &Pricing::bundled())
+        .unwrap()
+        .unwrap();
+    let reference = data.head.reference.clone();
+    let path = root.path().join("cache.db");
+    let mut cache = Cache::open(Some(&path)).unwrap();
+    cache
+        .publish(&mut [ParsedSession {
+            head: data.head.clone(),
+            detail: data,
+            source: source.clone(),
+        }])
+        .unwrap();
+    drop(cache);
+
+    let runtime = codesesh_core::runtime::Runtime::start(path.clone(), vec![], 1)
+        .await
+        .unwrap();
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(1));
+    let ns = uuid::Uuid::new_v4();
+    let aliases = Arc::new(HashMap::new());
+    let pricing = Pricing::bundled();
+
+    let first = detail_with_etag(
+        runtime.clone(),
+        pricing.clone(),
+        reference.clone(),
+        None,
+        None,
+        aliases.clone(),
+        HeaderMap::new(),
+        ns,
+        semaphore.clone().acquire_owned().await.unwrap(),
+    )
+    .await;
+    assert_eq!(first.status(), axum::http::StatusCode::OK);
+    let etag = first.headers()[header::ETAG].to_str().unwrap().to_owned();
+    let _ = axum::body::to_bytes(first.into_body(), usize::MAX)
+        .await
+        .unwrap();
+
+    // Unchanged session returns 304.
+    let mut req_headers = HeaderMap::new();
+    req_headers.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag).unwrap());
+    let not_mod = detail_with_etag(
+        runtime.clone(),
+        pricing.clone(),
+        reference.clone(),
+        None,
+        None,
+        aliases.clone(),
+        req_headers.clone(),
+        ns,
+        semaphore.clone().acquire_owned().await.unwrap(),
+    )
+    .await;
+    assert_eq!(not_mod.status(), axum::http::StatusCode::NOT_MODIFIED);
+
+    // Updating only the working directory must bust the ETag and return 200 with the new directory.
+    {
+        let writer = codesesh_core::storage::Cache::open(Some(&path)).unwrap();
+        writer
+            .connection()
+            .execute(
+                "UPDATE sessions SET directory='/dir-b' WHERE session_id=?",
+                [&reference.session_id],
+            )
+            .unwrap();
+    }
+    let after_dir = detail_with_etag(
+        runtime.clone(),
+        pricing.clone(),
+        reference.clone(),
+        None,
+        None,
+        aliases.clone(),
+        req_headers,
+        ns,
+        semaphore.clone().acquire_owned().await.unwrap(),
+    )
+    .await;
+    assert_eq!(after_dir.status(), axum::http::StatusCode::OK);
+    let etag_after_dir = after_dir.headers()[header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(etag_after_dir, etag);
+    let bytes = axum::body::to_bytes(after_dir.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(parsed["directory"], "/dir-b");
+
+    // Different pricing generation must also bust the ETag.
+    let new_pricing = Pricing::from_official_and_overrides(Default::default(), &[]);
+    let mut req_headers2 = HeaderMap::new();
+    req_headers2.insert(
+        header::IF_NONE_MATCH,
+        HeaderValue::from_str(&etag_after_dir).unwrap(),
+    );
+    let after_pricing = detail_with_etag(
+        runtime.clone(),
+        new_pricing,
+        reference,
+        None,
+        None,
+        aliases,
+        req_headers2,
+        ns,
+        semaphore.clone().acquire_owned().await.unwrap(),
+    )
+    .await;
+    assert_eq!(after_pricing.status(), axum::http::StatusCode::OK);
     runtime.shutdown().await.unwrap();
 }

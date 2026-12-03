@@ -3,9 +3,10 @@ mod cost;
 mod dependencies;
 mod inputs;
 mod manager;
+pub(crate) use inputs::CostInput;
+pub use inputs::TokenCostBreakdown;
 #[cfg(test)]
 pub(crate) use inputs::assert_cached_repricing;
-pub(crate) use inputs::{CostInput, TokenCostBreakdown};
 mod registry;
 mod tier;
 

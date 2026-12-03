@@ -42,7 +42,12 @@ export const {
   savePricingOverride,
   acknowledgeOfficialPricing,
   deletePricingOverride,
+  reconcileLiveSnapshotRevision,
+  resetLiveSnapshotRevision,
 } = apiClient;
 
 export const { logClientEvent } = createClientTelemetry(remoteAccess);
-export const subscribeSessionUpdates = createSessionUpdateSubscriber(remoteAccess);
+export const subscribeSessionUpdates = createSessionUpdateSubscriber(
+  remoteAccess,
+  resetLiveSnapshotRevision,
+);

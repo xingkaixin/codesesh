@@ -204,6 +204,9 @@ fn eligible(response: &Response) -> bool {
         .split([';', ' ', '\t', '\r', '\n'])
         .next()
         .unwrap_or("");
+    if mime.eq_ignore_ascii_case("application/json") {
+        return true;
+    }
     !mime.eq_ignore_ascii_case("text/event-stream") && COMPRESSIBLE.is_match(content_type)
 }
 
@@ -252,6 +255,18 @@ fn select_dynamic_encoding(header: &str, allow_zstd: bool) -> Option<&'static st
 }
 
 fn select_from(header: &str, supported: &[&'static str]) -> Option<&'static str> {
+    // Fast path for unparameterized Accept-Encoding headers (e.g. "gzip", "gzip, deflate, br, zstd").
+    if !header.contains(';') && !header.contains('"') && !header.contains('*') {
+        for &encoding in supported {
+            if header
+                .split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case(encoding))
+            {
+                return Some(encoding);
+            }
+        }
+        return None;
+    }
     let mut accepts = split_quoted(header, ',')
         .into_iter()
         .filter_map(|value| {

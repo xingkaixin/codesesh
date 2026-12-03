@@ -75,6 +75,74 @@ impl SessionCostFacts {
     }
 }
 
+pub const NO_MODEL_ID: u32 = u32::MAX;
+
+#[derive(Clone, Debug)]
+pub struct CompactBucket {
+    pub time: f64,
+    pub message_count: usize,
+    pub model_id: u32,
+    pub input_tokens: f64,
+    pub output_tokens: f64,
+    pub reasoning_tokens: f64,
+    pub cache_read_tokens: f64,
+    pub cache_create_tokens: f64,
+    pub cost: f64,
+    pub cost_source: Option<CostSource>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CompactSessionSummary {
+    pub message_count: usize,
+    pub untimed_message_count: usize,
+    pub input_tokens: f64,
+    pub output_tokens: f64,
+    pub reasoning_tokens: f64,
+    pub cache_read_tokens: f64,
+    pub cache_create_tokens: f64,
+    pub untimed_input_tokens: f64,
+    pub untimed_output_tokens: f64,
+    pub untimed_reasoning_tokens: f64,
+    pub untimed_cache_read_tokens: f64,
+    pub untimed_cache_create_tokens: f64,
+    pub message_cost: f64,
+    pub untimed_message_cost: f64,
+    pub model_costs: Vec<SessionModelCostFact>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CompactSessionFacts {
+    pub summary: Option<CompactSessionSummary>,
+    pub messages: Vec<CompactBucket>,
+}
+
+impl CompactSessionFacts {
+    pub fn messages_in(&self, from: Option<f64>, to: f64) -> &[CompactBucket] {
+        let start = from.map_or(0, |from| self.messages.partition_point(|m| m.time < from));
+        let end = self.messages.partition_point(|m| m.time <= to);
+        &self.messages[start..end.max(start)]
+    }
+}
+
+/// Compact cost facts indexed densely by session index (1:1 with `SessionTreeView::sessions`)
+/// and using interned model IDs to avoid per-bucket `String` and `SessionReference` allocations.
+#[derive(Clone, Debug, Default)]
+pub struct CompactCostFacts {
+    pub models: Vec<String>,
+    pub sessions: Vec<CompactSessionFacts>,
+    pub has_model_costs: bool,
+}
+
+impl CompactCostFacts {
+    pub fn model(&self, model_id: u32) -> Option<&str> {
+        if model_id == NO_MODEL_ID {
+            None
+        } else {
+            self.models.get(model_id as usize).map(String::as_str)
+        }
+    }
+}
+
 /// Cost facts grouped by session, as attribution reads them.
 #[derive(Clone, Debug, Default)]
 pub struct CostFactsIndex {

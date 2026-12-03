@@ -105,6 +105,59 @@ function buildPricingWindowQuery(from?: number, to?: number, days?: number): str
 }
 
 export function createApiClient(access: RemoteAccess) {
+  let minPreLiveRevision: number | null = null;
+  let liveRevisionFloor: number | null = null;
+  let onStaleRevision: (() => void) | null = null;
+  let staleScheduled = false;
+
+  function scheduleStaleResync(): void {
+    if (staleScheduled) return;
+    staleScheduled = true;
+    queueMicrotask(() => {
+      staleScheduled = false;
+      onStaleRevision?.();
+    });
+  }
+
+  function observeSnapshotRevision(res: Response): void {
+    const raw = res.headers?.get("x-codesesh-revision");
+    if (!raw) return;
+    const rev = Number(raw);
+    if (!Number.isFinite(rev)) return;
+    if (liveRevisionFloor === null) {
+      minPreLiveRevision = minPreLiveRevision === null ? rev : Math.min(minPreLiveRevision, rev);
+    } else if (rev < liveRevisionFloor) {
+      // Schedule after fetchJson resolves so resync cancels/replaces any stale result.
+      scheduleStaleResync();
+    }
+  }
+
+  function resetLiveSnapshotRevision(): void {
+    liveRevisionFloor = null;
+    minPreLiveRevision = null;
+    onStaleRevision = null;
+    staleScheduled = false;
+  }
+
+  function reconcileLiveSnapshotRevision(
+    serverRevision: number,
+    onStale: () => void,
+    checkPreLive = true,
+  ): () => void {
+    liveRevisionFloor = serverRevision;
+    onStaleRevision = onStale;
+    staleScheduled = false;
+    if (checkPreLive && minPreLiveRevision !== null && minPreLiveRevision < serverRevision) {
+      scheduleStaleResync();
+    }
+    minPreLiveRevision = null;
+    return () => {
+      if (onStaleRevision === onStale) {
+        resetLiveSnapshotRevision();
+      }
+    };
+  }
+
   async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
     const res = await fetch(path, access.authorize(init));
     if (!res.ok) {
@@ -114,7 +167,11 @@ export function createApiClient(access: RemoteAccess) {
         res.status,
       );
     }
-    return res.json() as Promise<T>;
+    const data = (await res.json()) as T;
+    if (!init?.signal?.aborted) {
+      observeSnapshotRevision(res);
+    }
+    return data;
   }
 
   async function fetchNodes(options?: FetchOptions): Promise<HubNodes> {
@@ -517,6 +574,8 @@ export function createApiClient(access: RemoteAccess) {
     savePricingOverride,
     acknowledgeOfficialPricing,
     deletePricingOverride,
+    reconcileLiveSnapshotRevision,
+    resetLiveSnapshotRevision,
   });
 }
 

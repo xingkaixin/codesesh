@@ -1,6 +1,6 @@
 //! The embedded name map freezes Node 24.21.0 / ICU 78.3 canonicalization.
 
-use chrono::{DateTime, Datelike, Days, FixedOffset, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Days, FixedOffset, NaiveDate, Offset, TimeZone, Timelike};
 use chrono_tz::Tz;
 use std::{collections::HashMap, str::FromStr, sync::OnceLock};
 
@@ -69,18 +69,6 @@ impl DashboardTimeZone {
     pub fn name(&self) -> &str {
         &self.name
     }
-    pub(crate) fn slot(&self, time: DateTime<Utc>) -> usize {
-        match self.zone {
-            Zone::Named(zone) => {
-                let time = time.with_timezone(&zone);
-                time.weekday().num_days_from_sunday() as usize * 12 + time.hour() as usize / 2
-            }
-            Zone::Offset(zone) => {
-                let time = time.with_timezone(&zone);
-                time.weekday().num_days_from_sunday() as usize * 12 + time.hour() as usize / 2
-            }
-        }
-    }
     pub fn date(&self, time: f64) -> NaiveDate {
         let time = crate::time::date_time_clip(time)
             .and_then(DateTime::from_timestamp_millis)
@@ -100,6 +88,133 @@ impl DashboardTimeZone {
         match self.zone {
             Zone::Named(zone) => add_days(&zone, time, days),
             Zone::Offset(zone) => add_days(&zone, time, days),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SlotCache {
+    range: Option<(i64, i64, usize)>,
+}
+
+impl SlotCache {
+    pub(crate) fn slot(&mut self, tz: &DashboardTimeZone, ms: i64) -> Option<usize> {
+        if let Some((start, end, slot)) = self.range
+            && ms >= start
+            && ms < end
+        {
+            return Some(slot);
+        }
+        const TWO_HOURS_MS: i64 = 7_200_000;
+        let dt = DateTime::from_timestamp_millis(ms)?;
+        let (slot, offset_secs, ms_into_slot) = match tz.zone {
+            Zone::Named(zone) => {
+                let local = dt.with_timezone(&zone);
+                let slot = local.weekday().num_days_from_sunday() as usize * 12
+                    + local.hour() as usize / 2;
+                let ms_into = ((local.hour() % 2) as i64) * 3_600_000
+                    + (local.minute() as i64) * 60_000
+                    + (local.second() as i64) * 1_000
+                    + (local.timestamp_subsec_millis() as i64);
+                (slot, local.offset().fix().local_minus_utc(), ms_into)
+            }
+            Zone::Offset(zone) => {
+                let local = dt.with_timezone(&zone);
+                let slot = local.weekday().num_days_from_sunday() as usize * 12
+                    + local.hour() as usize / 2;
+                let ms_into = ((local.hour() % 2) as i64) * 3_600_000
+                    + (local.minute() as i64) * 60_000
+                    + (local.second() as i64) * 1_000
+                    + (local.timestamp_subsec_millis() as i64);
+                (slot, zone.local_minus_utc(), ms_into)
+            }
+        };
+        let start = ms.checked_sub(ms_into_slot);
+        let end = start.and_then(|s| s.checked_add(TWO_HOURS_MS));
+        if let (Some(start), Some(end)) = (start, end) {
+            let uniform = match tz.zone {
+                Zone::Offset(_) => true,
+                Zone::Named(zone) => {
+                    let start_ok = DateTime::from_timestamp_millis(start).is_some_and(|d| {
+                        let l = d.with_timezone(&zone);
+                        l.offset().fix().local_minus_utc() == offset_secs
+                            && l.weekday().num_days_from_sunday() as usize * 12
+                                + l.hour() as usize / 2
+                                == slot
+                    });
+                    let end_ok = DateTime::from_timestamp_millis(end - 1).is_some_and(|d| {
+                        let l = d.with_timezone(&zone);
+                        l.offset().fix().local_minus_utc() == offset_secs
+                            && l.weekday().num_days_from_sunday() as usize * 12
+                                + l.hour() as usize / 2
+                                == slot
+                    });
+                    start_ok && end_ok
+                }
+            };
+            if uniform {
+                self.range = Some((start, end, slot));
+            }
+        }
+        Some(slot)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct DateCache {
+    range: Option<(i64, i64, NaiveDate)>,
+}
+
+impl DateCache {
+    pub(crate) fn date(&mut self, tz: &DashboardTimeZone, time: f64) -> NaiveDate {
+        if let Some(ms) = crate::time::date_time_clip(time) {
+            if let Some((start, end, date)) = self.range
+                && ms >= start
+                && ms < end
+            {
+                return date;
+            }
+            if let Some(dt) = DateTime::from_timestamp_millis(ms) {
+                let date = match tz.zone {
+                    Zone::Named(zone) => dt.with_timezone(&zone).date_naive(),
+                    Zone::Offset(zone) => dt.with_timezone(&zone).date_naive(),
+                };
+                if let Some((start, end)) = day_bounds_ms(&tz.zone, date) {
+                    self.range = Some((start, end, date));
+                }
+                return date;
+            }
+        }
+        tz.date(time)
+    }
+}
+
+fn day_bounds_ms(zone: &Zone, date: NaiveDate) -> Option<(i64, i64)> {
+    let next = date.succ_opt()?;
+    let start_naive = date.and_hms_opt(0, 0, 0)?;
+    let end_naive = next.and_hms_opt(0, 0, 0)?;
+    match zone {
+        Zone::Named(tz) => {
+            let start = tz
+                .from_local_datetime(&start_naive)
+                .earliest()?
+                .timestamp_millis();
+            let end = tz
+                .from_local_datetime(&end_naive)
+                .earliest()?
+                .timestamp_millis();
+            (end > start).then_some((start, end))
+        }
+        Zone::Offset(tz) => {
+            let start = tz
+                .from_local_datetime(&start_naive)
+                .earliest()?
+                .timestamp_millis();
+            let end = tz
+                .from_local_datetime(&end_naive)
+                .earliest()?
+                .timestamp_millis();
+            (end > start).then_some((start, end))
         }
     }
 }

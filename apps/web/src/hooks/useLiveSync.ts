@@ -5,19 +5,29 @@ import {
   type SessionsUpdatedEvent,
 } from "@codesesh/contract";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { subscribeSessionUpdates } from "../lib/api";
+import {
+  reconcileLiveSnapshotRevision,
+  resetLiveSnapshotRevision,
+  subscribeSessionUpdates,
+} from "../lib/api";
 import type { LiveSessionApplyResult } from "./useSessionStore";
 
 interface LiveSyncDeps {
   applyLiveEvent: (event: SessionsUpdatedEvent) => Promise<LiveSessionApplyResult | null>;
   resyncLiveState: () => Promise<void>;
   setScanStatus: (event: ScanStatusEvent) => void;
+  enabled?: boolean;
 }
 
 const LIVE_UPDATE_WINDOW_MS = 500;
 const LIVE_RECOVERY_RETRY_MS = 5_000;
 
-export function useLiveSync({ applyLiveEvent, resyncLiveState, setScanStatus }: LiveSyncDeps) {
+export function useLiveSync({
+  applyLiveEvent,
+  resyncLiveState,
+  setScanStatus,
+  enabled = true,
+}: LiveSyncDeps) {
   const [newSessionCount, setNewSessionCount] = useState<number | null>(null);
   const [connectionState, setConnectionState] = useState<
     "connected" | "disconnected" | "recovering"
@@ -63,12 +73,21 @@ export function useLiveSync({ applyLiveEvent, resyncLiveState, setScanStatus }: 
   });
 
   const resync = useEffectEvent(async () => {
-    await inFlightUpdateRef.current;
+    if (inFlightUpdateRef.current) {
+      await inFlightUpdateRef.current;
+    }
     await resyncLiveState();
   });
 
   useEffect(() => {
+    if (!enabled) return;
     let cancelRecovery = () => {};
+    let cancelRevisionWatch = () => {};
+    const clearRevisionFloor = () => {
+      cancelRevisionWatch();
+      cancelRevisionWatch = () => {};
+      resetLiveSnapshotRevision?.();
+    };
     const startRecovery = () => {
       cancelRecovery();
       clearPendingLiveUpdate();
@@ -103,22 +122,37 @@ export function useLiveSync({ applyLiveEvent, resyncLiveState, setScanStatus }: 
       },
       setScanStatus,
       () => {
+        clearRevisionFloor();
         startRecoveryRef.current = startRecovery;
         startRecovery();
       },
       () => {
         startRecoveryRef.current = () => {};
         cancelRecovery();
+        clearRevisionFloor();
         setConnectionState("disconnected");
+      },
+      (serverRevision) => {
+        if (serverRevision === undefined) return;
+        cancelRevisionWatch();
+        cancelRevisionWatch =
+          reconcileLiveSnapshotRevision?.(
+            serverRevision,
+            () => {
+              startRecoveryRef.current();
+            },
+            true,
+          ) ?? (() => {});
       },
     );
     return () => {
       startRecoveryRef.current = () => {};
       cancelRecovery();
+      cancelRevisionWatch();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       unsubscribe();
     };
-  }, [setScanStatus]);
+  }, [enabled, setScanStatus]);
 
   useEffect(() => () => clearPendingLiveUpdate(), []);
 
