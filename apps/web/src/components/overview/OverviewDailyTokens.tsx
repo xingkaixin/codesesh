@@ -151,13 +151,13 @@ export function OverviewDailyTokens({
         </div>
       </div>
 
-      <div className="px-[18px] pt-6 pb-[18px]">
+      <div className="px-[18px] pb-[18px]">
         {count === 0 ? (
-          <p className="py-10 text-center text-sm text-[var(--console-muted)]">
+          <p className="pt-16 pb-10 text-center text-sm text-[var(--console-muted)]">
             {t("No usage data")}
           </p>
         ) : (
-          <div className="overflow-x-auto pb-1">
+          <div className="overflow-x-auto pt-6 pb-1">
             <div
               className="grid grid-cols-[44px_minmax(0,1fr)_48px] gap-x-2.5"
               style={minChartWidth ? { minWidth: minChartWidth } : undefined}
@@ -185,7 +185,7 @@ export function OverviewDailyTokens({
                       key={bucket.date}
                       data-testid="overview-daily-column"
                       className={cn(
-                        "flex min-w-0 flex-1 flex-col items-center justify-end gap-1.5",
+                        "flex min-w-0 flex-1 flex-col items-center justify-end gap-0.5",
                         onSelectDay && hasActivity(bucket) ? "cursor-pointer" : null,
                         active === index
                           ? "bg-[var(--brand-soft)]"
@@ -206,7 +206,7 @@ export function OverviewDailyTokens({
                       }
                     >
                       {labelled && chart.totals[index]! > 0 ? (
-                        <span className="console-mono text-[11px] font-medium text-[var(--console-text-secondary)] max-sm:hidden">
+                        <span className="console-mono text-[11px] leading-none font-medium text-[var(--console-text-secondary)] max-sm:hidden">
                           {formatCompact(chart.totals[index]!)}
                         </span>
                       ) : null}
