@@ -177,9 +177,56 @@ function parseWebpDimensions(bytes: Uint8Array): ImageDimensions | null {
   return null;
 }
 
+function readUint32LE(bytes: Uint8Array, offset: number): number {
+  return (
+    ((bytes[offset + 3]! << 24) >>> 0) +
+    (bytes[offset + 2]! << 16) +
+    (bytes[offset + 1]! << 8) +
+    bytes[offset]!
+  );
+}
+
+function parseExifOrientation(bytes: Uint8Array, start: number, end: number): number | null {
+  if (
+    end - start < 14 ||
+    bytes[start] !== 0x45 ||
+    bytes[start + 1] !== 0x78 ||
+    bytes[start + 2] !== 0x69 ||
+    bytes[start + 3] !== 0x66 ||
+    bytes[start + 4] !== 0x00 ||
+    bytes[start + 5] !== 0x00
+  ) {
+    return null;
+  }
+  const tiffStart = start + 6;
+  const littleEndian =
+    bytes[tiffStart] === 0x49 && bytes[tiffStart + 1] === 0x49
+      ? true
+      : bytes[tiffStart] === 0x4d && bytes[tiffStart + 1] === 0x4d
+        ? false
+        : null;
+  if (littleEndian === null) return null;
+  const read16 = littleEndian ? readUint16LE : readUint16BE;
+  const read32 = littleEndian ? readUint32LE : readUint32BE;
+  if (read16(bytes, tiffStart + 2) !== 0x002a) return null;
+  const ifdOffset = read32(bytes, tiffStart + 4);
+  const ifdStart = tiffStart + ifdOffset;
+  if (ifdOffset < 8 || ifdStart + 2 > end) return null;
+  const entryCount = read16(bytes, ifdStart);
+  for (let i = 0; i < entryCount; i += 1) {
+    const entryOffset = ifdStart + 2 + i * 12;
+    if (entryOffset + 12 > end) break;
+    if (read16(bytes, entryOffset) === 0x0112) {
+      return read16(bytes, entryOffset + 8);
+    }
+  }
+  return null;
+}
+
 function parseJpegDimensions(bytes: Uint8Array): ImageDimensions | null {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
   let offset = 2;
+  let orientation: number | null = null;
   while (offset + 9 <= bytes.length) {
     if (bytes[offset] !== 0xff) {
       offset += 1;
@@ -194,6 +241,9 @@ function parseJpegDimensions(bytes: Uint8Array): ImageDimensions | null {
     if (offset + 2 > bytes.length) break;
     const segmentLength = readUint16BE(bytes, offset);
     if (segmentLength < 2 || offset + segmentLength > bytes.length) break;
+    if (marker === 0xe1 && orientation === null) {
+      orientation = parseExifOrientation(bytes, offset + 2, offset + segmentLength);
+    }
     const isSof =
       (marker >= 0xc0 && marker <= 0xc3) ||
       (marker >= 0xc5 && marker <= 0xc7) ||
@@ -202,7 +252,10 @@ function parseJpegDimensions(bytes: Uint8Array): ImageDimensions | null {
     if (isSof && segmentLength >= 7) {
       const height = readUint16BE(bytes, offset + 3);
       const width = readUint16BE(bytes, offset + 5);
-      return width > 0 && height > 0 ? { width, height } : null;
+      if (width <= 0 || height <= 0) return null;
+      return orientation !== null && orientation >= 5 && orientation <= 8
+        ? { width: height, height: width }
+        : { width, height };
     }
     offset += segmentLength;
   }
@@ -271,7 +324,7 @@ export function extractInlineImageDimensions(src: string): ImageDimensions | nul
     return bytes ? parseWebpDimensions(bytes) : null;
   }
   if (mime === "image/jpeg" || mime === "image/jpg") {
-    const bytes = decodeBase64Prefix(payload, 65_536);
+    const bytes = decodeBase64Prefix(payload, 131_072);
     return bytes ? parseJpegDimensions(bytes) : null;
   }
   return null;
