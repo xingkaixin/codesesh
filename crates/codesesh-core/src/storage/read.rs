@@ -39,6 +39,26 @@ pub fn visit_detail_messages(
     Ok(visit_detail_message_page(connection, head, encoded, None, emit)?.map(|(detail, _)| detail))
 }
 
+pub enum RawMessageParts {
+    RawJson(String),
+    Decoded(Vec<MessagePart>),
+}
+
+pub struct RawMessage {
+    pub message: Message,
+    pub parts: RawMessageParts,
+}
+
+pub struct DetailEtagInputs {
+    pub indexed_message_count: usize,
+    pub content_hash: String,
+    pub indexed_at: i64,
+    pub detail_version: String,
+    pub tail_digest: Option<String>,
+    pub cost_revision: u64,
+    pub pending_reindex: bool,
+}
+
 pub fn visit_detail_message_page(
     connection: &Connection,
     head: SessionHead,
@@ -46,17 +66,51 @@ pub fn visit_detail_message_page(
     limit: Option<usize>,
     mut emit: impl FnMut(Message) -> Result<()>,
 ) -> Result<Option<(SessionDetail, usize)>> {
+    let outcome = visit_detail_message_page_raw(
+        connection,
+        head,
+        encoded,
+        limit,
+        |_, _| false,
+        |mut raw| {
+            raw.message.parts = match raw.parts {
+                RawMessageParts::Decoded(parts) => parts,
+                RawMessageParts::RawJson(text) => super::body::decode_parts(&text, 1)?,
+            };
+            emit(raw.message)
+        },
+    )?;
+    Ok(outcome.and_then(|res| res.ok()))
+}
+
+pub fn visit_detail_message_page_raw(
+    connection: &Connection,
+    head: SessionHead,
+    encoded: Option<&str>,
+    limit: Option<usize>,
+    check_not_modified: impl FnOnce(&SessionHead, &DetailEtagInputs) -> bool,
+    mut emit: impl FnMut(RawMessage) -> Result<()>,
+) -> Result<Option<std::result::Result<(SessionDetail, usize), ()>>> {
     const PAGE_PARTS_BYTES: usize = 512 * 1024;
     anyhow::ensure!(limit != Some(0), "message limit must be positive");
     let reference = &head.reference;
-    let count = connection
+    let doc = connection
         .query_row(
-            "SELECT indexed_message_count FROM session_documents WHERE source_node_id=? AND agent_name=? AND session_id=?",
+            "SELECT indexed_message_count,content_hash,indexed_at,detail_version FROM session_documents WHERE source_node_id=? AND agent_name=? AND session_id=?",
             params![reference.source_node_id,reference.agent_name,reference.session_id],
-            |row| row.get::<_, i64>(0),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
         )
         .optional()?;
-    let Some(count) = count else { return Ok(None) };
+    let Some((count, content_hash, indexed_at, detail_version)) = doc else {
+        return Ok(None);
+    };
     let stored_tail = if count == 0 {
         Some(cursor::initial(reference))
     } else {
@@ -65,6 +119,26 @@ pub fn visit_detail_message_page(
     let cost_revision = connection.query_row(
         "SELECT COALESCE(json_extract(meta_json,'$.rustPricingRevision'),0) FROM sessions WHERE source_node_id=? AND agent_name=? AND session_id=?",
         params![reference.source_node_id,reference.agent_name,reference.session_id], |row| row.get::<_, i64>(0))? as u64;
+    let pending = connection
+        .query_row(
+            "SELECT 1 FROM pending_reindex WHERE source_node_id=? AND agent_name=? AND session_id=?",
+            params![reference.source_node_id,reference.agent_name,reference.session_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    let etag_inputs = DetailEtagInputs {
+        indexed_message_count: count as usize,
+        content_hash,
+        indexed_at,
+        detail_version,
+        tail_digest: stored_tail.clone(),
+        cost_revision,
+        pending_reindex: pending,
+    };
+    if check_not_modified(&head, &etag_inputs) {
+        return Ok(Some(Err(())));
+    }
     let parsed = encoded.and_then(parse_cursor);
     let mut start = 0;
     let mut append = false;
@@ -126,6 +200,20 @@ pub fn visit_detail_message_page(
             let cost_source: Option<String> = row.get(11)?;
             let raw_parts = super::body::unpack(row.get_ref(12)?)?.into_owned();
             let parts_format_version: i64 = row.get(13)?;
+            let next_digest: Option<String> = row.get(14)?;
+            // v1 parts without image variants already match the WireMessagePart JSON schema;
+            // skip decode+re-encode unless we need image validation or digest fallback.
+            let can_passthrough = parts_format_version >= 1
+                && next_digest.is_some()
+                && !raw_parts.contains("\"image\"");
+            let (parts, parts_len, raw_parts_for_digest) = if can_passthrough {
+                let len = raw_parts.len();
+                (RawMessageParts::RawJson(raw_parts), len, None)
+            } else {
+                let decoded = super::body::decode_parts(&raw_parts, parts_format_version)?;
+                let len = raw_parts.len();
+                (RawMessageParts::Decoded(decoded), len, Some(raw_parts))
+            };
             let message = Message {
                 cost_inputs: Vec::new(),
                 cost_breakdown: None,
@@ -155,15 +243,17 @@ pub fn visit_detail_message_page(
                     Some("estimated") => Some(CostSource::Estimated),
                     _ => None,
                 },
-                parts: super::body::decode_parts(&raw_parts, parts_format_version)?,
+                parts: Vec::new(),
                 subagent_id: row.get(15)?,
                 nickname: row.get(16)?,
                 automated: row.get::<_, bool>(17)?.then_some(true),
             };
             Ok((
                 message,
-                row.get::<_, Option<String>>(14)?,
-                raw_parts,
+                parts,
+                parts_len,
+                next_digest,
+                raw_parts_for_digest,
                 parts_format_version,
                 tokens_json,
                 message_index,
@@ -174,17 +264,46 @@ pub fn visit_detail_message_page(
     let mut digest = prefix;
     let mut parts_bytes = 0;
     for row in rows {
-        let (message, next, raw_parts, format, raw_tokens, index) = row?;
+        let (mut message, parts, parts_len, next, raw_parts_for_digest, format, raw_tokens, index) =
+            row?;
         anyhow::ensure!(
             index == (start + emitted) as i64,
             "materialized message index is inconsistent"
         );
-        parts_bytes += raw_parts.len();
+        parts_bytes += if let Some(ref raw) = raw_parts_for_digest {
+            raw.len()
+        } else {
+            parts_len
+        };
         digest = match next {
             Some(next) => next,
-            None => cursor::advance(&digest, &message, &raw_parts, raw_tokens.as_deref(), format)?,
+            None => {
+                let decoded_parts = match parts {
+                    RawMessageParts::Decoded(p) => p,
+                    RawMessageParts::RawJson(s) => super::body::decode_parts(&s, format)?,
+                };
+                message.parts = decoded_parts;
+                let next_d = cursor::advance(
+                    &digest,
+                    &message,
+                    raw_parts_for_digest.as_deref().unwrap_or(""),
+                    raw_tokens.as_deref(),
+                    format,
+                )?;
+                let decoded_parts = std::mem::take(&mut message.parts);
+                emit(RawMessage {
+                    message,
+                    parts: RawMessageParts::Decoded(decoded_parts),
+                })?;
+                emitted += 1;
+                digest = next_d;
+                if limit.is_some() && parts_bytes >= PAGE_PARTS_BYTES {
+                    break;
+                }
+                continue;
+            }
         };
-        emit(message)?;
+        emit(RawMessage { message, parts })?;
         emitted += 1;
         if limit.is_some() && parts_bytes >= PAGE_PARTS_BYTES {
             break;
@@ -194,7 +313,7 @@ pub fn visit_detail_message_page(
         emitted + start == end || (limit.is_some() && parts_bytes >= PAGE_PARTS_BYTES),
         "materialized message count is inconsistent"
     );
-    let mut query = connection.prepare("SELECT project_identity_key,path,kind,count,latest_time FROM session_file_activity WHERE source_node_id=? AND agent_name=? AND session_id=? ORDER BY latest_time DESC,path")?;
+    let mut query = connection.prepare_cached("SELECT project_identity_key,path,kind,count,latest_time FROM session_file_activity WHERE source_node_id=? AND agent_name=? AND session_id=? ORDER BY latest_time DESC,path")?;
     let file_activity = query
         .query_map(
             params![
@@ -214,15 +333,7 @@ pub fn visit_detail_message_page(
             },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let pending = connection
-        .query_row(
-            "SELECT 1 FROM pending_reindex WHERE source_node_id=? AND agent_name=? AND session_id=?",
-            params![reference.source_node_id,reference.agent_name,reference.session_id],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some();
-    Ok(Some((
+    Ok(Some(Ok((
         SessionDetail {
             message_cursor: Some(cursor::encode(
                 start + emitted,
@@ -248,7 +359,7 @@ pub fn visit_detail_message_page(
             file_activity,
         },
         count as usize,
-    )))
+    ))))
 }
 
 fn parse_cursor(encoded: &str) -> Option<(usize, String)> {

@@ -101,25 +101,83 @@ pub(super) fn search_prepared(
     let mut message_stmt = connection.prepare_cached(
         "SELECT message_index,role,mode,tool_metadata_json,content_text FROM messages WHERE rowid=?",
     )?;
-    let mut result = Vec::with_capacity(matched.len());
-    for entry in matched {
-        let session = entry.session;
-        let (text, ranges, kind, message_index) = if entry.title_match {
-            let (text, ranges) = snippet::build(&session.title, &terms);
-            (text, ranges, "title", None)
+    let mut pending_fallbacks: Vec<(usize, HashSet<usize>, Vec<String>)> = Vec::new();
+    let mut fallback_rowids: HashSet<i64> = HashSet::new();
+    let mut fallback_fts_query: Option<String> = None;
+    let mut resolved: Vec<Option<MessageMatch>> = vec![None; matched.len()];
+
+    for (idx, entry) in matched.iter().enumerate() {
+        if entry.title_match {
+            let (text, ranges) = snippet::build(&entry.session.title, &terms);
+            resolved[idx] = Some((text, ranges, "title", None));
+            continue;
+        }
+        if terms.is_empty() {
+            continue;
+        }
+        let mut covered = HashSet::new();
+        let mut covering = Vec::new();
+        if let Some(found) = scan_message_hits(
+            &entry.message_hits,
+            None,
+            &mut message_stmt,
+            &terms,
+            &mut covered,
+            &mut covering,
+        )? {
+            resolved[idx] = Some(found);
+        } else if let Some(fts_query) = entry.single_term_fts_query.as_deref() {
+            fallback_rowids.insert(entry.session_rowid);
+            if fallback_fts_query.is_none() {
+                fallback_fts_query = Some(fts_query.to_owned());
+            }
+            pending_fallbacks.push((idx, covered, covering));
         } else {
-            resolve_message_match(
-                connection,
+            resolved[idx] =
+                finalize_fallback_match(connection, &entry.session.reference, &covering, &terms)?;
+        }
+    }
+
+    if let Some(fts_query) = fallback_fts_query.as_deref() {
+        let extra_by_session = cjk::fetch_sessions_message_hits(
+            connection,
+            &fallback_rowids,
+            fts_query,
+            MESSAGE_MATCH_SCAN_LIMIT,
+        )?;
+        for (idx, mut covered, mut covering) in pending_fallbacks {
+            let entry = &matched[idx];
+            let extra = extra_by_session
+                .get(&entry.session_rowid)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if let Some(found) = scan_message_hits(
+                extra,
+                entry.message_hits.first().copied(),
                 &mut message_stmt,
-                &session.reference,
-                &entry.message_hits,
                 &terms,
-            )?
-            .unwrap_or_else(|| {
-                let ranges = snippet::highlights(&session.title, &terms);
-                (session.title.clone(), ranges, "assistant_reply", None)
-            })
-        };
+                &mut covered,
+                &mut covering,
+            )? {
+                resolved[idx] = Some(found);
+            } else {
+                resolved[idx] = finalize_fallback_match(
+                    connection,
+                    &entry.session.reference,
+                    &covering,
+                    &terms,
+                )?;
+            }
+        }
+    }
+
+    let mut result = Vec::with_capacity(matched.len());
+    for (entry, maybe_match) in matched.into_iter().zip(resolved) {
+        let session = entry.session;
+        let (text, ranges, kind, message_index) = maybe_match.unwrap_or_else(|| {
+            let ranges = snippet::highlights(&session.title, &terms);
+            (session.title.clone(), ranges, "assistant_reply", None)
+        });
         result.push(SearchResult {
             reference: session.reference.clone(),
             session,
@@ -136,19 +194,19 @@ type MessageMatch = (String, Vec<HighlightRange>, &'static str, Option<usize>);
 
 const MESSAGE_MATCH_SCAN_LIMIT: usize = 200;
 
-fn resolve_message_match(
-    connection: &Connection,
+fn scan_message_hits(
+    list: &[(i64, i64)],
+    skip_first: Option<(i64, i64)>,
     message_stmt: &mut rusqlite::CachedStatement<'_>,
-    reference: &SessionReference,
-    hits: &[(i64, i64)],
     terms: &snippet::Terms,
+    covered: &mut HashSet<usize>,
+    covering: &mut Vec<String>,
 ) -> Result<Option<MessageMatch>> {
-    if terms.is_empty() {
-        return Ok(None);
-    }
-    let mut covered = HashSet::new();
-    let mut covering = Vec::new();
-    for &(_, rowid) in hits.iter().take(MESSAGE_MATCH_SCAN_LIMIT) {
+    for &pair in list.iter().take(MESSAGE_MATCH_SCAN_LIMIT) {
+        if skip_first == Some(pair) {
+            continue;
+        }
+        let (_, rowid) = pair;
         let (index, role, mode, tools, text) = message_stmt.query_row([rowid], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
@@ -178,6 +236,15 @@ fn resolve_message_match(
             covering.push(text);
         }
     }
+    Ok(None)
+}
+
+fn finalize_fallback_match(
+    connection: &Connection,
+    reference: &SessionReference,
+    covering: &[String],
+    terms: &snippet::Terms,
+) -> Result<Option<MessageMatch>> {
     let text = if covering.is_empty() {
         connection
             .query_row(

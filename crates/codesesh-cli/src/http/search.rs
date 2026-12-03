@@ -1,8 +1,8 @@
-use super::{State, decorate, decorate_wire, error, params::Params};
+use super::{State, decorate, decorate_wire, error, etag, params::Params};
 use axum::{
     Json,
     extract::{RawQuery, State as AxumState},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use codesesh_core::{
@@ -12,7 +12,11 @@ use codesesh_core::{
 use serde_json::json;
 use std::{collections::HashSet, sync::Arc};
 
-pub async fn search(AxumState(state): AxumState<Arc<State>>, RawQuery(raw): RawQuery) -> Response {
+pub async fn search(
+    AxumState(state): AxumState<Arc<State>>,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+) -> Response {
     let params = Params::new(raw.as_deref());
     let limit = match params.limit(50, 100) {
         Ok(v) => v,
@@ -85,7 +89,21 @@ pub async fn search(AxumState(state): AxumState<Arc<State>>, RawQuery(raw): RawQ
         limit: Some(limit),
         ..Default::default()
     };
-    let aliases = state.aliases().await;
+    let (aliases, aliases_fp) = state.aliases_with_fingerprint().await;
+    let snapshot = state.runtime.snapshot_view();
+    let tag = etag::weak_etag(
+        state.etag_namespace,
+        &json!([
+            "search",
+            snapshot.revision,
+            snapshot.analytics_revision,
+            aliases_fp.as_str(),
+            raw.as_deref()
+        ]),
+    );
+    if etag::matches_if_none_match(&headers, &tag) {
+        return etag::not_modified(&tag);
+    }
     let query_scope = state.scope(params.optional("sourceNodeId"));
     let result = state
         .runtime
@@ -198,7 +216,11 @@ pub async fn search(AxumState(state): AxumState<Arc<State>>, RawQuery(raw): RawQ
         })
         .await;
     match result {
-        Ok(results) => Json(json!({"results":results})).into_response(),
+        Ok(results) => {
+            let mut response = Json(json!({"results":results})).into_response();
+            etag::apply_headers(&mut response, &tag);
+            response
+        }
         Err(_) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Failed to search sessions",

@@ -2600,3 +2600,56 @@ async fn html_and_static_assets_emit_per_encoding_strong_etags_vary_and_head_len
 
     runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn not_modified_snapshot_endpoints_include_revision_header() {
+    let (app, runtime, _dir) = app().await;
+    let auth = [("authorization", "Bearer secret")];
+    let expected_revision = runtime.snapshot_view().revision.to_string();
+
+    for path in [
+        "/api/agents",
+        "/api/projects?days=0",
+        "/api/dashboard?days=0",
+        "/api/sessions?limit=50",
+    ] {
+        let (status, headers, _) = raw_http(&app, Method::GET, path, &auth, "").await;
+        assert_eq!(status, StatusCode::OK, "GET {path} should return 200");
+        assert_eq!(
+            headers
+                .get("x-codesesh-revision")
+                .and_then(|v| v.to_str().ok()),
+            Some(expected_revision.as_str()),
+            "GET {path} 200 missing x-codesesh-revision"
+        );
+        let etag = headers
+            .get(axum::http::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("etag header")
+            .to_owned();
+
+        let (status_304, headers_304, body_304) = raw_http(
+            &app,
+            Method::GET,
+            path,
+            &[("authorization", "Bearer secret"), ("if-none-match", &etag)],
+            "",
+        )
+        .await;
+        assert_eq!(
+            status_304,
+            StatusCode::NOT_MODIFIED,
+            "GET {path} with matching ETag should return 304"
+        );
+        assert!(body_304.is_empty());
+        assert_eq!(
+            headers_304
+                .get("x-codesesh-revision")
+                .and_then(|v| v.to_str().ok()),
+            Some(expected_revision.as_str()),
+            "GET {path} 304 missing x-codesesh-revision"
+        );
+    }
+
+    runtime.shutdown().await.unwrap();
+}

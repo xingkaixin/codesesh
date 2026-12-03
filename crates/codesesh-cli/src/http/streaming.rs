@@ -1,37 +1,71 @@
 use axum::{
     body::{Body, Bytes},
-    http::{HeaderValue, header},
+    http::{HeaderMap, HeaderValue, header},
     response::Response,
 };
 use serde::Serialize;
-use std::io::{self, Seek, Write};
+use std::{
+    collections::HashMap,
+    io::{self, Seek, Write},
+    sync::Arc,
+};
 use tokio::sync::mpsc;
 
 const CHUNK_BYTES: usize = 64 * 1024;
 const BUFFERED_CHUNKS: usize = 2;
 const DETAIL_IN_MEMORY_LIMIT: usize = 8 * 1024 * 1024;
 
-pub fn json_with_guard<T, G>(data: T, guard: G) -> Response
-where
-    T: Serialize + Send + 'static,
-    G: Send + 'static,
-{
-    let _guard = guard;
-    let bytes = match serde_json::to_vec(&data) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return super::error(
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to serialize response",
-            );
-        }
-    };
-    let len = bytes.len();
-    Response::builder()
-        .header(header::CONTENT_TYPE, "application/json; charset=UTF-8")
-        .header(header::CONTENT_LENGTH, HeaderValue::from(len))
-        .body(Body::from(bytes))
-        .unwrap()
+#[derive(Serialize)]
+struct WireMessageRawParts<'a> {
+    id: &'a str,
+    role: &'a codesesh_core::model::Role,
+    agent: &'a Option<String>,
+    time_created: f64,
+    time_completed: &'a Option<f64>,
+    mode: &'a Option<String>,
+    model: &'a Option<String>,
+    provider: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tokens: &'a Option<codesesh_core::model::MessageTokens>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost: &'a Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost_source: &'a Option<codesesh_core::model::CostSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost_breakdown: &'a Option<codesesh_core::pricing::TokenCostBreakdown>,
+    parts: &'a serde_json::value::RawValue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subagent_id: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nickname: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    automated: &'a Option<bool>,
+}
+
+#[derive(Serialize)]
+struct WireDetailFooter {
+    #[serde(flatten)]
+    head: codesesh_core::wire::WireSessionHead,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_usage: Option<std::collections::BTreeMap<String, f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_identity_input_signature: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_identity_resolver_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    smart_tags_classifier_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    smart_tags_source_updated_at: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail_freshness: Option<codesesh_core::model::DetailFreshness>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_update: Option<codesesh_core::model::MessageUpdate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_total: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_activity: Option<Vec<codesesh_core::wire::WireSessionFileActivity>>,
 }
 
 pub fn json_stream_with_guard<T, G>(data: T, guard: G) -> Response
@@ -95,60 +129,208 @@ impl Write for ChunkWriter {
     }
 }
 
+enum DetailOutcome {
+    NotModified(String),
+    Body {
+        data: tempfile::SpooledData,
+        etag: Option<String>,
+    },
+}
+
+#[allow(dead_code)]
 pub async fn detail(
     runtime: codesesh_core::runtime::Runtime,
     pricing: codesesh_core::pricing::Pricing,
     reference: codesesh_core::model::SessionReference,
     cursor: Option<String>,
     message_limit: Option<usize>,
-    aliases: std::collections::HashMap<codesesh_core::model::SessionReference, String>,
+    aliases: HashMap<codesesh_core::model::SessionReference, String>,
+    guard: tokio::sync::OwnedSemaphorePermit,
+) -> Response {
+    detail_inner(
+        runtime,
+        pricing,
+        reference,
+        cursor,
+        message_limit,
+        Arc::new(aliases),
+        None,
+        guard,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn detail_with_etag(
+    runtime: codesesh_core::runtime::Runtime,
+    pricing: codesesh_core::pricing::Pricing,
+    reference: codesesh_core::model::SessionReference,
+    cursor: Option<String>,
+    message_limit: Option<usize>,
+    aliases: Arc<HashMap<codesesh_core::model::SessionReference, String>>,
+    headers: HeaderMap,
+    etag_namespace: uuid::Uuid,
+    guard: tokio::sync::OwnedSemaphorePermit,
+) -> Response {
+    detail_inner(
+        runtime,
+        pricing,
+        reference,
+        cursor,
+        message_limit,
+        aliases,
+        Some((headers, etag_namespace)),
+        guard,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn detail_inner(
+    runtime: codesesh_core::runtime::Runtime,
+    pricing: codesesh_core::pricing::Pricing,
+    reference: codesesh_core::model::SessionReference,
+    cursor: Option<String>,
+    message_limit: Option<usize>,
+    aliases: Arc<HashMap<codesesh_core::model::SessionReference, String>>,
+    etag_ctx: Option<(HeaderMap, uuid::Uuid)>,
     guard: tokio::sync::OwnedSemaphorePermit,
 ) -> Response {
     let result = runtime
         .read(move |connection| {
+            // Single read transaction keeps head, document metadata, messages, and file activity on one snapshot.
+            let _tx = if connection.is_autocommit() {
+                Some(connection.unchecked_transaction()?)
+            } else {
+                None
+            };
             let head = codesesh_core::storage::head_from_connection(connection, &reference)?
                 .ok_or(DetailNotReady)?;
             let mut spool = tempfile::spooled_tempfile(DETAIL_IN_MEMORY_LIMIT);
             let mut writer = io::BufWriter::with_capacity(CHUNK_BYTES, &mut spool);
-            writer.write_all(b"{\"messages\":[")?;
+            let mut computed_etag: Option<String> = None;
+            let mut wrote_header = false;
             let mut first = true;
-            let (detail, total) = codesesh_core::storage::visit_detail_message_page(
+            let pricing_generation = pricing.generation();
+            let check_etag = |head: &codesesh_core::model::SessionHead,
+                              inputs: &codesesh_core::storage::DetailEtagInputs|
+             -> bool {
+                let Some((headers, ns)) = etag_ctx.as_ref() else {
+                    return false;
+                };
+                let alias = aliases.get(&head.reference).map(String::as_str);
+                let tag = super::etag::weak_etag(
+                    *ns,
+                    &serde_json::json!([
+                        "session-detail",
+                        head,
+                        inputs.indexed_message_count,
+                        &inputs.content_hash,
+                        inputs.indexed_at,
+                        inputs.detail_version,
+                        &inputs.tail_digest,
+                        inputs.cost_revision,
+                        inputs.pending_reindex,
+                        pricing_generation,
+                        &cursor,
+                        message_limit,
+                        alias
+                    ]),
+                );
+                let matched = super::etag::matches_if_none_match(headers, &tag);
+                computed_etag = Some(tag);
+                matched
+            };
+            let outcome = codesesh_core::storage::visit_detail_message_page_raw(
                 connection,
                 head,
                 cursor.as_deref(),
                 message_limit,
-                |mut message| {
-                    message.cost_breakdown = pricing.message_cost_breakdown(&message);
-                    let message = super::wire::message(message)?;
+                check_etag,
+                |mut raw| {
+                    if !wrote_header {
+                        writer.write_all(b"{\"messages\":[")?;
+                        wrote_header = true;
+                    }
+                    raw.message.cost_breakdown = pricing.message_cost_breakdown(&raw.message);
                     if !first {
                         writer.write_all(b",")?;
                     }
                     first = false;
-                    serde_json::to_writer(&mut writer, &message)?;
+                    match raw.parts {
+                        codesesh_core::storage::RawMessageParts::RawJson(raw_json) => {
+                            let raw_parts = serde_json::value::RawValue::from_string(raw_json)?;
+                            let msg = WireMessageRawParts {
+                                id: &raw.message.id,
+                                role: &raw.message.role,
+                                agent: &raw.message.agent,
+                                time_created: raw.message.time_created,
+                                time_completed: &raw.message.time_completed,
+                                mode: &raw.message.mode,
+                                model: &raw.message.model,
+                                provider: &raw.message.provider,
+                                tokens: &raw.message.tokens,
+                                cost: &raw.message.cost,
+                                cost_source: &raw.message.cost_source,
+                                cost_breakdown: &raw.message.cost_breakdown,
+                                parts: &raw_parts,
+                                subagent_id: &raw.message.subagent_id,
+                                nickname: &raw.message.nickname,
+                                automated: &raw.message.automated,
+                            };
+                            serde_json::to_writer(&mut writer, &msg)?;
+                        }
+                        codesesh_core::storage::RawMessageParts::Decoded(parts) => {
+                            raw.message.parts = parts;
+                            let message = super::wire::message(raw.message)?;
+                            serde_json::to_writer(&mut writer, &message)?;
+                        }
+                    }
                     Ok(())
                 },
             )?
             .ok_or(DetailNotReady)?;
-            let mut detail = detail;
+            let (mut detail, total) = match outcome {
+                Err(()) => {
+                    return Ok(DetailOutcome::NotModified(
+                        computed_etag.expect("etag computed when matched"),
+                    ));
+                }
+                Ok(pair) => pair,
+            };
+            if !wrote_header {
+                writer.write_all(b"{\"messages\":[")?;
+            }
             super::decorate(&mut detail.head, &aliases);
-            let mut detail = super::wire::detail(detail)?;
-            detail.message_total = message_limit.map(|_| total as f64);
-            let mut footer = serde_json::to_value(detail)?;
-            footer
-                .as_object_mut()
-                .expect("detail is a JSON object")
-                .remove("messages");
-            let footer = serde_json::to_vec(&footer)?;
+            let detail = super::wire::detail(detail)?;
+            let footer = WireDetailFooter {
+                head: detail.head,
+                model_usage: detail.model_usage,
+                project_identity_input_signature: detail.project_identity_input_signature,
+                project_identity_resolver_revision: detail.project_identity_resolver_revision,
+                smart_tags_classifier_revision: detail.smart_tags_classifier_revision,
+                smart_tags_source_updated_at: detail.smart_tags_source_updated_at,
+                detail_freshness: detail.detail_freshness,
+                message_cursor: detail.message_cursor,
+                message_update: detail.message_update,
+                message_total: message_limit.map(|_| total as f64),
+                file_activity: detail.file_activity,
+            };
+            let footer_bytes = serde_json::to_vec(&footer)?;
             writer.write_all(b"],")?;
-            writer.write_all(&footer[1..])?;
+            writer.write_all(&footer_bytes[1..])?;
             writer.flush()?;
             drop(writer);
             spool.rewind()?;
-            Ok(spool.into_inner())
+            Ok(DetailOutcome::Body {
+                data: spool.into_inner(),
+                etag: computed_etag,
+            })
         })
         .await;
-    let data = match result {
-        Ok(data) => data,
+    let (data, etag) = match result {
+        Ok(DetailOutcome::NotModified(tag)) => return super::etag::not_modified(&tag),
+        Ok(DetailOutcome::Body { data, etag }) => (data, etag),
         Err(error) if error.is::<codesesh_core::runtime::ReadBusy>() => {
             return super::retry("Session details busy; retry later");
         }
@@ -190,7 +372,11 @@ pub async fn detail(
     if let Some(len) = content_length {
         builder = builder.header(header::CONTENT_LENGTH, HeaderValue::from(len));
     }
-    builder.body(Body::from_stream(stream)).unwrap()
+    let mut response = builder.body(Body::from_stream(stream)).unwrap();
+    if let Some(tag) = etag {
+        super::etag::apply_headers(&mut response, &tag);
+    }
+    response
 }
 
 #[derive(Debug)]
