@@ -54,13 +54,22 @@ const copyLabel =
         <Icon name="check" class="size-3.5" />
       </span>
     </span>
-    <span data-copy-text>{copyLabel}</span>
+    <span class="copy-label-stack">
+      <span class="copy-label-ghost" aria-hidden="true">
+        {copyLabel}
+      </span>
+      <span class="copy-label-ghost" aria-hidden="true">
+        {t.copied}
+      </span>
+      <span data-copy-text>{copyLabel}</span>
+    </span>
   </button>
   <span class="sr-only" aria-live="polite" data-copy-status></span>
 </div>
 
 <style>
   .cmd {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 12px;
@@ -272,8 +281,12 @@ const copyLabel =
       button.addEventListener("click", async () => {
         const copied = await copyText(command);
         const feedback = copied ? copiedLabel : copyFailedLabel;
-        text.textContent = feedback;
-        if (status) status.textContent = feedback;
+        text.textContent = copied ? copiedLabel : copyLabel;
+        if (status) {
+          status.textContent = feedback;
+          status.classList.toggle("sr-only", copied);
+          status.classList.toggle("copy-error-toast", !copied);
+        }
         idleIcon.dataset.active = String(!copied);
         doneIcon.dataset.active = String(copied);
 
@@ -285,11 +298,19 @@ const copyLabel =
         }
 
         window.clearTimeout(timer);
-        timer = window.setTimeout(() => {
-          text.textContent = copyLabel;
-          idleIcon.dataset.active = "true";
-          doneIcon.dataset.active = "false";
-        }, 1600);
+        timer = window.setTimeout(
+          () => {
+            text.textContent = copyLabel;
+            if (status) {
+              status.textContent = "";
+              status.classList.add("sr-only");
+              status.classList.remove("copy-error-toast");
+            }
+            idleIcon.dataset.active = "true";
+            doneIcon.dataset.active = "false";
+          },
+          copied ? 1600 : 3500,
+        );
       });
     });
 </script>

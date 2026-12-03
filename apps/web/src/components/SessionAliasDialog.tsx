@@ -15,6 +15,7 @@ import {
   FIELD_LABEL_CLASS,
   INPUT_CLASS,
 } from "./ui/dialog-styles";
+import { BusyButtonLabel } from "./ui/stable-button-label";
 
 export interface SessionAliasTarget {
   sourceNodeId?: string;
@@ -130,18 +131,22 @@ function SessionAliasDialogState({ target, onClose, onSave, onRemove }: SessionA
                 className={INPUT_CLASS}
               />
             </label>
-            <span className="console-mono -mt-2.5 self-end text-[11px] text-[var(--console-muted)]">
-              {alias.length} / 160
-            </span>
-            {error ? (
+            <div className="-mt-2.5 flex items-center justify-between gap-3">
               <p
                 id="session-alias-error"
                 aria-live="polite"
-                className="-mt-2 text-xs text-[var(--console-error)]"
+                className={
+                  error
+                    ? "min-h-4 text-xs text-[var(--console-error)]"
+                    : "min-h-4 text-xs text-transparent select-none"
+                }
               >
-                {t(error)}
+                {error ? t(error) : "\u00a0"}
               </p>
-            ) : null}
+              <span className="console-mono shrink-0 text-[11px] text-[var(--console-muted)]">
+                {alias.length} / 160
+              </span>
+            </div>
           </div>
           <div className={`${DIALOG_FOOTER_CLASS} justify-between`}>
             <button
@@ -160,7 +165,9 @@ function SessionAliasDialogState({ target, onClose, onSave, onRemove }: SessionA
                 onClick={() => void saveAlias()}
                 className={BUTTON_PRIMARY_CLASS}
               >
-                {saving ? t("Saving…") : t("Save title")}
+                <BusyButtonLabel busy={saving} busyLabel={t("Saving…")}>
+                  {t("Save title")}
+                </BusyButtonLabel>
               </button>
             </div>
           </div>

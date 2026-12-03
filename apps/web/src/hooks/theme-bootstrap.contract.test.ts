@@ -52,4 +52,20 @@ describe("theme-bootstrap ↔ useUiPreferences contract", () => {
     expect(runBootstrap(true)).toBe(true);
     expect(runBootstrap(false)).toBe(false);
   });
+
+  it("syncs persisted sidebarCollapsed state before hydration", () => {
+    const { result, unmount } = renderHook(() => useUiPreferences());
+    act(() => result.current.setSidebarCollapsed(true));
+    unmount();
+
+    runBootstrap(false);
+    expect(document.documentElement.dataset.sidebarCollapsed).toBe("true");
+
+    const { result: nextResult, unmount: nextUnmount } = renderHook(() => useUiPreferences());
+    act(() => nextResult.current.setSidebarCollapsed(false));
+    nextUnmount();
+
+    runBootstrap(false);
+    expect(document.documentElement.dataset.sidebarCollapsed).toBeUndefined();
+  });
 });

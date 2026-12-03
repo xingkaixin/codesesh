@@ -2,11 +2,30 @@
 
 @custom-variant dark (&:is(.dark *));
 
+@font-face {
+  font-family: "Montserrat Fallback";
+  src: local("Arial"), local("Helvetica Neue");
+  size-adjust: 113.2%;
+  ascent-override: 85.5%;
+  descent-override: 22.2%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono Fallback";
+  src: local("SFMono-Regular"), local("Menlo"), local("Consolas");
+  size-adjust: 100%;
+  ascent-override: 102.5%;
+  descent-override: 27.5%;
+  line-gap-override: 0%;
+}
+
 @theme {
   --font-sans:
-    "Montserrat Variable", Montserrat, -apple-system, "PingFang SC", "Hiragino Sans GB",
-    "Noto Sans SC", sans-serif;
-  --font-mono: "IBM Plex Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+    "Montserrat Variable", Montserrat, "Montserrat Fallback", -apple-system, "PingFang SC",
+    "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+  --font-mono:
+    "IBM Plex Mono", "IBM Plex Mono Fallback", "SFMono-Regular", Menlo, Consolas, monospace;
 }
 
 :root {
@@ -131,6 +150,7 @@
 html {
   scroll-behavior: smooth;
   scroll-padding-top: 84px;
+  scrollbar-gutter: stable;
 }
 
 body {
@@ -145,8 +165,8 @@ body {
 
 :lang(ja) body {
   --sans:
-    "Montserrat Variable", Montserrat, "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", Meiryo,
-    "Noto Sans JP", sans-serif;
+    "Montserrat Variable", Montserrat, "Montserrat Fallback", "Hiragino Sans", "Yu Gothic UI",
+    "Yu Gothic", Meiryo, "Noto Sans JP", sans-serif;
 }
 
 a {
@@ -756,6 +776,70 @@ mark {
 .term-cp svg {
   width: 14px;
   height: 14px;
+}
+
+.copy-label-stack {
+  display: inline-grid;
+  place-items: center;
+}
+
+.copy-label-stack > span {
+  grid-area: 1 / 1;
+}
+
+.copy-label-ghost {
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+.code-h {
+  position: relative;
+}
+
+.copy-error-toast {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 4;
+  max-width: min(320px, 100%);
+  padding: 5px 10px;
+  border: 1px solid var(--err-ink);
+  border-radius: 8px;
+  background: var(--err-soft);
+  color: var(--err-ink);
+  font: 500 11.5px/1.4 var(--sans);
+  letter-spacing: 0;
+  text-transform: none;
+  box-shadow: var(--sh-overlay);
+  white-space: normal;
+}
+
+@supports (interpolate-size: allow-keywords) {
+  details.qa {
+    interpolate-size: allow-keywords;
+  }
+
+  details.qa::details-content {
+    block-size: 0;
+    opacity: 0;
+    overflow: clip;
+    transition:
+      block-size 240ms var(--ease-out),
+      opacity 180ms var(--ease-out),
+      content-visibility 240ms allow-discrete;
+  }
+
+  details.qa[open]::details-content {
+    block-size: auto;
+    opacity: 1;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    details.qa::details-content {
+      transition: none;
+    }
+  }
 }
 
 @keyframes pulse {

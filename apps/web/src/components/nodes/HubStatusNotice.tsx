@@ -32,16 +32,16 @@ export function HubStatusNotice({
     <div
       role={isErrorTone ? "alert" : "status"}
       className={cn(
-        "mt-2 inline-flex w-fit max-w-full flex-wrap items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-xs",
+        "inline-flex w-fit max-w-full flex-wrap items-center gap-2 rounded-[10px] border px-2.5 py-1.5 text-xs shadow-[var(--shadow-overlay)]",
         isErrorTone
-          ? "bg-[var(--console-error-bg)] text-[var(--console-error)] shadow-[inset_0_0_0_1px_var(--console-error-border)]"
-          : "bg-[var(--console-warning-bg)] text-[var(--console-warning)] shadow-[inset_0_0_0_1px_var(--console-warning-border)]",
+          ? "border-[var(--console-error-border)] bg-[var(--console-error-bg)] text-[var(--console-error)]"
+          : "border-[var(--console-warning-border)] bg-[var(--console-warning-bg)] text-[var(--console-warning)]",
         !sidebarCollapsed && "min-[1025px]:hidden",
       )}
     >
       <span className="console-mono font-medium">{label}</span>
       {summary.attentionCount > 0 ? (
-        <span>{t("{0} need attention", [summary.attentionCount])}</span>
+        <span className="tabular-nums">{t("{0} need attention", [summary.attentionCount])}</span>
       ) : null}
       <button
         type="button"

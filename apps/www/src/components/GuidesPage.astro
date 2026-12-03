@@ -90,8 +90,17 @@ const categories = guideCategories.map((category, index) => ({
                       <Icon name="check" />
                     </span>
                   </span>
-                  <span data-copy-text>{labels.copyCommand}</span>
+                  <span class="copy-label-stack">
+                    <span class="copy-label-ghost" aria-hidden="true">
+                      {labels.copyCommand}
+                    </span>
+                    <span class="copy-label-ghost" aria-hidden="true">
+                      {labels.copied}
+                    </span>
+                    <span data-copy-text>{labels.copyCommand}</span>
+                  </span>
                 </button>
+                <span class="sr-only" aria-live="polite" data-copy-error></span>
               </div>
               <a class="tlink" href={guideRoutes(startGuide.slug)[locale]}>
                 {t.readStart}
@@ -228,6 +237,7 @@ const categories = guideCategories.map((category, index) => ({
     line-height: 1.75;
   }
   .tm {
+    position: relative;
     display: flex;
     align-items: flex-start;
     gap: 12px;

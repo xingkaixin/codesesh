@@ -12,6 +12,7 @@ import { fetchOfficialPricingModels } from "../../lib/api";
 import { queryKeys } from "../../lib/query-keys";
 import { SegmentedControl } from "../ui/segmented-control";
 import { Check, Search } from "../ui/icons";
+import { BusyButtonLabel } from "../ui/stable-button-label";
 import { formatRatePerMillion } from "./pricing-format";
 
 const OFFICIAL_MODEL_LIMIT = 20;
@@ -143,7 +144,7 @@ export function PricingRuleEditor({
       }}
       className="mt-3 space-y-3 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface-muted)] p-3"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2">
         <SegmentedControl
           size="sm"
           ariaLabel={t("Pricing rule mode")}
@@ -154,16 +155,6 @@ export function PricingRuleEditor({
             { value: "manual", label: t("Manual USD / 1M") },
           ]}
         />
-        {mode === "manual" ? (
-          <button
-            type="button"
-            onClick={fillZeroRates}
-            disabled={saving}
-            className="rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] px-2 py-1 text-[11px] font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-sunken)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none disabled:opacity-50"
-          >
-            {t("$0 (Free / Local)")}
-          </button>
-        ) : null}
       </div>
 
       {mode === "remap" ? (
@@ -187,17 +178,17 @@ export function PricingRuleEditor({
             />
           </div>
 
-          <div className="console-scrollbar max-h-52 space-y-1 overflow-y-auto rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] p-1">
+          <div className="console-scrollbar h-52 space-y-1 overflow-y-auto rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] p-1">
             {modelsQuery.isLoading ? (
-              <p className="px-2 py-3 text-center text-xs text-[var(--console-muted)]">
+              <p className="flex h-full items-center justify-center px-2 text-center text-xs text-[var(--console-muted)]">
                 {t("Loading official models...")}
               </p>
             ) : modelsQuery.isError ? (
-              <p className="px-2 py-3 text-center text-xs text-[var(--console-error)]">
+              <p className="flex h-full items-center justify-center px-2 text-center text-xs text-[var(--console-error)]">
                 {t("Could not load official models.")}
               </p>
             ) : candidates.length === 0 ? (
-              <p className="px-2 py-3 text-center text-xs text-[var(--console-muted)]">
+              <p className="flex h-full items-center justify-center px-2 text-center text-xs text-[var(--console-muted)]">
                 {t("No official models match this search.")}
               </p>
             ) : (
@@ -228,9 +219,10 @@ export function PricingRuleEditor({
                             {t("Long context")}
                           </span>
                         ) : null}
-                        {selected ? (
-                          <Check className="size-3.5 text-[var(--brand-ink)]" aria-hidden="true" />
-                        ) : null}
+                        <Check
+                          className={`size-3.5 text-[var(--brand-ink)] ${selected ? "" : "invisible"}`}
+                          aria-hidden="true"
+                        />
                       </div>
                     </div>
                     <div className="console-mono mt-0.5 flex flex-wrap gap-x-2.5 text-[11px] text-[var(--console-muted)]">
@@ -325,20 +317,32 @@ export function PricingRuleEditor({
               />
             </div>
           </div>
-          <p className="text-[11px] text-[var(--console-muted)]">
-            {t("Reasoning tokens follow the output rate.")}
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] text-[var(--console-muted)]">
+              {t("Reasoning tokens follow the output rate.")}
+            </p>
+            <button
+              type="button"
+              onClick={fillZeroRates}
+              disabled={saving}
+              className="rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] px-2 py-1 text-[11px] font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-sunken)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none disabled:opacity-50"
+            >
+              {t("$0 (Free / Local)")}
+            </button>
+          </div>
         </div>
       )}
 
-      {errorMessage ? (
-        <p
-          role="alert"
-          className="rounded-sm border border-[var(--console-error-border)] bg-[var(--console-error-bg)] px-2.5 py-1.5 text-xs text-[var(--console-error)]"
-        >
-          {errorMessage}
-        </p>
-      ) : null}
+      <p
+        role={errorMessage ? "alert" : undefined}
+        className={
+          errorMessage
+            ? "min-h-5 text-xs leading-5 text-[var(--console-error)]"
+            : "min-h-5 text-xs leading-5 text-transparent select-none"
+        }
+      >
+        {errorMessage ?? "\u00a0"}
+      </p>
 
       <div className="flex items-center justify-end gap-2">
         <button
@@ -354,7 +358,9 @@ export function PricingRuleEditor({
           disabled={saving || (mode === "remap" && !selectedTarget)}
           className="rounded-sm bg-[var(--brand)] px-3 py-1 text-xs font-medium text-[var(--brand-fg)] hover:bg-[var(--brand-hover)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--console-surface-muted)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {saving ? t("Saving...") : t("Save override")}
+          <BusyButtonLabel busy={saving} busyLabel={t("Saving...")}>
+            {t("Save override")}
+          </BusyButtonLabel>
         </button>
       </div>
     </form>

@@ -55,9 +55,9 @@ export function OverviewFilterBar({
         <h2 className="console-display text-2xl leading-tight font-light text-[var(--console-text)] sm:text-[28px]">
           {t(PRESET_TITLE[rangePreset ?? "all"])}
         </h2>
-        {details.length > 0 ? (
-          <p className="text-xs text-[var(--console-muted)]">{details.join(" · ")}</p>
-        ) : null}
+        <p className="min-h-4 text-xs leading-4 text-[var(--console-muted)] tabular-nums">
+          {details.length > 0 ? details.join(" · ") : "\u00a0"}
+        </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {sourcePicker}

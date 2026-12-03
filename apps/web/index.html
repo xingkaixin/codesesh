@@ -49,6 +49,7 @@
 
       html {
         background: var(--console-bg);
+        scrollbar-gutter: stable;
         -webkit-tap-highlight-color: transparent;
       }
 
@@ -65,6 +66,7 @@
         font-family:
           "Montserrat Variable",
           Montserrat,
+          "Montserrat Fallback",
           "PingFang SC",
           "Hiragino Sans GB",
           "Noto Sans SC",
@@ -81,7 +83,6 @@
       .app-shell {
         display: flex;
         min-height: 100dvh;
-        flex-direction: column;
       }
 
       @media (min-width: 1025px) {
@@ -91,18 +92,26 @@
         }
       }
 
-      .app-header {
-        display: grid;
-        min-height: 56px;
-        grid-template-columns: auto 1fr auto;
-        align-items: center;
-        gap: 12px;
-        padding: 0 16px;
+      .app-sidebar {
+        display: none;
+        width: 240px;
+        flex-shrink: 0;
+        flex-direction: column;
+        padding: 16px 14px;
+        background: var(--console-sidebar-bg);
+      }
+
+      @media (min-width: 1025px) {
+        .app-sidebar {
+          display: flex;
+        }
+
+        html[data-sidebar-collapsed="true"] .app-sidebar {
+          display: none;
+        }
       }
 
       .app-brand,
-      .app-search,
-      .app-pill,
       .app-sidebar-line,
       .app-card,
       .app-line {
@@ -113,44 +122,17 @@
         display: flex;
         align-items: center;
         gap: 8px;
+        margin-bottom: 18px;
         font:
           700 15px "Montserrat Variable",
           Montserrat,
+          "Montserrat Fallback",
           sans-serif;
       }
 
       .app-brand img {
-        width: 24px;
-        height: 24px;
-      }
-
-      .app-search {
-        height: 28px;
-        max-width: 560px;
-        border: 1px solid var(--console-border);
-        background: white;
-      }
-
-      .dark .app-search {
-        background: var(--console-surface);
-      }
-
-      .app-pill {
-        height: 26px;
-        width: 88px;
-        border: 1px solid var(--console-border);
-        background: var(--console-surface-muted);
-      }
-
-      .app-body {
-        display: flex;
-        min-height: 0;
-        flex: 1;
-      }
-
-      .app-sidebar {
-        width: 240px;
-        padding: 24px 16px;
+        width: 22px;
+        height: 22px;
       }
 
       .app-sidebar-line {
@@ -160,42 +142,68 @@
       }
 
       .app-main {
+        display: flex;
         min-width: 0;
         flex: 1;
-        margin: 0 8px 8px 0;
-        overflow: hidden;
-        border: 1px solid var(--console-border);
-        border-radius: 12px;
+        flex-direction: column;
         background: var(--console-bg);
       }
 
+      @media (min-width: 1025px) {
+        .app-main {
+          margin: 8px 8px 8px 0;
+          overflow: hidden;
+          border: 1px solid var(--console-border);
+          border-radius: 12px;
+        }
+
+        html[data-sidebar-collapsed="true"] .app-main {
+          margin-left: 8px;
+        }
+      }
+
       .app-titlebar {
+        display: flex;
+        min-height: 46px;
+        align-items: center;
         border-bottom: 1px solid var(--console-border);
-        padding: 18px 24px;
+        padding: 0 20px;
+      }
+
+      @media (min-width: 1025px) {
+        .app-titlebar {
+          min-height: 43px;
+          padding: 0 28px;
+        }
       }
 
       .app-title {
-        height: 24px;
-        width: 220px;
+        height: 18px;
+        width: 160px;
         border-radius: 6px;
         background: var(--console-surface-muted);
       }
 
       .app-content {
+        width: 100%;
+        max-width: 72rem;
+        margin: 0 auto;
         display: grid;
-        gap: 12px;
-        padding: 24px;
+        gap: 20px;
+        padding: 20px 16px;
+      }
+
+      @media (min-width: 1025px) {
+        .app-content {
+          padding: 24px 28px;
+        }
       }
 
       .app-card {
-        height: 96px;
+        height: 112px;
         border: 1px solid var(--console-border);
-        background: rgba(255, 255, 255, 0.8);
+        background: var(--console-surface);
         padding: 16px;
-      }
-
-      .dark .app-card {
-        background: rgba(24, 24, 27, 0.8);
       }
 
       .app-line {
@@ -207,63 +215,39 @@
       .app-line.short {
         width: 46%;
       }
-
-      @media (max-width: 1023px) {
-        .app-sidebar {
-          display: none;
-        }
-
-        .app-main {
-          margin-left: 8px;
-        }
-
-        .app-header {
-          grid-template-columns: auto 1fr;
-        }
-
-        .app-pill {
-          display: none;
-        }
-      }
     </style>
   </head>
   <body>
     <div id="root">
       <div class="app-shell">
-        <header class="app-header">
+        <aside class="app-sidebar">
           <div class="app-brand">
-            <img src="/logo.svg?v=3" alt="CodeSesh" />
+            <img src="/logo.svg?v=3" alt="CodeSesh" width="22" height="22" />
             <span>CodeSesh</span>
           </div>
-          <div class="app-search"></div>
-          <div class="app-pill"></div>
-        </header>
-        <div class="app-body">
-          <aside class="app-sidebar">
-            <div class="app-sidebar-line" style="width: 58%"></div>
-            <div class="app-sidebar-line" style="width: 82%"></div>
-            <div class="app-sidebar-line" style="width: 72%"></div>
-            <div class="app-sidebar-line" style="width: 88%; margin-top: 32px"></div>
-            <div class="app-sidebar-line" style="width: 68%"></div>
-          </aside>
-          <main class="app-main">
-            <section class="app-titlebar">
-              <div class="app-title"></div>
-            </section>
-            <section class="app-content">
-              <div class="app-card">
-                <div class="app-line short"></div>
-                <div class="app-line"></div>
-                <div class="app-line" style="width: 72%"></div>
-              </div>
-              <div class="app-card">
-                <div class="app-line short"></div>
-                <div class="app-line"></div>
-                <div class="app-line" style="width: 64%"></div>
-              </div>
-            </section>
-          </main>
-        </div>
+          <div class="app-sidebar-line" style="width: 58%"></div>
+          <div class="app-sidebar-line" style="width: 82%"></div>
+          <div class="app-sidebar-line" style="width: 72%"></div>
+          <div class="app-sidebar-line" style="width: 88%; margin-top: 24px"></div>
+          <div class="app-sidebar-line" style="width: 68%"></div>
+        </aside>
+        <main class="app-main">
+          <section class="app-titlebar">
+            <div class="app-title"></div>
+          </section>
+          <section class="app-content">
+            <div class="app-card">
+              <div class="app-line short"></div>
+              <div class="app-line"></div>
+              <div class="app-line" style="width: 72%"></div>
+            </div>
+            <div class="app-card">
+              <div class="app-line short"></div>
+              <div class="app-line"></div>
+              <div class="app-line" style="width: 64%"></div>
+            </div>
+          </section>
+        </main>
       </div>
     </div>
     <script type="module" src="/src/main.tsx"></script>

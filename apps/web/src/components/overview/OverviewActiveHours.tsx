@@ -84,7 +84,7 @@ export function OverviewActiveHours({ activity }: { activity: DashboardActiveHou
       <div className="flex min-h-12 flex-wrap items-center gap-x-4 gap-y-1 border-b border-[var(--console-border)] px-[18px] py-2.5">
         <h3 className="text-sm font-semibold text-[var(--console-text)]">{t("Active hours")}</h3>
         {activity ? (
-          <span className="ml-auto text-xs text-[var(--console-muted)]">
+          <span className="ml-auto text-xs text-[var(--console-muted)] tabular-nums">
             {t("Time zone: {0}", [activity.timeZone])} ·{" "}
             {t("{0} user messages", [formatInt(total)])}
           </span>
@@ -242,7 +242,7 @@ export function OverviewActiveHours({ activity }: { activity: DashboardActiveHou
                   {labels[weekdays.indexOf(Math.floor(peakIndex / SLOTS))]}{" "}
                   {hourRange(peakIndex % SLOTS)}
                 </p>
-                <p className="text-[11px] text-[var(--console-muted)]">
+                <p className="text-[11px] text-[var(--console-muted)] tabular-nums">
                   {t("{0} user messages", [formatInt(peak)])}
                 </p>
               </div>

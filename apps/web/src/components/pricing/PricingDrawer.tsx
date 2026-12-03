@@ -5,8 +5,10 @@ import { t } from "../../i18n/translate";
 import type { AgentCatalog } from "../../lib/agents";
 import { formatInt } from "../../lib/format";
 import { DrawerDialog } from "../DrawerDialog";
+import { Collapsible } from "../ui/collapsible";
 import { EmptyState } from "../ui/empty-state";
 import { XCircle } from "../ui/icons";
+import { BusyButtonLabel } from "../ui/stable-button-label";
 import { PricingOverridesTab } from "./PricingOverridesTab";
 import { PricingUnmatchedTab } from "./PricingUnmatchedTab";
 
@@ -76,7 +78,7 @@ function TabCount({
       <span
         role="img"
         aria-label={t("Counting")}
-        className="console-mono inline-flex h-[18px] min-w-[22px] items-center justify-center rounded-full bg-[var(--console-surface-muted)] px-1.5 text-[var(--console-muted)]"
+        className="console-mono inline-flex h-[18px] min-w-[26px] items-center justify-center rounded-full bg-[var(--console-surface-muted)] px-1.5 text-[var(--console-muted)]"
       >
         <CountingDots />
       </span>
@@ -87,19 +89,19 @@ function TabCount({
       <span
         role="img"
         aria-label={t("Count failed")}
-        className="console-mono inline-flex h-[18px] min-w-[22px] items-center justify-center rounded-full bg-[var(--console-error-bg)] px-1.5 text-[11px] text-[var(--console-error)]"
+        className="console-mono inline-flex h-[18px] min-w-[26px] items-center justify-center rounded-full bg-[var(--console-error-bg)] px-1.5 text-[11px] text-[var(--console-error)]"
       >
         !
       </span>
     );
   }
   return (
-    <span className="console-mono inline-flex items-center gap-1 rounded-full bg-[var(--console-surface-muted)] px-1.5 py-0.5 text-[11px] text-[var(--console-text-secondary)]">
+    <span className="console-mono relative inline-flex h-[18px] min-w-[26px] items-center justify-center rounded-full bg-[var(--console-surface-muted)] px-1.5 text-[11px] text-[var(--console-text-secondary)]">
       {formatInt(value)}
       {refreshing ? (
         <span
           aria-hidden="true"
-          className="size-1.5 animate-pulse rounded-full bg-[var(--brand)] motion-reduce:animate-none"
+          className="absolute -top-0.5 -right-0.5 size-1.5 animate-pulse rounded-full bg-[var(--brand)] motion-reduce:animate-none"
         />
       ) : null}
     </span>
@@ -265,15 +267,17 @@ function UnmatchedPanel({
   const countedAt = formatClock(unmatched.updatedAt);
   return (
     <div className="space-y-2.5">
-      {unmatched.refreshing ? (
-        <div
-          role="status"
-          className="flex items-center gap-2 text-[11px] text-[var(--console-muted)]"
-        >
-          <span>{t("Updating · showing results from {0}", [countedAt])}</span>
-          <IndeterminateBar />
-        </div>
-      ) : null}
+      <Collapsible open={unmatched.refreshing}>
+        {() => (
+          <div
+            role="status"
+            className="flex items-center gap-2 pb-1 text-[11px] text-[var(--console-muted)] tabular-nums"
+          >
+            <span>{t("Updating · showing results from {0}", [countedAt])}</span>
+            <IndeterminateBar />
+          </div>
+        )}
+      </Collapsible>
       <PricingUnmatchedTab
         unmatchedModels={unmatched.models}
         agentCatalog={agentCatalog}
@@ -328,18 +332,23 @@ export function PricingDrawer({
       variant="panel"
       side="right"
     >
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          disabled={pricing.refreshStatus === "pending"}
-          onClick={pricing.refreshModels}
-          className="rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-1.5 text-xs font-medium text-[var(--console-text)] hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] disabled:opacity-60"
-        >
-          {pricing.refreshStatus === "pending"
-            ? t("Checking for updates…")
-            : t("Update models and prices")}
-        </button>
-        <span role="status" className="text-xs text-[var(--console-muted)]">
+      <div className="mb-3 space-y-1.5">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={pricing.refreshStatus === "pending"}
+            onClick={pricing.refreshModels}
+            className="shrink-0 rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-1.5 text-xs font-medium text-[var(--console-text)] hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] disabled:opacity-60"
+          >
+            <BusyButtonLabel
+              busy={pricing.refreshStatus === "pending"}
+              busyLabel={t("Checking for updates…")}
+            >
+              {t("Update models and prices")}
+            </BusyButtonLabel>
+          </button>
+        </div>
+        <p role="status" className="min-h-4 text-xs text-[var(--console-muted)]">
           {pricing.refreshStatus === "error" && t("Could not update models and prices.")}
           {pricing.refreshStatus === "changed" && t("Models and prices updated.")}
           {pricing.refreshStatus === "unchanged" && t("Models and prices are up to date.")}
@@ -349,7 +358,7 @@ export function PricingDrawer({
           {pricing.historyPhase === "repricing" && (
             <span className="block">{t("Recalculating session costs…")}</span>
           )}
-        </span>
+        </p>
       </div>
       <div
         role="tablist"

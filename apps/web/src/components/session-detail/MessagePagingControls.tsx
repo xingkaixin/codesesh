@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useLocale } from "../../hooks/useLocale";
 import type { SessionMessagePaging } from "../../hooks/useSessionDetail";
 import { t } from "../../i18n/translate";
+import { BusyButtonLabel } from "../ui/stable-button-label";
 
 const MESSAGES = {
   "Loaded {0} of {1} messages": [
@@ -47,19 +48,25 @@ export function MessagePagingControls({
 
   return (
     <div className="rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] p-4 text-xs leading-5 text-[var(--console-muted)]">
-      <p role="status">
+      <p role="status" className="tabular-nums">
         {t("Loaded {0} of {1} messages", [loaded, total], locale, MESSAGES)}
         {searchMatchPending && !failed
           ? ` · ${t("Loading search match…", [], locale, MESSAGES)}`
           : ""}
       </p>
-      <p>{t("Filters and navigation apply to loaded messages.", [], locale, MESSAGES)}</p>
-      {failed && (
-        <p role="alert">{t("Couldn’t load more messages. Try again.", [], locale, MESSAGES)}</p>
-      )}
+      <p
+        className={failed ? "text-[var(--console-error)]" : undefined}
+        role={failed ? "alert" : undefined}
+      >
+        {failed
+          ? t("Couldn’t load more messages. Try again.", [], locale, MESSAGES)
+          : t("Filters and navigation apply to loaded messages.", [], locale, MESSAGES)}
+      </p>
       <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" disabled={loading} onClick={loadMore} className={BUTTON_CLASS}>
-          {loading ? t("Loading…") : t("Load more messages", [], locale, MESSAGES)}
+          <BusyButtonLabel busy={loading} busyLabel={t("Loading…")}>
+            {t("Load more messages", [], locale, MESSAGES)}
+          </BusyButtonLabel>
         </button>
         {showLoadAll && (
           <button
@@ -71,7 +78,12 @@ export function MessagePagingControls({
             }}
             className={BUTTON_CLASS}
           >
-            {t(loadAll ? "Loading all messages…" : "Load all messages", [], locale, MESSAGES)}
+            <BusyButtonLabel
+              busy={loadAll}
+              busyLabel={t("Loading all messages…", [], locale, MESSAGES)}
+            >
+              {t("Load all messages", [], locale, MESSAGES)}
+            </BusyButtonLabel>
           </button>
         )}
       </div>

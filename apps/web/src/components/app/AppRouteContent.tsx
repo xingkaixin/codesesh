@@ -243,11 +243,16 @@ function SearchRouteContent({
         >
           <Funnel aria-hidden="true" className="size-3.5 text-[var(--console-muted)]" />
           {t("Filters")}
-          {activeFilters > 0 ? (
-            <span className="console-mono inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--brand-soft)] px-1 text-[10px] text-[var(--brand)]">
-              {activeFilters}
-            </span>
-          ) : null}
+          <span
+            aria-hidden={activeFilters === 0 || undefined}
+            className={
+              activeFilters > 0
+                ? "console-mono inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--brand-soft)] px-1 text-[10px] text-[var(--brand)]"
+                : "console-mono pointer-events-none invisible inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] select-none"
+            }
+          >
+            {activeFilters > 0 ? activeFilters : 0}
+          </span>
         </button>
       </div>
       <LazySurface>

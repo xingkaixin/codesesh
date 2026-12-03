@@ -6,7 +6,8 @@ import { t } from "../../i18n/translate";
  */
 import type * as React from "react";
 
-import { ChevronDown, ChevronRight } from "../ui/icons";
+import { Collapsible } from "../ui/collapsible";
+import { ChevronDown } from "../ui/icons";
 import { TriStateCheckbox, type CheckState } from "../ui/tri-state-checkbox";
 import { FileChangeTracker } from "./FileChangeTracker";
 import type { FileChangeSummary } from "./file-change";
@@ -89,16 +90,18 @@ export function SessionFilterPanel({
 
         {toc.tools.length > 0 ? <ToolGroup toc={toc} state={state} actions={actions} /> : null}
 
-        {visibleUnitCount < toc.totalUnitCount ? (
-          <p className="mt-auto rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] p-2.5 text-[11px] leading-relaxed text-[var(--console-text-secondary)]">
-            {t("Showing")}{" "}
-            <b className="console-mono text-[var(--console-text)]">{visibleUnitCount}</b> /{" "}
-            <span className="console-mono">{toc.totalUnitCount}</span>
-            {hiddenTools.length > 0
-              ? t(" · hiding {0}", [hiddenTools.map((tool) => tool.label).join(", ")])
-              : null}
-          </p>
-        ) : null}
+        <Collapsible open={visibleUnitCount < toc.totalUnitCount} className="mt-auto">
+          {() => (
+            <p className="rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] p-2.5 text-[11px] leading-relaxed text-[var(--console-text-secondary)]">
+              {t("Showing")}{" "}
+              <b className="console-mono text-[var(--console-text)]">{visibleUnitCount}</b> /{" "}
+              <span className="console-mono">{toc.totalUnitCount}</span>
+              {hiddenTools.length > 0
+                ? t(" · hiding {0}", [hiddenTools.map((tool) => tool.label).join(", ")])
+                : null}
+            </p>
+          )}
+        </Collapsible>
       </div>
     </section>
   );
@@ -117,7 +120,6 @@ function ToolGroup({
 
   const parentState = deriveToolsParentState(toc, state);
   const visibleTools = deriveVisibleTools(toc, state);
-  const Caret = state.toolsExpanded ? ChevronDown : ChevronRight;
 
   return (
     <div className="overflow-hidden rounded-md border border-[var(--brand-line)]">
@@ -140,47 +142,53 @@ function ToolGroup({
               {countSelectedTools(toc, state)} / {toc.tools.length}
             </span>
           ) : null}
-          <Caret className="size-3.5 shrink-0 text-[var(--console-muted)]" />
+          <ChevronDown
+            aria-hidden="true"
+            data-open={state.toolsExpanded || undefined}
+            className="motion-chevron size-3.5 shrink-0 text-[var(--console-muted)]"
+          />
         </button>
       </div>
 
-      {state.toolsExpanded ? (
-        <div className="flex flex-col gap-1.5 bg-[var(--console-surface)] p-2.5">
-          <input
-            type="search"
-            enterKeyHint="search"
-            value={state.toolQuery}
-            aria-label={t("Filter tool names")}
-            placeholder={t("Filter tools…")}
-            onChange={(event) => actions.setToolQuery(event.target.value)}
-            className="console-mono w-full rounded-sm border border-[var(--console-border-strong)] bg-[var(--console-surface-muted)] px-2 py-1 text-[11px] text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-          />
-          {visibleTools.map((tool) => (
-            <div key={tool.id} className="flex items-center gap-2 px-0.5">
-              <TriStateCheckbox
-                size={14}
-                label={tool.label}
-                state={state.excluded.has(tool.id) ? "unchecked" : "checked"}
-                onToggle={() => actions.toggleTool(tool.id)}
-              />
-              <span
-                title={tool.label}
-                className="console-mono min-w-0 flex-1 break-all text-xs text-[var(--console-text)]"
-              >
-                {tool.label}
-              </span>
-              <span className="console-mono min-w-5 shrink-0 text-right text-[10px] text-[var(--console-muted)]">
-                {tool.count}
-              </span>
+      <Collapsible open={state.toolsExpanded}>
+        {() => (
+          <div className="flex flex-col gap-1.5 bg-[var(--console-surface)] p-2.5">
+            <input
+              type="search"
+              enterKeyHint="search"
+              value={state.toolQuery}
+              aria-label={t("Filter tool names")}
+              placeholder={t("Filter tools…")}
+              onChange={(event) => actions.setToolQuery(event.target.value)}
+              className="console-mono w-full rounded-sm border border-[var(--console-border-strong)] bg-[var(--console-surface-muted)] px-2 py-1 text-[11px] text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+            />
+            {visibleTools.map((tool) => (
+              <div key={tool.id} className="flex items-center gap-2 px-0.5">
+                <TriStateCheckbox
+                  size={14}
+                  label={tool.label}
+                  state={state.excluded.has(tool.id) ? "unchecked" : "checked"}
+                  onToggle={() => actions.toggleTool(tool.id)}
+                />
+                <span
+                  title={tool.label}
+                  className="console-mono min-w-0 flex-1 break-all text-xs text-[var(--console-text)]"
+                >
+                  {tool.label}
+                </span>
+                <span className="console-mono min-w-5 shrink-0 text-right text-[10px] text-[var(--console-muted)]">
+                  {tool.count}
+                </span>
+              </div>
+            ))}
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              <QuickAction onClick={() => actions.setAllTools(true)}>{t("Select all")}</QuickAction>
+              <QuickAction onClick={() => actions.setAllTools(false)}>{t("Clear all")}</QuickAction>
+              <QuickAction onClick={actions.selectWriteToolsOnly}>{t("Writes only")}</QuickAction>
             </div>
-          ))}
-          <div className="flex flex-wrap gap-1.5 pt-0.5">
-            <QuickAction onClick={() => actions.setAllTools(true)}>{t("Select all")}</QuickAction>
-            <QuickAction onClick={() => actions.setAllTools(false)}>{t("Clear all")}</QuickAction>
-            <QuickAction onClick={actions.selectWriteToolsOnly}>{t("Writes only")}</QuickAction>
           </div>
-        </div>
-      ) : null}
+        )}
+      </Collapsible>
     </div>
   );
 }

@@ -49,11 +49,15 @@ export function TimeRangeControl({
 
   return (
     <>
-      {bounded ? (
-        <span className="console-mono hidden text-[11px] text-[var(--console-muted)] sm:inline">
-          {monthDay(window.from!)} → {monthDay(window.to!)}
-        </span>
-      ) : null}
+      <span
+        aria-hidden={!bounded || undefined}
+        className={cn(
+          "console-mono hidden min-w-[13ch] text-right text-[11px] text-[var(--console-muted)] sm:inline",
+          !bounded && "pointer-events-none invisible select-none",
+        )}
+      >
+        {bounded ? `${monthDay(window.from!)} → ${monthDay(window.to!)}` : "00-00 → 00-00"}
+      </span>
 
       {/* Compact single-pill selector on narrow mobile screens so page titles never clip. */}
       <div className="sm:hidden">
@@ -63,9 +67,15 @@ export function TimeRangeControl({
             aria-label={t("Session time range")}
             className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium whitespace-nowrap text-[var(--console-text)] motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
           >
-            <CalendarRange aria-hidden="true" className="size-3.5 text-[var(--console-muted)]" />
-            <span>{t(activeOption.label)}</span>
-            <ChevronDown aria-hidden="true" className="size-3.5 text-[var(--console-muted)]" />
+            <CalendarRange
+              aria-hidden="true"
+              className="size-3.5 shrink-0 text-[var(--console-muted)]"
+            />
+            <span className="min-w-[6ch] text-center">{t(activeOption.label)}</span>
+            <ChevronDown
+              aria-hidden="true"
+              className="size-3.5 shrink-0 text-[var(--console-muted)]"
+            />
           </Menu.Trigger>
           <Menu.Portal>
             <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-50">

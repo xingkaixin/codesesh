@@ -116,12 +116,21 @@ export function OverviewDailyTokens({
         <h3 className="text-sm font-semibold text-[var(--console-text)]">{t("Daily tokens")}</h3>
         <div className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-2">
           <ul className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] text-[var(--console-muted)]">
-            {kinds.map((kind) => (
-              <li key={kind.key} className="flex items-center gap-1.5">
-                <span aria-hidden className={cn("size-2 rounded-[2px]", kind.swatch)} />
-                {t(kind.label)}
-              </li>
-            ))}
+            {TOKEN_KINDS.map((kind) => {
+              const dimmed = !withCacheRead && kind.key === "cache_read";
+              return (
+                <li
+                  key={kind.key}
+                  className={cn(
+                    "flex items-center gap-1.5 transition-opacity duration-150",
+                    dimmed && "line-through opacity-40",
+                  )}
+                >
+                  <span aria-hidden className={cn("size-2 rounded-[2px]", kind.swatch)} />
+                  {t(kind.label)}
+                </li>
+              );
+            })}
             {hasCost ? (
               <li className="flex items-center gap-1.5">
                 <span aria-hidden className="h-0.5 w-3.5 rounded-full bg-[var(--console-text)]" />

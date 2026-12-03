@@ -9,6 +9,39 @@ import { defineConfig, type Plugin } from "vite";
 const pkg = await import("./package.json", { with: { type: "json" } });
 
 const PRECOMPRESS_EXTENSIONS = new Set([".html", ".js", ".mjs", ".css", ".json", ".svg", ".txt"]);
+const PRELOAD_FONT_PREFIXES = ["montserrat-latin-wght-normal", "ibm-plex-mono-latin-400-normal"];
+
+function preloadCoreFonts(): Plugin {
+  return {
+    name: "codesesh-preload-core-fonts",
+    apply: "build",
+    transformIndexHtml: {
+      order: "post",
+      handler(html, ctx) {
+        if (!ctx.bundle) return html;
+        const tags = Object.keys(ctx.bundle)
+          .filter(
+            (fileName) =>
+              fileName.endsWith(".woff2") &&
+              PRELOAD_FONT_PREFIXES.some((prefix) => path.basename(fileName).startsWith(prefix)),
+          )
+          .sort()
+          .map((fileName) => ({
+            tag: "link",
+            attrs: {
+              rel: "preload",
+              as: "font",
+              type: "font/woff2",
+              crossorigin: "",
+              href: `/${fileName}`,
+            },
+            injectTo: "head" as const,
+          }));
+        return { html, tags };
+      },
+    },
+  };
+}
 
 function splitI18nCatalogs(): Plugin {
   let cachedCatalogs: Record<"zh-CN" | "ja", Record<string, string>> | null = null;
@@ -92,7 +125,7 @@ function precompressAssets(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), splitI18nCatalogs(), precompressAssets()],
+  plugins: [react(), tailwindcss(), splitI18nCatalogs(), preloadCoreFonts(), precompressAssets()],
   build: {
     // No manual chunk map: naming chunks does not make a static dependency
     // async, and pinning vendors into shared chunks pulls them into the entry

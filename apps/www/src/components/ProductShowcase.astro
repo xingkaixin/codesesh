@@ -396,6 +396,7 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
           id="tour-panel-overview"
           aria-labelledby="tour-tab-overview"
           data-tour-panel="overview"
+          data-active="true"
         >
           <div
             class="appp tour__window"
@@ -562,7 +563,9 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
           id="tour-panel-projects"
           aria-labelledby="tour-tab-projects"
           data-tour-panel="projects"
-          hidden
+          data-active="false"
+          aria-hidden="true"
+          inert
         >
           <div
             class="appp tour__window"
@@ -733,7 +736,9 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
           id="tour-panel-replay"
           aria-labelledby="tour-tab-replay"
           data-tour-panel="replay"
-          hidden
+          data-active="false"
+          aria-hidden="true"
+          inert
         >
           <div class="appp tour__window" aria-label={tour.replay} data-replay>
             <div class="a-head">
@@ -935,6 +940,7 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
     const panels = [...tour.querySelectorAll<HTMLElement>("[data-tour-panel]")];
     let current = 0;
     let timer = 0;
+    let autoStoppedByUser = false;
 
     const select = (index: number, focus = false, manual = false) => {
       const changed = index !== current;
@@ -943,7 +949,10 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
         const active = i === index;
         tab.setAttribute("aria-selected", String(active));
         tab.tabIndex = active ? 0 : -1;
-        panels[i]!.hidden = !active;
+        const panel = panels[i]!;
+        panel.dataset.active = String(active);
+        panel.setAttribute("aria-hidden", String(!active));
+        panel.inert = !active;
       });
       if (focus) tabs[index]!.focus();
       if (manual && changed) {
@@ -954,9 +963,15 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
       }
     };
 
-    const stopAuto = () => {
+    const pauseAuto = () => {
       window.clearInterval(timer);
+      timer = 0;
       tour.dataset.auto = "off";
+    };
+
+    const stopAuto = () => {
+      autoStoppedByUser = true;
+      pauseAuto();
     };
 
     tabs.forEach((tab, index) => {
@@ -970,6 +985,33 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
       });
     });
 
+    const tabsList = tour.querySelector<HTMLElement>(".tabs");
+    const tabDescs = [...tour.querySelectorAll<HTMLElement>(".tab-d")];
+    const syncNarrowTabDescHeight = () => {
+      if (!tabsList) return;
+      tabsList.style.removeProperty("--tab-desc-h");
+      if (!window.matchMedia("(max-width: 1023px)").matches) {
+        return;
+      }
+      const maxHeight = tabDescs.reduce(
+        (max, el) => Math.max(max, el.scrollHeight),
+        0,
+      );
+      if (maxHeight > 0) {
+        tabsList.style.setProperty("--tab-desc-h", `${Math.ceil(maxHeight)}px`);
+      }
+    };
+    syncNarrowTabDescHeight();
+    void document.fonts?.ready.then(syncNarrowTabDescHeight);
+    if (tabsList && typeof ResizeObserver !== "undefined") {
+      let lastWidth = tabsList.clientWidth;
+      new ResizeObserver(() => {
+        if (tabsList.clientWidth === lastWidth) return;
+        lastWidth = tabsList.clientWidth;
+        syncNarrowTabDescHeight();
+      }).observe(tabsList);
+    }
+
     const tourBody = tour.querySelector<HTMLElement>(".tour");
     ["pointerenter", "focusin", "pointerdown"].forEach((type) =>
       tourBody?.addEventListener(type, stopAuto),
@@ -978,12 +1020,20 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
     if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       const observer = new IntersectionObserver(
         ([entry]) => {
-          if (!entry?.isIntersecting || tour.dataset.auto) return;
-          observer.disconnect();
-          tour.dataset.auto = "on";
-          timer = window.setInterval(() => {
-            if (!document.hidden) select((current + 1) % tabs.length);
-          }, 9000);
+          if (autoStoppedByUser) {
+            observer.disconnect();
+            return;
+          }
+          if (entry?.isIntersecting) {
+            if (!timer) {
+              tour.dataset.auto = "on";
+              timer = window.setInterval(() => {
+                if (!document.hidden) select((current + 1) % tabs.length);
+              }, 9000);
+            }
+          } else if (timer) {
+            pauseAuto();
+          }
         },
         { threshold: 0.35 },
       );
@@ -1170,14 +1220,22 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
     letter-spacing: -0.01em;
   }
   .tab-more {
-    display: none;
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition:
+      grid-template-rows 220ms var(--ease-out),
+      opacity 180ms var(--ease-out);
   }
   .tab[aria-selected="true"] .tab-more {
-    display: block;
+    grid-template-rows: 1fr;
+    opacity: 1;
   }
   .tab-d {
     display: block;
-    margin-top: 8px;
+    min-height: 0;
+    overflow: hidden;
+    padding-top: 8px;
     color: var(--text-2);
     font-size: 13px;
     line-height: 1.7;
@@ -1197,11 +1255,22 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
   }
   .stagebox {
     position: relative;
+    display: grid;
     padding: 8px;
     border: 1px solid var(--border);
     border-radius: 20px;
     background: var(--frame);
     box-shadow: var(--sh-raised);
+  }
+  .tour__scene {
+    grid-area: 1 / 1;
+    min-width: 0;
+    transition: opacity 180ms var(--ease-out);
+  }
+  .tour__scene[data-active="false"] {
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
   }
   .sample {
     position: absolute;
@@ -1217,6 +1286,7 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
     letter-spacing: 0.08em;
   }
   .appp {
+    height: 100%;
     min-height: 640px;
     overflow: hidden;
     border: 1px solid var(--border);
@@ -1916,6 +1986,12 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
   @media (max-width: 1023px) {
     .tour {
       grid-template-columns: minmax(0, 1fr);
+    }
+    .tab-more {
+      grid-template-rows: 0px;
+    }
+    .tab[aria-selected="true"] .tab-more {
+      grid-template-rows: var(--tab-desc-h, 1fr);
     }
   }
   @media (max-width: 760px) {

@@ -21,9 +21,62 @@ function CardSkeleton({ bodyClassName }: { bodyClassName: string }) {
   );
 }
 
-export function OverviewSkeleton() {
+export function OverviewProjectKpisSkeleton() {
   return (
-    <div className="space-y-4" aria-hidden data-testid="overview-skeleton">
+    <div
+      aria-hidden
+      className="grid grid-cols-2 gap-2.5 sm:grid-cols-[repeat(auto-fit,minmax(170px,1fr))] sm:gap-3"
+    >
+      {[0, 1, 2, 3, 4].map((slot) => (
+        <div
+          key={slot}
+          className={`flex min-w-0 flex-col gap-1.5 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2.5 shadow-[var(--shadow-raised)] sm:px-4 sm:py-3.5 ${
+            slot === 4 ? "col-span-2 sm:col-span-1" : ""
+          }`}
+        >
+          <Bar className="h-3 w-16" />
+          <Bar className="h-7 w-24" />
+          <Bar className="h-3 w-20" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function OverviewChartsSkeleton() {
+  return (
+    <>
+      <CardSkeleton bodyClassName="h-[300px] w-full" />
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <CardSkeleton bodyClassName="h-[300px] w-full" />
+        <CardSkeleton bodyClassName="h-[300px] w-full" />
+      </div>
+
+      <CardSkeleton bodyClassName="h-[300px] w-full" />
+    </>
+  );
+}
+
+export function OverviewSkeleton({ embedded = false }: { embedded?: boolean }) {
+  return (
+    <div
+      className={embedded ? "flex flex-col gap-5" : "mx-auto flex w-full max-w-6xl flex-col gap-5"}
+      aria-hidden
+      data-testid="overview-skeleton"
+    >
+      {!embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1.5">
+            <Bar className="h-6 w-36" />
+            <Bar className="h-3.5 w-52" />
+          </div>
+          <div className="flex items-center gap-2">
+            <Bar className="h-8 w-32" />
+          </div>
+        </div>
+      ) : null}
+
       <Panel className="overflow-hidden">
         <div className="grid md:grid-cols-3">
           {[0, 1, 2].map((slot) => (
@@ -45,18 +98,11 @@ export function OverviewSkeleton() {
         <div className="border-t border-[var(--console-border)] px-6 py-4">
           <Bar className="h-3.5 w-28" />
           <Bar className="mt-3 h-3.5 w-full" />
-          <Bar className="mt-3 h-8 w-full" />
+          <Bar className="mt-3 h-10 w-full" />
         </div>
       </Panel>
 
-      <CardSkeleton bodyClassName="h-[300px] w-full" />
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        <CardSkeleton bodyClassName="h-[200px] w-full" />
-        <CardSkeleton bodyClassName="h-[200px] w-full" />
-      </div>
-
-      <CardSkeleton bodyClassName="h-[300px] w-full" />
+      <OverviewChartsSkeleton />
     </div>
   );
 }

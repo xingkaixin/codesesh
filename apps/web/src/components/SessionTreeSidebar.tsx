@@ -498,6 +498,46 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
     [menuSession],
   );
 
+  const visibleRowIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (let index = 0; index < visibleRows.length; index += 1) {
+      map.set(visibleRows[index]!.item.id, index);
+    }
+    return map;
+  }, [visibleRows]);
+
+  const scrollAnchorRef = useRef<{ id: string; index: number } | null>(null);
+  const syncScrollAnchor = useCallback((rows: VisibleTreeRow[]) => {
+    const treeEl = treeRef.current;
+    if (!treeEl) return;
+    const syncedRow = Math.floor(treeEl.scrollTop / TREE_ROW_STRIDE);
+    setScrollRow(syncedRow);
+    const topIndex = Math.min(Math.max(0, syncedRow), rows.length - 1);
+    const topRow = rows[topIndex];
+    scrollAnchorRef.current = topRow ? { id: topRow.item.id, index: topIndex } : null;
+  }, []);
+
+  // Anchor viewport before target/focus effects so explicit scrollIntoView always wins.
+  useLayoutEffect(() => {
+    const treeEl = treeRef.current;
+    if (!treeEl) return;
+    const prev = scrollAnchorRef.current;
+    if (prev && treeEl.scrollTop > 0) {
+      const nextIndex = visibleRowIndexById.get(prev.id);
+      if (nextIndex !== undefined && nextIndex !== prev.index) {
+        const nextTop = Math.max(0, treeEl.scrollTop + (nextIndex - prev.index) * TREE_ROW_STRIDE);
+        treeEl.scrollTop = nextTop;
+        setScrollRow(Math.floor(treeEl.scrollTop / TREE_ROW_STRIDE));
+      }
+    }
+    const topIndex = Math.min(
+      Math.max(0, Math.floor(treeEl.scrollTop / TREE_ROW_STRIDE)),
+      visibleRows.length - 1,
+    );
+    const topRow = visibleRows[topIndex];
+    scrollAnchorRef.current = topRow ? { id: topRow.item.id, index: topIndex } : null;
+  }, [visibleRows, visibleRowIndexById]);
+
   useLayoutEffect(() => {
     if (!target || !targetReference) {
       lastFocusedRequestRef.current = null;
@@ -516,27 +556,37 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
         focusedRow !== row &&
         focusedRow?.dataset.sessionReference !== undefined &&
         treeRef.current?.contains(focusedRow);
-      if (!readingOtherSession) row.scrollIntoView?.({ block: "nearest" });
+      if (!readingOtherSession) {
+        row.scrollIntoView?.({ block: "nearest" });
+        syncScrollAnchor(visibleRows);
+      }
       return;
     }
     lastFocusedRequestRef.current = targetRequest;
     if (treeRef.current?.contains(document.activeElement)) row.focus({ preventScroll: true });
     setFocusedItemId(id);
     row.scrollIntoView?.({ block: "nearest" });
-  }, [target, targetReference, targetRequest, visibleRows]);
+    syncScrollAnchor(visibleRows);
+  }, [syncScrollAnchor, target, targetReference, targetRequest, visibleRows]);
 
   const registerRowRef = useCallback((id: string, element: HTMLDivElement | null) => {
     if (element) rowElementsRef.current.set(id, element);
     else rowElementsRef.current.delete(id);
   }, []);
 
-  const focusItem = useCallback((id: string) => {
-    const element = rowElementsRef.current.get(id);
-    pendingFocus.current = element ? null : id;
-    setFocusedItemId(id);
-    element?.focus({ preventScroll: true });
-    element?.scrollIntoView?.({ block: "nearest" });
-  }, []);
+  const focusItem = useCallback(
+    (id: string) => {
+      const element = rowElementsRef.current.get(id);
+      pendingFocus.current = element ? null : id;
+      setFocusedItemId(id);
+      element?.focus({ preventScroll: true });
+      if (element) {
+        element.scrollIntoView?.({ block: "nearest" });
+        syncScrollAnchor(visibleRows);
+      }
+    },
+    [syncScrollAnchor, visibleRows],
+  );
   useLayoutEffect(() => {
     const id = pendingFocus.current;
     if (!id) return;
@@ -545,16 +595,9 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
       pendingFocus.current = null;
       element.focus({ preventScroll: true });
       element.scrollIntoView?.({ block: "nearest" });
+      syncScrollAnchor(visibleRows);
     }
-  }, [focusedItemId, visibleRows]);
-
-  const visibleRowIndexById = useMemo(() => {
-    const map = new Map<string, number>();
-    for (let index = 0; index < visibleRows.length; index += 1) {
-      map.set(visibleRows[index]!.item.id, index);
-    }
-    return map;
-  }, [visibleRows]);
+  }, [focusedItemId, syncScrollAnchor, visibleRows]);
 
   const targetItemId = targetReference ? `session:${targetReference}` : null;
   const tabbableItemId =
@@ -681,9 +724,7 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
       ref={treeRef}
       aria-label={t("Sessions")}
       className="session-tree h-[min(560px,calc(100vh-410px))] min-h-56 overflow-y-auto"
-      onScroll={(event) =>
-        setScrollRow(Math.floor(event.currentTarget.scrollTop / TREE_ROW_STRIDE))
-      }
+      onScroll={() => syncScrollAnchor(visibleRows)}
     >
       <div
         role="presentation"

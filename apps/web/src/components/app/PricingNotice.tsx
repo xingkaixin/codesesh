@@ -66,8 +66,8 @@ export function PricingNotice({
       role={hasError ? "alert" : "status"}
       className={
         hasError
-          ? "mt-2 inline-flex max-w-full flex-wrap items-center gap-2 rounded-[10px] bg-[var(--console-error-bg)] px-2.5 py-1.5 text-xs text-[var(--console-error)] shadow-[inset_0_0_0_1px_var(--console-error-border)]"
-          : "mt-2 inline-flex max-w-full flex-wrap items-center gap-2 rounded-[10px] bg-[var(--console-warning-bg)] px-2.5 py-1.5 text-xs text-[var(--console-warning)] shadow-[inset_0_0_0_1px_var(--console-warning-border)]"
+          ? "inline-flex max-w-full flex-wrap items-center gap-2 rounded-[10px] border border-[var(--console-error-border)] bg-[var(--console-error-bg)] px-2.5 py-1.5 text-xs text-[var(--console-error)] shadow-[var(--shadow-overlay)]"
+          : "inline-flex max-w-full flex-wrap items-center gap-2 rounded-[10px] border border-[var(--console-warning-border)] bg-[var(--console-warning-bg)] px-2.5 py-1.5 text-xs text-[var(--console-warning)] shadow-[var(--shadow-overlay)]"
       }
     >
       <span className="console-mono font-medium">{summary}</span>

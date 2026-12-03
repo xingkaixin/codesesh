@@ -29,7 +29,9 @@ function Stat({
       <span className="console-mono text-[22px] leading-tight font-light text-[var(--console-text)]">
         {value}
       </span>
-      {detail ? <span className="text-[11px] text-[var(--console-muted)]">{detail}</span> : null}
+      {detail ? (
+        <span className="text-[11px] text-[var(--console-muted)] tabular-nums">{detail}</span>
+      ) : null}
     </div>
   );
 }

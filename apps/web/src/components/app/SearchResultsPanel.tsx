@@ -18,6 +18,7 @@ import { AgentIcon } from "../AgentIcon";
 import { SmartTagChips } from "../SmartTagChips";
 import { cn } from "../../lib/utils";
 import { BUTTON_OUTLINE_CLASS, BUTTON_PRIMARY_CLASS } from "../ui/dialog-styles";
+import { Collapsible } from "../ui/collapsible";
 import { EmptyState } from "../ui/empty-state";
 import { RefreshCw, Search, XCircle } from "../ui/icons";
 import { Kbd } from "../ui/kbd";
@@ -207,39 +208,56 @@ export function SearchResultsPanel({
 
   const results = state.status === "loaded" ? state.results : [];
   const agentByKey = new Map(agents.map((agent) => [agent.name.toLowerCase(), agent]));
-  const filterBar = filtersOpen ? (
-    <SearchFilterBar
-      id={filtersId}
-      agents={agents}
-      projects={projects}
-      filters={filters}
-      onChangeFilters={onChangeFilters}
-    />
-  ) : null;
+  const filterBar = (
+    <Collapsible open={filtersOpen}>
+      {() => (
+        <SearchFilterBar
+          id={filtersId}
+          agents={agents}
+          projects={projects}
+          filters={filters}
+          onChangeFilters={onChangeFilters}
+        />
+      )}
+    </Collapsible>
+  );
 
   if (state.status === "loading") {
     return (
-      <div className="flex flex-col gap-3">
-        {filterBar}
-        <p className="sr-only" aria-live="polite">
-          {t("Searching…")}
-        </p>
-        <Panel className="overflow-hidden">
-          {Array.from({ length: 4 }).map((_, index) => (
-            <div
-              key={index}
-              data-testid="search-result-skeleton"
-              className="flex gap-3.5 border-b border-[var(--console-border)] px-[18px] py-3.5 last:border-b-0"
-            >
-              <div className="skeleton-shimmer size-7 shrink-0 rounded-lg" />
-              <div className="flex min-w-0 flex-1 flex-col gap-2">
-                <div className="skeleton-shimmer h-3.5 w-2/5 rounded-sm" />
-                <div className="skeleton-shimmer h-3 w-full rounded-sm" />
-                <div className="skeleton-shimmer h-3 w-1/3 rounded-sm" />
+      <div className="grid items-start gap-6 min-[1280px]:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="flex min-w-0 flex-col gap-3">
+          {filterBar}
+          <div className="flex min-h-5 items-center justify-between gap-3">
+            <div aria-hidden="true" className="skeleton-shimmer h-3.5 w-36 rounded-sm" />
+          </div>
+          <p className="sr-only" aria-live="polite">
+            {t("Searching…")}
+          </p>
+          <Panel className="overflow-hidden">
+            {Array.from({ length: 4 }).map((_, index) => (
+              <div
+                key={index}
+                data-testid="search-result-skeleton"
+                className="flex gap-3.5 border-b border-[var(--console-border)] px-[18px] py-3.5 last:border-b-0"
+              >
+                <div className="skeleton-shimmer size-7 shrink-0 rounded-lg" />
+                <div className="flex min-w-0 flex-1 flex-col gap-2">
+                  <div className="skeleton-shimmer h-3.5 w-2/5 rounded-sm" />
+                  <div className="skeleton-shimmer h-3 w-full rounded-sm" />
+                  <div className="skeleton-shimmer h-3 w-1/3 rounded-sm" />
+                </div>
               </div>
-            </div>
-          ))}
-        </Panel>
+            ))}
+          </Panel>
+        </div>
+        <aside aria-hidden="true" className="hidden min-[1280px]:block">
+          <Panel className="space-y-3 p-4">
+            <div className="skeleton-shimmer h-3 w-24 rounded-sm" />
+            <div className="skeleton-shimmer h-4 w-4/5 rounded-sm" />
+            <div className="skeleton-shimmer h-3 w-2/3 rounded-sm" />
+            <div className="skeleton-shimmer h-28 w-full rounded-sm" />
+          </Panel>
+        </aside>
       </div>
     );
   }
@@ -310,8 +328,8 @@ export function SearchResultsPanel({
     <div className="grid items-start gap-6 min-[1280px]:grid-cols-[minmax(0,1fr)_320px]">
       <div className="flex min-w-0 flex-col gap-3">
         {filterBar}
-        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-          <span className="font-medium text-[var(--console-text)]">
+        <div className="flex min-h-5 flex-wrap items-center justify-between gap-3 text-xs">
+          <span className="font-medium text-[var(--console-text)] tabular-nums">
             {query
               ? t('{0} matches for "{1}"', [results.length, query])
               : t("{0} sessions", [results.length])}

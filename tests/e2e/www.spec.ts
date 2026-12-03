@@ -56,7 +56,7 @@ test("copies the install command with the clipboard API", async ({ page }) => {
   const copy = page.locator(".hero [data-copy-command]");
   await copy.click();
 
-  await expect(copy).toContainText("Copied");
+  await expect(copy.locator("[data-copy-text]")).toHaveText("Copied");
   await expect
     .poll(() =>
       page.evaluate(() => ("__copiedCommand" in window ? window.__copiedCommand : undefined)),

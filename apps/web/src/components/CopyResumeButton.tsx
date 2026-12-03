@@ -5,6 +5,7 @@ import { buildResumeCommand } from "../lib/build-resume-command";
 import { writeToClipboard } from "../lib/clipboard";
 import { cn } from "../lib/utils";
 import { Check, Copy } from "./ui/icons";
+import { StableSwapLabel } from "./ui/stable-button-label";
 
 interface CopyResumeButtonProps {
   /** Session ID, will be shell-quoted into the resume command. */
@@ -69,11 +70,11 @@ export function CopyResumeButton({
       )}
     >
       {copied ? (
-        <Check className="size-3.5" strokeWidth={1.8} />
+        <Check className="size-3.5 shrink-0" strokeWidth={1.8} />
       ) : (
-        <Copy className="size-3.5" strokeWidth={1.8} />
+        <Copy className="size-3.5 shrink-0" strokeWidth={1.8} />
       )}
-      <span>{copied ? t("Copied") : t("Copy resume")}</span>
+      <StableSwapLabel active={copied} activeLabel={t("Copied")} inactiveLabel={t("Copy resume")} />
       <span className="sr-only" aria-live="polite">
         {copied ? t("Resume command copied") : ""}
       </span>

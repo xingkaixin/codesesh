@@ -1,3 +1,5 @@
+import { cn } from "../lib/utils";
+
 /**
  * Renders an agent icon from AgentInfo. SVGs loaded via <img> cannot inherit
  * the page's CSS color, so monochrome icons are painted with a CSS mask over
@@ -16,7 +18,9 @@ export function AgentIcon({
   className?: string;
 }) {
   if (iconColored) {
-    return <img src={icon} alt={alt} className={className} />;
+    return (
+      <img src={icon} alt={alt} width={24} height={24} className={cn("shrink-0", className)} />
+    );
   }
   const mask = `url("${icon}") center / contain no-repeat`;
   return (
@@ -24,7 +28,7 @@ export function AgentIcon({
       role={alt ? "img" : undefined}
       aria-label={alt || undefined}
       aria-hidden={alt ? undefined : true}
-      className={`inline-block bg-current ${className ?? ""}`}
+      className={cn("inline-block shrink-0 bg-current", className)}
       style={{ mask, WebkitMask: mask }}
     />
   );

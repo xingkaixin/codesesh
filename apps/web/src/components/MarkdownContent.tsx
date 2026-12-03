@@ -13,7 +13,11 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Components, Options, UrlTransform } from "react-markdown";
 import { writeToClipboard } from "../lib/clipboard";
-import { resolveLocalMediaSource, resolveSafeExternalLink } from "../lib/local-media-policy";
+import {
+  extractInlineImageDimensions,
+  resolveLocalMediaSource,
+  resolveSafeExternalLink,
+} from "../lib/local-media-policy";
 import { buildHighlightPattern } from "../lib/search-highlight";
 import { INITIAL_CONTENT_RENDER_BUDGETS } from "../lib/content-render-budget";
 import { renderHighlightedText } from "./HighlightedText";
@@ -21,6 +25,7 @@ import { ProgressiveText } from "./ProgressiveContent";
 import { CodeHighlighter } from "./tool-output/CodeHighlighter";
 import { CODE_METRICS } from "./tool-output/code-metrics";
 import { ArrowUpRight, Check, Copy } from "./ui/icons";
+import { StableSwapLabel } from "./ui/stable-button-label";
 
 const remarkPlugins = [remarkGfm];
 const PLAIN_CODE_LANGUAGES = new Set(["text", "plaintext", "txt"]);
@@ -132,7 +137,7 @@ function MarkdownCodeBlock({
             ) : (
               <Copy className="size-3" aria-hidden="true" />
             )}
-            <span>{copied ? t("Copied") : t("Copy")}</span>
+            <StableSwapLabel active={copied} activeLabel={t("Copied")} inactiveLabel={t("Copy")} />
             <span className="sr-only" aria-live="polite">
               {copied ? t("Code copied") : ""}
             </span>
@@ -155,6 +160,78 @@ function MarkdownCodeBlock({
   );
 }
 
+function parsePositiveDimension(value: string | number | undefined): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) && value > 0 ? value : undefined;
+  if (typeof value === "string") {
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function MarkdownLocalImage({
+  src,
+  alt,
+  title,
+  width,
+  height,
+}: {
+  src: string;
+  alt: string;
+  title?: string;
+  width?: string | number;
+  height?: string | number;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  const explicitW = parsePositiveDimension(width);
+  const explicitH = parsePositiveDimension(height);
+  const intrinsic = useMemo(
+    () =>
+      explicitW !== undefined && explicitH !== undefined
+        ? { width: explicitW, height: explicitH }
+        : extractInlineImageDimensions(src),
+    [explicitW, explicitH, src],
+  );
+
+  if (intrinsic) {
+    const { width: w, height: h } = intrinsic;
+    const maxDisplayWidth = Math.min(w, Math.max(1, Math.round((520 * w) / h)));
+    return (
+      <span
+        className="relative my-2 inline-block max-h-[520px] max-w-full overflow-hidden rounded-md bg-[var(--console-surface-muted)] align-top"
+        style={{ aspectRatio: `${w} / ${h}`, width: `${maxDisplayWidth}px` }}
+      >
+        {!loaded ? (
+          <span aria-hidden="true" className="skeleton-shimmer absolute inset-0 block" />
+        ) : null}
+        <img
+          src={src}
+          alt={alt}
+          title={title}
+          width={w}
+          height={h}
+          loading="lazy"
+          onLoad={() => setLoaded(true)}
+          onError={() => setLoaded(true)}
+          className={`h-full w-full rounded-md object-contain transition-opacity duration-200 motion-reduce:transition-none ${
+            loaded ? "opacity-100" : "opacity-0"
+          }`}
+        />
+      </span>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      title={title}
+      loading="lazy"
+      className="max-h-[520px] max-w-full rounded-md object-contain"
+    />
+  );
+}
+
 const baseMarkdownComponents: Components = {
   table: ({ children }) => (
     <div
@@ -166,7 +243,7 @@ const baseMarkdownComponents: Components = {
       <table>{children}</table>
     </div>
   ),
-  img: ({ src, alt, title }) => {
+  img: ({ src, alt, title, width, height }) => {
     const safeSrc = resolveLocalMediaSource(typeof src === "string" ? src : undefined);
     if (!safeSrc) {
       return (
@@ -177,12 +254,12 @@ const baseMarkdownComponents: Components = {
       );
     }
     return (
-      <img
+      <MarkdownLocalImage
         src={safeSrc}
         alt={alt ?? ""}
         title={title}
-        loading="lazy"
-        className="max-h-[520px] max-w-full rounded-md object-contain"
+        width={width}
+        height={height}
       />
     );
   },
