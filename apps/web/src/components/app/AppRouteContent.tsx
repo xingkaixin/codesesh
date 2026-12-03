@@ -41,8 +41,13 @@ export function preloadRouteChunk(pathname: string): void {
     void loadOverviewScreen();
   } else if (pathname.startsWith("/projects")) {
     void loadProjects();
-  } else if (pathname.startsWith("/sessions/")) {
-    void loadSessionDetail();
+  } else {
+    const segments = pathname.split("/").filter(Boolean);
+    if (segments.length >= 2) {
+      void loadSessionDetail();
+    } else if (segments.length === 1) {
+      void loadDetailLanding();
+    }
   }
 }
 
