@@ -6,7 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use codesesh_core::{
-    analytics, projects,
+    analytics,
     session_list::{self, PaginationError},
 };
 use serde_json::{Value, json};
@@ -242,6 +242,28 @@ pub async fn config(
 pub async fn status(AxumState(state): AxumState<Arc<State>>) -> Json<Value> {
     Json(serde_json::to_value(state.runtime.status().as_ref()).unwrap())
 }
+fn apply_revision_header(response: &mut Response, revision: u64) {
+    if let Ok(value) = axum::http::HeaderValue::from_str(&revision.to_string()) {
+        response.headers_mut().insert("x-codesesh-revision", value);
+    }
+}
+
+fn resolve_response_revision(
+    state: &State,
+    published_revision: u64,
+    published_analytics_revision: i64,
+    analytics_revision: i64,
+) -> u64 {
+    if published_analytics_revision == analytics_revision {
+        return published_revision;
+    }
+    let current = state.runtime.snapshot_view();
+    if current.analytics_revision == analytics_revision {
+        return current.revision;
+    }
+    published_revision
+}
+
 pub async fn agents(
     AxumState(state): AxumState<Arc<State>>,
     RawQuery(raw): RawQuery,
@@ -259,7 +281,9 @@ pub async fn agents(
         &json!(["agents", snapshot.revision, from, to, source_node_id]),
     );
     if etag::matches_if_none_match(&headers, &tag) {
-        return etag::not_modified(&tag);
+        let mut response = etag::not_modified(&tag);
+        apply_revision_header(&mut response, snapshot.revision);
+        return response;
     }
     let counts = if source_node_id.is_none()
         && state.query_scope.project_scope.is_none()
@@ -279,6 +303,7 @@ pub async fn agents(
         )
     };
     let mut response = Json(agent_info(&counts)).into_response();
+    apply_revision_header(&mut response, snapshot.revision);
     etag::apply_headers(&mut response, &tag);
     response
 }
@@ -286,11 +311,13 @@ pub async fn agents(
 enum ProjectsLookup {
     NotModified {
         etag: String,
+        analytics_revision: i64,
         timings: QueryTimings,
     },
     Loaded {
         groups: Vec<Value>,
         summary: Value,
+        analytics_revision: i64,
         timings: QueryTimings,
         etag: String,
     },
@@ -328,9 +355,15 @@ pub async fn projects(
         },
     };
     let query_scope = state.scope(query.optional("sourceNodeId"));
+    let unfiltered_snapshot = state.all_agents_enabled
+        && state.query_scope.project_scope.is_none()
+        && query_scope.source_node_id.is_none();
     let etag_namespace = state.etag_namespace;
     let cache = state.catalog_cache.clone();
+    let all_facts_cache = state.all_facts_cache.clone();
     let published = state.runtime.snapshot_view();
+    let published_revision = published.revision;
+    let published_analytics_revision = published.analytics_revision;
     let started = Instant::now();
     if query.get("cursor").is_some_and(|cursor| !cursor.is_empty()) {
         log_query(
@@ -342,7 +375,16 @@ pub async fn projects(
                 ..Default::default()
             },
         );
-        return paginated_projects(&state, &query, sort, limit, Vec::new(), Value::Null, None);
+        return paginated_projects(
+            &state,
+            &query,
+            sort,
+            limit,
+            Vec::new(),
+            Value::Null,
+            None,
+            None,
+        );
     }
     let result = state
         .runtime
@@ -368,7 +410,11 @@ pub async fn projects(
                 ]),
             );
             if etag::matches_if_none_match(&headers, &tag) {
-                return Ok(ProjectsLookup::NotModified { etag: tag, timings });
+                return Ok(ProjectsLookup::NotModified {
+                    etag: tag,
+                    analytics_revision: revision,
+                    timings,
+                });
             }
             let value = cached_catalog(
                 &cache,
@@ -384,64 +430,72 @@ pub async fn projects(
                 || {
                     timings.cache_hit = false;
                     let phase = Instant::now();
-                    let owned_heads;
-                    let sessions: Vec<&codesesh_core::model::SessionHead> =
-                        if published.analytics_revision == revision {
-                            published
-                                .heads
-                                .iter()
-                                .map(Arc::as_ref)
-                                .filter(|s| super::matches_scope(s, &query_scope))
-                                .collect()
+                    let (groups, cost_facts_ms, build_ms) =
+                        if published.analytics_revision == revision && unfiltered_snapshot {
+                            let tree_index = published.tree_index();
+                            timings.heads_ms = phase.elapsed().as_secs_f64() * 1000.0;
+                            let facts_phase = Instant::now();
+                            let preloaded = if from.is_none() {
+                                Some(cached_catalog(
+                                    &all_facts_cache,
+                                    revision,
+                                    json!(published.revision),
+                                    || {
+                                        Ok(Arc::new(analytics::load_compact_all_cost_facts(
+                                            conn,
+                                            &published.heads,
+                                            tree_index,
+                                        )?))
+                                    },
+                                )?)
+                            } else {
+                                all_facts_cache.lock().ok().and_then(|mut guard| {
+                                    guard.get(revision, &json!(published.revision))
+                                })
+                            };
+                            let preload_ms = facts_phase.elapsed().as_secs_f64() * 1000.0;
+                            let (groups, inner_facts_ms, build_ms) =
+                                analytics::build_project_list_for_snapshot(
+                                    conn,
+                                    &published.heads,
+                                    tree_index,
+                                    identity.as_ref(),
+                                    from,
+                                    to,
+                                    sort,
+                                    preloaded.as_deref(),
+                                )?;
+                            (groups, preload_ms + inner_facts_ms, build_ms)
                         } else {
-                            owned_heads = codesesh_core::storage::snapshot_from_connection(conn)?;
-                            owned_heads
-                                .iter()
-                                .filter(|s| super::matches_scope(s, &query_scope))
-                                .collect()
+                            let owned_heads;
+                            let sessions: Vec<&codesesh_core::model::SessionHead> =
+                                if published.analytics_revision == revision {
+                                    published
+                                        .heads
+                                        .iter()
+                                        .map(Arc::as_ref)
+                                        .filter(|s| super::matches_scope(s, &query_scope))
+                                        .collect()
+                                } else {
+                                    owned_heads =
+                                        codesesh_core::storage::snapshot_from_connection(conn)?;
+                                    owned_heads
+                                        .iter()
+                                        .filter(|s| super::matches_scope(s, &query_scope))
+                                        .collect()
+                                };
+                            timings.heads_ms = phase.elapsed().as_secs_f64() * 1000.0;
+                            analytics::build_project_list_refs(
+                                conn,
+                                &sessions,
+                                identity.as_ref(),
+                                from,
+                                to,
+                                sort,
+                            )?
                         };
-                    timings.heads_ms = phase.elapsed().as_secs_f64() * 1000.0;
-                    let phase = Instant::now();
-                    let groups = projects::build_project_groups_refs(&sessions)
-                        .into_iter()
-                        .filter(|g| {
-                            identity.as_ref().is_none_or(|(kind, key)| {
-                                g.identity_kind == *kind && g.identity_key == *key
-                            })
-                        })
-                        .map(serde_json::to_value)
-                        .collect::<serde_json::Result<Vec<_>>>()?;
-                    timings.build_ms = phase.elapsed().as_secs_f64() * 1000.0;
-                    let phase = Instant::now();
-                    let facts_scope = analytics::DashboardScope {
-                        agent: None,
-                        project_kind: identity.as_ref().map(|(kind, _)| kind.clone()),
-                        project_key: identity.as_ref().map(|(_, key)| key.clone()),
-                    };
-                    let facts = analytics::load_scoped_cost_facts_index_refs(
-                        conn,
-                        &sessions,
-                        &facts_scope,
-                        from,
-                        to,
-                        false,
-                    )?;
-                    timings.cost_facts_ms = phase.elapsed().as_secs_f64() * 1000.0;
-                    let phase = Instant::now();
-                    let mut groups = analytics::attach_project_metrics_refs(
-                        &groups,
-                        &sessions,
-                        from,
-                        to,
-                        Some(&facts),
-                    );
-                    groups.retain(|g| {
-                        ["sessionCount", "messages", "tokens", "cost"]
-                            .iter()
-                            .any(|k| g[*k].as_f64().unwrap_or(0.0) > 0.0)
-                    });
-                    analytics::sort_projects(&mut groups, sort);
-                    timings.build_ms += phase.elapsed().as_secs_f64() * 1000.0;
+                    timings.cost_facts_ms = cost_facts_ms;
+                    timings.build_ms = build_ms;
                     Ok(Value::Array(groups))
                 },
             )?;
@@ -452,29 +506,60 @@ pub async fn projects(
             Ok(ProjectsLookup::Loaded {
                 groups,
                 summary,
+                analytics_revision: revision,
                 timings,
                 etag: tag,
             })
         })
         .await;
     match result {
-        Ok(ProjectsLookup::NotModified { etag: tag, timings }) => {
+        Ok(ProjectsLookup::NotModified {
+            etag: tag,
+            analytics_revision,
+            timings,
+        }) => {
             log_query(context, "/api/projects", started, timings);
-            etag::not_modified(&tag)
+            let mut response = etag::not_modified(&tag);
+            apply_revision_header(
+                &mut response,
+                resolve_response_revision(
+                    &state,
+                    published_revision,
+                    published_analytics_revision,
+                    analytics_revision,
+                ),
+            );
+            response
         }
         Ok(ProjectsLookup::Loaded {
             groups,
             summary,
+            analytics_revision,
             timings,
             etag: tag,
         }) => {
             log_query(context, "/api/projects", started, timings);
-            paginated_projects(&state, &query, sort, limit, groups, summary, Some(&tag))
+            paginated_projects(
+                &state,
+                &query,
+                sort,
+                limit,
+                groups,
+                summary,
+                Some(&tag),
+                Some(resolve_response_revision(
+                    &state,
+                    published_revision,
+                    published_analytics_revision,
+                    analytics_revision,
+                )),
+            )
         }
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to load projects"),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paginated_projects(
     state: &State,
     query: &Params,
@@ -483,6 +568,7 @@ fn paginated_projects(
     groups: Vec<Value>,
     summary: Value,
     tag: Option<&str>,
+    snapshot_revision: Option<u64>,
 ) -> Response {
     let Ok(mut pages) = state.project_pages.lock() else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to load projects");
@@ -508,6 +594,9 @@ fn paginated_projects(
                 v["nextCursor"] = json!(c);
             }
             let mut response = Json(v).into_response();
+            if let Some(revision) = snapshot_revision {
+                apply_revision_header(&mut response, revision);
+            }
             // Only emit ETag when there is no ephemeral cursor so clients never cache an expiring cursor.
             if !has_next && let Some(tag) = tag {
                 etag::apply_headers(&mut response, tag);
@@ -580,10 +669,12 @@ pub(super) fn resolve_dashboard_window(
 enum DashboardLookup {
     NotModified {
         etag: String,
+        analytics_revision: i64,
         timings: QueryTimings,
     },
     Loaded {
         value: Box<codesesh_core::wire::DashboardData>,
+        analytics_revision: i64,
         timings: QueryTimings,
         etag: String,
     },
@@ -621,8 +712,14 @@ pub async fn dashboard(
     };
     let names = state.options.enabled_agents.clone();
     let query_scope = state.scope(query.optional("sourceNodeId"));
+    let unfiltered_snapshot = state.all_agents_enabled
+        && state.query_scope.project_scope.is_none()
+        && query_scope.source_node_id.is_none();
     let cache = state.dashboard_cache.clone();
+    let all_facts_cache = state.all_facts_cache.clone();
     let published = state.runtime.snapshot_view();
+    let published_revision = published.revision;
+    let published_analytics_revision = published.analytics_revision;
     // Open-ended windows are reused until the next calendar day in the request time zone.
     let cache_to = base_to.unwrap_or_else(|| zone.start_of_day(to));
     let key = json!([
@@ -655,76 +752,144 @@ pub async fn dashboard(
                 &json!([revision, &key, aliases_fp.as_str()]),
             );
             if etag::matches_if_none_match(&headers, &tag) {
-                return Ok(DashboardLookup::NotModified { etag: tag, timings });
+                return Ok(DashboardLookup::NotModified {
+                    etag: tag,
+                    analytics_revision: revision,
+                    timings,
+                });
             }
             let value = cached_catalog(&cache, revision, key, || {
                 timings.cache_hit = false;
                 let phase = Instant::now();
-                let owned_heads;
-                let sessions: Vec<&codesesh_core::model::SessionHead> =
-                    if published.analytics_revision == revision {
-                        published
-                            .heads
-                            .iter()
-                            .map(Arc::as_ref)
-                            .filter(|s| super::matches_scope(s, &query_scope))
-                            .collect()
-                    } else {
-                        owned_heads = codesesh_core::storage::snapshot_from_connection(conn)?;
-                        owned_heads
-                            .iter()
-                            .filter(|s| super::matches_scope(s, &query_scope))
-                            .collect()
-                    };
-                timings.heads_ms = phase.elapsed().as_secs_f64() * 1000.0;
-                let phase = Instant::now();
-                let facts = analytics::load_scoped_cost_facts_index_refs(
-                    conn,
-                    &sessions,
-                    &scope,
-                    compare.map(|(f, _)| f).or(from),
-                    Some(to),
-                    true,
-                )?;
-                timings.cost_facts_ms = phase.elapsed().as_secs_f64() * 1000.0;
-                let phase = Instant::now();
                 let info = agent_info_map();
-                let (value, dashboard_timings) = analytics::dashboard_response_refs(
-                    conn,
-                    &sessions,
-                    &analytics::DashboardResponseOptions {
-                        aggregate: analytics::DashboardOptions {
-                            by_agent_names: &names,
-                            scope: &scope,
-                            from,
-                            to,
-                            agent_info: Some(info),
-                            compare,
-                            cost_facts: Some(&facts),
-                            time_zone: &zone,
-                        },
-                        days,
-                        query_scope: Some(query_scope),
-                    },
-                )?;
-                timings.build_ms = phase.elapsed().as_secs_f64() * 1000.0;
+                let (value, dashboard_timings, cost_facts_ms) =
+                    if published.analytics_revision == revision && unfiltered_snapshot {
+                        let tree_index = published.tree_index();
+                        timings.heads_ms = phase.elapsed().as_secs_f64() * 1000.0;
+                        let facts_phase = Instant::now();
+                        let effective_from = compare.map(|(f, _)| f).or(from);
+                        let preloaded = if effective_from.is_none() {
+                            Some(cached_catalog(
+                                &all_facts_cache,
+                                revision,
+                                json!(published.revision),
+                                || {
+                                    Ok(Arc::new(analytics::load_compact_all_cost_facts(
+                                        conn,
+                                        &published.heads,
+                                        tree_index,
+                                    )?))
+                                },
+                            )?)
+                        } else {
+                            all_facts_cache.lock().ok().and_then(|mut guard| {
+                                guard.get(revision, &json!(published.revision))
+                            })
+                        };
+                        let preload_ms = facts_phase.elapsed().as_secs_f64() * 1000.0;
+                        let (value, dashboard_timings, inner_facts_ms) =
+                            analytics::dashboard_response_for_snapshot(
+                                conn,
+                                &published.heads,
+                                tree_index,
+                                &analytics::DashboardResponseOptions {
+                                    aggregate: analytics::DashboardOptions {
+                                        by_agent_names: &names,
+                                        scope: &scope,
+                                        from,
+                                        to,
+                                        agent_info: Some(info),
+                                        compare,
+                                        cost_facts: None,
+                                        time_zone: &zone,
+                                    },
+                                    days,
+                                    query_scope: Some(query_scope),
+                                },
+                                preloaded.as_deref(),
+                            )?;
+                        (value, dashboard_timings, preload_ms + inner_facts_ms)
+                    } else {
+                        let owned_heads;
+                        let sessions: Vec<&codesesh_core::model::SessionHead> =
+                            if published.analytics_revision == revision {
+                                published
+                                    .heads
+                                    .iter()
+                                    .map(Arc::as_ref)
+                                    .filter(|s| super::matches_scope(s, &query_scope))
+                                    .collect()
+                            } else {
+                                owned_heads =
+                                    codesesh_core::storage::snapshot_from_connection(conn)?;
+                                owned_heads
+                                    .iter()
+                                    .filter(|s| super::matches_scope(s, &query_scope))
+                                    .collect()
+                            };
+                        timings.heads_ms = phase.elapsed().as_secs_f64() * 1000.0;
+                        let phase = Instant::now();
+                        let (value, dashboard_timings) = analytics::dashboard_response_refs(
+                            conn,
+                            &sessions,
+                            &analytics::DashboardResponseOptions {
+                                aggregate: analytics::DashboardOptions {
+                                    by_agent_names: &names,
+                                    scope: &scope,
+                                    from,
+                                    to,
+                                    agent_info: Some(info),
+                                    compare,
+                                    cost_facts: None,
+                                    time_zone: &zone,
+                                },
+                                days,
+                                query_scope: Some(query_scope),
+                            },
+                        )?;
+                        let total_ms = phase.elapsed().as_secs_f64() * 1000.0;
+                        let build_sum = dashboard_timings.aggregate_ms
+                            + dashboard_timings.active_hours_ms
+                            + dashboard_timings.file_activity_ms;
+                        (value, dashboard_timings, (total_ms - build_sum).max(0.0))
+                    };
+                timings.cost_facts_ms = cost_facts_ms;
+                timings.build_ms = dashboard_timings.aggregate_ms
+                    + dashboard_timings.active_hours_ms
+                    + dashboard_timings.file_activity_ms;
                 timings.dashboard = dashboard_timings;
                 Ok(value)
             })?;
             Ok(DashboardLookup::Loaded {
                 value: Box::new(value),
+                analytics_revision: revision,
                 timings,
                 etag: tag,
             })
         })
         .await;
     match result {
-        Ok(DashboardLookup::NotModified { etag: tag, timings }) => {
+        Ok(DashboardLookup::NotModified {
+            etag: tag,
+            analytics_revision,
+            timings,
+        }) => {
             log_query(context, "/api/dashboard", started, timings);
-            etag::not_modified(&tag)
+            let mut response = etag::not_modified(&tag);
+            apply_revision_header(
+                &mut response,
+                resolve_response_revision(
+                    &state,
+                    published_revision,
+                    published_analytics_revision,
+                    analytics_revision,
+                ),
+            );
+            response
         }
         Ok(DashboardLookup::Loaded {
             mut value,
+            analytics_revision,
             timings,
             etag: tag,
         }) => {
@@ -737,6 +902,15 @@ pub async fn dashboard(
             }
             log_query(context, "/api/dashboard", started, timings);
             let mut response = Json(*value).into_response();
+            apply_revision_header(
+                &mut response,
+                resolve_response_revision(
+                    &state,
+                    published_revision,
+                    published_analytics_revision,
+                    analytics_revision,
+                ),
+            );
             etag::apply_headers(&mut response, &tag);
             response
         }

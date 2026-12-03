@@ -1,10 +1,11 @@
 use super::{
-    CostFactsIndex, DashboardCostFacts, DashboardScope, MessageCostFact, SessionCostFacts,
-    SessionCostSummary, SessionModelCostFact, attribution,
+    CompactBucket, CompactCostFacts, CompactSessionFacts, CompactSessionSummary, CostFactsIndex,
+    DashboardCostFacts, DashboardScope, MessageCostFact, NO_MODEL_ID, SessionCostSummary,
+    SessionModelCostFact, attribution,
 };
 use crate::{
     model::{CostSource, SessionHead, SessionReference},
-    session_list::SessionTree,
+    session_list::{SessionTree, SessionTreeView},
 };
 use rusqlite::{Connection, Row, types::Value};
 use std::{
@@ -16,20 +17,20 @@ fn nonnegative_idx(row: &Row<'_>, index: usize) -> rusqlite::Result<f64> {
     Ok(row.get::<_, Option<f64>>(index)?.unwrap_or(0.0).max(0.0))
 }
 
-fn empty_ref() -> SessionReference {
-    SessionReference {
-        source_node_id: String::new(),
-        agent_name: String::new(),
-        session_id: String::new(),
-    }
-}
-
 fn reconcile_cost(left: f64, right: f64) -> bool {
     (left - right).abs() <= 1e-8_f64.max(left.abs().max(right.abs()) * 1e-6)
 }
 
-fn needs_fallback_model_costs(
-    summary: Option<&SessionCostSummary>,
+fn parse_cost_source(raw: &str) -> Option<CostSource> {
+    match raw {
+        "recorded" => Some(CostSource::Recorded),
+        "estimated" => Some(CostSource::Estimated),
+        _ => None,
+    }
+}
+
+fn needs_fallback_model_costs_compact(
+    summary: Option<&CompactSessionSummary>,
     total_cost: f64,
     root_in_window: bool,
 ) -> bool {
@@ -42,9 +43,11 @@ fn needs_fallback_model_costs(
     !(s.untimed_message_cost <= 1e-8 && reconcile_cost(s.message_cost, total_cost))
 }
 
-fn read_summary_from(row: &Row<'_>, offset: usize) -> rusqlite::Result<SessionCostSummary> {
-    Ok(SessionCostSummary {
-        reference: empty_ref(),
+fn read_compact_summary_from(
+    row: &Row<'_>,
+    offset: usize,
+) -> rusqlite::Result<CompactSessionSummary> {
+    Ok(CompactSessionSummary {
         message_count: nonnegative_idx(row, offset)? as usize,
         untimed_message_count: nonnegative_idx(row, offset + 1)? as usize,
         input_tokens: nonnegative_idx(row, offset + 2)?,
@@ -63,114 +66,85 @@ fn read_summary_from(row: &Row<'_>, offset: usize) -> rusqlite::Result<SessionCo
     })
 }
 
-fn parse_cost_source(raw: &str) -> Option<CostSource> {
-    match raw {
-        "recorded" => Some(CostSource::Recorded),
-        "estimated" => Some(CostSource::Estimated),
-        _ => None,
+#[derive(Default)]
+struct ModelInterner {
+    models: Vec<String>,
+    by_name: HashMap<String, u32>,
+}
+
+impl ModelInterner {
+    fn intern(&mut self, name: &str) -> u32 {
+        if name.is_empty() {
+            return NO_MODEL_ID;
+        }
+        if let Some(&id) = self.by_name.get(name) {
+            return id;
+        }
+        let id = self.models.len() as u32;
+        self.models.push(name.to_owned());
+        self.by_name.insert(name.to_owned(), id);
+        id
     }
 }
 
-pub fn load_scoped_cost_facts_index_refs(
+pub(crate) fn load_compact_cost_facts_for_tree(
     connection: &Connection,
-    sessions_in: &[&SessionHead],
+    tree: &SessionTreeView<'_>,
     scope: &DashboardScope,
     from: Option<f64>,
     to: Option<f64>,
     include_model_costs: bool,
-) -> rusqlite::Result<CostFactsIndex> {
-    if sessions_in.is_empty() {
-        return Ok(CostFactsIndex::default());
+) -> rusqlite::Result<CompactCostFacts> {
+    let n = tree.sessions.len();
+    if n == 0 {
+        return Ok(CompactCostFacts::default());
     }
-    // Maps (source_node_id, agent_name, session_id) -> (total_cost, root_in_window).
-    let allowed: HashMap<(&str, &str, &str), (f64, bool)> =
-        if scope.is_unfiltered() && from.is_none() && to.is_none() {
-            let mut map = HashMap::with_capacity(sessions_in.len());
-            for s in sessions_in {
-                map.insert(
-                    (
-                        s.reference.source_node_id.as_str(),
-                        s.reference.agent_name.as_str(),
-                        s.reference.session_id.as_str(),
-                    ),
-                    (s.stats.total_cost.max(0.0), true),
-                );
+    // Dense per-tree-index scope flags: 0 = excluded, 1 = included (root outside window), 2 = included (root in window).
+    let mut scope_flags: Vec<u8>;
+    let mut allowed_count: usize = 0;
+    let mut narrow_indices: Vec<usize> = Vec::new();
+    if scope.is_unfiltered() && from.is_none() && to.is_none() {
+        scope_flags = vec![2u8; n];
+        allowed_count = n;
+        if n <= 256 {
+            narrow_indices = (0..n).collect();
+        }
+    } else {
+        scope_flags = vec![0u8; n];
+        let mut stack = Vec::new();
+        for &entry in tree.entries {
+            if !scope.matches(tree.sessions[entry]) {
+                continue;
             }
-            map
-        } else {
-            let tree = SessionTree::from_refs(sessions_in.iter().copied());
-            let mut map = HashMap::with_capacity(if scope.is_unfiltered() {
-                sessions_in.len()
-            } else {
-                sessions_in.len() / 4
+            let flag =
+                if crate::session_list::in_window(tree.sessions[entry].time_updated, from, to) {
+                    2u8
+                } else {
+                    1u8
+                };
+            tree.visit_descendants(entry, &mut stack, |idx| {
+                if scope_flags[idx] == 0 {
+                    scope_flags[idx] = flag;
+                    allowed_count += 1;
+                    if allowed_count <= 256 {
+                        narrow_indices.push(idx);
+                    }
+                }
             });
-            for &entry in &tree.entries {
-                if !scope.matches(tree.sessions[entry]) {
-                    continue;
-                }
-                let root_in_window =
-                    crate::session_list::in_window(tree.sessions[entry].time_updated, from, to);
-                for idx in tree.descendants(entry) {
-                    let s = tree.sessions[idx];
-                    map.insert(
-                        (
-                            s.reference.source_node_id.as_str(),
-                            s.reference.agent_name.as_str(),
-                            s.reference.session_id.as_str(),
-                        ),
-                        (s.stats.total_cost.max(0.0), root_in_window),
-                    );
-                }
-            }
-            map
-        };
-    if allowed.is_empty() {
-        return Ok(CostFactsIndex::default());
+        }
+    }
+    if allowed_count == 0 {
+        return Ok(CompactCostFacts::default());
     }
     let transaction = if connection.is_autocommit() {
         Some(connection.unchecked_transaction()?)
     } else {
         None
     };
-    trait RefParts {
-        fn parts(&self) -> (&str, &str, &str);
-    }
-    impl RefParts for SessionReference {
-        fn parts(&self) -> (&str, &str, &str) {
-            (&self.source_node_id, &self.agent_name, &self.session_id)
-        }
-    }
-    impl<'a> std::borrow::Borrow<dyn RefParts + 'a> for SessionReference {
-        fn borrow(&self) -> &(dyn RefParts + 'a) {
-            self
-        }
-    }
-    impl PartialEq for dyn RefParts + '_ {
-        fn eq(&self, other: &Self) -> bool {
-            self.parts() == other.parts()
-        }
-    }
-    impl Eq for dyn RefParts + '_ {}
-    impl std::hash::Hash for dyn RefParts + '_ {
-        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-            self.parts().hash(state);
-        }
-    }
-    #[derive(Clone, Copy)]
-    struct BorrowedRef<'a>(&'a str, &'a str, &'a str);
-    impl RefParts for BorrowedRef<'_> {
-        fn parts(&self) -> (&str, &str, &str) {
-            (self.0, self.1, self.2)
-        }
-    }
 
-    let mut sessions =
-        HashMap::<SessionReference, SessionCostFacts>::with_capacity(if from.is_some() {
-            allowed.len().min(2048)
-        } else {
-            allowed.len()
-        });
-    let narrow_scope = allowed.len() <= 256;
+    let mut entries = vec![CompactSessionFacts::default(); n];
+    let mut interner = ModelInterner::default();
+    let narrow_scope = allowed_count <= 256;
 
     if narrow_scope {
         let mut summary_stmt = connection.prepare_cached(
@@ -209,13 +183,21 @@ pub fn load_scoped_cost_facts_index_refs(
         }
         let mut bucket_stmt = connection.prepare_cached(&bucket_sql)?;
 
-        for (&(node, agent, sid), &(total_cost, root_in_window)) in &allowed {
-            let mut summary: Option<SessionCostSummary> = {
+        for &idx in &narrow_indices {
+            let s = tree.sessions[idx];
+            let node = s.reference.source_node_id.as_str();
+            let agent = s.reference.agent_name.as_str();
+            let sid = s.reference.session_id.as_str();
+            let total_cost = s.stats.total_cost.max(0.0);
+            let root_in_window = scope_flags[idx] == 2;
+            let mut summary: Option<CompactSessionSummary> = {
                 let mut rows = summary_stmt.query(rusqlite::params![node, agent, sid])?;
-                rows.next()?.map(|r| read_summary_from(r, 0)).transpose()?
+                rows.next()?
+                    .map(|r| read_compact_summary_from(r, 0))
+                    .transpose()?
             };
             if let (Some(summary), Some(model_stmt)) = (summary.as_mut(), model_stmt.as_mut())
-                && needs_fallback_model_costs(Some(summary), total_cost, root_in_window)
+                && needs_fallback_model_costs_compact(Some(summary), total_cost, root_in_window)
             {
                 let mut rows = model_stmt.query(rusqlite::params![node, agent, sid])?;
                 while let Some(r) = rows.next()? {
@@ -237,20 +219,20 @@ pub fn load_scoped_cost_facts_index_refs(
             if let Some(t) = to {
                 bparams.push(Value::Real(t));
             }
-            let mut messages = Vec::new();
+            let entry = &mut entries[idx];
+            entry.summary = summary;
             let mut brows = bucket_stmt.query(rusqlite::params_from_iter(bparams))?;
             while let Some(r) = brows.next()? {
-                let (model, col) = if include_model_costs {
-                    let model_str: String = r.get(1)?;
-                    ((!model_str.is_empty()).then_some(model_str), 2)
+                let (model_id, col) = if include_model_costs {
+                    let m = r.get_ref(1)?.as_str().unwrap_or("");
+                    (interner.intern(m), 2)
                 } else {
-                    (None, 1)
+                    (NO_MODEL_ID, 1)
                 };
-                messages.push(MessageCostFact {
-                    reference: empty_ref(),
+                entry.messages.push(CompactBucket {
                     time: r.get(0)?,
                     message_count: r.get::<_, i64>(col + 1)? as usize,
-                    model,
+                    model_id,
                     input_tokens: r.get(col + 2)?,
                     output_tokens: r.get(col + 3)?,
                     reasoning_tokens: r.get(col + 4)?,
@@ -260,20 +242,8 @@ pub fn load_scoped_cost_facts_index_refs(
                     cost_source: parse_cost_source(r.get_ref(col)?.as_str().unwrap_or("")),
                 });
             }
-            if summary.is_some() || !messages.is_empty() {
-                sessions.insert(
-                    SessionReference {
-                        source_node_id: node.to_owned(),
-                        agent_name: agent.to_owned(),
-                        session_id: sid.to_owned(),
-                    },
-                    SessionCostFacts { summary, messages },
-                );
-            }
         }
     } else if from.is_some() {
-        // Windowed queries scan only the bounded PK range in session_usage_bucket first,
-        // then fetch session_cost_summary only for sessions active in or falling back into the window.
         let mut bucket_sql = String::from(if include_model_costs {
             "SELECT bucket_start,source_node_id,agent_name,session_id,model,cost_source,\
              message_count,input_tokens,output_tokens,reasoning_tokens,cache_read_tokens,\
@@ -288,27 +258,36 @@ pub fn load_scoped_cost_facts_index_refs(
             bucket_sql.push_str(" AND bucket_start<=?");
             bparams.push(Value::Real(t));
         }
+        let mut touched = vec![false; n];
+        let mut active_indices: Vec<usize> = Vec::with_capacity(allowed_count.min(1024));
         {
             let mut buckets = connection.prepare_cached(&bucket_sql)?;
             let mut rows = buckets.query(rusqlite::params_from_iter(bparams))?;
+            let mut last_idx: Option<usize> = None;
             while let Some(r) = rows.next()? {
                 let node = r.get_ref(1)?.as_str().unwrap_or("");
                 let agent = r.get_ref(2)?.as_str().unwrap_or("");
                 let sid = r.get_ref(3)?.as_str().unwrap_or("");
-                if !allowed.contains_key(&(node, agent, sid)) {
+                let Some(idx) = tree.lookup_ref_cached(&mut last_idx, node, agent, sid) else {
+                    continue;
+                };
+                if scope_flags[idx] == 0 {
                     continue;
                 }
-                let (model, col) = if include_model_costs {
-                    let model_str: String = r.get(4)?;
-                    ((!model_str.is_empty()).then_some(model_str), 5)
+                if !touched[idx] {
+                    touched[idx] = true;
+                    active_indices.push(idx);
+                }
+                let (model_id, col) = if include_model_costs {
+                    let m = r.get_ref(4)?.as_str().unwrap_or("");
+                    (interner.intern(m), 5)
                 } else {
-                    (None, 4)
+                    (NO_MODEL_ID, 4)
                 };
-                let fact = MessageCostFact {
-                    reference: empty_ref(),
+                entries[idx].messages.push(CompactBucket {
                     time: r.get(0)?,
                     message_count: r.get::<_, i64>(col + 1)? as usize,
-                    model,
+                    model_id,
                     input_tokens: r.get(col + 2)?,
                     output_tokens: r.get(col + 3)?,
                     reasoning_tokens: r.get(col + 4)?,
@@ -316,56 +295,53 @@ pub fn load_scoped_cost_facts_index_refs(
                     cache_create_tokens: r.get(col + 6)?,
                     cost: r.get(col + 7)?,
                     cost_source: parse_cost_source(r.get_ref(col)?.as_str().unwrap_or("")),
-                };
-                let key = BorrowedRef(node, agent, sid);
-                if let Some(entry) = sessions.get_mut(&key as &dyn RefParts) {
-                    entry.messages.push(fact);
-                } else {
-                    sessions.insert(
-                        SessionReference {
-                            source_node_id: node.to_owned(),
-                            agent_name: agent.to_owned(),
-                            session_id: sid.to_owned(),
-                        },
-                        SessionCostFacts {
-                            summary: None,
-                            messages: vec![fact],
-                        },
-                    );
+                });
+            }
+        }
+        for (idx, &flag) in scope_flags.iter().enumerate() {
+            if flag == 2 && !touched[idx] {
+                touched[idx] = true;
+                active_indices.push(idx);
+            }
+        }
+        if active_indices.len() <= 512 {
+            // Batched VALUES lookup avoids hundreds of individual SQLite query executions.
+            for chunk in active_indices.chunks(100) {
+                let mut placeholders = String::with_capacity(chunk.len() * 8);
+                for (i, _) in chunk.iter().enumerate() {
+                    if i > 0 {
+                        placeholders.push(',');
+                    }
+                    placeholders.push_str("(?,?,?)");
                 }
-            }
-        }
-        for (&(node, agent, sid), &(_, root_in_window)) in &allowed {
-            if !root_in_window {
-                continue;
-            }
-            let key = BorrowedRef(node, agent, sid);
-            if !sessions.contains_key(&key as &dyn RefParts) {
-                sessions.insert(
-                    SessionReference {
-                        source_node_id: node.to_owned(),
-                        agent_name: agent.to_owned(),
-                        session_id: sid.to_owned(),
-                    },
-                    SessionCostFacts::default(),
+                let sql = format!(
+                    "SELECT source_node_id,agent_name,session_id,message_count,untimed_message_count,\
+                     input_tokens,output_tokens,reasoning_tokens,cache_read_tokens,cache_create_tokens,\
+                     untimed_input_tokens,untimed_output_tokens,untimed_reasoning_tokens,\
+                     untimed_cache_read_tokens,untimed_cache_create_tokens,message_cost,untimed_message_cost \
+                     FROM session_cost_summary WHERE (source_node_id,agent_name,session_id) IN (VALUES {placeholders})"
                 );
-            }
-        }
-        if sessions.len() <= 2048 {
-            let mut summary_stmt = connection.prepare_cached(
-                "SELECT message_count,untimed_message_count,\
-                        input_tokens,output_tokens,reasoning_tokens,cache_read_tokens,cache_create_tokens,\
-                        untimed_input_tokens,untimed_output_tokens,untimed_reasoning_tokens,\
-                        untimed_cache_read_tokens,untimed_cache_create_tokens,message_cost,untimed_message_cost \
-                 FROM session_cost_summary WHERE source_node_id=?1 AND agent_name=?2 AND session_id=?3",
-            )?;
-            for (reference, entry) in &mut sessions {
-                let mut rows = summary_stmt.query(rusqlite::params![
-                    reference.source_node_id.as_str(),
-                    reference.agent_name.as_str(),
-                    reference.session_id.as_str()
-                ])?;
-                entry.summary = rows.next()?.map(|r| read_summary_from(r, 0)).transpose()?;
+                let mut stmt = connection.prepare_cached(&sql)?;
+                let params = chunk.iter().flat_map(|&idx| {
+                    let r = &tree.sessions[idx].reference;
+                    [
+                        r.source_node_id.as_str(),
+                        r.agent_name.as_str(),
+                        r.session_id.as_str(),
+                    ]
+                });
+                let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+                let mut last_idx: Option<usize> = None;
+                while let Some(r) = rows.next()? {
+                    let node = r.get_ref(0)?.as_str().unwrap_or("");
+                    let agent = r.get_ref(1)?.as_str().unwrap_or("");
+                    let sid = r.get_ref(2)?.as_str().unwrap_or("");
+                    if let Some(idx) = tree.lookup_ref_cached(&mut last_idx, node, agent, sid)
+                        && scope_flags[idx] != 0
+                    {
+                        entries[idx].summary = Some(read_compact_summary_from(r, 3)?);
+                    }
+                }
             }
         } else {
             let mut summaries = connection.prepare_cached(
@@ -376,13 +352,15 @@ pub fn load_scoped_cost_facts_index_refs(
                  FROM session_cost_summary",
             )?;
             let mut rows = summaries.query([])?;
+            let mut last_idx: Option<usize> = None;
             while let Some(r) = rows.next()? {
                 let node = r.get_ref(0)?.as_str().unwrap_or("");
                 let agent = r.get_ref(1)?.as_str().unwrap_or("");
                 let sid = r.get_ref(2)?.as_str().unwrap_or("");
-                let key = BorrowedRef(node, agent, sid);
-                if let Some(entry) = sessions.get_mut(&key as &dyn RefParts) {
-                    entry.summary = Some(read_summary_from(r, 3)?);
+                if let Some(idx) = tree.lookup_ref_cached(&mut last_idx, node, agent, sid)
+                    && touched[idx]
+                {
+                    entries[idx].summary = Some(read_compact_summary_from(r, 3)?);
                 }
             }
         }
@@ -391,22 +369,22 @@ pub fn load_scoped_cost_facts_index_refs(
                 "SELECT model,cost,cost_recorded FROM session_model_cost \
                  WHERE source_node_id=?1 AND agent_name=?2 AND session_id=?3",
             )?;
-            for (reference, entry) in &mut sessions {
-                let Some(&(total_cost, root_in_window)) = allowed.get(&(
-                    reference.source_node_id.as_str(),
-                    reference.agent_name.as_str(),
-                    reference.session_id.as_str(),
-                )) else {
-                    continue;
-                };
-                if !needs_fallback_model_costs(entry.summary.as_ref(), total_cost, root_in_window) {
+            for &idx in &active_indices {
+                let s = tree.sessions[idx];
+                let total_cost = s.stats.total_cost.max(0.0);
+                let root_in_window = scope_flags[idx] == 2;
+                if !needs_fallback_model_costs_compact(
+                    entries[idx].summary.as_ref(),
+                    total_cost,
+                    root_in_window,
+                ) {
                     continue;
                 }
-                if let Some(summary) = entry.summary.as_mut() {
+                if let Some(summary) = entries[idx].summary.as_mut() {
                     let mut rows = model_stmt.query(rusqlite::params![
-                        reference.source_node_id.as_str(),
-                        reference.agent_name.as_str(),
-                        reference.session_id.as_str()
+                        s.reference.source_node_id.as_str(),
+                        s.reference.agent_name.as_str(),
+                        s.reference.session_id.as_str()
                     ])?;
                     while let Some(r) = rows.next()? {
                         summary.model_costs.push(SessionModelCostFact {
@@ -428,55 +406,76 @@ pub fn load_scoped_cost_facts_index_refs(
                  FROM session_cost_summary",
             )?;
             let mut rows = summaries.query([])?;
+            let mut last_idx: Option<usize> = None;
             while let Some(r) = rows.next()? {
                 let node = r.get_ref(0)?.as_str().unwrap_or("");
                 let agent = r.get_ref(1)?.as_str().unwrap_or("");
                 let sid = r.get_ref(2)?.as_str().unwrap_or("");
-                if !allowed.contains_key(&(node, agent, sid)) {
-                    continue;
+                if let Some(idx) = tree.lookup_ref_cached(&mut last_idx, node, agent, sid)
+                    && scope_flags[idx] != 0
+                {
+                    entries[idx].summary = Some(read_compact_summary_from(r, 3)?);
                 }
-                sessions.insert(
-                    SessionReference {
-                        source_node_id: node.to_owned(),
-                        agent_name: agent.to_owned(),
-                        session_id: sid.to_owned(),
-                    },
-                    SessionCostFacts {
-                        summary: Some(read_summary_from(r, 3)?),
-                        messages: Vec::new(),
-                    },
-                );
             }
         }
         if include_model_costs {
-            // Only sessions whose timed bucket sum doesn't reconcile with total_cost read summary.model_costs.
-            let mut model_stmt = connection.prepare_cached(
-                "SELECT model,cost,cost_recorded FROM session_model_cost \
-                 WHERE source_node_id=?1 AND agent_name=?2 AND session_id=?3",
-            )?;
-            for (reference, entry) in &mut sessions {
-                let Some(&(total_cost, root_in_window)) = allowed.get(&(
-                    reference.source_node_id.as_str(),
-                    reference.agent_name.as_str(),
-                    reference.session_id.as_str(),
-                )) else {
-                    continue;
-                };
-                if !needs_fallback_model_costs(entry.summary.as_ref(), total_cost, root_in_window) {
+            let mut need_fallback: Vec<usize> = Vec::new();
+            let mut need_mask = vec![false; n];
+            for (idx, &flag) in scope_flags.iter().enumerate() {
+                if flag == 0 {
                     continue;
                 }
-                if let Some(summary) = entry.summary.as_mut() {
-                    let mut rows = model_stmt.query(rusqlite::params![
-                        reference.source_node_id.as_str(),
-                        reference.agent_name.as_str(),
-                        reference.session_id.as_str()
-                    ])?;
-                    while let Some(r) = rows.next()? {
+                let total_cost = tree.sessions[idx].stats.total_cost.max(0.0);
+                if needs_fallback_model_costs_compact(
+                    entries[idx].summary.as_ref(),
+                    total_cost,
+                    flag == 2,
+                ) {
+                    need_mask[idx] = true;
+                    need_fallback.push(idx);
+                }
+            }
+            if need_fallback.len() > 256 {
+                let mut models = connection.prepare_cached(
+                    "SELECT source_node_id,agent_name,session_id,model,cost,cost_recorded FROM session_model_cost",
+                )?;
+                let mut rows = models.query([])?;
+                let mut last_idx: Option<usize> = None;
+                while let Some(r) = rows.next()? {
+                    let node = r.get_ref(0)?.as_str().unwrap_or("");
+                    let agent = r.get_ref(1)?.as_str().unwrap_or("");
+                    let sid = r.get_ref(2)?.as_str().unwrap_or("");
+                    if let Some(idx) = tree.lookup_ref_cached(&mut last_idx, node, agent, sid)
+                        && need_mask[idx]
+                        && let Some(summary) = entries[idx].summary.as_mut()
+                    {
                         summary.model_costs.push(SessionModelCostFact {
-                            model: r.get(0)?,
-                            cost: r.get(1)?,
-                            cost_recorded: r.get(2)?,
+                            model: r.get(3)?,
+                            cost: r.get(4)?,
+                            cost_recorded: r.get(5)?,
                         });
+                    }
+                }
+            } else if !need_fallback.is_empty() {
+                let mut model_stmt = connection.prepare_cached(
+                    "SELECT model,cost,cost_recorded FROM session_model_cost \
+                     WHERE source_node_id=?1 AND agent_name=?2 AND session_id=?3",
+                )?;
+                for idx in need_fallback {
+                    let s = tree.sessions[idx];
+                    if let Some(summary) = entries[idx].summary.as_mut() {
+                        let mut rows = model_stmt.query(rusqlite::params![
+                            s.reference.source_node_id.as_str(),
+                            s.reference.agent_name.as_str(),
+                            s.reference.session_id.as_str()
+                        ])?;
+                        while let Some(r) = rows.next()? {
+                            summary.model_costs.push(SessionModelCostFact {
+                                model: r.get(0)?,
+                                cost: r.get(1)?,
+                                cost_recorded: r.get(2)?,
+                            });
+                        }
                     }
                 }
             }
@@ -498,70 +497,62 @@ pub fn load_scoped_cost_facts_index_refs(
             }
             let mut buckets = connection.prepare_cached(&bucket_sql)?;
             let mut rows = buckets.query(rusqlite::params_from_iter(bparams))?;
+            let mut last_idx: Option<usize> = None;
             while let Some(r) = rows.next()? {
                 let node = r.get_ref(1)?.as_str().unwrap_or("");
                 let agent = r.get_ref(2)?.as_str().unwrap_or("");
                 let sid = r.get_ref(3)?.as_str().unwrap_or("");
-                let key = BorrowedRef(node, agent, sid);
-                let (model, col) = if include_model_costs {
-                    let model_str: String = r.get(4)?;
-                    ((!model_str.is_empty()).then_some(model_str), 5)
-                } else {
-                    (None, 4)
+                let Some(idx) = tree.lookup_ref_cached(&mut last_idx, node, agent, sid) else {
+                    continue;
                 };
-                if let Some(entry) = sessions.get_mut(&key as &dyn RefParts) {
-                    entry.messages.push(MessageCostFact {
-                        reference: empty_ref(),
-                        time: r.get(0)?,
-                        message_count: r.get::<_, i64>(col + 1)? as usize,
-                        model,
-                        input_tokens: r.get(col + 2)?,
-                        output_tokens: r.get(col + 3)?,
-                        reasoning_tokens: r.get(col + 4)?,
-                        cache_read_tokens: r.get(col + 5)?,
-                        cache_create_tokens: r.get(col + 6)?,
-                        cost: r.get(col + 7)?,
-                        cost_source: parse_cost_source(r.get_ref(col)?.as_str().unwrap_or("")),
-                    });
-                } else if allowed.contains_key(&(node, agent, sid)) {
-                    sessions.insert(
-                        SessionReference {
-                            source_node_id: node.to_owned(),
-                            agent_name: agent.to_owned(),
-                            session_id: sid.to_owned(),
-                        },
-                        SessionCostFacts {
-                            summary: None,
-                            messages: vec![MessageCostFact {
-                                reference: empty_ref(),
-                                time: r.get(0)?,
-                                message_count: r.get::<_, i64>(col + 1)? as usize,
-                                model,
-                                input_tokens: r.get(col + 2)?,
-                                output_tokens: r.get(col + 3)?,
-                                reasoning_tokens: r.get(col + 4)?,
-                                cache_read_tokens: r.get(col + 5)?,
-                                cache_create_tokens: r.get(col + 6)?,
-                                cost: r.get(col + 7)?,
-                                cost_source: parse_cost_source(
-                                    r.get_ref(col)?.as_str().unwrap_or(""),
-                                ),
-                            }],
-                        },
-                    );
+                if scope_flags[idx] == 0 {
+                    continue;
                 }
+                let (model_id, col) = if include_model_costs {
+                    let m = r.get_ref(4)?.as_str().unwrap_or("");
+                    (interner.intern(m), 5)
+                } else {
+                    (NO_MODEL_ID, 4)
+                };
+                entries[idx].messages.push(CompactBucket {
+                    time: r.get(0)?,
+                    message_count: r.get::<_, i64>(col + 1)? as usize,
+                    model_id,
+                    input_tokens: r.get(col + 2)?,
+                    output_tokens: r.get(col + 3)?,
+                    reasoning_tokens: r.get(col + 4)?,
+                    cache_read_tokens: r.get(col + 5)?,
+                    cache_create_tokens: r.get(col + 6)?,
+                    cost: r.get(col + 7)?,
+                    cost_source: parse_cost_source(r.get_ref(col)?.as_str().unwrap_or("")),
+                });
             }
         }
     }
     if let Some(transaction) = transaction {
         transaction.commit()?;
     }
-    Ok(CostFactsIndex {
-        sessions: sessions
-            .into_iter()
-            .map(|(reference, facts)| (reference, Arc::new(facts)))
-            .collect(),
+    Ok(CompactCostFacts {
+        models: interner.models,
+        sessions: entries,
+        has_model_costs: include_model_costs,
     })
+}
+
+pub fn load_compact_all_cost_facts(
+    connection: &Connection,
+    heads: &[Arc<SessionHead>],
+    tree_index: &crate::session_list::SessionTreeIndex,
+) -> rusqlite::Result<CompactCostFacts> {
+    let tree = tree_index.view(heads);
+    load_compact_cost_facts_for_tree(
+        connection,
+        &tree,
+        &DashboardScope::default(),
+        None,
+        None,
+        true,
+    )
 }
 
 fn nonnegative(row: &Row<'_>, name: &str) -> rusqlite::Result<f64> {
@@ -625,17 +616,27 @@ pub(crate) fn model_entry_refs(
         false,
     )?);
     let tree = SessionTree::new(sessions);
-    let entries: HashSet<_> = attribution::contributions(&tree, scope, from, to, Some(&facts))
-        .into_iter()
-        .filter(|contribution| {
-            contribution
-                .usage
-                .models
-                .get(model)
-                .is_some_and(|tokens| *tokens > 0.0)
-        })
-        .map(|contribution| contribution.entry)
-        .collect();
+    let view = tree.view();
+    let mut entries: HashSet<usize> = HashSet::new();
+    attribution::visit_contributions(
+        &view,
+        scope,
+        from,
+        to,
+        attribution::FactsSource::Index(&facts),
+        |c| {
+            let matched = match c.models {
+                attribution::ContributionModels::None => false,
+                attribution::ContributionModels::Single(m, tokens) => m == model && tokens > 0.0,
+                attribution::ContributionModels::Map(map) => {
+                    map.get(model).is_some_and(|tokens| *tokens > 0.0)
+                }
+            };
+            if matched {
+                entries.insert(c.entry);
+            }
+        },
+    );
     Ok(encode_references(
         entries
             .into_iter()

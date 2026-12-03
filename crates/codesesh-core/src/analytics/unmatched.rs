@@ -113,10 +113,10 @@ fn collect_bucket_unmatched(
                 SUM(CASE WHEN c.output_tokens = s.total_output_tokens THEN 0 ELSE b.reasoning_tokens END) AS reasoning_tokens,
                 SUM(b.cache_read_tokens) AS cache_read_tokens, SUM(b.cache_create_tokens) AS cache_create_tokens
          FROM session_usage_bucket b INDEXED BY idx_session_usage_bucket_unpriced
-         JOIN sessions s ON s.source_node_id = b.source_node_id
+         CROSS JOIN sessions s ON s.source_node_id = b.source_node_id
                         AND s.agent_name = b.agent_name
                         AND s.session_id = b.session_id
-         JOIN session_cost_summary c ON c.source_node_id = s.source_node_id
+         CROSS JOIN session_cost_summary c ON c.source_node_id = s.source_node_id
                                     AND c.agent_name = s.agent_name
                                     AND c.session_id = s.session_id
          WHERE s.publication_id IS NULL
@@ -129,7 +129,7 @@ fn collect_bucket_unmatched(
            {window}
          GROUP BY b.source_node_id, b.agent_name, b.session_id, b.model"
     );
-    let mut stmt = connection.prepare(&sql)?;
+    let mut stmt = connection.prepare_cached(&sql)?;
     let rows = stmt.query_map(params_from_iter(params), |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -211,7 +211,7 @@ fn collect_meta_unmatched(
         params.push(Value::Real(to));
     }
     let sql = meta_unmatched_sql(scope_sql, &window);
-    let mut stmt = connection.prepare(&sql)?;
+    let mut stmt = connection.prepare_cached(&sql)?;
     let rows = stmt.query_map(params_from_iter(params), |row| {
         Ok((
             row.get::<_, String>(0)?,

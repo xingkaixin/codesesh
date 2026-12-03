@@ -1,14 +1,15 @@
 use super::{
-    CostFactsIndex, DashboardOptions, active_hours_refs, build_dashboard_refs,
-    load_scoped_cost_facts,
+    CompactCostFacts, DashboardOptions, active_hours_with_tree, attribution::FactsSource,
+    build_dashboard_with_tree, load_compact_cost_facts_for_tree,
 };
 use crate::{
     model::SessionHead,
     search::{FileActivityOptions, QueryScope, list_file_activity},
+    session_list::{SessionTree, SessionTreeIndex, SessionTreeView},
     wire::{DashboardData, DashboardWindow},
 };
 use rusqlite::Connection;
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 #[derive(Default, serde::Serialize)]
 pub struct DashboardTimings {
@@ -37,36 +38,58 @@ pub fn dashboard_response_refs(
     sessions: &[&SessionHead],
     options: &DashboardResponseOptions<'_>,
 ) -> anyhow::Result<(DashboardData, DashboardTimings)> {
+    let tree = SessionTree::from_refs(sessions.iter().copied());
+    let view = tree.view();
+    let (data, timings, _) =
+        dashboard_response_with_tree(connection, sessions, &view, options, None)?;
+    Ok((data, timings))
+}
+
+pub fn dashboard_response_for_snapshot(
+    connection: &Connection,
+    heads: &[Arc<SessionHead>],
+    tree_index: &SessionTreeIndex,
+    options: &DashboardResponseOptions<'_>,
+    preloaded_facts: Option<&CompactCostFacts>,
+) -> anyhow::Result<(DashboardData, DashboardTimings, f64)> {
+    let view = tree_index.view(heads);
+    dashboard_response_with_tree(connection, &view.sessions, &view, options, preloaded_facts)
+}
+
+fn dashboard_response_with_tree(
+    connection: &Connection,
+    sessions: &[&SessionHead],
+    tree: &SessionTreeView<'_>,
+    options: &DashboardResponseOptions<'_>,
+    preloaded_facts: Option<&CompactCostFacts>,
+) -> anyhow::Result<(DashboardData, DashboardTimings, f64)> {
     let mut timings = DashboardTimings::default();
     let aggregate = &options.aggregate;
-    let loaded_facts;
-    let facts = if let Some(facts) = aggregate.cost_facts {
-        facts
+    let loaded_compact;
+    let phase = Instant::now();
+    let facts_source = if let Some(compact) = preloaded_facts {
+        FactsSource::Compact(compact)
+    } else if let Some(facts) = aggregate.cost_facts {
+        FactsSource::Index(facts)
     } else {
-        let owned: Vec<SessionHead> = sessions.iter().map(|s| (*s).clone()).collect();
-        loaded_facts = CostFactsIndex::from(load_scoped_cost_facts(
+        loaded_compact = load_compact_cost_facts_for_tree(
             connection,
-            &owned,
+            tree,
             aggregate.scope,
             aggregate.compare.map(|(from, _)| from).or(aggregate.from),
             Some(aggregate.to),
             true,
-        )?);
-        &loaded_facts
+        )?;
+        FactsSource::Compact(&loaded_compact)
     };
+    let cost_facts_ms = phase.elapsed().as_secs_f64() * 1000.0;
     let phase = Instant::now();
-    let dashboard = build_dashboard_refs(
-        sessions,
-        &DashboardOptions {
-            cost_facts: Some(facts),
-            ..*aggregate
-        },
-    )?;
+    let dashboard = build_dashboard_with_tree(sessions, tree, aggregate, facts_source)?;
     timings.aggregate_ms = phase.elapsed().as_secs_f64() * 1000.0;
     let phase = Instant::now();
-    let hours = active_hours_refs(
+    let hours = active_hours_with_tree(
         connection,
-        sessions,
+        tree,
         aggregate.scope,
         aggregate.from,
         aggregate.to,
@@ -103,5 +126,6 @@ pub fn dashboard_response_refs(
             window,
         },
         timings,
+        cost_facts_ms,
     ))
 }

@@ -1,60 +1,228 @@
-use super::{CostFactsIndex, DashboardScope, SessionModelCostFact};
+use super::{
+    CompactCostFacts, CompactSessionSummary, CostFactsIndex, DashboardScope, SessionCostSummary,
+    SessionModelCostFact,
+};
 use crate::{
     model::CostSource,
-    session_list::{SessionTree, in_window},
+    session_list::{SessionTreeView, in_window},
 };
 use std::collections::BTreeMap;
 
-#[derive(Default)]
-pub struct Usage {
+#[derive(Clone, Copy)]
+pub(crate) enum FactsSource<'a> {
+    None,
+    Index(&'a CostFactsIndex),
+    Compact(&'a CompactCostFacts),
+}
+
+pub(crate) enum ContributionModels<'a> {
+    None,
+    Single(&'a str, f64),
+    Map(&'a BTreeMap<String, f64>),
+}
+
+pub(crate) enum ContributionModelCosts<'a> {
+    None,
+    Single(&'a str, f64, f64),
+    Slice(&'a [SessionModelCostFact]),
+}
+
+pub(crate) struct ContributionRef<'a> {
+    pub entry: usize,
+    pub time: f64,
+    pub has_usage: bool,
     pub messages: usize,
     pub tokens: f64,
     pub input: f64,
     pub output: f64,
     pub cache_read: f64,
     pub cache_create: f64,
-    pub models: BTreeMap<String, f64>,
-}
-
-pub struct Contribution {
-    pub entry: usize,
-    pub time: f64,
-    pub usage: Usage,
-    pub has_usage: bool,
+    pub models: ContributionModels<'a>,
     pub cost: f64,
     pub source: CostSource,
-    pub model_costs: Vec<SessionModelCostFact>,
+    pub model_costs: ContributionModelCosts<'a>,
+}
+
+struct SummaryMetrics<'a> {
+    message_count: usize,
+    untimed_message_count: usize,
+    input_tokens: f64,
+    output_tokens: f64,
+    reasoning_tokens: f64,
+    cache_read_tokens: f64,
+    cache_create_tokens: f64,
+    untimed_input_tokens: f64,
+    untimed_output_tokens: f64,
+    untimed_reasoning_tokens: f64,
+    untimed_cache_read_tokens: f64,
+    untimed_cache_create_tokens: f64,
+    message_cost: f64,
+    untimed_message_cost: f64,
+    model_costs: &'a [SessionModelCostFact],
+}
+
+impl<'a> From<&'a SessionCostSummary> for SummaryMetrics<'a> {
+    fn from(s: &'a SessionCostSummary) -> Self {
+        Self {
+            message_count: s.message_count,
+            untimed_message_count: s.untimed_message_count,
+            input_tokens: s.input_tokens,
+            output_tokens: s.output_tokens,
+            reasoning_tokens: s.reasoning_tokens,
+            cache_read_tokens: s.cache_read_tokens,
+            cache_create_tokens: s.cache_create_tokens,
+            untimed_input_tokens: s.untimed_input_tokens,
+            untimed_output_tokens: s.untimed_output_tokens,
+            untimed_reasoning_tokens: s.untimed_reasoning_tokens,
+            untimed_cache_read_tokens: s.untimed_cache_read_tokens,
+            untimed_cache_create_tokens: s.untimed_cache_create_tokens,
+            message_cost: s.message_cost,
+            untimed_message_cost: s.untimed_message_cost,
+            model_costs: &s.model_costs,
+        }
+    }
+}
+
+impl<'a> From<&'a CompactSessionSummary> for SummaryMetrics<'a> {
+    fn from(s: &'a CompactSessionSummary) -> Self {
+        Self {
+            message_count: s.message_count,
+            untimed_message_count: s.untimed_message_count,
+            input_tokens: s.input_tokens,
+            output_tokens: s.output_tokens,
+            reasoning_tokens: s.reasoning_tokens,
+            cache_read_tokens: s.cache_read_tokens,
+            cache_create_tokens: s.cache_create_tokens,
+            untimed_input_tokens: s.untimed_input_tokens,
+            untimed_output_tokens: s.untimed_output_tokens,
+            untimed_reasoning_tokens: s.untimed_reasoning_tokens,
+            untimed_cache_read_tokens: s.untimed_cache_read_tokens,
+            untimed_cache_create_tokens: s.untimed_cache_create_tokens,
+            message_cost: s.message_cost,
+            untimed_message_cost: s.untimed_message_cost,
+            model_costs: &s.model_costs,
+        }
+    }
 }
 
 fn reconcile(left: f64, right: f64) -> bool {
     (left - right).abs() <= 1e-8_f64.max(left.abs().max(right.abs()) * 1e-6)
 }
 
-pub fn contributions(
-    tree: &SessionTree<'_>,
+#[allow(clippy::too_many_arguments)]
+fn emit_bucket(
+    entry: usize,
+    time: f64,
+    message_count: usize,
+    model: Option<&str>,
+    input_tokens: f64,
+    output_tokens: f64,
+    reasoning_tokens: f64,
+    cache_read_tokens: f64,
+    cache_create_tokens: f64,
+    raw_cost: f64,
+    bucket_cost_source: Option<&CostSource>,
+    session_source: &CostSource,
+    detailed_messages: bool,
+    reasoning: Option<bool>,
+    detailed_cost: bool,
+    visit: &mut impl FnMut(ContributionRef<'_>),
+) {
+    let message_source = bucket_cost_source.unwrap_or(session_source).clone();
+    let messages = if detailed_messages { message_count } else { 0 };
+    let (input, output, tokens, cache_read, cache_create, models) =
+        if let Some(includes_reasoning) = reasoning {
+            let out = output_tokens
+                + if includes_reasoning {
+                    reasoning_tokens
+                } else {
+                    0.0
+                };
+            let total = input_tokens + out;
+            let models = match model {
+                Some(m) => ContributionModels::Single(m, total),
+                None => ContributionModels::None,
+            };
+            (
+                input_tokens,
+                out,
+                total,
+                cache_read_tokens,
+                cache_create_tokens,
+                models,
+            )
+        } else {
+            (0.0, 0.0, 0.0, 0.0, 0.0, ContributionModels::None)
+        };
+    let cost = if detailed_cost {
+        raw_cost.max(0.0)
+    } else {
+        0.0
+    };
+    let model_costs = match model {
+        Some(m) if cost > 0.0 => ContributionModelCosts::Single(
+            m,
+            cost,
+            if message_source == CostSource::Recorded {
+                cost
+            } else {
+                0.0
+            },
+        ),
+        _ => ContributionModelCosts::None,
+    };
+    visit(ContributionRef {
+        entry,
+        time,
+        has_usage: detailed_messages || reasoning.is_some(),
+        messages,
+        tokens,
+        input,
+        output,
+        cache_read,
+        cache_create,
+        models,
+        cost,
+        source: message_source,
+        model_costs,
+    });
+}
+
+pub(crate) fn visit_contributions(
+    tree: &SessionTreeView<'_>,
     scope: &DashboardScope,
     from: Option<f64>,
     to: f64,
-    facts: Option<&CostFactsIndex>,
-) -> Vec<Contribution> {
-    let mut output = Vec::new();
-    for &entry in &tree.entries {
+    facts: FactsSource<'_>,
+    mut visit: impl FnMut(ContributionRef<'_>),
+) {
+    let mut stack = Vec::new();
+    for &entry in tree.entries {
         if !scope.matches(tree.sessions[entry]) {
             continue;
         }
         let fallback = tree.sessions[entry].time_updated;
-        for index in tree.descendants(entry) {
+        tree.visit_descendants(entry, &mut stack, |index| {
             let session = tree.sessions[index];
             let stats = &session.stats;
-            let session_facts = facts.and_then(|facts| facts.sessions.get(&session.reference));
-            let summary = session_facts.and_then(|facts| facts.summary.as_ref());
+            let summary: Option<SummaryMetrics<'_>> = match facts {
+                FactsSource::None => None,
+                FactsSource::Index(idx) => idx
+                    .sessions
+                    .get(&session.reference)
+                    .and_then(|f| f.summary.as_ref().map(SummaryMetrics::from)),
+                FactsSource::Compact(compact) => compact
+                    .sessions
+                    .get(index)
+                    .and_then(|f| f.summary.as_ref().map(SummaryMetrics::from)),
+            };
             let source = stats.cost_source.clone().unwrap_or(CostSource::Recorded);
             let total = stats.total_cost.max(0.0);
             let detailed_cost = total > 0.0
-                && summary.is_some_and(|s| {
+                && summary.as_ref().is_some_and(|s| {
                     s.untimed_message_cost <= 1e-8 && reconcile(s.message_cost, total)
                 });
-            let detailed_messages = summary.is_some_and(|s| {
+            let detailed_messages = summary.as_ref().is_some_and(|s| {
                 s.untimed_message_count == 0 && s.message_count == stats.message_count
             });
             let input = stats.total_input_tokens.max(0.0);
@@ -62,7 +230,7 @@ pub fn contributions(
             let tokens = stats.total_tokens.unwrap_or(input + out).max(0.0);
             let cache_read = stats.total_cache_read_tokens.unwrap_or(0.0).max(0.0);
             let cache_create = stats.total_cache_create_tokens.unwrap_or(0.0).max(0.0);
-            let reasoning = summary.and_then(|s| {
+            let reasoning = summary.as_ref().and_then(|s| {
                 let matches = s.output_tokens == out;
                 let with_reasoning = s.output_tokens + s.reasoning_tokens == out;
                 if !(matches || with_reasoning)
@@ -81,105 +249,103 @@ pub fn contributions(
                     Some(!matches && with_reasoning)
                 }
             });
-            for message in session_facts
-                .into_iter()
-                .flat_map(|facts| facts.messages_in(from, to))
-            {
-                let message_source = message
-                    .cost_source
-                    .clone()
-                    .unwrap_or_else(|| source.clone());
-                let mut usage = Usage::default();
-                if detailed_messages {
-                    usage.messages = message.message_count;
-                }
-                if let Some(includes_reasoning) = reasoning {
-                    usage.input = message.input_tokens;
-                    usage.output = message.output_tokens
-                        + if includes_reasoning {
-                            message.reasoning_tokens
-                        } else {
-                            0.0
-                        };
-                    usage.tokens = usage.input + usage.output;
-                    usage.cache_read = message.cache_read_tokens;
-                    usage.cache_create = message.cache_create_tokens;
-                    if let Some(model) = &message.model {
-                        usage.models.insert(model.clone(), usage.tokens);
+            match facts {
+                FactsSource::None => {}
+                FactsSource::Index(idx) => {
+                    if let Some(session_facts) = idx.sessions.get(&session.reference) {
+                        for message in session_facts.messages_in(from, to) {
+                            emit_bucket(
+                                entry,
+                                message.time,
+                                message.message_count,
+                                message.model.as_deref(),
+                                message.input_tokens,
+                                message.output_tokens,
+                                message.reasoning_tokens,
+                                message.cache_read_tokens,
+                                message.cache_create_tokens,
+                                message.cost,
+                                message.cost_source.as_ref(),
+                                &source,
+                                detailed_messages,
+                                reasoning,
+                                detailed_cost,
+                                &mut visit,
+                            );
+                        }
                     }
                 }
-                let cost = if detailed_cost {
-                    message.cost.max(0.0)
-                } else {
-                    0.0
-                };
-                let model_costs = message
-                    .model
-                    .as_ref()
-                    .filter(|_| cost > 0.0)
-                    .map(|model| {
-                        vec![SessionModelCostFact {
-                            model: model.clone(),
-                            cost,
-                            cost_recorded: if message_source == CostSource::Recorded {
-                                cost
-                            } else {
-                                0.0
-                            },
-                        }]
-                    })
-                    .unwrap_or_default();
-                output.push(Contribution {
-                    entry,
-                    time: message.time,
-                    has_usage: detailed_messages || reasoning.is_some(),
-                    usage,
-                    cost,
-                    source: message_source,
-                    model_costs,
-                });
-            }
-            if !in_window(fallback, from, Some(to)) {
-                continue;
-            }
-            let mut usage = Usage::default();
-            if !detailed_messages {
-                usage.messages = stats.message_count;
-            }
-            if reasoning.is_none() {
-                usage.input = input;
-                usage.output = out;
-                usage.tokens = tokens;
-                usage.cache_read = cache_read;
-                usage.cache_create = cache_create;
-                if let Some(models) = &session.model_usage
-                    && models.values().sum::<f64>() <= tokens
-                {
-                    usage.models = models.clone();
+                FactsSource::Compact(compact) => {
+                    if let Some(session_facts) = compact.sessions.get(index) {
+                        for message in session_facts.messages_in(from, to) {
+                            emit_bucket(
+                                entry,
+                                message.time,
+                                message.message_count,
+                                compact.model(message.model_id),
+                                message.input_tokens,
+                                message.output_tokens,
+                                message.reasoning_tokens,
+                                message.cache_read_tokens,
+                                message.cache_create_tokens,
+                                message.cost,
+                                message.cost_source.as_ref(),
+                                &source,
+                                detailed_messages,
+                                reasoning,
+                                detailed_cost,
+                                &mut visit,
+                            );
+                        }
+                    }
                 }
             }
+            if !in_window(fallback, from, Some(to)) {
+                return;
+            }
+            let messages = if !detailed_messages {
+                stats.message_count
+            } else {
+                0
+            };
+            let (u_input, u_output, u_tokens, u_cache_read, u_cache_create, models) =
+                if reasoning.is_none() {
+                    let models = match &session.model_usage {
+                        Some(m) if m.values().sum::<f64>() <= tokens => ContributionModels::Map(m),
+                        _ => ContributionModels::None,
+                    };
+                    (input, out, tokens, cache_read, cache_create, models)
+                } else {
+                    (0.0, 0.0, 0.0, 0.0, 0.0, ContributionModels::None)
+                };
             let cost = if detailed_cost { 0.0 } else { total };
             let model_costs = if cost > 0.0 {
                 summary
+                    .as_ref()
                     .filter(|s| {
                         let sum = s.model_costs.iter().map(|m| m.cost).sum::<f64>();
                         sum <= total || reconcile(sum, total)
                     })
-                    .map(|s| s.model_costs.clone())
-                    .unwrap_or_default()
+                    .map(|s| ContributionModelCosts::Slice(s.model_costs))
+                    .unwrap_or(ContributionModelCosts::None)
             } else {
-                Vec::new()
+                ContributionModelCosts::None
             };
-            output.push(Contribution {
+            visit(ContributionRef {
                 entry,
                 time: fallback,
                 has_usage: !detailed_messages || reasoning.is_none(),
-                usage,
+                messages,
+                tokens: u_tokens,
+                input: u_input,
+                output: u_output,
+                cache_read: u_cache_read,
+                cache_create: u_cache_create,
+                models,
                 cost,
                 source,
                 model_costs,
             });
-        }
+        });
     }
-    output
 }

@@ -2,7 +2,7 @@ mod active_hours;
 mod attribution;
 #[cfg(test)]
 pub(crate) use active_hours::active_hours;
-pub(crate) use active_hours::active_hours_refs;
+pub(crate) use active_hours::active_hours_with_tree;
 mod facts;
 mod projects;
 mod read;
@@ -11,30 +11,35 @@ mod time_zone;
 mod unmatched;
 pub use facts::*;
 pub use projects::{
-    ProjectSort, attach_project_metrics, attach_project_metrics_refs, sort_projects,
-    summarize_projects,
+    ProjectSort, attach_project_metrics, attach_project_metrics_refs,
+    build_project_list_for_snapshot, build_project_list_refs, sort_projects, summarize_projects,
 };
-pub use read::{load_cost_facts, load_scoped_cost_facts, load_scoped_cost_facts_index_refs};
-pub(crate) use read::{model_entry_refs, reference_condition};
+pub use read::{load_compact_all_cost_facts, load_cost_facts, load_scoped_cost_facts};
+pub(crate) use read::{load_compact_cost_facts_for_tree, model_entry_refs, reference_condition};
 pub use response::{
-    DashboardResponseOptions, DashboardTimings, dashboard_response, dashboard_response_refs,
+    DashboardResponseOptions, DashboardTimings, dashboard_response,
+    dashboard_response_for_snapshot, dashboard_response_refs,
 };
 pub use time_zone::DashboardTimeZone;
 pub use unmatched::query_unmatched_models;
 
+#[cfg(test)]
+use crate::session_list::SessionTree;
 use crate::{
     model::{CostSource, SessionHead},
-    session_list::{SessionTree, in_window},
+    session_list::{SessionTreeView, in_window},
     wire::{
         DashboardAgentStat, DashboardAggregate, DashboardDailyBucket, DashboardPreviousTotals,
         DashboardProjectRollup, DashboardProjectStat, DashboardTotals, ModelCostEntry,
         ModelDistributionEntry, ScopeCounts, closed, referenced,
     },
 };
+use attribution::{ContributionModelCosts, ContributionModels, FactsSource};
 use chrono::{Days, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use time_zone::DateCache;
 
 #[derive(Clone, Default, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,10 +74,6 @@ pub struct DashboardOptions<'a> {
     pub time_zone: &'a DashboardTimeZone,
 }
 
-fn project_key(s: &SessionHead) -> String {
-    format!("{}:{}", s.project_identity.kind, s.project_identity.key)
-}
-
 #[derive(Default)]
 struct Metrics {
     sessions: usize,
@@ -104,32 +105,37 @@ struct Daily {
     cache_read: f64,
     cache_create: f64,
 }
-struct Acc {
+struct Acc<'a> {
     metrics: Metrics,
     recorded: f64,
     estimated: f64,
     cache_read: f64,
     agents: Vec<(String, Metrics)>,
-    agent_names: Vec<String>,
+    agent_indices: HashMap<String, usize>,
     agent_keys: HashSet<String>,
     daily: BTreeMap<NaiveDate, Daily>,
     models: Vec<(String, f64, HashSet<usize>)>,
+    model_indices: HashMap<String, usize>,
     model_costs: Vec<SessionModelCostFact>,
+    model_cost_indices: HashMap<String, usize>,
     projects: Vec<Project>,
-    project_indices: HashMap<String, usize>,
-    project_keys: HashSet<String>,
+    project_indices: HashMap<(&'a str, &'a str), usize>,
+    project_keys: HashSet<(&'a str, &'a str)>,
     recent: Vec<usize>,
     sparkline: HashMap<NaiveDate, usize>,
 }
-impl Acc {
+impl<'a> Acc<'a> {
     fn new(names: &[String], scope: &DashboardScope, end: NaiveDate) -> Self {
         let agents: Vec<_> = names
             .iter()
             .filter(|n| scope.agent.as_ref().is_none_or(|a| *a == n.to_lowercase()))
             .map(|n| (n.clone(), Metrics::default()))
             .collect();
-        let agent_names = agents.iter().map(|(n, _)| n.to_lowercase()).collect();
-        let mut sparkline = HashMap::new();
+        let mut agent_indices = HashMap::with_capacity(agents.len());
+        for (i, (n, _)) in agents.iter().enumerate() {
+            agent_indices.entry(n.to_lowercase()).or_insert(i);
+        }
+        let mut sparkline = HashMap::with_capacity(14);
         for slot in 0..14 {
             if let Some(d) = end.checked_sub_days(Days::new(13 - slot)) {
                 sparkline.insert(d, slot as usize);
@@ -141,36 +147,41 @@ impl Acc {
             estimated: 0.0,
             cache_read: 0.0,
             agents,
-            agent_names,
+            agent_indices,
             agent_keys: HashSet::new(),
             daily: BTreeMap::new(),
             models: Vec::new(),
+            model_indices: HashMap::new(),
             model_costs: Vec::new(),
+            model_cost_indices: HashMap::new(),
             projects: Vec::new(),
             project_indices: HashMap::new(),
             project_keys: HashSet::new(),
-            recent: Vec::new(),
+            recent: Vec::with_capacity(11),
             sparkline,
         }
     }
     fn agent(&mut self, name: &str) -> &mut Metrics {
-        let index = self
-            .agent_names
-            .iter()
-            .position(|n| n == name)
-            .unwrap_or_else(|| {
-                self.agents.push((name.to_owned(), Metrics::default()));
-                self.agent_names.push(name.to_lowercase());
-                self.agents.len() - 1
-            });
+        let index = if let Some(&index) = self.agent_indices.get(name) {
+            index
+        } else {
+            let index = self.agents.len();
+            self.agents.push((name.to_owned(), Metrics::default()));
+            self.agent_indices.insert(name.to_lowercase(), index);
+            index
+        };
         &mut self.agents[index].1
     }
-    fn project(&mut self, s: &SessionHead, key: &str) -> &mut Project {
-        let index = if let Some(&index) = self.project_indices.get(key) {
+    fn project(&mut self, s: &'a SessionHead) -> &mut Project {
+        let key = (
+            s.project_identity.kind.as_str(),
+            s.project_identity.key.as_str(),
+        );
+        let index = if let Some(&index) = self.project_indices.get(&key) {
             index
         } else {
             let index = self.projects.len();
-            self.project_indices.insert(key.to_owned(), index);
+            self.project_indices.insert(key, index);
             self.projects.push(Project {
                 kind: s.project_identity.kind.clone(),
                 key: s.project_identity.key.clone(),
@@ -184,28 +195,61 @@ impl Acc {
         };
         &mut self.projects[index]
     }
+    fn add_model_tokens(&mut self, model: &str, tokens: f64, entry: usize) {
+        if tokens <= 0.0 {
+            return;
+        }
+        if let Some(&idx) = self.model_indices.get(model) {
+            let (_, count, entries) = &mut self.models[idx];
+            *count += tokens;
+            entries.insert(entry);
+        } else {
+            let idx = self.models.len();
+            self.model_indices.insert(model.to_owned(), idx);
+            self.models
+                .push((model.to_owned(), tokens, HashSet::from([entry])));
+        }
+    }
+    fn add_model_cost(&mut self, model: &str, cost: f64, cost_recorded: f64) {
+        if model.is_empty() || cost <= 0.0 {
+            return;
+        }
+        let recorded = cost_recorded.clamp(0.0, cost);
+        if let Some(&idx) = self.model_cost_indices.get(model) {
+            let existing = &mut self.model_costs[idx];
+            existing.cost += cost;
+            existing.cost_recorded += recorded;
+        } else {
+            let idx = self.model_costs.len();
+            self.model_cost_indices.insert(model.to_owned(), idx);
+            self.model_costs.push(SessionModelCostFact {
+                model: model.to_owned(),
+                cost,
+                cost_recorded: recorded,
+            });
+        }
+    }
 }
 
-fn accumulate(
-    tree: &SessionTree<'_>,
+fn accumulate<'a>(
+    tree: &SessionTreeView<'a>,
     options: &DashboardOptions<'_>,
+    facts: FactsSource<'_>,
     from: Option<f64>,
     to: f64,
     fill_days: bool,
-) -> Acc {
-    let date = |time| options.time_zone.date(time);
-    let mut acc = Acc::new(options.by_agent_names, options.scope, date(to));
-    // Lowercased agent names and project keys per session, instead of one allocation per fact.
-    let agents: Vec<_> = tree
+) -> Acc<'a> {
+    let mut date_cache = DateCache::default();
+    let end_date = date_cache.date(options.time_zone, to);
+    let mut acc = Acc::new(options.by_agent_names, options.scope, end_date);
+    let agents: Vec<String> = tree
         .sessions
         .iter()
         .map(|s| s.reference.agent_name.to_lowercase())
         .collect();
-    let project_keys: Vec<_> = tree.sessions.iter().map(|s| project_key(s)).collect();
     if fill_days && let Some(from) = from {
-        let mut current = date(from);
-        let end = date(to);
-        while current <= end {
+        let mut current = options.time_zone.date(from);
+        while current <= end_date {
             acc.daily.insert(current, Daily::default());
             let Some(next) = current.succ_opt() else {
                 break;
@@ -213,32 +257,33 @@ fn accumulate(
             current = next;
         }
     }
-    for &entry in &tree.entries {
+    for &entry in tree.entries {
         let session = tree.sessions[entry];
         if !options.scope.matches(session) || !in_window(session.time_updated, from, Some(to)) {
             continue;
         }
-        let agent = agents[entry].clone();
+        let agent = agents[entry].as_str();
         acc.metrics.sessions += 1;
-        acc.agent_keys.insert(agent.clone());
-        if let Some((_, metric)) = acc
-            .agents
-            .iter_mut()
-            .find(|(n, _)| n.to_lowercase() == agent)
-        {
-            metric.sessions += 1;
+        if !acc.agent_keys.contains(agent) {
+            acc.agent_keys.insert(agent.to_owned());
+        }
+        if let Some(&idx) = acc.agent_indices.get(agent) {
+            acc.agents[idx].1.sessions += 1;
         }
         acc.daily
-            .entry(date(session.time_updated))
+            .entry(date_cache.date(options.time_zone, session.time_updated))
             .or_default()
             .sessions += 1;
-        acc.project_keys.insert(project_keys[entry].clone());
-        let project = acc.project(session, &project_keys[entry]);
+        acc.project_keys.insert((
+            session.project_identity.kind.as_str(),
+            session.project_identity.key.as_str(),
+        ));
+        let project = acc.project(session);
         project.metrics.sessions += 1;
-        if let Some((_, count)) = project.agents.iter_mut().find(|(name, _)| *name == agent) {
+        if let Some((_, count)) = project.agents.iter_mut().find(|(name, _)| name == agent) {
             *count += 1;
         } else {
-            project.agents.push((agent, 1));
+            project.agents.push((agent.to_owned(), 1));
         }
         let index = acc
             .recent
@@ -250,91 +295,112 @@ fn accumulate(
             acc.recent.truncate(10);
         }
     }
-    let contributions =
-        attribution::contributions(tree, options.scope, from, to, options.cost_facts);
-    for contribution in &contributions {
-        let usage = &contribution.usage;
-        if usage.messages == 0
-            && usage.tokens <= 0.0
-            && usage.input <= 0.0
-            && usage.output <= 0.0
-            && usage.cache_read <= 0.0
-            && usage.cache_create <= 0.0
-        {
-            continue;
+    attribution::visit_contributions(tree, options.scope, from, to, facts, |c| {
+        let active_usage = !(c.messages == 0
+            && c.tokens <= 0.0
+            && c.input <= 0.0
+            && c.output <= 0.0
+            && c.cache_read <= 0.0
+            && c.cache_create <= 0.0);
+        let active_cost = c.cost > 0.0;
+        if !active_usage && !active_cost {
+            return;
         }
-        let session = tree.sessions[contribution.entry];
-        acc.metrics.messages += usage.messages;
-        acc.metrics.tokens += usage.tokens;
-        acc.cache_read += usage.cache_read;
-        for (model, &tokens) in &usage.models {
-            if tokens <= 0.0 {
-                continue;
+        let session = tree.sessions[c.entry];
+        let agent = agents[c.entry].as_str();
+        let day = date_cache.date(options.time_zone, c.time);
+        if active_usage {
+            acc.metrics.messages += c.messages;
+            acc.metrics.tokens += c.tokens;
+            acc.cache_read += c.cache_read;
+            match c.models {
+                ContributionModels::None => {}
+                ContributionModels::Single(model, tokens) => {
+                    acc.add_model_tokens(model, tokens, c.entry);
+                }
+                ContributionModels::Map(map) => {
+                    for (model, &tokens) in map {
+                        acc.add_model_tokens(model, tokens, c.entry);
+                    }
+                }
             }
-            if let Some((_, count, entries)) =
-                acc.models.iter_mut().find(|(name, _, _)| name == model)
-            {
-                *count += tokens;
-                entries.insert(contribution.entry);
+            let metric = acc.agent(agent);
+            metric.messages += c.messages;
+            metric.tokens += c.tokens;
+            let bucket = acc.daily.entry(day).or_default();
+            bucket.messages += c.messages;
+            bucket.input += (c.input - c.cache_read - c.cache_create).max(0.0);
+            bucket.output += c.output;
+            bucket.cache_read += c.cache_read;
+            bucket.cache_create += c.cache_create;
+            let project = acc.project(session);
+            project.metrics.messages += c.messages;
+            project.metrics.tokens += c.tokens;
+        }
+        if active_cost {
+            let cost = c.cost;
+            let estimated = c.source == CostSource::Estimated;
+            acc.metrics.cost += cost;
+            if estimated {
+                acc.estimated += cost;
             } else {
-                acc.models
-                    .push((model.clone(), tokens, HashSet::from([contribution.entry])));
+                acc.recorded += cost;
+            }
+            acc.agent(agent).cost += cost;
+            acc.daily.entry(day).or_default().cost += cost;
+            let slot = acc.sparkline.get(&day).copied();
+            let project = acc.project(session);
+            project.metrics.cost += cost;
+            project.estimated |= estimated;
+            if let Some(slot) = slot {
+                project.sparkline[slot] += cost;
+            }
+            match c.model_costs {
+                ContributionModelCosts::None => {}
+                ContributionModelCosts::Single(model, mc_cost, mc_rec) => {
+                    acc.add_model_cost(model, mc_cost, mc_rec);
+                }
+                ContributionModelCosts::Slice(slice) => {
+                    for model in slice {
+                        acc.add_model_cost(&model.model, model.cost, model.cost_recorded);
+                    }
+                }
             }
         }
-        let metric = acc.agent(&agents[contribution.entry]);
-        metric.messages += usage.messages;
-        metric.tokens += usage.tokens;
-        let bucket = acc.daily.entry(date(contribution.time)).or_default();
-        bucket.messages += usage.messages;
-        bucket.input += (usage.input - usage.cache_read - usage.cache_create).max(0.0);
-        bucket.output += usage.output;
-        bucket.cache_read += usage.cache_read;
-        bucket.cache_create += usage.cache_create;
-        let project = acc.project(session, &project_keys[contribution.entry]);
-        project.metrics.messages += usage.messages;
-        project.metrics.tokens += usage.tokens;
-    }
-    for contribution in &contributions {
-        let cost = contribution.cost;
-        if cost <= 0.0 {
-            continue;
-        }
-        let session = tree.sessions[contribution.entry];
-        let estimated = contribution.source == crate::model::CostSource::Estimated;
-        acc.metrics.cost += cost;
-        if estimated {
-            acc.estimated += cost;
-        } else {
-            acc.recorded += cost;
-        }
-        acc.agent(&agents[contribution.entry]).cost += cost;
-        let key = date(contribution.time);
-        acc.daily.entry(key).or_default().cost += cost;
-        let slot = acc.sparkline.get(&key).copied();
-        let project = acc.project(session, &project_keys[contribution.entry]);
-        project.metrics.cost += cost;
-        project.estimated |= estimated;
-        if let Some(slot) = slot {
-            project.sparkline[slot] += cost;
-        }
-        for model in &contribution.model_costs {
-            if model.model.is_empty() || model.cost <= 0.0 {
-                continue;
-            }
-            let recorded = model.cost_recorded.clamp(0.0, model.cost);
-            if let Some(existing) = acc.model_costs.iter_mut().find(|m| m.model == model.model) {
-                existing.cost += model.cost;
-                existing.cost_recorded += recorded;
-            } else {
-                acc.model_costs.push(SessionModelCostFact {
-                    model: model.model.clone(),
-                    cost: model.cost,
-                    cost_recorded: recorded,
-                });
-            }
-        }
-    }
+    });
     acc
+}
+
+fn accumulate_totals(
+    tree: &SessionTreeView<'_>,
+    scope: &DashboardScope,
+    facts: FactsSource<'_>,
+    from: Option<f64>,
+    to: f64,
+) -> Metrics {
+    let mut metrics = Metrics::default();
+    for &entry in tree.entries {
+        let session = tree.sessions[entry];
+        if scope.matches(session) && in_window(session.time_updated, from, Some(to)) {
+            metrics.sessions += 1;
+        }
+    }
+    attribution::visit_contributions(tree, scope, from, to, facts, |c| {
+        if !(c.messages == 0
+            && c.tokens <= 0.0
+            && c.input <= 0.0
+            && c.output <= 0.0
+            && c.cache_read <= 0.0
+            && c.cache_create <= 0.0)
+        {
+            metrics.messages += c.messages;
+            metrics.tokens += c.tokens;
+        }
+        if c.cost > 0.0 {
+            metrics.cost += c.cost;
+        }
+    });
+    metrics
 }
 
 #[cfg(test)]
@@ -343,16 +409,22 @@ pub(crate) fn build_dashboard(
     options: &DashboardOptions<'_>,
 ) -> anyhow::Result<DashboardAggregate> {
     let refs: Vec<&SessionHead> = sessions.iter().collect();
-    build_dashboard_refs(&refs, options)
+    let tree = crate::session_list::SessionTree::from_refs(refs.iter().copied());
+    let view = tree.view();
+    let facts = options
+        .cost_facts
+        .map_or(FactsSource::None, FactsSource::Index);
+    build_dashboard_with_tree(&refs, &view, options, facts)
 }
 
-pub(crate) fn build_dashboard_refs(
+pub(crate) fn build_dashboard_with_tree(
     sessions: &[&SessionHead],
+    tree: &SessionTreeView<'_>,
     options: &DashboardOptions<'_>,
+    facts: FactsSource<'_>,
 ) -> anyhow::Result<DashboardAggregate> {
-    let project_names = crate::projects::preferred_project_display_names_refs(sessions);
-    let tree = SessionTree::from_refs(sessions.iter().copied());
-    let mut acc = accumulate(&tree, options, options.from, options.to, true);
+    let project_names = crate::projects::preferred_project_display_names_borrowed(sessions);
+    let mut acc = accumulate(tree, options, facts, options.from, options.to, true);
     let latest = acc.recent.first().map(|&i| tree.sessions[i]);
     let source = |estimated| {
         if estimated {
@@ -373,13 +445,16 @@ pub(crate) fn build_dashboard_refs(
         latest_activity: latest.map(|s| s.time_updated).filter(|&time| time != 0.0),
         latest_activity_project: latest.map(|s| {
             project_names
-                .get(&project_key(s))
-                .cloned()
+                .get(&(
+                    s.project_identity.kind.as_str(),
+                    s.project_identity.key.as_str(),
+                ))
+                .map(|name| (*name).to_owned())
                 .unwrap_or_else(|| s.project_identity.display_name.clone())
         }),
         latest_activity_agent: latest.map(|s| s.reference.agent_name.to_lowercase()),
         previous: options.compare.map(|(from, to)| {
-            let m = accumulate(&tree, options, Some(from), to, false).metrics;
+            let m = accumulate_totals(tree, options.scope, facts, Some(from), to);
             DashboardPreviousTotals {
                 sessions: m.sessions,
                 messages: m.messages,
@@ -441,7 +516,8 @@ pub(crate) fn build_dashboard_refs(
         })
         .collect();
     acc.model_costs.sort_by(|a, b| b.cost.total_cmp(&a.cost));
-    let model_cost = options.cost_facts.map(|_| {
+    let has_facts = !matches!(facts, FactsSource::None);
+    let model_cost = has_facts.then(|| {
         acc.model_costs
             .iter()
             .take(20)
@@ -469,8 +545,8 @@ pub(crate) fn build_dashboard_refs(
                 identity_kind: closed(p.kind.clone())?,
                 identity_key: p.key.clone(),
                 display_name: project_names
-                    .get(&format!("{}:{}", p.kind, p.key))
-                    .cloned()
+                    .get(&(p.kind.as_str(), p.key.as_str()))
+                    .map(|name| (*name).to_owned())
                     .unwrap_or_else(|| p.name.clone()),
                 agents: p.agents.iter().map(|(name, _)| name.clone()).collect(),
                 sparkline: p.sparkline.clone(),
