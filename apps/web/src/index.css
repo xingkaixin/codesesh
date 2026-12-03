@@ -15,12 +15,13 @@
 @theme {
   /* ---- Typography ------------------------------------------------ */
   --font-display:
-    "Montserrat Variable", Montserrat, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC",
-    -apple-system, sans-serif;
+    "Montserrat Variable", Montserrat, "Montserrat Fallback", "PingFang SC", "Hiragino Sans GB",
+    "Noto Sans SC", -apple-system, sans-serif;
   --font-sans:
-    "Montserrat Variable", Montserrat, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC",
-    -apple-system, sans-serif;
-  --font-mono: "IBM Plex Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+    "Montserrat Variable", Montserrat, "Montserrat Fallback", "PingFang SC", "Hiragino Sans GB",
+    "Noto Sans SC", -apple-system, sans-serif;
+  --font-mono:
+    "IBM Plex Mono", "IBM Plex Mono Fallback", "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
 
   --tracking-display: -0.01em;
   --tracking-eyebrow: 0.12em;
@@ -398,6 +399,7 @@
 
   html {
     background-color: var(--console-bg);
+    scrollbar-gutter: stable;
     -webkit-tap-highlight-color: transparent;
     -webkit-text-size-adjust: 100%;
   }
@@ -956,6 +958,7 @@
 }
 
 .console-scrollbar {
+  scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: var(--console-border-strong) transparent;
 }

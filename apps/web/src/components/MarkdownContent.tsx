@@ -21,6 +21,7 @@ import { ProgressiveText } from "./ProgressiveContent";
 import { CodeHighlighter } from "./tool-output/CodeHighlighter";
 import { CODE_METRICS } from "./tool-output/code-metrics";
 import { ArrowUpRight, Check, Copy } from "./ui/icons";
+import { StableSwapLabel } from "./ui/stable-button-label";
 
 const remarkPlugins = [remarkGfm];
 const PLAIN_CODE_LANGUAGES = new Set(["text", "plaintext", "txt"]);
@@ -132,7 +133,7 @@ function MarkdownCodeBlock({
             ) : (
               <Copy className="size-3" aria-hidden="true" />
             )}
-            <span>{copied ? t("Copied") : t("Copy")}</span>
+            <StableSwapLabel active={copied} activeLabel={t("Copied")} inactiveLabel={t("Copy")} />
             <span className="sr-only" aria-live="polite">
               {copied ? t("Code copied") : ""}
             </span>
@@ -152,6 +153,28 @@ function MarkdownCodeBlock({
         )}
       </div>
     </div>
+  );
+}
+
+function MarkdownLocalImage({ src, alt, title }: { src: string; alt: string; title?: string }) {
+  const [loaded, setLoaded] = useState(false);
+  return (
+    <span className="relative my-2 block aspect-video max-h-[520px] w-full overflow-hidden rounded-md border border-[var(--console-border)] bg-[var(--console-surface-muted)]">
+      {!loaded ? (
+        <span aria-hidden="true" className="skeleton-shimmer absolute inset-0 block" />
+      ) : null}
+      <img
+        src={src}
+        alt={alt}
+        title={title}
+        loading="lazy"
+        onLoad={() => setLoaded(true)}
+        onError={() => setLoaded(true)}
+        className={`h-full w-full object-contain transition-opacity duration-200 motion-reduce:transition-none ${
+          loaded ? "opacity-100" : "opacity-0"
+        }`}
+      />
+    </span>
   );
 }
 
@@ -176,15 +199,7 @@ const baseMarkdownComponents: Components = {
         </span>
       );
     }
-    return (
-      <img
-        src={safeSrc}
-        alt={alt ?? ""}
-        title={title}
-        loading="lazy"
-        className="max-h-[520px] max-w-full rounded-md object-contain"
-      />
-    );
+    return <MarkdownLocalImage src={safeSrc} alt={alt ?? ""} title={title} />;
   },
 };
 
