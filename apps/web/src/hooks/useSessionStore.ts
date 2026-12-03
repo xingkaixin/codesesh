@@ -150,8 +150,8 @@ function sessionListLoad(query: {
   isError: boolean;
   isFetching: boolean;
 }): SessionListLoad {
-  if (query.data === undefined) return { status: "loading" };
   if (query.isError) return { status: "failed", retrying: query.isFetching };
+  if (query.data === undefined) return { status: "loading" };
   if (query.data.complete) return { status: "complete" };
   return query.isFetching ? { status: "loading" } : { status: "failed", retrying: false };
 }
@@ -208,10 +208,11 @@ async function refreshLiveSnapshotAggregates(
 async function refreshProjectQueries(
   queryClient: QueryClient,
   window: AppConfig["window"],
+  cancelRefetch = false,
 ): Promise<void> {
   await queryClient.invalidateQueries(
     { queryKey: queryKeys.projectWindow(window), refetchType: "active" },
-    { cancelRefetch: false },
+    { cancelRefetch },
   );
   const error = queryClient.getQueryState(queryKeys.projectPage(window))?.error;
   if (error) throw error;
@@ -248,7 +249,15 @@ function sameWindow(
   );
 }
 
-export function useSessionStore(window: AppConfig["window"] | null, loadDashboard = true) {
+export type SessionProjectionMode = "off" | "background" | "blocking";
+
+export function useSessionStore(
+  window: AppConfig["window"] | null,
+  loadDashboard = true,
+  sessionMode: SessionProjectionMode = "blocking",
+) {
+  const loadSessions = sessionMode !== "off";
+  const blockOnSessions = sessionMode === "blocking";
   const queryClient = useQueryClient();
   const pendingProjectionLoads = useRef(new PendingSessionProjectionLoads()).current;
   const liveAggregateRefreshRef = useRef<{ dirty: boolean } | null>(null);
@@ -264,7 +273,7 @@ export function useSessionStore(window: AppConfig["window"] | null, loadDashboar
       ),
     queryFn: ({ signal }): Promise<SessionProjection> =>
       fetchSessionProjection(queryClient, signal, window ?? {}, pendingProjectionLoads),
-    enabled: window !== null,
+    enabled: window !== null && loadSessions,
   });
   const agentsQuery = useQuery({
     ...agentCatalogOptions(window ?? {}),
@@ -282,7 +291,9 @@ export function useSessionStore(window: AppConfig["window"] | null, loadDashboar
   const refetchAgents = agentsQuery.refetch;
   const refetchProjects = projectsQuery.refetch;
   const hasSessionData =
-    window !== null && projectionQuery.data !== undefined && agentsQuery.data !== undefined;
+    window !== null &&
+    agentsQuery.data !== undefined &&
+    (!blockOnSessions || projectionQuery.data !== undefined);
 
   useEffect(() => {
     if (window) removeOtherSessionProjections(queryClient, window);
@@ -299,24 +310,49 @@ export function useSessionStore(window: AppConfig["window"] | null, loadDashboar
     [window],
   );
 
-  const reload = useCallback(async (): Promise<void> => {
-    if (!window) return;
-    const [agentsResult, projectionResult] = await Promise.all([
-      refetchAgents({ cancelRefetch: true }),
-      refetchProjection({ cancelRefetch: true }),
-      queryClient.invalidateQueries(
-        { queryKey: queryKeys.dashboards, refetchType: "active" },
-        { throwOnError: true, cancelRefetch: true },
-      ),
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.pricing,
-        refetchType: "active",
-      }),
-      refreshProjectQueries(queryClient, window),
-    ]);
-    const failure = agentsResult.error ?? projectionResult.error;
-    if (failure) throw failure;
-  }, [queryClient, refetchAgents, refetchProjection, window]);
+  const reload = useCallback(
+    async (cancelPending = false): Promise<void> => {
+      if (!window) return;
+      const shouldReloadProjection =
+        loadSessions ||
+        queryClient.getQueryData<SessionProjection>(queryKeys.sessionProjection(window)) !==
+          undefined;
+      if (cancelPending) {
+        // Explicitly cancel pending cold-start queries before refetching so TanStack Query
+        // does not deduplicate against an in-flight stale request whose cache is still empty.
+        await Promise.all([
+          queryClient.cancelQueries({ queryKey: queryKeys.agentCatalog(window) }),
+          shouldReloadProjection
+            ? queryClient.cancelQueries({ queryKey: queryKeys.sessionProjection(window) })
+            : Promise.resolve(),
+          queryClient.cancelQueries({ queryKey: queryKeys.dashboards }),
+          queryClient.cancelQueries({ queryKey: queryKeys.pricing }),
+          queryClient.cancelQueries({ queryKey: queryKeys.projectWindow(window) }),
+        ]);
+      }
+      const [agentsResult, projectionResult] = await Promise.all([
+        refetchAgents({ cancelRefetch: true }),
+        shouldReloadProjection
+          ? refetchProjection({ cancelRefetch: true })
+          : Promise.resolve({ error: null }),
+        queryClient.invalidateQueries(
+          { queryKey: queryKeys.dashboards, refetchType: "active" },
+          { throwOnError: true, cancelRefetch: true },
+        ),
+        queryClient.invalidateQueries(
+          {
+            queryKey: queryKeys.pricing,
+            refetchType: "active",
+          },
+          { cancelRefetch: true },
+        ),
+        refreshProjectQueries(queryClient, window, true),
+      ]);
+      const failure = agentsResult.error ?? projectionResult.error;
+      if (failure) throw failure;
+    },
+    [loadSessions, queryClient, refetchAgents, refetchProjection, window],
+  );
 
   const applyLiveEvent = useCallback(
     async (event: SessionsUpdatedEvent): Promise<LiveSessionApplyResult | null> => {
@@ -327,7 +363,7 @@ export function useSessionStore(window: AppConfig["window"] | null, loadDashboar
       const agentCatalogKey = queryKeys.agentCatalog(activeWindow);
       const currentProjection = queryClient.getQueryData<SessionProjection>(projectionKey);
       const currentAgents = queryClient.getQueryData<AgentInfo[]>(agentCatalogKey);
-      if (!currentProjection || currentAgents === undefined) {
+      if (currentAgents === undefined || (!currentProjection && loadSessions)) {
         await reload();
         await Promise.all([
           invalidateLiveSessionDerivedQueries(queryClient, event),
@@ -336,33 +372,36 @@ export function useSessionStore(window: AppConfig["window"] | null, loadDashboar
         return { visibleNewSessions: 0 };
       }
 
-      const projection = applyProjectionEvent(currentProjection.sessions, event, activeWindow);
-      const visibleSessionKeys = new Set(
-        projection.sessions.map((session) => formatSessionReference(session.reference)),
-      );
-      const previousSessionKeys = new Set(
-        currentProjection.sessions.map((session) => formatSessionReference(session.reference)),
-      );
-      const visibleNewSessions = event.newSessionRefs.filter((reference) => {
-        const key = formatSessionReference(reference);
-        return !previousSessionKeys.has(key) && visibleSessionKeys.has(key);
-      }).length;
-      console.debug("live.session_projection", {
-        window_from: activeWindow.from,
-        window_to: activeWindow.to,
-        before_sessions: currentProjection.sessions.length,
-        changed_sessions: event.changedSessionHeads.length,
-        projection_related_sessions: event.projectionRelatedSessionHeads?.length ?? 0,
-        removed_sessions: event.removedSessionRefs.length,
-        after_sessions: projection.sessions.length,
-        visible_added_sessions: projection.visibleAddedSessions,
-        visible_removed_sessions: projection.visibleRemovedSessions,
-        visible_new_sessions: visibleNewSessions,
-      });
-      queryClient.setQueryData<SessionProjection>(projectionKey, {
-        ...currentProjection,
-        sessions: projection.sessions,
-      });
+      let visibleNewSessions = 0;
+      if (currentProjection) {
+        const projection = applyProjectionEvent(currentProjection.sessions, event, activeWindow);
+        const visibleSessionKeys = new Set(
+          projection.sessions.map((session) => formatSessionReference(session.reference)),
+        );
+        const previousSessionKeys = new Set(
+          currentProjection.sessions.map((session) => formatSessionReference(session.reference)),
+        );
+        visibleNewSessions = event.newSessionRefs.filter((reference) => {
+          const key = formatSessionReference(reference);
+          return !previousSessionKeys.has(key) && visibleSessionKeys.has(key);
+        }).length;
+        console.debug("live.session_projection", {
+          window_from: activeWindow.from,
+          window_to: activeWindow.to,
+          before_sessions: currentProjection.sessions.length,
+          changed_sessions: event.changedSessionHeads.length,
+          projection_related_sessions: event.projectionRelatedSessionHeads?.length ?? 0,
+          removed_sessions: event.removedSessionRefs.length,
+          after_sessions: projection.sessions.length,
+          visible_added_sessions: projection.visibleAddedSessions,
+          visible_removed_sessions: projection.visibleRemovedSessions,
+          visible_new_sessions: visibleNewSessions,
+        });
+        queryClient.setQueryData<SessionProjection>(projectionKey, {
+          ...currentProjection,
+          sessions: projection.sessions,
+        });
+      }
       await invalidateLiveSessionDerivedQueries(queryClient, event);
       const forceAggregateRefresh = !sameWindow(liveAggregateWindowRef.current, activeWindow);
       const refreshAggregates = () => {
@@ -399,12 +438,12 @@ export function useSessionStore(window: AppConfig["window"] | null, loadDashboar
       }
       return { visibleNewSessions };
     },
-    [pendingProjectionLoads, queryClient, reload, window],
+    [loadSessions, pendingProjectionLoads, queryClient, reload, window],
   );
 
   const resyncLiveState = useCallback(async (): Promise<void> => {
     if (!window) return;
-    await Promise.all([reload(), invalidateQueriesOutsideReload(queryClient)]);
+    await Promise.all([reload(true), invalidateQueriesOutsideReload(queryClient)]);
   }, [queryClient, reload, window]);
 
   const retryLoad = useCallback(async (): Promise<void> => {
@@ -423,6 +462,13 @@ export function useSessionStore(window: AppConfig["window"] | null, loadDashboar
   }, [refetchProjection, window]);
 
   const agents = hasSessionData ? agentsQuery.data : EMPTY_AGENTS;
+  const sessions = hasSessionData
+    ? (projectionQuery.data?.sessions ?? EMPTY_SESSIONS)
+    : EMPTY_SESSIONS;
+  const sessionCount =
+    projectionQuery.data !== undefined
+      ? projectionQuery.data.sessions.length
+      : agents.reduce((sum, agent) => sum + agent.count, 0);
   const projectPage = projectsQuery.data ?? EMPTY_PROJECT_PAGE;
   const projects = projectPage.projects;
   const projectsLoading = window === null || projectsQuery.isPending;
@@ -439,15 +485,19 @@ export function useSessionStore(window: AppConfig["window"] | null, loadDashboar
   const agentCatalog = useMemo(() => createAgentCatalog(agents), [agents]);
   const validAgentKeys = useMemo(() => new Set(agentCatalog.byKey.keys()), [agentCatalog.byKey]);
   const loadFailed =
-    (projectionQuery.isError && projectionQuery.data === undefined) ||
+    (blockOnSessions && projectionQuery.isError && projectionQuery.data === undefined) ||
     (agentsQuery.isError && agentsQuery.data === undefined);
   const error = loadFailed ? t("Failed to load session data for the selected time window.") : null;
 
   return {
     window: hasSessionData ? window : null,
     agents,
-    sessions: hasSessionData ? projectionQuery.data.sessions : EMPTY_SESSIONS,
-    sessionListLoad: sessionListLoad(projectionQuery),
+    sessions,
+    sessionCount,
+    sessionListLoad:
+      !loadSessions && projectionQuery.data === undefined
+        ? ({ status: "complete" } as const)
+        : sessionListLoad(projectionQuery),
     projects,
     projectPage,
     projectsError,
@@ -456,7 +506,7 @@ export function useSessionStore(window: AppConfig["window"] | null, loadDashboar
     loading: window === null || (!loadFailed && !hasSessionData),
     loadPending:
       window === null ||
-      projectionQuery.isFetching ||
+      (loadSessions && projectionQuery.isFetching) ||
       agentsQuery.isFetching ||
       projectsQuery.isFetching ||
       (loadDashboard && dashboardQuery.isFetching),

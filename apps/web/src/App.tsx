@@ -10,6 +10,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { Link, useLocation, useMatches, useNavigate } from "react-router-dom";
@@ -24,7 +25,7 @@ import { useBookmarks } from "./hooks/useBookmarks";
 import { useModelPricing } from "./hooks/useModelPricing";
 import { useSidebarModel } from "./hooks/useSidebarModel";
 import { useNodes } from "./hooks/useNodes";
-import { useSessionStore } from "./hooks/useSessionStore";
+import { useSessionStore, type SessionProjectionMode } from "./hooks/useSessionStore";
 import { useAppConfig } from "./hooks/useAppConfig";
 import { useProjectLookup } from "./hooks/useProjects";
 import { useWindowLoadTelemetry } from "./hooks/useWindowLoadTelemetry";
@@ -43,12 +44,10 @@ import {
 } from "./components/app/AppRouteContent";
 import { AppPageHeader, AppPageHero } from "./components/app/AppPageHeader";
 import { AppToasts } from "./components/app/AppToasts";
-import { MobileBottomNav } from "./components/app/MobileBottomNav";
 import {
   MobileSessionDockContext,
   type SessionDockOverride,
 } from "./components/app/MobileSessionDockContext";
-import { MobileUtilityMenu } from "./components/app/MobileUtilityMenu";
 import { SessionHeaderActions } from "./components/app/SessionHeaderActions";
 import { ChevronLeft } from "./components/ui/icons";
 import { TimeRangeControl } from "./components/app/TimeRangeControl";
@@ -70,8 +69,38 @@ import { useCopySessionAsMarkdown } from "./hooks/useCopySessionAsMarkdown";
 import { useMobileScrollRestoration } from "./hooks/useMobileScrollRestoration";
 import { useSessionAliasDialog } from "./hooks/useSessionAliasDialog";
 import { APP_ROUTE_IDS } from "./lib/app-routes";
+import { readSearchUrlState } from "./lib/search";
 import { formatTimeWindowLabel } from "./lib/scan-format";
 import { cn } from "./lib/utils";
+
+const MOBILE_MEDIA_QUERY = "(max-width: 1024px)";
+
+function subscribeMobileViewport(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return () => {};
+  }
+  const mq = window.matchMedia(MOBILE_MEDIA_QUERY);
+  mq.addEventListener("change", onStoreChange);
+  return () => mq.removeEventListener("change", onStoreChange);
+}
+
+function getMobileViewportSnapshot(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia(MOBILE_MEDIA_QUERY).matches;
+}
+
+const MobileBottomNav = lazy(() =>
+  import("./components/app/MobileBottomNav").then((module) => ({
+    default: module.MobileBottomNav,
+  })),
+);
+const MobileUtilityMenu = lazy(() =>
+  import("./components/app/MobileUtilityMenu").then((module) => ({
+    default: module.MobileUtilityMenu,
+  })),
+);
 
 const NodePanel = lazy(() =>
   import("./components/nodes/NodePanel").then((module) => ({
@@ -112,11 +141,31 @@ export default function App() {
   const timeWindowController = useTimeWindow(appConfig.config?.window);
   const { timeWindow } = timeWindowController;
   const routeMatches = useMatches();
-  const sessionStore = useSessionStore(timeWindow, routeMatches.at(-1)?.id === APP_ROUTE_IDS.root);
+  const location = useLocation();
+  const activeRouteId = routeMatches.at(-1)?.id;
+  const searchActiveFromUrl = useMemo(
+    () => readSearchUrlState(new URLSearchParams(location.search)).active,
+    [location.search],
+  );
+  // Root and projects routes render from aggregates; search and session routes
+  // stay interactive immediately while loading the session projection in the background.
+  const sessionMode: SessionProjectionMode = searchActiveFromUrl
+    ? "background"
+    : activeRouteId === APP_ROUTE_IDS.root || activeRouteId === APP_ROUTE_IDS.projects
+      ? "off"
+      : activeRouteId === APP_ROUTE_IDS.session || activeRouteId === APP_ROUTE_IDS.sourceSession
+        ? "background"
+        : "blocking";
+  const sessionStore = useSessionStore(
+    timeWindow,
+    activeRouteId === APP_ROUTE_IDS.root,
+    sessionMode,
+  );
   const {
     activeAgents,
     agentCatalog,
     sessions,
+    sessionCount,
     sessionListLoad,
     projects,
     projectPage,
@@ -134,8 +183,12 @@ export default function App() {
   const loading = appConfig.loading || (!appConfig.error && sessionStore.loading);
   const error = appConfig.error ?? sessionStore.error;
   const retryLoad = appConfig.error ? appConfig.retry : sessionStore.retryLoad;
+  const isMobileViewport = useSyncExternalStore(
+    subscribeMobileViewport,
+    getMobileViewportSnapshot,
+    () => false,
+  );
 
-  const location = useLocation();
   useEffect(() => {
     preloadRouteChunk(location.pathname);
   }, [location.pathname]);
@@ -223,7 +276,11 @@ export default function App() {
     [sessions, activeAgents, resolvedProjects],
   );
 
-  const search = useSessionSearch(sessionIndexes, loadedWindow);
+  const search = useSessionSearch(
+    sessionIndexes,
+    loadedWindow,
+    sessionListLoad.status === "loading" && sessions.length === 0,
+  );
   const searchControlsRef = useRef<SearchControlsHandle>(null);
   const {
     activeSearchQuery,
@@ -292,7 +349,7 @@ export default function App() {
       appConfig.loading || (!appConfig.error && (sessionStore.loadPending || bookmarksLoading)),
     error: error ?? sessionsError ?? sessionStore.loadError ?? bookmarksError,
     agentCount: sessionStore.agents.length,
-    sessionCount: sessionStore.sessions.length,
+    sessionCount,
   });
 
   const [projectAgentFilter, setProjectAgentFilter] = useState<{
@@ -350,6 +407,7 @@ export default function App() {
     applyLiveEvent,
     resyncLiveState,
     setScanStatus,
+    enabled: !loading,
   });
 
   const sessionAliases = useSessionAliasDialog(reload);
@@ -767,7 +825,7 @@ export default function App() {
               isSearchMode,
               shortcutHelpOpen,
               hubEnabled,
-              sessionCount: sessions.length,
+              sessionCount,
               pricingAttentionCount: pricingPending ? null : pricingAttentionCount,
               pricingError,
               theme,
@@ -805,17 +863,19 @@ export default function App() {
               mobileLeft={mobileSessionBackLink}
               actions={headerActions}
               mobileUtility={
-                !sessionRouteActive ? (
-                  <MobileUtilityMenu
-                    hubEnabled={hubEnabled}
-                    sessionCount={sessions.length}
-                    pricingAttentionCount={pricingPending ? null : pricingAttentionCount}
-                    pricingError={pricingError}
-                    onOpenPricing={() => openPricingDrawer(sidebarPricingTab)}
-                    onManageNodes={() => setNodesPanelOpen(true)}
-                    theme={theme}
-                    onChangeTheme={setTheme}
-                  />
+                !sessionRouteActive && isMobileViewport ? (
+                  <Suspense fallback={<div aria-hidden="true" className="size-8 shrink-0" />}>
+                    <MobileUtilityMenu
+                      hubEnabled={hubEnabled}
+                      sessionCount={sessionCount}
+                      pricingAttentionCount={pricingPending ? null : pricingAttentionCount}
+                      pricingError={pricingError}
+                      onOpenPricing={() => openPricingDrawer(sidebarPricingTab)}
+                      onManageNodes={() => setNodesPanelOpen(true)}
+                      theme={theme}
+                      onChangeTheme={setTheme}
+                    />
+                  </Suspense>
                 ) : undefined
               }
             />
@@ -823,40 +883,44 @@ export default function App() {
               locationPath={location.pathname}
               mode={viewState.mode}
               searchActive={isSearchMode}
-              sessionCount={sessions.length}
+              sessionCount={sessionCount}
               intro={intro}
             >
               {content}
             </AppMainContent>
             <AppToasts messages={[sessionCopyNotice, liveNotice]} notices={floatingNotices} />
           </main>
-          <MobileBottomNav
-            model={{
-              viewState,
-              isSearchMode,
-              projects: resolvedProjects,
-              projectCount: projectPage.summary.projects,
-              projectsLoading,
-              projectsError,
-              selectedProjectNavigationId,
-              bookmarkedSessions,
-              bookmarksLoading,
-              bookmarksError,
-              agentCatalog,
-            }}
-            actions={{
-              onOpenSearch: openSearchAndFocus,
-              onCloseSearch: closeSearch,
-              onRetryProjects: () => void retryProjects(),
-              onRetryBookmarks: () => void refreshBookmarks(),
-              onToggleBookmark: toggleBookmark,
-              onCopySessionAsMarkdown: (sessionHead) => void copySessionAsMarkdown(sessionHead),
-              onRenameBookmarkedSession: sessionAliases.openBookmark,
-            }}
-            sessionDock={sessionRouteActive ? sessionDock : null}
-            quickNavOpen={quickNavOpen}
-            onCloseQuickNav={closeQuickNav}
-          />
+          {isMobileViewport ? (
+            <Suspense fallback={null}>
+              <MobileBottomNav
+                model={{
+                  viewState,
+                  isSearchMode,
+                  projects: resolvedProjects,
+                  projectCount: projectPage.summary.projects,
+                  projectsLoading,
+                  projectsError,
+                  selectedProjectNavigationId,
+                  bookmarkedSessions,
+                  bookmarksLoading,
+                  bookmarksError,
+                  agentCatalog,
+                }}
+                actions={{
+                  onOpenSearch: openSearchAndFocus,
+                  onCloseSearch: closeSearch,
+                  onRetryProjects: () => void retryProjects(),
+                  onRetryBookmarks: () => void refreshBookmarks(),
+                  onToggleBookmark: toggleBookmark,
+                  onCopySessionAsMarkdown: (sessionHead) => void copySessionAsMarkdown(sessionHead),
+                  onRenameBookmarkedSession: sessionAliases.openBookmark,
+                }}
+                sessionDock={sessionRouteActive ? sessionDock : null}
+                quickNavOpen={quickNavOpen}
+                onCloseQuickNav={closeQuickNav}
+              />
+            </Suspense>
+          ) : null}
           {nodesPanelOpen ? (
             <Suspense fallback={null}>
               <NodePanel onClose={() => setNodesPanelOpen(false)} />
@@ -871,7 +935,7 @@ export default function App() {
                 agentCatalog={agentCatalog}
                 pricing={modelPricing}
                 scopeLabel={formatTimeWindowLabel(timeWindow)}
-                sessionCount={sessions.length}
+                sessionCount={sessionCount}
               />
             </Suspense>
           ) : null}

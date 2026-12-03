@@ -10,12 +10,16 @@ function jitter(delayMs: number): number {
   return delayMs + (Math.random() * 2 - 1) * spread;
 }
 
-export function createSessionUpdateSubscriber(access: RemoteAccess) {
+export function createSessionUpdateSubscriber(
+  access: RemoteAccess,
+  onStreamInterrupted?: () => void,
+) {
   return function subscribeSessionUpdates(
     onUpdate: (event: SessionsUpdatedEvent) => void,
     onScanStatus?: (event: ScanStatusEvent) => void,
     onReconnect?: () => void,
     onDisconnect?: () => void,
+    onConnected?: (revision?: number) => void,
   ): () => void {
     let disposed = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -40,6 +44,16 @@ export function createSessionUpdateSubscriber(access: RemoteAccess) {
     const connect = () => {
       const source = new EventSource(access.eventUrl("/api/events"));
       currentSource = source;
+
+      source.addEventListener("connected", (event) => {
+        if (!onConnected) return;
+        try {
+          const payload = JSON.parse(event.data) as { revision?: unknown };
+          onConnected(typeof payload.revision === "number" ? payload.revision : undefined);
+        } catch {
+          onConnected(undefined);
+        }
+      });
 
       source.addEventListener("sessions-updated", (event) => {
         try {
@@ -68,6 +82,9 @@ export function createSessionUpdateSubscriber(access: RemoteAccess) {
       };
 
       source.onerror = () => {
+        // Drop any prior server revision floor once an established stream breaks so a
+        // fast server restart cannot trigger stale-revision loops before `connected`.
+        if (hasConnectedOnce) onStreamInterrupted?.();
         if (source.readyState !== EventSource.CLOSED) {
           disconnectTimer ??= setTimeout(() => {
             disconnectTimer = undefined;

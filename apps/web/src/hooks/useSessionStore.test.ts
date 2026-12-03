@@ -484,4 +484,34 @@ describe("useSessionStore", () => {
     await waitFor(() => expect(fetchBookmarks).toHaveBeenCalledOnce());
     expect(fetchOverrides).not.toHaveBeenCalled();
   });
+
+  it("cancels an in-flight cold-start projects query during resync instead of caching its stale response", async () => {
+    const firstProjects = deferred<ApiProjectPage>();
+    const freshProjectPage: ApiProjectPage = {
+      ...projectPage,
+      projects: [{ identityKind: "path", identityKey: "p2" } as ApiProjectGroup],
+    };
+    vi.mocked(api.fetchProjects)
+      .mockReturnValueOnce(firstProjects.promise)
+      .mockResolvedValueOnce(freshProjectPage);
+
+    const { Wrapper } = createQueryWrapper();
+    const { result } = renderHook(() => useSessionStore(config.window, true, "off"), {
+      wrapper: Wrapper,
+    });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(api.fetchProjects).toHaveBeenCalledOnce();
+    expect(result.current.projectsLoading).toBe(true);
+
+    let resyncPromise!: Promise<void>;
+    act(() => {
+      resyncPromise = result.current.resyncLiveState();
+    });
+    await waitFor(() => expect(api.fetchProjects).toHaveBeenCalledTimes(2));
+    firstProjects.resolve(projectPage);
+    await act(() => resyncPromise);
+
+    await waitFor(() => expect(result.current.projects).toEqual(freshProjectPage.projects));
+    expect(api.fetchProjects).toHaveBeenCalledTimes(2);
+  });
 });
