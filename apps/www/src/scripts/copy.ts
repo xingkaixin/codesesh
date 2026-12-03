@@ -34,6 +34,7 @@ export function bindCopyButtons() {
   const status = document.querySelector<HTMLElement>("[data-copy-value-status]");
   document.querySelectorAll<HTMLButtonElement>("[data-copy-value]").forEach((button) => {
     const text = button.querySelector<HTMLElement>("[data-copy-text]");
+    const errorToast = button.parentElement?.querySelector<HTMLElement>("[data-copy-error]");
     const icons = button.querySelectorAll<HTMLElement>("[data-copy-icon]");
     const showIcon = (name: string) =>
       icons.forEach((icon) => {
@@ -45,8 +46,14 @@ export function bindCopyButtons() {
       const value = button.dataset.copyValue ?? "";
       const copied = await copyText(value);
       const feedback = (copied ? button.dataset.copiedLabel : button.dataset.copyFailedLabel) ?? "";
-      if (text) text.textContent = feedback;
+      if (text)
+        text.textContent = (copied ? button.dataset.copiedLabel : button.dataset.copyLabel) ?? "";
       if (status) status.textContent = feedback;
+      if (errorToast) {
+        errorToast.textContent = copied ? "" : feedback;
+        errorToast.classList.toggle("sr-only", copied);
+        errorToast.classList.toggle("copy-error-toast", !copied);
+      }
       showIcon(copied ? "done" : "idle");
       if (copied) {
         const isInstall = INSTALL_COMMAND_RE.test(value);
@@ -56,10 +63,18 @@ export function bindCopyButtons() {
         });
       }
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        if (text) text.textContent = button.dataset.copyLabel ?? "";
-        showIcon("idle");
-      }, 1600);
+      timer = window.setTimeout(
+        () => {
+          if (text) text.textContent = button.dataset.copyLabel ?? "";
+          if (errorToast) {
+            errorToast.textContent = "";
+            errorToast.classList.add("sr-only");
+            errorToast.classList.remove("copy-error-toast");
+          }
+          showIcon("idle");
+        },
+        copied ? 1600 : 3500,
+      );
     });
   });
 }

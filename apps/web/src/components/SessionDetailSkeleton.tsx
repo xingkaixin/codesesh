@@ -30,12 +30,6 @@ export function SessionDetailSkeleton() {
 
   return (
     <div aria-hidden className="mx-auto w-full max-w-[1440px] space-y-6 px-2 md:px-4">
-      <div className="space-y-2 pb-1">
-        <SkeletonBlock className="h-3 w-36" />
-        <SkeletonBlock className="h-7 w-72 max-w-full" />
-        <SkeletonBlock className="h-3.5 w-64 max-w-full" />
-      </div>
-
       <div className="space-y-3">
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {[0, 1, 2, 3].map((slot) => (

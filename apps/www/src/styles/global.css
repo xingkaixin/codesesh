@@ -793,6 +793,28 @@ mark {
   user-select: none;
 }
 
+.code-h {
+  position: relative;
+}
+
+.copy-error-toast {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 4;
+  max-width: min(320px, 100%);
+  padding: 5px 10px;
+  border: 1px solid var(--err-ink);
+  border-radius: 8px;
+  background: var(--err-soft);
+  color: var(--err-ink);
+  font: 500 11.5px/1.4 var(--sans);
+  letter-spacing: 0;
+  text-transform: none;
+  box-shadow: var(--sh-overlay);
+  white-space: normal;
+}
+
 @supports (interpolate-size: allow-keywords) {
   details.qa {
     interpolate-size: allow-keywords;

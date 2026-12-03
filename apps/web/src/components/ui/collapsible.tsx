@@ -70,6 +70,7 @@ export function Collapsible({
       className={cn("motion-collapsible", className)}
       data-open={open || undefined}
       aria-hidden={!open || undefined}
+      inert={!open}
     >
       <div className="motion-collapsible-inner">{mounted ? children() : null}</div>
     </div>

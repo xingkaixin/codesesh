@@ -315,15 +315,15 @@ export function ProjectsOverview({
       </div>
 
       <Panel className="overflow-hidden md:overflow-x-auto">
-        <table className="block w-full text-left text-xs md:table md:min-w-[640px] md:table-fixed">
+        <table className="block w-full text-left text-xs md:table md:min-w-[760px] md:table-fixed">
           <caption className="sr-only">{t("Projects")}</caption>
           <colgroup className="hidden md:table-column-group">
-            <col className="w-[40%]" />
-            <col className="w-[16%]" />
-            <col className="w-[10%]" />
-            <col className="w-[10%]" />
-            <col className="w-[10%]" />
-            <col className="w-[14%]" />
+            <col />
+            <col className="w-[112px]" />
+            <col className="w-[84px]" />
+            <col className="w-[88px]" />
+            <col className="w-[96px]" />
+            <col className="w-[124px]" />
           </colgroup>
           <thead className="hidden md:table-header-group">
             <tr className="border-b border-[var(--console-border)] text-[11px] text-[var(--console-muted)]">

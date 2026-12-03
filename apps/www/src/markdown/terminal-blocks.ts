@@ -83,6 +83,7 @@ function terminalBlock(source: string, meta: string | null | undefined, locale: 
           ]),
         ],
       ),
+      el("span", { className: ["sr-only"], ariaLive: "polite", dataCopyError: "" }, []),
     ]),
     el("pre", { tabIndex: 0 }, [el("code", {}, lines)]),
   ]);

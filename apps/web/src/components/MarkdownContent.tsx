@@ -156,10 +156,67 @@ function MarkdownCodeBlock({
   );
 }
 
-function MarkdownLocalImage({ src, alt, title }: { src: string; alt: string; title?: string }) {
+function parsePositiveDimension(value: string | number | undefined): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) && value > 0 ? value : undefined;
+  if (typeof value === "string") {
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function MarkdownLocalImage({
+  src,
+  alt,
+  title,
+  width,
+  height,
+}: {
+  src: string;
+  alt: string;
+  title?: string;
+  width?: string | number;
+  height?: string | number;
+}) {
   const [loaded, setLoaded] = useState(false);
+  const w = parsePositiveDimension(width);
+  const h = parsePositiveDimension(height);
+  const hasDimensions = w !== undefined && h !== undefined;
+
+  if (hasDimensions) {
+    return (
+      <span
+        className="relative my-2 inline-block max-h-[520px] max-w-full overflow-hidden rounded-md bg-[var(--console-surface-muted)] align-top"
+        style={{ aspectRatio: `${w} / ${h}`, width: `${w}px` }}
+      >
+        {!loaded ? (
+          <span aria-hidden="true" className="skeleton-shimmer absolute inset-0 block" />
+        ) : null}
+        <img
+          src={src}
+          alt={alt}
+          title={title}
+          width={w}
+          height={h}
+          loading="lazy"
+          onLoad={() => setLoaded(true)}
+          onError={() => setLoaded(true)}
+          className={`h-full w-full rounded-md object-contain transition-opacity duration-200 motion-reduce:transition-none ${
+            loaded ? "opacity-100" : "opacity-0"
+          }`}
+        />
+      </span>
+    );
+  }
+
   return (
-    <span className="relative my-2 block aspect-video max-h-[520px] w-full overflow-hidden rounded-md border border-[var(--console-border)] bg-[var(--console-surface-muted)]">
+    <span
+      className={
+        loaded
+          ? "inline-block max-w-full"
+          : "relative my-2 block min-h-[160px] w-full overflow-hidden rounded-md bg-[var(--console-surface-muted)]"
+      }
+    >
       {!loaded ? (
         <span aria-hidden="true" className="skeleton-shimmer absolute inset-0 block" />
       ) : null}
@@ -170,7 +227,7 @@ function MarkdownLocalImage({ src, alt, title }: { src: string; alt: string; tit
         loading="lazy"
         onLoad={() => setLoaded(true)}
         onError={() => setLoaded(true)}
-        className={`h-full w-full object-contain transition-opacity duration-200 motion-reduce:transition-none ${
+        className={`max-h-[520px] max-w-full rounded-md object-contain transition-opacity duration-200 motion-reduce:transition-none ${
           loaded ? "opacity-100" : "opacity-0"
         }`}
       />
@@ -189,7 +246,7 @@ const baseMarkdownComponents: Components = {
       <table>{children}</table>
     </div>
   ),
-  img: ({ src, alt, title }) => {
+  img: ({ src, alt, title, width, height }) => {
     const safeSrc = resolveLocalMediaSource(typeof src === "string" ? src : undefined);
     if (!safeSrc) {
       return (
@@ -199,7 +256,15 @@ const baseMarkdownComponents: Components = {
         </span>
       );
     }
-    return <MarkdownLocalImage src={safeSrc} alt={alt ?? ""} title={title} />;
+    return (
+      <MarkdownLocalImage
+        src={safeSrc}
+        alt={alt ?? ""}
+        title={title}
+        width={width}
+        height={height}
+      />
+    );
   },
 };
 

@@ -622,6 +622,8 @@ export default function App() {
           (officialAvailableCount > 0 || pricingOverrides.length > 0)
         ? "overrides"
         : "unmatched";
+  const showSessionHeroSkeleton =
+    !routeHeader.hero && sessionRouteActive && sessionPhase.kind === "loading";
   const intro = routeHeader.hero ? (
     <AppPageHero hero={routeHeader.hero}>
       {sessionSourceNodeId ? (
@@ -634,6 +636,12 @@ export default function App() {
         </Suspense>
       ) : null}
     </AppPageHero>
+  ) : showSessionHeroSkeleton ? (
+    <div aria-hidden="true" className="space-y-2 pb-1">
+      <div className="skeleton-shimmer h-3 w-36 rounded-sm" />
+      <div className="skeleton-shimmer h-7 w-72 max-w-full rounded-sm" />
+      <div className="skeleton-shimmer h-3.5 w-64 max-w-full rounded-sm" />
+    </div>
   ) : undefined;
   const hasFloatingNotices = Boolean(
     scanStatusVisible || pricingNoticeVisible || hubEnabled || sessionLoadNotice,
@@ -816,6 +824,7 @@ export default function App() {
               mode={viewState.mode}
               searchActive={isSearchMode}
               sessionCount={sessions.length}
+              hasFloatingNotices={hasFloatingNotices}
               intro={intro}
             >
               {content}

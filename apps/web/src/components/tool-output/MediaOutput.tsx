@@ -8,14 +8,14 @@ function MediaFigure({ item, highlightQuery }: { item: MediaItem; highlightQuery
   const [loaded, setLoaded] = useState(false);
   return (
     <figure className="overflow-hidden rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-muted)]">
-      <div className="relative aspect-video max-h-[520px] w-full overflow-hidden">
+      <div className={loaded ? "relative w-full" : "relative min-h-[160px] w-full"}>
         {!loaded ? <div aria-hidden="true" className="skeleton-shimmer absolute inset-0" /> : null}
         <img
           src={item.src}
           alt={item.alt}
           onLoad={() => setLoaded(true)}
           onError={() => setLoaded(true)}
-          className={`h-full w-full object-contain transition-opacity duration-200 motion-reduce:transition-none ${
+          className={`max-h-[520px] w-full object-contain transition-opacity duration-200 motion-reduce:transition-none ${
             loaded ? "opacity-100" : "opacity-0"
           }`}
           loading="lazy"

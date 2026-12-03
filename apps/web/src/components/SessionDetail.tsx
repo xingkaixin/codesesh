@@ -538,23 +538,25 @@ export function SessionDetail({
           </div>
           {sessionFind.open || filteredMessages.length > 0 ? (
             <div className="sticky top-[calc(46px+env(safe-area-inset-top,0px))] z-20 -mx-2 flex flex-col gap-2 bg-[var(--console-bg)] px-2 py-2.5 min-[1025px]:top-0 min-[1025px]:py-3">
-              <Collapsible open={sessionFind.open} className="hidden min-[1025px]:grid">
-                {() => (
-                  <SessionFindBar
-                    query={sessionFind.query}
-                    inputRef={sessionFind.inputRef}
-                    activeIndex={sessionFind.activeIndex}
-                    matchCount={sessionFind.matchCount}
-                    searching={sessionFind.searching}
-                    failed={sessionFind.failed}
-                    onRetry={sessionFind.retry}
-                    onChangeQuery={sessionFind.updateQuery}
-                    onPrev={sessionFind.goPrev}
-                    onNext={sessionFind.goNext}
-                    onClose={sessionFind.closeFind}
-                  />
-                )}
-              </Collapsible>
+              <div className="hidden min-[1025px]:block">
+                <Collapsible open={sessionFind.open}>
+                  {() => (
+                    <SessionFindBar
+                      query={sessionFind.query}
+                      inputRef={sessionFind.inputRef}
+                      activeIndex={sessionFind.activeIndex}
+                      matchCount={sessionFind.matchCount}
+                      searching={sessionFind.searching}
+                      failed={sessionFind.failed}
+                      onRetry={sessionFind.retry}
+                      onChangeQuery={sessionFind.updateQuery}
+                      onPrev={sessionFind.goPrev}
+                      onNext={sessionFind.goNext}
+                      onClose={sessionFind.closeFind}
+                    />
+                  )}
+                </Collapsible>
+              </div>
               {filteredMessages.length > 0 && (
                 <SessionMessageTimeline
                   entries={timelineEntries}
