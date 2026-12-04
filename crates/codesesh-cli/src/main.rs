@@ -31,7 +31,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     if std::env::var_os("MallocSpaceEfficient").is_none() {
         use std::os::unix::process::CommandExt;
-        // libmalloc reads this before main; exec preserves the PID and inherited I/O.
+        // libmalloc reads the setting before main; exec preserves the PID and inherited I/O.
         let error = match std::env::current_exe() {
             Ok(executable) => std::process::Command::new(executable)
                 .args(std::env::args_os().skip(1))
