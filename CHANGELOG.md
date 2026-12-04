@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.5.4] - 2026-12-04
+
+This release adapts the Web UI for mobile with a floating bottom navigation dock and installable PWA shell, adds multi-host binding, Tailscale remote access support, and an explicit `--no-auth` option, cuts backend query latency, wire bytes, and frontend bundle size, and eliminates layout shifts across the web console and product site. (#972–#981)
+
+### Features
+
+- Support comma-separated multiple bind addresses and hostnames in `--host` (preserving IPv6 scope IDs and deduplicating resolved targets on a shared port), and allow RFC 6598 shared address space (`100.64.0.0/10`) in Worker HTTP Hub checks for Tailscale networks. (#972)
+- Add an explicit `--no-auth` flag (mutually exclusive with `--auth`) to disable browser and API `access_token` checks on trusted private networks or behind authenticating reverse proxies, emitting a stderr warning when paired with `--remote-access` while keeping cross-origin checks, `--trust-proxy` HTTPS rules, Worker credentials, and saved `services/hub.json` configs intact. (#974)
+- Adapt the Web UI below `1025px` for mobile phones in Standalone and Hub modes with an installable PWA shell (`manifest.webmanifest`, app icons, dynamic `theme-color`, and safe-area touch defaults), a frosted floating bottom dock (`Search`, `Dashboard`, unified `Projects`/`Recent projects` tray, `Bookmarks` tray) that folds into a pill on scroll, a top-right `MobileUtilityMenu` popover, document-level scroll restoration (`useMobileScrollRestoration`), responsive project and timeline cards, and `SessionMobileDock` (`Navigation`, `Filters`, `Files`, and in-place `Find`). (#975)
+
+### Bug Fixes
+
+- Eliminate layout shifts across the Web UI and product site: enable `scrollbar-gutter: stable`, add fallback `@font-face` metric overrides and font preloads, align loading skeletons and pre-hydration shells, float async workspace notices (`AppToasts`) out of flow, lock swap/busy/copy button widths and reserve form error slots, synchronously parse intrinsic dimensions (including JPEG EXIF orientation 5–8) for inline `data:image/*` media, anchor `SessionTreeSidebar` scroll across live updates, pause off-screen showcase rotation, and stack showcase and install tab panels in shared grid cells. (#979)
+- Move top padding inside the `overflow-x-auto` wrapper in `OverviewDailyTokens` and tighten bar value labels so Y-axis tick labels and near-cap stacked bars are no longer clipped at the top of the chart. (#981)
+
+### Performance
+
+- Reduce backend query latency and memory allocations across `/api/dashboard`, `/api/projects`, `/api/pricing/unmatched`, `/api/search`, and session detail endpoints via `CROSS JOIN` + `prepare_cached` unpriced-bucket lookups, dense `CompactCostFacts` with interned model strings and shared `all_facts_cache`, `OnceLock`-cached `SessionTreeIndex`, DST-safe `DateCache` / exact local 2-hour `SlotCache`, single-term FTS fast path with weak ETag `304`, single-transaction detail reads with pre-read ETag `304` and zero-copy `parts_json` `RawValue` streaming, borrowed session page serialization, and `x-codesesh-revision` headers on `200`/`304` responses. (#980)
+- Shrink Web UI wire bytes and JavaScript bundles by keeping `/api/sessions` off `/` and `/projects` (and non-blocking on search/detail), replacing `@base-ui/react/popover` in `ScanStatusNotice` and `MobileUtilityMenu` with a lightweight portal popover (`usePopoverDialog`), lazy-loading mobile navigation, marking icon factories pure, stripping unused `remark-gfm` stringify code, preloading session route chunks, and connecting SSE after initial load settles with `x-codesesh-revision` reconciliation. (#980)
+
+### Build
+
+- Refresh Rust and npm dependencies, updating `anyhow` to 1.0.105, `zstd` to 0.14.5, `ryu-js` to 1.0.4, `async-compression` to 0.4.54, `@tanstack/react-query` to 5.108.4, `react-router-dom` to 7.18.7, `vite` to 8.4.0, `@types/node` to 22.20.7, and workspace lint, format, and test tooling (`oxlint`, `oxfmt`, `vitest`, `eslint`, `typescript-eslint`). (#976, #977, #978)
+
+### Documentation
+
+- Add English, Chinese, and Japanese Tailscale remote access guides (covering direct multi-`--host` MagicDNS, `tailscale serve` HTTPS proxies, loopback binding for userspace proxies, and `--no-auth`) and update CLI READMEs and `docs/guides/hub-worker.md`. (#972, #973, #974)
+
 ## [1.5.3] - 2026-11-29
 
 This patch lowers background CPU and I/O overhead across macOS file watching, incremental source fingerprinting, SQLite database discovery, local Git identity resolution, and active transcript parsing. It also moves per-source fingerprints into dedicated SQLite tables with incremental delta updates and adds Cursor, OpenCode, and Gemini CLI session history guides to the product site. (#963–#970)

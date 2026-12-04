@@ -101,6 +101,37 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.5.4",
+        date: "2026-12-04",
+        title: "Mobile PWA experience, Tailscale multi-host access, and faster, steadier pages",
+        summary:
+          "CodeSesh 1.5.4 brings a mobile-first web experience with floating bottom navigation and an installable PWA shell, adds multi-host binding, Tailscale remote access support, and an opt-in --no-auth mode for private networks, makes dashboard, project, search, and session loads significantly lighter and faster, and eliminates visual layout shifts across the web console and product site.",
+        direction:
+          "Make local AI coding history comfortable to browse from both desktop and phone over your own network, while keeping every view fast to open and visually steady.",
+        highlights: [
+          {
+            title: "Mobile Web UI with floating dock and PWA shell",
+            description:
+              "Phones get a frosted floating bottom dock for Search, Dashboard, Projects, and Bookmarks that folds into a compact pill as you scroll, a dedicated session dock for navigation, filters, files, and in-place find, reliable scroll restoration, and an installable PWA shell with dynamic light/dark theme colors.",
+          },
+          {
+            title: "Multi-host binding, Tailscale support, and --no-auth",
+            description:
+              "Bind one CodeSesh instance to multiple loopback, LAN, and Tailscale MagicDNS addresses via comma-separated --host values, let Workers connect over Tailscale's 100.64.0.0/10 range, and optionally disable browser token checks with --no-auth on trusted private networks or behind authenticating reverse proxies.",
+          },
+          {
+            title: "Lower backend latency, smaller bundles, and fewer wire bytes",
+            description:
+              "Compact cost-fact aggregation, indexed snapshot lookups, pre-read ETag 304 responses, deferred session-list loading, lighter popovers, and post-load SSE reconciliation cut server work and transfer size across the dashboard, project list, search, and session replay.",
+          },
+          {
+            title: "Layout-shift fixes across the console and site",
+            description:
+              "Stable scrollbars, matched loading skeletons, fallback font metrics, fixed-width action buttons, out-of-flow notices, EXIF-aware inline image sizing, and chart headroom fixes keep pages from jumping as content loads.",
+          },
+        ],
+      },
+      {
         version: "1.5.3",
         date: "2026-11-29",
         title: "Quieter background watching, faster incremental scans, and new agent guides",
@@ -1191,6 +1222,37 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.5.4",
+        date: "2026-12-04",
+        title: "移动端 PWA 体验、Tailscale 多地址访问，页面更快更稳",
+        summary:
+          "CodeSesh 1.5.4 为手机浏览器带来悬浮底部导航栏与可安装的 PWA 外壳，新增多地址 --host 绑定、Tailscale 远程访问支持与面向可信私网的 --no-auth 选项，显著降低首页、项目列表、搜索与会话详情的后端延迟与传输体积，并消除了控制台与产品站的各类布局跳动。",
+        direction:
+          "让本地 AI 编码历史无论在桌面端还是通过私网在手机上随时回看都顺手、迅速且界面稳定，不再被设备尺寸、加载卡顿或画面抖动打断。",
+        highlights: [
+          {
+            title: "移动端悬浮底栏与 PWA 外壳",
+            description:
+              "窄屏视口改用随滚动折叠的磨砂悬浮底栏，集中承载搜索、总览、项目与收藏入口；会话详情配备底部快捷栏，随时切换导航、筛选、文件与会话内查找，并支持可靠的滚动位置恢复和自适应浅色/深色主题色的 PWA 安装体验。",
+          },
+          {
+            title: "多地址绑定、Tailscale 适配与 --no-auth",
+            description:
+              "--host 支持逗号分隔同时监听回环、局域网与 Tailscale MagicDNS 地址，Worker HTTP 校验原生兼容 Tailscale 的 100.64.0.0/10 网段；在可信私网或前置鉴权反向代理后，可通过 --no-auth 显式关闭浏览器 token 校验并配套提供三语 Tailscale 指南。",
+          },
+          {
+            title: "更低的接口延迟与更轻的前端体积",
+            description:
+              "后端通过紧凑费用聚合、快照索引缓存、预读 ETag 304 与零拷贝流式输出加快总览、项目、搜索与详情响应；前端延后首页全量会话拉取、换用轻量弹窗并优化 SSE 建连与版本对账，大幅缩减页面传输字节和首屏加载时间。",
+          },
+          {
+            title: "消除控制台与产品站的布局跳动",
+            description:
+              "统一稳定滚动条、骨架屏几何对齐、字体回退度量、固定宽度交互按钮、浮出文档流的异步提示、按 EXIF 方向保留比例的内联图片占位以及每日 Token 图表顶部留白修复，让加载与交互过程不再晃动。",
+          },
+        ],
+      },
+      {
         version: "1.5.3",
         date: "2026-11-29",
         title: "后台监听更省电，增量扫描更快，并新增多款 Agent 指南",
@@ -2254,6 +2316,37 @@ export const changelogCopy = {
       itemsOne: "{count} 件",
     },
     releases: [
+      {
+        version: "1.5.4",
+        date: "2026-12-04",
+        title: "モバイル PWA 対応、Tailscale マルチホスト接続、表示の高速化と安定化",
+        summary:
+          "CodeSesh 1.5.4 では、フローティングボトムナビゲーションとインストール可能な PWA シェルを備えたモバイル向け Web UI を追加しました。さらにカンマ区切りの複数 --host バインド、Tailscale リモートアクセス、プライベート網向けの --no-auth オプションに対応し、バックエンド応答・転送サイズ・レイアウトシフトも大幅に改善しています。",
+        direction:
+          "デスクトップでも手元のスマートフォンからプライベートネットワーク経由でも、ローカル AI コーディング履歴を軽快かつ揺れのない画面で振り返れる体験を目指します。",
+        highlights: [
+          {
+            title: "フローティングドックと PWA シェルによるモバイル Web UI",
+            description:
+              "モバイル画面ではスクロールに応じてコンパクトに折りたたまれるボトムドックから検索・ダッシュボード・プロジェクト・ブックマークへ素早く移動できます。セッション詳細にも移動・フィルタ・ファイル・ページ内検索の専用ドック、スクロール位置復元、テーマ連動の PWA シェルを備えました。",
+          },
+          {
+            title: "複数 --host バインド、Tailscale 対応、--no-auth オプション",
+            description:
+              "ループバック・LAN・Tailscale MagicDNS アドレスを 1 回の起動でまとめてバインドでき、Worker のローカル接続チェックも Tailscale の 100.64.0.0/10 を許可します。信頼できるプライベート網や認証付きリバースプロキシ配下では --no-auth でブラウザのトークン認証を明示的に無効化でき、3 言語の Tailscale ガイドも追加しました。",
+          },
+          {
+            title: "API 遅延・転送量・フロントエンドバンドルを削減",
+            description:
+              "コンパクトなコスト集計、スナップショット索引キャッシュ、読み込み前 ETag 304、ゼロコピーストリーミングによりバックエンド処理を高速化。フロントエンドも不要な全件取得の遅延、軽量ポップオーバー化、初期表示後の SSE 接続とリビジョン照合で初回表示と再読み込みを軽くしました。",
+          },
+          {
+            title: "コンソールと製品サイトのレイアウトシフトを解消",
+            description:
+              "スクロールバー幅の固定、ローディングスケルトンとフォールバックフォントの整合、ボタン幅の固定、非同期通知のフローティング化、JPEG EXIF 向き対応のインライン画像サイズ予約、日次トークングラフ上部の見切れ修正により、読み込みや操作時のガタつきを抑えました。",
+          },
+        ],
+      },
       {
         version: "1.5.3",
         date: "2026-11-29",
