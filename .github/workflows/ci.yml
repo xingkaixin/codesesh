@@ -141,9 +141,13 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: rustup toolchain install 1.90.0 --profile minimal --component clippy,rustfmt
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          version: "2.0.0"
+      - name: Route Cargo commands through mbx
+        run: |
+          mbx setup
+          echo "${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: web-assets
@@ -176,7 +180,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install 1.90.0 --profile minimal --component clippy
+      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+        if: runner.os == 'macOS'
+        with:
+          version: "2.0.0"
+      - name: Route Cargo commands through mbx
+        if: runner.os == 'macOS'
+        run: |
+          mbx setup
+          echo "$HOME/Library/Application Support/mbx/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.os == 'Windows'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # macOS arm64 runs the same OS checks; the code has no CPU architecture branches.
