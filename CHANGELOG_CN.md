@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.5.4] - 2026-12-04
+
+本版为 Web 界面带来移动端适配与可安装的 PWA 外壳，新增多地址 `--host` 绑定、Tailscale 远程访问支持与显式 `--no-auth` 开关，大幅降低后端查询延迟、网络传输体积与前端打包大小，并消除了控制台与产品站的布局偏移问题。（#972–#981）
+
+### 功能
+
+- `--host` 支持传入逗号分隔的多个绑定地址或主机名（保留 IPv6 作用域 ID 并在同一端口去重监听），同时在 Worker HTTP Hub 地址校验中放行 RFC 6598 共享地址段（`100.64.0.0/10`）以适配 Tailscale 网络。（#972）
+- 新增显式 `--no-auth` 参数（与 `--auth` 互斥），支持在 Tailscale 等可信私网或前置鉴权反向代理后关闭浏览器与 API 的 `access_token` 校验；与 `--remote-access` 组合使用时向 stderr 输出警告，同时保持跨域校验、`--trust-proxy` HTTPS 约束、Worker 凭证以及已有 `services/hub.json` 配置兼容。（#974）
+- 针对 `< 1025px` 移动端视口适配单机与 Hub 模式 Web 界面：新增 PWA 外壳（`manifest.webmanifest`、应用图标、动态 `theme-color` 与安全区触控基线）、随滚动折叠为胶囊的悬浮底部导航栏（`Search`、`Dashboard`、合并的 `Projects`/`Recent projects` 托盘、`Bookmarks` 托盘）、右上角 `MobileUtilityMenu` 工具菜单、文档级移动端滚动位置恢复（`useMobileScrollRestoration`）、响应式项目与时间线卡片，以及会话详情底部 `SessionMobileDock`（导航、筛选、文件与原位查找）。（#975）
+
+### 修复
+
+- 消除 Web 控制台与产品站的布局偏移：启用 `scrollbar-gutter: stable`、补充字体回退度量覆盖与核心字体预加载、对齐骨架屏与水合前壳层、将异步状态提示浮出文档流（`AppToasts`）、锁定切换/加载/复制按钮宽度并预留表单报错槽位、同步解析内联 `data:image/*` 图片固有尺寸（含 JPEG EXIF 方向 5–8）、在实时更新时锚定 `SessionTreeSidebar` 滚动位置，并在产品站暂停离屏轮播及用共享网格单元堆叠展示与安装标签面板。（#979）
+- 将 `OverviewDailyTokens` 的顶部内边距移入 `overflow-x-auto` 容器并收紧柱顶数值间距，修复每日 Token 图表 Y 轴刻度与接近上限柱条数值被顶部裁切的问题。（#981）
+
+### 性能
+
+- 降低 `/api/dashboard`、`/api/projects`、`/api/pricing/unmatched`、`/api/search` 与会话详情接口的延迟和内存分配：未计价查询强制走 `idx_session_usage_bucket_unpriced` 并复用预编译语句；引入紧凑 `CompactCostFacts`、模型名驻留与跨接口共享的 `all_facts_cache`；在快照中用 `OnceLock` 缓存 `SessionTreeIndex` 并使用夏令时安全的 `DateCache` 与精确 2 小时本地 `SlotCache`；单关键词 FTS 快速路径支持弱 ETag `304`；会话详情合并至单只读事务并支持预读 ETag `304` 与零拷贝 `parts_json` `RawValue` 流式输出；分页响应借用零拷贝序列化，并在 `200`/`304` 响应附带 `x-codesesh-revision`。（#980）
+- 缩减 Web 端传输字节与 JS 包体积：首页与项目页不再预拉全量 `/api/sessions`（搜索与详情页改为非阻塞后台加载）；在 `ScanStatusNotice` 与 `MobileUtilityMenu` 中以轻量无障碍弹窗（`usePopoverDialog`）替代 `@base-ui/react/popover`；按需懒加载移动端导航；为图标工厂标记纯函数并剔除 `remark-gfm` 未使用的 stringify 代码；预加载会话详情路由分片，并将 SSE 延后至首屏稳定后连接且结合 `x-codesesh-revision` 补齐错过的更新。（#980）
+
+### 构建
+
+- 更新 Rust 与 npm 依赖：升级 `anyhow` 至 1.0.105、`zstd` 至 0.14.5、`ryu-js` 至 1.0.4、`async-compression` 至 0.4.54、`@tanstack/react-query` 至 5.108.4、`react-router-dom` 至 7.18.7、`vite` 至 8.4.0、`@types/node` 至 22.20.7，以及工作区 lint、格式化与测试工具链（`oxlint`、`oxfmt`、`vitest`、`eslint`、`typescript-eslint`）。（#976、#977、#978）
+
+### 文档
+
+- 新增中英日三语 Tailscale 远程访问指南（涵盖多 `--host` 直连 MagicDNS、`tailscale serve` HTTPS 反向代理、用户态代理回环绑定与 `--no-auth`），并同步更新 CLI README 与 `docs/guides/hub-worker.md`。（#972、#973、#974）
+
 ## [1.5.3] - 2026-11-29
 
 本补丁降低了 macOS 文件监听、增量来源指纹持久化、SQLite 会话库发现、本地 Git 身份解析和活跃会话增量解析中的后台 CPU 与 I/O 开销。同时将逐来源指纹迁入独立 SQLite 表以支持增量更新，并在产品站新增 Cursor、OpenCode 与 Gemini CLI 会话历史指南。（#963–#970）
