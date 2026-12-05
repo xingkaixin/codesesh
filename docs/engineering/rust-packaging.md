@@ -1,59 +1,16 @@
 # Rust 原生制品验证
 
-项目的构建和启动入口是 Rust CLI。本文说明原生打包与安装验收。版本从根 Cargo workspace 读取；平台包名为 `@codesesh/cli-*`，目标清单见 `crates/codesesh-cli/npm/targets.json`。
+版本以根 `Cargo.toml` workspace 版本为唯一来源；支持的四个原生目标与 `@codesesh/cli-*` 平台包定义在 `crates/codesesh-cli/npm/targets.json`（打包脚本在 `scripts/rust/`）。
 
-## 构建与打包
+## 平台支持边界
 
-需要 Node.js 22+、npm、Rust 1.90 工具链、对应 Rust target/linker，以及支持 gzip 的 tar（macOS/Linux 系统 tar 或 Windows 内置 bsdtar）。脚本自身无额外 npm 依赖。Windows 通过 Node 调用 npm-cli.js，避免 cmd shell 转义和 npm.cmd 的 execFile 问题。
+- 支持目标：`aarch64-apple-darwin`、`x86_64-apple-darwin`、`x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`。
+- **Linux 最低要求 glibc 2.35**：CI 与 Release 固定在 Ubuntu 22.04 原生 runner 构建并校验 `getconf GNU_LIBC_VERSION`；不支持更旧 glibc、musl 或 Linux arm64。npm 平台包的 `libc` 元数据不能替代实际 runner 验收。
+- **交叉编译不替代运行验收**：四个目标必须消费同一份先构建好的 Web 静态资源，并在各自目标平台完成构建与验收。
 
-先构建 Web，再在每个目标的原生 runner 上构建和验证。所有目标应消费同一份已构建 Web；构建脚本不会自行重建 Web。交叉编译需要额外配置 linker，不能替代对应平台运行验收。
+## 打包与验收约束
 
-```sh
-pnpm build:web
-node scripts/rust/build.mjs aarch64-apple-darwin
-node scripts/rust/pack.mjs aarch64-apple-darwin
-node scripts/rust/smoke.mjs --contracts
-```
-
-其他目标为 `x86_64-apple-darwin`、`x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`。省略 target 使用当前 OS/CPU。pack 可用第二个参数指定已构建二进制，例如：
-
-```sh
-node scripts/rust/pack.mjs aarch64-apple-darwin target/release/codesesh
-```
-
-输出位于忽略跟踪的 `artifacts/rust-packaging/<target>/`。每个目录包含平台 npm tgz、相同版本的主包 tgz、直接下载用的原生 tar.gz、SHA256SUMS 和 manifest.json。打包前检查 ELF/Mach-O/PE 架构；打包后解压两种渠道，验证其中二进制与输入文件 SHA-256 完全相同。Windows 原生压缩包包含 codesesh.exe。
-
-四个 runner 的目录汇总后运行：
-
-```sh
-node scripts/rust/verify-set.mjs
-```
-
-此检查要求四目标齐全、版本相同、制品哈希有效、四份主包完全相同，并核对每个平台 smoke-report.json 中的版本、二进制哈希、完整后端契约与内嵌 Web 验证结果，最后产生 release-set.json。报告必须来自相应平台的实际 smoke 执行。
-
-## Linux 支持边界
-
-首版 Linux 目标仅为 `x86_64-unknown-linux-gnu`，最低要求 **glibc 2.35**。CI 和 release
-固定使用 Ubuntu 22.04 原生 runner 运行完整构建、后端契约、Web 与安装验收，并记录
-`getconf GNU_LIBC_VERSION`。平台包的 glibc 标记不代替最低版本验收，实际结果以该 runner
-的报告为准。不支持更旧 glibc、musl 或 Linux arm64。
-
-macOS arm64/x64 与 Windows x64 目标不变。
-
-## npm 启动与安装验收
-
-模板位于 `crates/codesesh-cli/npm/`。打包脚本生成 package.json，所有 optionalDependencies 固定为 workspace 的精确版本，并设置 OS/CPU，Linux 平台包额外限定 glibc。主包只解析平台包、检查版本、启动进程、转发参数/环境/stdio/信号及退出码。没有安装脚本、网络下载、编译器依赖或旧后端回退。平台不支持、包缺失、版本不符和启动失败均明确报错。
-
-`node scripts/rust/smoke.mjs` 在带空格和中文的临时目录使用离线 npm install，显式禁用安装脚本并排除开发依赖。它校验安装后二进制哈希、直接执行、launcher 与 npm exec 的版本、帮助输出、错误退出码、平台包缺失错误，然后清理临时目录。
-
-`--contracts` 是完整验收的必要参数。它另外使用直接二进制和安装后的 npm launcher，分别运行已有后端进程契约，包括扫描、HTTP、持久化、SSE 更新和退出；还会读取内嵌首页、SPA 路由、JS/CSS 资源。结果写入 smoke-report.json，记录版本、Node/npm、二进制 hash 和验收时间。安装目录脱离仓库；最低 glibc 验收在上述 Ubuntu 22.04 runner 执行，完整浏览器流程另有门禁。纯安装 smoke 通过不能代替这些检查。
-
-```sh
-node --test scripts/rust/packaging.test.mjs
-```
-
-架构检查负例防止文本、截断文件、错误 CPU 或 OS 被误标成对应平台制品。
-
-## 根脚本与发布
-
-根 package:artifact 与 package:smoke 使用原生打包和安装验证，主包采用本文的 launcher 与精确版本 optionalDependencies。默认 build 先构建 Web，再构建内嵌资源的 release 二进制；源码启动使用 scripts/run-native.mjs。CI 按四个原生目标构建并验收，实际结果以对应运行报告为准。`scripts/rust/publish.mjs` 仅由 Release 工作流调用；它先核对注册表中同版本制品的实际摘要，再按平台包、主包顺序发布。发布授权和步骤见[发布指南](./release-guide.md)。
+- **零安装脚本与零回退**：npm 主包模板位于 `crates/codesesh-cli/npm/`，所有 `optionalDependencies` 绑定精确 workspace 版本；launcher 仅定位平台包、校验版本并转发参数/环境/stdio/信号/退出码，无 postinstall、无网络下载、无编译器依赖、无旧后端回退。
+- **架构与哈希校验**：`scripts/rust/pack.mjs` 打包前校验 ELF/Mach-O/PE 架构，打包后解压 npm 与原生归档验证与输入二进制 SHA-256 一致；`scripts/rust/packaging.test.mjs` 覆盖错误架构/截断文件负例。
+- **脱离仓库的真实安装验收**：`scripts/rust/smoke.mjs`（带 `--contracts`）在带空格与中文的仓库外临时目录以 `--ignore-scripts` 离线安装，同时验证直接二进制与 npm launcher 的版本、帮助、缺包错误、后端进程契约（扫描/HTTP/SSE/持久化/退出）与内嵌 Web 资源；纯安装 smoke 不能替代 `--contracts`。
+- **发布集合核验**：汇总四目标产物目录后运行 `scripts/rust/verify-set.mjs`，校验四目标齐全、版本一致、四份主包字节一致及各平台真实 `smoke-report.json` 完整，产出 `release-set.json`。
