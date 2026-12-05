@@ -1,75 +1,25 @@
-# CodeSesh anti-slop policy
+# CodeSesh Oxlint & anti-slop policy
 
-Judge a rule by the maintenance problems it prevents. Judge each diagnostic
-separately: fix an avoidable loss of information, document a justified exception
-at its exact location, or change a rule that cannot express a useful distinction.
-The number of existing violations is not a reason to disable a valuable rule.
+以规则防止的维护问题而非历史违规数决定是否启用。所有启用规则统一为 `error`（含测试），不设历史 baseline、测试目录豁免或 warning 过渡期；实际启用的规则列表以根 `.oxlintrc.json` 为准。
 
-## Enabled rules
+## 明确关闭的规则及理由
 
-All enabled rules use `error`, including in tests. There is no historical
-baseline, directory-wide test exemption, or warning-only adoption period.
+### anti-slop（6 条）
 
-| Rule | Maintenance purpose and local decision |
+| 规则 | 关闭原因 |
 | --- | --- |
-| `oxc/no-accumulating-spread`, `no-reduce-accumulator-copy` | Prevent repeatedly copying a growing accumulator. Keep both: they catch different copy forms. |
-| `no-chained-type-assertions`, `no-widen-then-assert` | Expose type erasure used to bypass incompatible contracts. Remove redundant casts and complete ordinary fixtures. Allow a local exception for a validated external envelope, bundled tuple data, or a deliberately partial boundary fixture. |
-| `no-known-value-widening` | Preserve information already known at the value's owner. Concrete object contracts and dictionaries with concrete value types are accepted. Erasure to `unknown`, `object`, or unsafe dictionary values remains checked, including supported local aliases. Recursive payload cleanup and heterogeneous endpoint fixtures have local exceptions. |
-| `no-unsafe-dictionary-type` | Reject dictionary values typed as `any`, `object`, or `{}`, including supported aliases/unions. `allowUnknown: true` accepts raw external JSON dictionaries: values must still be narrowed before use. This option does not exempt known-value erasure under the preceding rule. |
-| `no-module-mocking` | Make module replacement a reviewed test design decision. Existing OS home/path fixtures, worker protocol harnesses, injected persistence failures, HTTP client state tests, and call-through performance spies have per-call explanations. A new call still fails lint. Do not add production service layers merely to remove these exceptions. |
-| `no-object-parameters` | Require an actual parameter contract for internal operations. Keep three localized exceptions: a WeakMap identity token, arbitrary object sanitization, and native URL brand probing. |
-| `no-reflect-get`, `no-reflect-apply` | Prefer visible property/call contracts. Guarded property reads replace ordinary reflective reads. Two read-counting Proxy traps retain `Reflect.get` to preserve receiver semantics. |
-| `no-unknown-type-aliases` | Prevent naming an erased contract as though it were a domain type. |
-| `require-safety-comment-for-type-assertion` | With `scope: "type-escapes"`, require a nearby `SAFETY:` reason for assertions containing `any`/`never` and for consecutive assertions. Ordinary single domain casts and `as const` do not need repetitive commentary. Upstream's `scope: "all"` remains available. |
-| `require-readable-spacing` | Separate imports and top-level function, class, interface and type declarations. Keep local statement groups and adjacent overload signatures together. Check compatibility with oxfmt rather than introducing a second formatting preset. |
+| `no-array-filter-map` | 额外一次线性遍历本身不是维护缺陷，强行合并会掩盖意图并改变回调顺序与稀疏数组语义；累加器拷贝规则已覆盖实质性能风险。 |
+| `no-conditional-empty-object-spread` | 条件省略在 API payload、options 和 JSX props 中语义清晰，一刀切无法区分有意结构与意外空展开。 |
+| `no-shape-in-symbol-names` | 禁用 `Map`/`Set` 等词不能保证领域命名更准确。 |
+| `no-unknown-parameters` | JSON、SQLite、worker 消息与错误边界需要诚实的 `unknown` 输入，AST 规则无法区分边界输入与内部契约擦除。 |
+| `no-unknown-returns` | 边界读取器和递归工具 payload 透传合法返回 `unknown`，强行包装只会增加无意义概念。 |
+| `no-runtime-typeof` | 不可信历史文件、网络 payload 和浏览器能力需要运行时校验，规则无法判断校验边界。 |
 
-## Disabled rules
+### `@shadcn/lint`（4 条）
 
-These six rules are explicitly `off` because their current checks do not express
-the project's desired invariant. They are not disabled because cleanup is large.
+`apps/web/src` 仅启用 `shadcn/no-raw-colors` 与 `shadcn/no-unknown-classes`（例外按具体类名加入 `allow`，不用通配符）；Astro 产品站不在该范围。**不启用** `no-restyle`、`no-arbitrary-values`、`no-inline-styles`、`require-static-classes`，因为图表和虚拟列表需要动态尺寸。
 
-| Rule | Reason |
-| --- | --- |
-| `no-array-filter-map` | An extra linear traversal is not itself a maintenance defect. Blanket fusion can obscure intent and change callback order, indexes or sparse-array behavior. Accumulator-copy rules and existing growth-rate checks cover concrete performance risks. |
-| `no-conditional-empty-object-spread` | Conditional omission is meaningful for API payloads, options and JSX props. A blanket ban does not distinguish this from accidental structure. |
-| `no-shape-in-symbol-names` | Vocabulary restrictions do not establish whether a domain name is accurate; `Map`, `Set`, counts and references can be useful names. |
-| `no-unknown-parameters` | JSON, SQLite, worker messages and error boundaries need honest unknown inputs. The AST rule cannot reliably distinguish those from erased internal contracts. |
-| `no-unknown-returns` | Boundary readers and recursive tool payload preservation legitimately return unknown values. Renaming or wrapping them to evade the rule would add concepts without strengthening validation. |
-| `no-runtime-typeof` | Runtime validation is required for untrusted history files, network payloads and browser capabilities. The rule cannot identify where such validation belongs. |
+## 例外与升级
 
-## Findings addressed during adoption
-
-The initial scan of 736 files produced 10,705 diagnostics, including 8,544
-spacing reports. These were rule matches, not independent defects.
-
-- The Claude Code index cache erased its nested map type with `any`. It now
-  stores typed maps.
-- The Codex expression reader and log sanitizers returned broader types than
-  their implementations produced. Their contracts now preserve those values.
-- Many tests erased entire Agent instances to reach private caches. Typed field
-  access now retains method and cache checks; incomplete legacy cache fixtures
-  explain their intentional missing fields locally.
-- HTTP handler fixtures repeated `as never` at call sites. The partial Hono
-  context adaptation now lives at the fixture boundary and retains typed spies.
-- Scan status and session detail fixtures omitted required fields. Ordinary
-  fixtures now supply those fields; malformed-input tests explicitly retain
-  their invalid values.
-- Query cache tests now use a real QueryObserver, and the maintenance scheduler
-  accepts the single runner operation it actually uses.
-- Existing module mocks and the remaining partial browser/worker fixtures have
-  narrow explanations, with no exemption for new neighboring code.
-
-## Exceptions and upgrades
-
-Use `oxlint-disable-next-line anti-slop/<rule> -- <specific reason>` at the
-smallest relevant site. For unsafe assertions, also explain the invariant in a
-nearby `SAFETY:` comment. An exception must describe the boundary, required
-methods, invalid test input, or runtime invariant; “legacy” alone is not enough.
-`reportUnusedDisableDirectives: "error"` rejects stale suppressions.
-
-The normal workspace lint commands load the root plugin configuration.
-
-Keep `@oxlint/plugins` aligned with the installed Oxlint version. On upgrade,
-compare against the source revision in `UPSTREAM.md`, preserve the decisions
-above, and reassess diagnostics without adding a baseline.
-These AST rules are guardrails, not proof of complete type or complexity safety.
+- 例外写在最小作用域：`oxlint-disable-next-line anti-slop/<rule> -- <具体原因>`；不安全类型断言另需在附近写 `SAFETY:` 说明不变量，仅写 “legacy” 不可接受。`reportUnusedDisableDirectives: "error"` 自动拒绝过期豁免。
+- 升级 `@oxlint/plugins` 或 vendored anti-slop 时，与 `UPSTREAM.md` 记录的上游修订比对，保留上述本地决策并逐条复审新诊断，不引入 baseline。

@@ -156,7 +156,11 @@ jobs:
       - name: Verify generated contracts have no drift
         run: |
           pnpm generate:rust-contract
-          git diff --exit-code -- packages/contract/src/generated
+          drift=$(git status --porcelain --untracked-files=all -- packages/contract/src/generated)
+          if [ -n "$drift" ]; then
+            printf '%s\n' "$drift"
+            exit 1
+          fi
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 

@@ -9,7 +9,6 @@ const FACT_SPECS = [
   { document: "apps/www/public/llms-full.txt", fact: "agents" },
   { document: "apps/www/public/llms.txt", fact: "agents" },
   { document: "apps/www/public/index.md", fact: "agents" },
-  { document: "docs/design/scanning-and-caching.md", fact: "agent-source-kinds" },
   { document: "docs/architecture.md", fact: "agent-source-kinds" },
   { document: "docs/design/sqlite-storage.md", fact: "cache-schema-version" },
   { document: "README.md", fact: "node-version" },
