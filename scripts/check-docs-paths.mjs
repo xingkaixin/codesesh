@@ -6,29 +6,43 @@
  * inline code and fenced command or structure blocks. Prose and external
  * references are left alone.
  */
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const CHECKED_DOCUMENTS = [
+export const ROOT_CHECKED_DOCUMENTS = [
   "AGENTS.md",
   "CONTEXT.md",
   "README.md",
   "README_CN.md",
   "crates/codesesh-cli/README.md",
-  "docs/README.md",
-  "docs/product.md",
-  "docs/architecture.md",
-  "docs/engineering/performance.md",
-  "docs/design/scanning-and-caching.md",
-  "docs/design/sqlite-storage.md",
-  "docs/engineering/release-guide.md",
+  "packages/contract/README.md",
+  "tools/oxlint/anti-slop/POLICY.md",
 ];
+
+function listMarkdownFiles(root, base = root) {
+  if (!existsSync(root)) return [];
+  const files = [];
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const fullPath = join(root, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...listMarkdownFiles(fullPath, base));
+    } else if (entry.name.endsWith(".md")) {
+      files.push(relative(base, fullPath).replaceAll("\\", "/"));
+    }
+  }
+  return files.toSorted();
+}
+
+export function discoverCheckedDocuments(repoRoot) {
+  return [...ROOT_CHECKED_DOCUMENTS, ...listMarkdownFiles(join(repoRoot, "docs"), repoRoot)];
+}
 
 /** Directories a repository path must start with to be checked. */
 const REPO_ROOTS = ["packages/", "crates/", "apps/", "docs/", "scripts/", ".github/"];
 
 const FENCED_CODE_BLOCK = /```[^\n]*\n([\s\S]*?)```/g;
+const MARKDOWN_LINK = /(?<!!)\[[^\]\n]+\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 
 function cleanCodeToken(token) {
   return token.replace(/^[([{<'"`]+/, "").replace(/[\])}>'"`,;:]+$/, "");
@@ -82,12 +96,50 @@ export function findMissingPaths(repoRoot, documents) {
   return missing;
 }
 
+export function findDocsIndexIssues(repoRoot) {
+  const indexPath = join(repoRoot, "docs/README.md");
+  if (!existsSync(indexPath)) {
+    return [{ document: "docs/README.md", path: "docs/README.md", reason: "document not found" }];
+  }
+
+  const docsDir = join(repoRoot, "docs");
+  const indexContent = readFileSync(indexPath, "utf8");
+  const issues = [];
+  const linkedDocs = new Set();
+
+  for (const match of indexContent.matchAll(MARKDOWN_LINK)) {
+    const rawTarget = match[1].split("#")[0];
+    if (!rawTarget || /^(?:https?:|mailto:)/.test(rawTarget)) continue;
+    const resolved = resolve(docsDir, rawTarget);
+    if (!existsSync(resolved)) {
+      issues.push({ document: "docs/README.md", path: rawTarget, reason: "broken link" });
+      continue;
+    }
+    const rel = relative(repoRoot, resolved).replaceAll("\\", "/");
+    if (rel.startsWith("docs/") && rel.endsWith(".md")) linkedDocs.add(rel);
+  }
+
+  for (const doc of listMarkdownFiles(docsDir, repoRoot)) {
+    if (doc === "docs/README.md") continue;
+    if (!linkedDocs.has(doc)) {
+      issues.push({
+        document: "docs/README.md",
+        path: doc,
+        reason: "document not registered in docs/README.md",
+      });
+    }
+  }
+
+  return issues;
+}
+
 function main() {
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const missing = findMissingPaths(repoRoot, CHECKED_DOCUMENTS);
+  const documents = discoverCheckedDocuments(repoRoot);
+  const missing = [...findMissingPaths(repoRoot, documents), ...findDocsIndexIssues(repoRoot)];
 
   if (missing.length > 0) {
-    console.error("Documentation references paths that do not exist:");
+    console.error("Documentation path or index check failed:");
     for (const entry of missing) {
       console.error(
         `  - ${entry.document}: ${entry.path}${entry.reason ? ` (${entry.reason})` : ""}`,
@@ -96,7 +148,9 @@ function main() {
     process.exit(1);
   }
 
-  console.log(`Documentation paths resolve in ${CHECKED_DOCUMENTS.length} files`);
+  console.log(
+    `Documentation paths and docs/README.md index resolve across ${documents.length} files`,
+  );
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) main();
