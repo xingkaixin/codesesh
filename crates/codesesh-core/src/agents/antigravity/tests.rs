@@ -924,3 +924,77 @@ fn multi_workspace_selection_inherits_parent_and_refreshes_from_history() {
     let refreshed = scanner.refresh(Some(&[history_path])).unwrap();
     assert_eq!(dir_of(&refreshed.sessions, "greeting"), project_str);
 }
+
+#[test]
+fn unconfirmed_statuses_with_output_stay_unknown_and_interrupted_running_settles() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = fixture(temp.path());
+    let db = Connection::open(&path).unwrap();
+    db.execute("DELETE FROM steps", []).unwrap();
+
+    for (idx, status) in [(0_i64, 1_i64), (1, 5), (2, 6), (3, 99)] {
+        let payload = [
+            bytes(
+                5,
+                bytes(
+                    4,
+                    [bytes(1, format!("c-{idx}")), bytes(2, "run_command")].concat(),
+                ),
+            ),
+            bytes(140, bytes(2, bytes(1, "partial stdout"))),
+        ]
+        .concat();
+        db.execute(
+            "INSERT INTO steps (idx,step_type,status,step_payload) VALUES (?1,132,?2,?3)",
+            rusqlite::params![idx, status, payload],
+        )
+        .unwrap();
+    }
+
+    let user_1 = bytes(19, bytes(2, "Turn 1"));
+    let run_1 = bytes(
+        5,
+        bytes(4, [bytes(1, "r-1"), bytes(2, "run_command")].concat()),
+    );
+    let user_2 = bytes(19, bytes(2, "Turn 2"));
+    let run_2 = bytes(
+        5,
+        bytes(4, [bytes(1, "r-2"), bytes(2, "run_command")].concat()),
+    );
+    for (idx, kind, status, payload) in [
+        (4_i64, 14_i64, 3_i64, user_1),
+        (5, 132, 2, run_1),
+        (6, 14, 3, user_2),
+        (7, 132, 2, run_2),
+    ] {
+        db.execute(
+            "INSERT INTO steps (idx,step_type,status,step_payload) VALUES (?1,?2,?3,?4)",
+            rusqlite::params![idx, kind, status, payload],
+        )
+        .unwrap();
+    }
+
+    let mut sessions = scan_paths(&Pricing::bundled(), &[path], "antigravity-cli").unwrap();
+    crate::agents::complete_projections(&mut sessions[0]);
+    let statuses: Vec<ToolPartStatus> = sessions[0]
+        .detail
+        .messages
+        .iter()
+        .flat_map(|m| &m.parts)
+        .filter_map(|p| match p {
+            MessagePart::Tool { state, .. } => Some(state.status),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            ToolPartStatus::Unknown,
+            ToolPartStatus::Unknown,
+            ToolPartStatus::Unknown,
+            ToolPartStatus::Unknown,
+            ToolPartStatus::Unknown,
+            ToolPartStatus::Running,
+        ]
+    );
+}
