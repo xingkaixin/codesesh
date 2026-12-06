@@ -28,10 +28,14 @@ if (!guide) throw new Error(`Unknown guide: ${slug}`);
 const t = guideCopy[locale];
 const content = guide.copy[locale];
 const category = guideCategories.find((entry) => entry.key === guide.category)!;
-const others = guides.filter((entry) => entry.slug !== slug);
+const sameCategory = guides.filter(
+  (entry) => entry.category === guide.category,
+);
+const indexInCategory = sameCategory.indexOf(guide);
 const links = [
-  ...others.filter((entry) => entry.category === guide.category),
-  ...others.filter((entry) => entry.category !== guide.category),
+  ...sameCategory.slice(indexInCategory + 1),
+  ...sameCategory.slice(0, indexInCategory),
+  ...guides.filter((entry) => entry.category !== guide.category),
 ].slice(0, 2);
 const faqItems = content.faq ?? [];
 const toc = [
