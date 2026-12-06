@@ -16,15 +16,21 @@ OpenCode はローカルのセッション履歴を SQLite データベース `~
 
 CodeSesh は OpenCode の V1（`session`）と V2（`session_v2` / `session_message`）の両方のスキーマおよび V1→V2 移行中のデータベースに対応しています。
 
-## ターミナルから OpenCode セッションを再開する
+## OpenCode のセッション一覧を確認して再開する
 
-セッション ID がわかっている場合は、`opencode -s` でそのまま再開できます。
+まずターミナルでローカルのセッション一覧を表示し、対象のセッション ID を確認します：
+
+```sh
+opencode session list
+```
+
+取得したセッション ID を指定して再開します：
 
 ```sh
 opencode -s <session-id>
 ```
 
-CodeSesh のセッション詳細画面からは、作業ディレクトリ付きの `opencode -s <session-id>` コマンドをワンクリックでコピーできます。
+リポジトリ横断で本文・ツール出力・変更ファイルから探したい場合は、`npx codesesh --agent opencode --days 0` で CodeSesh を開き、詳細画面から作業ディレクトリ付きの `opencode -s <session-id>` コマンドをワンクリックでコピーできます。
 
 ## CodeSesh で OpenCode の履歴を検索・再生する
 

@@ -4,7 +4,7 @@ locale: en
 slug: session-history
 ---
 
-Most local AI coding agents store session history in hidden JSONL directories or SQLite databases under your home directory. Claude Code writes transcripts to `~/.claude/projects/` (and prompt history to `~/.claude/history.jsonl`), Codex writes `rollout-*.jsonl` files under `~/.codex/sessions/`, and tools like Cursor, OpenCode, and Gemini CLI each keep separate stores. CodeSesh indexes these local locations into one searchable Web UI without uploading your data.
+Most local AI coding agents save session history in hidden JSONL folders or SQLite databases under your home directory. Because each tool uses a different path, format, and retention rule, finding a decision made weeks ago across tools quickly breaks down. CodeSesh indexes supported local stores into one searchable Web UI without uploading your data.
 
 For tool-specific commands, directory layouts, and retention rules, read the dedicated guides for [Claude Code](/guides/claude-code-session-history/), [Codex](/guides/codex-session-history/), [Cursor](/guides/cursor-session-history/), [OpenCode](/guides/opencode-session-history/), and [Gemini CLI](/guides/gemini-cli-session-history/).
 
@@ -12,23 +12,18 @@ For tool-specific commands, directory layouts, and retention rules, read the ded
 
 `~` refers to your user home directory. CodeSesh reads these locations by default when scanning local agents:
 
-| Agent       | Default history path                                                                                                    | Environment override            | Native resume     |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------- | ----------------- |
-| Claude Code | `~/.claude/projects/`                                                                                                   | `CLAUDE_CONFIG_DIR`             | `claude --resume` |
-| Codex       | `~/.codex/sessions/`                                                                                                    | `CODEX_HOME`                    | `codex resume`    |
-| Cursor      | `~/Library/Application Support/Cursor/User` (macOS), `~/.config/Cursor/User` (Linux), `%APPDATA%\Cursor\User` (Windows) | `CURSOR_DATA_PATH`              | —                 |
-| OpenCode    | `~/.local/share/opencode/opencode.db`                                                                                   | `OPENCODE_DB` / `XDG_DATA_HOME` | `opencode -s`     |
-| Gemini CLI  | `~/.gemini/tmp/`                                                                                                        | `GEMINI_CLI_HOME`               | `gemini --resume` |
-| Droid       | `~/.factory/sessions/`                                                                                                  | `FACTORY_HOME_OVERRIDE`         | `droid --resume`  |
-| Pi          | `~/.pi/agent/sessions/`                                                                                                 | `PI_CODING_AGENT_DIR`           | `pi --session`    |
-| Antigravity | `~/.gemini/antigravity/conversations/`                                                                                  | `ANTIGRAVITY_CONVERSATIONS_DIR` | —                 |
+| Agent                                               | Default history path                                                                                                    | Environment override            | Native resume     |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------- | ----------------- |
+| [Claude Code](/guides/claude-code-session-history/) | `~/.claude/projects/`                                                                                                   | `CLAUDE_CONFIG_DIR`             | `claude --resume` |
+| [Codex](/guides/codex-session-history/)             | `~/.codex/sessions/`                                                                                                    | `CODEX_HOME`                    | `codex resume`    |
+| [Cursor](/guides/cursor-session-history/)           | `~/Library/Application Support/Cursor/User` (macOS), `~/.config/Cursor/User` (Linux), `%APPDATA%\Cursor\User` (Windows) | `CURSOR_DATA_PATH`              | —                 |
+| [OpenCode](/guides/opencode-session-history/)       | `~/.local/share/opencode/opencode.db`                                                                                   | `OPENCODE_DB` / `XDG_DATA_HOME` | `opencode -s`     |
+| [Gemini CLI](/guides/gemini-cli-session-history/)   | `~/.gemini/tmp/`                                                                                                        | `GEMINI_CLI_HOME`               | `gemini --resume` |
+| Droid                                               | `~/.factory/sessions/`                                                                                                  | `FACTORY_HOME_OVERRIDE`         | `droid --resume`  |
+| Pi                                                  | `~/.pi/agent/sessions/`                                                                                                 | `PI_CODING_AGENT_DIR`           | `pi --session`    |
+| Antigravity                                         | `~/.gemini/antigravity/conversations/`                                                                                  | `ANTIGRAVITY_CONVERSATIONS_DIR` | —                 |
 
-Start CodeSesh from a terminal that has the same environment variables as your coding tool. Variables such as `CLAUDE_CONFIG_DIR` and `CODEX_HOME` point to the tool's root directory, not directly to `projects/` or `sessions/`.
-
-Two common caveats apply across these stores:
-
-- **Codex archives:** The current Codex adapter scans `~/.codex/sessions/` and does not scan `~/.codex/archived_sessions/` by default.
-- **Claude Code prompt log vs. full transcripts:** `~/.claude/history.jsonl` stores terminal prompt history; full replies, tool calls, and subagent runs live under `~/.claude/projects/`.
+Start CodeSesh from a terminal that has the same environment variables as your coding tool. Variables such as `CLAUDE_CONFIG_DIR` and `CODEX_HOME` point to the tool's root directory, not directly to `projects/` or `sessions/`. For agent-specific file layouts, archive folders, and retention rules, open the corresponding guide linked in the table above.
 
 ## Native CLI resume vs. cross-project search
 
@@ -78,7 +73,7 @@ Replay reads recorded conversations and tool output without re-running commands 
 ## Troubleshoot missing sessions
 
 - **Check the time window.** Restart with `--days 0` or switch the UI range from 7 days to All. Remove restrictive `--from`, `--to`, `--cwd`, or `--agent` flags.
-- **Check retention and archive directories.** Claude Code deletes old local transcripts after `cleanupPeriodDays` (30 days by default), and Codex moves archived threads to `~/.codex/archived_sessions/`.
+- **Check retention and archive directories.** Claude Code deletes old local transcripts after `cleanupPeriodDays` (30 days by default). Codex moves archived threads into `~/.codex/archived_sessions/`, which CodeSesh scans alongside `sessions/`.
 - **Check environment variables.** Confirm `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or other custom data roots are exported in the same shell that runs CodeSesh.
 - **Wait for background indexing.** Initial backfill builds the search index in the background, so newly discovered older sessions may appear in the list before their full message text is searchable.
 - **Report reproducible parser issues.** If supported files exist and are readable but still do not appear, [open an issue](https://github.com/xingkaixin/codesesh/issues) with your CodeSesh version, agent name, and redacted error details.

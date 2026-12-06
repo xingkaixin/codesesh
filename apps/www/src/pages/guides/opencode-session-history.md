@@ -16,15 +16,21 @@ By default, OpenCode writes sessions, messages, tool calls, reasoning steps, and
 
 CodeSesh supports OpenCode V1 (`session`) and V2 (`session_v2` / `session_message`) database layouts, including databases mid-way through a V1-to-V2 migration.
 
-## Resume an OpenCode session from the terminal
+## List and resume OpenCode sessions from the terminal
 
-When you already know which session you want to continue, OpenCode's CLI accepts the session ID directly:
+List recent OpenCode sessions in your terminal to find a session ID:
+
+```sh
+opencode session list
+```
+
+Then pass the returned session ID to resume that thread:
 
 ```sh
 opencode -s <session-id>
 ```
 
-You can copy the exact `opencode -s <session-id>` command (with working directory context) from any OpenCode session detail page inside CodeSesh.
+When you need full-text search across repositories (prompts, tool output, or touched file paths), open CodeSesh with `npx codesesh --agent opencode --days 0` and copy the exact `opencode -s <session-id>` command (with working directory context) from any session detail page.
 
 ## Browse and search OpenCode history with CodeSesh
 

@@ -4,7 +4,7 @@ locale: ja
 slug: session-history
 ---
 
-多くのローカル AI コーディングエージェントは、ホームディレクトリ配下の隠し JSONL フォルダや SQLite データベースに会話履歴を保存します。Claude Code は `~/.claude/projects/`（入力履歴は `~/.claude/history.jsonl`）、Codex は `~/.codex/sessions/` の `rollout-*.jsonl` に保存し、Cursor、OpenCode、Gemini CLI などもそれぞれ独自の保存先を持ちます。CodeSesh はこれらのローカル記録を 1 つの Web UI に集約し、データを外部へ送信せずに検索・再生できます。
+多くのローカル AI コーディングエージェントは、ホームディレクトリ配下の隠し JSONL フォルダや SQLite データベースに会話履歴を分散保存します。保存形式や保持期間がツールごとに異なるため、複数ツールを併用すると過去の経緯をたどりにくくなります。CodeSesh はこれらのローカル記録を 1 つの Web UI に集約し、データを外部へ送信せずに検索・再生できます。
 
 ツール別の詳細な保存構成や再開コマンドは、[Claude Code](/ja/guides/claude-code-session-history/)、[Codex](/ja/guides/codex-session-history/)、[Cursor](/ja/guides/cursor-session-history/)、[OpenCode](/ja/guides/opencode-session-history/)、[Gemini CLI](/ja/guides/gemini-cli-session-history/) の各専用ガイドを参照してください。
 
@@ -12,23 +12,18 @@ slug: session-history
 
 `~` は現在のユーザーのホームディレクトリです。CodeSesh は標準で次の場所を読み込みます。
 
-| Agent       | 標準の保存先                                                                                                               | 環境変数による上書き            | 標準の再開コマンド |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | ------------------ |
-| Claude Code | `~/.claude/projects/`                                                                                                      | `CLAUDE_CONFIG_DIR`             | `claude --resume`  |
-| Codex       | `~/.codex/sessions/`                                                                                                       | `CODEX_HOME`                    | `codex resume`     |
-| Cursor      | `~/Library/Application Support/Cursor/User`（macOS）、`~/.config/Cursor/User`（Linux）、`%APPDATA%\Cursor\User`（Windows） | `CURSOR_DATA_PATH`              | —                  |
-| OpenCode    | `~/.local/share/opencode/opencode.db`                                                                                      | `OPENCODE_DB` / `XDG_DATA_HOME` | `opencode -s`      |
-| Gemini CLI  | `~/.gemini/tmp/`                                                                                                           | `GEMINI_CLI_HOME`               | `gemini --resume`  |
-| Droid       | `~/.factory/sessions/`                                                                                                     | `FACTORY_HOME_OVERRIDE`         | `droid --resume`   |
-| Pi          | `~/.pi/agent/sessions/`                                                                                                    | `PI_CODING_AGENT_DIR`           | `pi --session`     |
-| Antigravity | `~/.gemini/antigravity/conversations/`                                                                                     | `ANTIGRAVITY_CONVERSATIONS_DIR` | —                  |
+| Agent                                                  | 標準の保存先                                                                                                               | 環境変数による上書き            | 標準の再開コマンド |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | ------------------ |
+| [Claude Code](/ja/guides/claude-code-session-history/) | `~/.claude/projects/`                                                                                                      | `CLAUDE_CONFIG_DIR`             | `claude --resume`  |
+| [Codex](/ja/guides/codex-session-history/)             | `~/.codex/sessions/`                                                                                                       | `CODEX_HOME`                    | `codex resume`     |
+| [Cursor](/ja/guides/cursor-session-history/)           | `~/Library/Application Support/Cursor/User`（macOS）、`~/.config/Cursor/User`（Linux）、`%APPDATA%\Cursor\User`（Windows） | `CURSOR_DATA_PATH`              | —                  |
+| [OpenCode](/ja/guides/opencode-session-history/)       | `~/.local/share/opencode/opencode.db`                                                                                      | `OPENCODE_DB` / `XDG_DATA_HOME` | `opencode -s`      |
+| [Gemini CLI](/ja/guides/gemini-cli-session-history/)   | `~/.gemini/tmp/`                                                                                                           | `GEMINI_CLI_HOME`               | `gemini --resume`  |
+| Droid                                                  | `~/.factory/sessions/`                                                                                                     | `FACTORY_HOME_OVERRIDE`         | `droid --resume`   |
+| Pi                                                     | `~/.pi/agent/sessions/`                                                                                                    | `PI_CODING_AGENT_DIR`           | `pi --session`     |
+| Antigravity                                            | `~/.gemini/antigravity/conversations/`                                                                                     | `ANTIGRAVITY_CONVERSATIONS_DIR` | —                  |
 
-コーディングツールと同じ環境変数が有効なターミナルから CodeSesh を起動してください。`CLAUDE_CONFIG_DIR` や `CODEX_HOME` はツールのルートディレクトリを指し、`projects/` や `sessions/` を直接指すものではありません。
-
-確認時によくある注意点は以下の 2 点です。
-
-- **Codex のアーカイブ：** 現在の Codex アダプターは標準で `~/.codex/sessions/` を対象としており、`~/.codex/archived_sessions/` はスキャンしません。
-- **Claude Code の入力履歴と会話本体：** `~/.claude/history.jsonl` は入力プロンプトの履歴のみを記録し、応答やツール出力、サブエージェントの記録は `~/.claude/projects/` 配下に置かれます。
+コーディングツールと同じ環境変数が有効なターミナルから CodeSesh を起動してください。`CLAUDE_CONFIG_DIR` や `CODEX_HOME` はツールのルートディレクトリを指し、`projects/` や `sessions/` を直接指すものではありません。アーカイブ先や保持期間などツール固有の詳細は、上表の各専用ガイドを参照してください。
 
 ## 標準 CLI 再開とプロジェクト横断検索の使い分け
 
@@ -78,7 +73,7 @@ npx codesesh --days 0 --agent claudecode,codex
 ## 会話が見つからない場合の確認手順
 
 - **期間を確認する。** `--days 0` で再起動するか、画面の期間を「全期間」に切り替えます。`--from`、`--to`、`--cwd`、`--agent` の制限も外して確認してください。
-- **保持期間とアーカイブを確認する。** Claude Code は `cleanupPeriodDays`（既定 30 日）を過ぎた古い履歴を自動削除します。Codex では `archived_sessions/` に移動されていないか確認します。
+- **保持期間とアーカイブを確認する。** Claude Code は `cleanupPeriodDays`（既定 30 日）を過ぎた古い履歴を自動削除します。Codex のアーカイブ先 `~/.codex/archived_sessions/` は CodeSesh が `sessions/` とあわせてスキャンします。
 - **環境変数を確認する。** `CLAUDE_CONFIG_DIR` や `CODEX_HOME` などが CodeSesh を起動するシェルにも設定されているか確認してください。
 - **インデックス完了を待つ。** 初回の取り込みと全文索引はバックグラウンドで進むため、一覧に出てすぐは古い本文がまだ検索対象にならないことがあります。
 - **再現する解析問題を報告する。** 元ファイルが存在して読めるのに表示されない場合は、CodeSesh のバージョン、Agent 名、機密情報を除いたエラー内容を添えて [Issue を作成](https://github.com/xingkaixin/codesesh/issues)してください。

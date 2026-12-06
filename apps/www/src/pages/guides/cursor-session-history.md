@@ -16,6 +16,10 @@ By default, Cursor keeps its local state in the OS-standard application data dir
 
 Inside `state.vscdb`, Cursor writes Composer sessions and message bubbles to the `cursorDiskKV` table under `composerData:*`, `bubbleId:*`, and `bubble:*` keys. Because everything is stored as JSON blobs inside SQLite rather than plain Markdown or JSONL files, grep and file search cannot read it directly.
 
+## Where archived Cursor chats live
+
+Archiving a chat in Cursor hides it from the default active list in the sidebar rather than deleting it immediately. To view archived threads inside Cursor, enable the `Archived` filter in the Agents sidebar (or open the archive icon in versions that show it). CodeSesh reads and searches Composer and chat records present in `globalStorage/state.vscdb` across workspaces; if your Cursor version also writes JSONL transcripts under `~/.cursor/projects/<project>/agent-transcripts/`, you can inspect those files directly on disk.
+
 ## Search and replay Cursor history with CodeSesh
 
 Cursor lets you reopen chats inside the IDE, but searching across older workspaces, tracing tool outputs, or finding which conversation modified a specific file is difficult from the editor sidebar. CodeSesh opens `state.vscdb` in read-only mode, parses Composer sessions and tool calls, and builds a searchable local index on localhost.

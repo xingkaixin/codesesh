@@ -12,7 +12,7 @@ By default, Codex keeps its local files under `~/.codex/` (`~` is your home dire
 
 - **Active transcripts (`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`):** Each file is a JSONL transcript containing prompts, responses, reasoning, shell commands, patches, and token usage.
 - **Session title index (`~/.codex/session_index.jsonl`):** Maps thread IDs to display titles (`thread_name`). CodeSesh reads this index so renamed or titled Codex threads keep their names in search and lists.
-- **Archived threads (`~/.codex/archived_sessions/`):** Holds sessions you archived in Codex. The current CodeSesh Codex adapter scans `sessions/` only and does not scan `archived_sessions/` by default.
+- **Archived threads (`~/.codex/archived_sessions/`):** Holds sessions you archived in Codex. CodeSesh scans both `sessions/` and `archived_sessions/` by default, including compressed `rollout-*.jsonl.zst` archives, and preserves session identity across archiving and compression.
 
 Keep original JSONL files unchanged if you open them directly in an editor.
 
@@ -36,6 +36,12 @@ Resume a specific session by ID (for example, copied from CodeSesh or from a `ro
 
 ```sh
 codex resume <session-id>
+```
+
+To inspect archived files on disk directly from the shell:
+
+```sh
+ls -lt "${CODEX_HOME:-$HOME/.codex}/archived_sessions"
 ```
 
 ## Browse and search Codex history with CodeSesh
@@ -63,7 +69,7 @@ In the Web UI at `http://localhost:4521`, you can:
 
 ## Troubleshoot missing Codex sessions
 
-- **Check `archived_sessions/`.** If you archived a thread in Codex, it moved out of `~/.codex/sessions/` into `~/.codex/archived_sessions/`, which CodeSesh does not scan by default.
+- **Check `archived_sessions/` and compressed files.** CodeSesh scans both `sessions/` and `archived_sessions/` (including `.jsonl.zst` archives), but a corrupted archive file or a mismatched `CODEX_HOME` can prevent a thread from appearing.
 - **Pass `--days 0`.** Plain `npx codesesh` defaults to the last 7 local calendar days. Use `--days 0` or switch the UI time range to All to see older rollout files.
 - **Match `CODEX_HOME`.** Make sure the terminal launching CodeSesh exports the same `CODEX_HOME` value used when running Codex.
 - **Allow initial backfill to finish.** Large histories index in the background on first launch; wait for indexing to complete before searching older message text.
