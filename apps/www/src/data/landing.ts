@@ -111,6 +111,11 @@ interface LandingCopy {
     guideClaude: string;
     guideCodex: string;
     guideCursor: string;
+    guideOpenCode: string;
+    guideGemini: string;
+    guideLan: string;
+    guideTailscale: string;
+    guideMultiMachine: string;
     guideUsage: string;
     guideBackground: string;
     changelog: string;
@@ -375,6 +380,11 @@ export const copy = {
       guideClaude: "Claude Code 历史",
       guideCodex: "Codex 历史",
       guideCursor: "Cursor 历史",
+      guideOpenCode: "OpenCode 历史",
+      guideGemini: "Gemini CLI 历史",
+      guideLan: "局域网访问",
+      guideTailscale: "Tailscale 访问",
+      guideMultiMachine: "多机同步",
       guideUsage: "用量与成本核算",
       guideBackground: "后台服务",
       changelog: "更新日志",
@@ -583,6 +593,11 @@ export const copy = {
       guideClaude: "Claude Code history",
       guideCodex: "Codex history",
       guideCursor: "Cursor history",
+      guideOpenCode: "OpenCode history",
+      guideGemini: "Gemini CLI history",
+      guideLan: "LAN access",
+      guideTailscale: "Tailscale access",
+      guideMultiMachine: "Multi-machine sync",
       guideUsage: "Usage and costs",
       guideBackground: "Background services",
       changelog: "Changelog",
@@ -801,6 +816,11 @@ export const copy = {
       guideClaude: "Claude Code 履歴",
       guideCodex: "Codex 履歴",
       guideCursor: "Cursor 履歴",
+      guideOpenCode: "OpenCode 履歴",
+      guideGemini: "Gemini CLI 履歴",
+      guideLan: "LAN アクセス",
+      guideTailscale: "Tailscale アクセス",
+      guideMultiMachine: "マルチマシン同期",
       guideUsage: "使用量とコスト",
       guideBackground: "バックグラウンド実行",
       changelog: "更新履歴",

@@ -12,7 +12,7 @@ OpenAI Codex CLI 将本地活跃会话按日期保存为 `~/.codex/sessions/YYYY
 
 - **活跃会话（`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`）：** 每个文件为一条完整会话的 JSONL 记录，包含提示词、回复、思考步骤、终端命令、文件补丁与 Token 用量。
 - **标题索引（`~/.codex/session_index.jsonl`）：** 记录会话 ID 与标题（`thread_name`）的映射。CodeSesh 会读取该文件，确保在列表和搜索中显示正确标题。
-- **归档会话（`~/.codex/archived_sessions/`）：** 存放已在 Codex 中归档的对话。当前 CodeSesh 的 Codex 适配器默认只扫描 `sessions/`，不扫描 `archived_sessions/`。
+- **归档会话（`~/.codex/archived_sessions/`）：** 存放已在 Codex 中归档的对话。CodeSesh 默认同时扫描 `sessions/` 与 `archived_sessions/`，支持压缩的 `rollout-*.jsonl.zst` 归档，并在归档与压缩前后保持会话身份一致。
 
 如果直接用文本编辑器查看原始 JSONL 文件，请保持内容不被修改。
 
@@ -36,6 +36,12 @@ codex resume --last
 
 ```sh
 codex resume <session-id>
+```
+
+如需在终端直接查看磁盘上的归档文件列表：
+
+```sh
+ls -lt "${CODEX_HOME:-$HOME/.codex}/archived_sessions"
 ```
 
 ## 用 CodeSesh 浏览和搜索 Codex 历史会话
@@ -63,7 +69,7 @@ npx codesesh --agent codex --days 0 --cwd .
 
 ## 排查找不到 Codex 会话的常见原因
 
-- **检查 `archived_sessions/`：** 如果你在 Codex 里归档了该对话，文件会从 `sessions/` 移到 `archived_sessions/`，而 CodeSesh 默认不扫描归档目录。
+- **核对 `archived_sessions/` 与压缩文件：** CodeSesh 默认同时扫描 `sessions/` 与 `archived_sessions/`（含 `.jsonl.zst` 归档）；若某条归档对话仍未出现，请确认 `CODEX_HOME` 一致且压缩文件未损坏。
 - **使用 `--days 0`：** 直接运行 `npx codesesh` 默认只展示最近 7 天活跃的会话，查找旧记录时加 `--days 0` 或在界面切换为「全部」。
 - **核对 `CODEX_HOME`：** 确认启动 CodeSesh 的终端与运行 Codex 时使用相同的 `CODEX_HOME` 环境变量。
 - **等待首次索引完成：** 历史较多时首次扫描在后台运行，请等索引完成后再进行全文检索。

@@ -16,15 +16,21 @@ OpenCode 将本地历史会话保存在 SQLite 数据库 `~/.local/share/opencod
 
 CodeSesh 同时兼容 OpenCode 的 V1（`session`）与 V2（`session_v2` / `session_message`）数据库结构，包括处于 V1 向 V2 迁移过程中的数据库。
 
-## 在命令行恢复 OpenCode 会话
+## 查看 OpenCode 会话列表并从终端恢复
 
-已知会话 ID 时，可直接用 OpenCode CLI 恢复对应上下文：
+先在终端列出本地 OpenCode 会话以获取会话 ID：
+
+```sh
+opencode session list
+```
+
+拿到会话 ID 后，直接运行以下命令恢复对应上下文：
 
 ```sh
 opencode -s <session-id>
 ```
 
-在 CodeSesh 的会话详情页里，也可以一键复制带工作目录上下文的 `opencode -s <session-id>` 命令。
+如果需要跨仓库全文搜索消息正文、命令输出或文件路径，可运行 `npx codesesh --agent opencode --days 0`，在详情页一键复制带工作目录上下文的 `opencode -s <session-id>` 命令。
 
 ## 用 CodeSesh 搜索和回放 OpenCode 历史
 

@@ -16,6 +16,10 @@ Cursor 会将本地 Composer 与对话历史保存在用户数据目录下的 SQ
 
 在 `state.vscdb` 内部，Cursor 将会话和消息气泡以 JSON 形式存在 `cursorDiskKV` 表的 `composerData:*`、`bubbleId:*` 与 `bubble:*` 键下。由于数据封装在 SQLite 中，常规文本搜索和 `grep` 无法直接检索内容。
 
+## Cursor 归档对话保存在哪里
+
+在 Cursor 中归档（Archive）一条对话后，它只会从侧边栏的默认活跃列表中隐藏，并不会立刻从磁盘删除。在 Cursor 编辑器内，可以在 Agents 侧边栏开启 `Archived` 筛选（部分版本通过归档图标进入）查看已归档对话。CodeSesh 会跨工作区读取并搜索 `globalStorage/state.vscdb` 中可读的 Composer 与聊天记录；如果你的 Cursor 版本还将 Agent 对话以 JSONL 写入 `~/.cursor/projects/<project>/agent-transcripts/`，可以直接在磁盘上查阅这些文件。
+
 ## 用 CodeSesh 搜索和回放 Cursor 历史
 
 在 Cursor 侧边栏里只能按当前工作区翻找较近对话，很难跨仓库检索几周前的报错、命令输出或某个文件对应的修改记录。CodeSesh 以只读方式打开 `state.vscdb`，解析 Composer 会话和工具调用，并在本机建立全文搜索索引。

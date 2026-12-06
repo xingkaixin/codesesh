@@ -16,6 +16,10 @@ Cursor は Composer やチャットの会話履歴を、ユーザーデータデ
 
 `state.vscdb` 内部では、`cursorDiskKV` テーブルの `composerData:*`、`bubbleId:*`、`bubble:*` キーに JSON 形式で会話が格納されています。プレーンテキストではないため、`grep` などで直接検索することはできません。
 
+## Cursor のアーカイブしたチャットはどこにあるか
+
+Cursor でチャットをアーカイブしても即座に削除されるわけではなく、サイドバーのアクティブ一覧から非表示になるだけです。Cursor 内で確認するには、Agents サイドバーの `Archived` フィルターを有効にします（一部バージョンではアーカイブアイコンから開けます）。CodeSesh は `globalStorage/state.vscdb` から読み取れる Composer・チャット履歴をワークスペース横断で検索します。お使いの Cursor バージョンが `~/.cursor/projects/<project>/agent-transcripts/` に JSONL のトランスクリプトを書き出している場合は、ディスク上のファイルを直接確認することもできます。
+
 ## CodeSesh で Cursor の履歴を検索・再生する
 
 Cursor のエディター上では別ワークスペースの古い履歴やツール出力を横断検索しにくくなります。CodeSesh は `state.vscdb` を読み取り専用で読み込み、Composer の会話とツール実行結果をローカルの検索インデックスにまとめます。

@@ -45,18 +45,18 @@ export const guides: Guide[] = [
     slug: "session-history",
     category: "start",
     published: "2026-10-03",
-    updated: "2026-11-27",
+    updated: "2026-12-06",
     quickCommand: "npx codesesh --days 0",
     copy: {
       en: {
-        title: "How to find AI coding session history locally",
+        title: "Where AI coding agents store local session history",
         description:
-          "Where Claude Code, Codex, Cursor, OpenCode, and Gemini CLI store local history, how native resume commands compare, and how to search across projects with CodeSesh.",
+          "Compare local storage paths across popular AI coding agents, see when native CLI resume falls short, and search conversations across projects with CodeSesh.",
         faq: [
           {
-            question: "Where do Claude Code and Codex store local session history?",
+            question: "How do I find a past conversation when I forgot which agent I used?",
             answer:
-              "Claude Code stores full JSONL transcripts under ~/.claude/projects/ and prompt history in ~/.claude/history.jsonl. Codex stores active rollout-*.jsonl transcripts under ~/.codex/sessions/ and archived threads under ~/.codex/archived_sessions/.",
+              "Run npx codesesh --days 0 to index supported local agents into one searchable Web UI. You can search prompts, tool output, and touched file paths across all repositories and tools, or open a dedicated guide for Claude Code, Codex, Cursor, OpenCode, or Gemini CLI.",
           },
           {
             question: "Why does npx codesesh only show recent conversations at first?",
@@ -71,14 +71,14 @@ export const guides: Guide[] = [
         ],
       },
       zh: {
-        title: "如何查找本地 AI 编码历史会话",
+        title: "AI 编码 Agent 本地历史会话位置与跨工具搜索",
         description:
-          "汇总 Claude Code、Codex、Cursor、OpenCode、Gemini CLI 等工具的本地历史路径与原生恢复命令，以及如何用 CodeSesh 跨项目搜索和回放对话。",
+          "对比常见 AI 编码工具的本地历史路径与原生恢复方式，解决忘记所用工具或跨仓库查找旧对话的问题，并用 CodeSesh 统一检索回放。",
         faq: [
           {
-            question: "Claude Code 和 Codex 的本地会话记录存在哪里？",
+            question: "不记得某次改动用的是哪个 AI 编码工具，怎么找回对话？",
             answer:
-              "Claude Code 将完整 JSONL 会话保存在 ~/.claude/projects/，输入历史在 ~/.claude/history.jsonl。Codex 将活跃会话 rollout-*.jsonl 保存在 ~/.codex/sessions/，归档会话在 ~/.codex/archived_sessions/。",
+              "运行 npx codesesh --days 0，CodeSesh 会将本机受支持的多个 Agent 会话汇总到同一个可检索的本地 Web 界面，支持跨仓库搜索消息正文、命令输出和文件路径；单个工具的目录与恢复细节可查看对应专题指南。",
           },
           {
             question: "为什么默认运行 npx codesesh 只看到最近几天的对话？",
@@ -93,14 +93,15 @@ export const guides: Guide[] = [
         ],
       },
       ja: {
-        title: "ローカルの AI コーディング会話履歴を探す方法",
+        title: "AI コーディングエージェントのローカル履歴保存場所と横断検索",
         description:
-          "Claude Code、Codex、Cursor、OpenCode、Gemini CLI のローカル履歴の保存場所と再開コマンドを整理し、CodeSesh でプロジェクト横断検索する手順を説明します。",
+          "主要 AI コーディングツールのローカル保存先と標準再開コマンドを比較し、ツールをまたいで過去の会話を CodeSesh で検索・再生する方法を整理します。",
         faq: [
           {
-            question: "Claude Code と Codex の会話履歴はどこに保存されますか？",
+            question:
+              "どの AI エージェントで作業したか覚えていない場合、どうやって履歴を探せますか？",
             answer:
-              "Claude Code は完全な JSONL 記録を ~/.claude/projects/、入力履歴を ~/.claude/history.jsonl に保存します。Codex はアクティブな rollout-*.jsonl を ~/.codex/sessions/、アーカイブを ~/.codex/archived_sessions/ に保存します。",
+              "npx codesesh --days 0 を実行すると、対応する複数のローカルエージェントの履歴を 1 つの Web UI に索引化し、リポジトリ横断で本文・ツール出力・ファイルパスを検索できます。個別ツールの詳細は各専用ガイドを参照してください。",
           },
           {
             question: "npx codesesh で最近の会話しか表示されないのはなぜですか？",
@@ -120,14 +121,14 @@ export const guides: Guide[] = [
     slug: "claude-code-session-history",
     category: "start",
     published: "2026-11-22",
-    updated: "2026-11-27",
+    updated: "2026-12-06",
     quickCommand: "npx codesesh --agent claudecode --days 0",
     previewAgent: "claude-code",
     copy: {
       en: {
-        title: "Claude Code Session History & Cost Viewer",
+        title: "Claude Code Session History: Where Stored, Resume & Search",
         description:
-          "Browse ~/.claude/projects/ JSONL transcripts, replay previous Claude Code sessions by project, track token usage and costs, and resume with claude --resume.",
+          "Find where Claude Code stores ~/.claude/projects/ JSONL transcripts and history.jsonl, list or resume previous sessions, and search history & costs locally.",
         faq: [
           {
             question: "Where is Claude Code history stored on disk?",
@@ -152,9 +153,9 @@ export const guides: Guide[] = [
         ],
       },
       zh: {
-        title: "Claude Code 历史会话与成本查看器：目录、回放与恢复",
+        title: "Claude Code 历史会话查看与搜索：目录、恢复命令与成本",
         description:
-          "查找 ~/.claude/projects/ 与 history.jsonl，按项目回放 Claude Code 历史会话、统计 Token 与估算成本，并一键复制 claude --resume 命令。",
+          "查找 ~/.claude/projects/ 与 history.jsonl，按项目搜索和回放 Claude Code 历史会话、统计 Token 与估算成本，并一键复制 claude --resume 命令。",
         faq: [
           {
             question: "Claude Code 的历史对话保存在本地哪里？",
@@ -179,7 +180,7 @@ export const guides: Guide[] = [
         ],
       },
       ja: {
-        title: "Claude Code 会話履歴・コストビューアー：保存場所と再開ガイド",
+        title: "Claude Code 会話履歴の保存場所・再開・横断検索ガイド",
         description:
           "~/.claude/projects/ の JSONL ログをプロジェクト別に横断検索・再生し、トークン使用量と推定コストの確認、claude --resume での再開手順を解説します。",
         faq: [
@@ -211,14 +212,14 @@ export const guides: Guide[] = [
     slug: "codex-session-history",
     category: "start",
     published: "2026-11-22",
-    updated: "2026-11-27",
+    updated: "2026-12-06",
     quickCommand: "npx codesesh --agent codex --days 0",
     previewAgent: "codex",
     copy: {
       en: {
-        title: "OpenAI Codex CLI Session Viewer & Replay",
+        title: "Codex CLI Session History: Storage, Resume & Viewer",
         description:
-          "Locate ~/.codex/sessions/ rollout JSONL files and archived_sessions, reopen threads with codex resume, and search, replay, and track Codex CLI costs locally with CodeSesh.",
+          "Find where Codex stores rollout JSONL files and archived_sessions, list or resume past threads with codex resume, and search Codex history locally.",
         faq: [
           {
             question: "Where does Codex store session history files?",
@@ -233,7 +234,7 @@ export const guides: Guide[] = [
           {
             question: "Does CodeSesh read ~/.codex/archived_sessions/?",
             answer:
-              "No. The current CodeSesh Codex adapter scans ~/.codex/sessions/ (or $CODEX_HOME/sessions/) by default and does not scan ~/.codex/archived_sessions/. If a session was archived in Codex, it stays in archived_sessions/ as a readable JSONL file.",
+              "Yes. CodeSesh scans both ~/.codex/sessions/ and ~/.codex/archived_sessions/ (or under $CODEX_HOME if set) by default, including compressed rollout-*.jsonl.zst archives, while preserving session identity across archiving and compression.",
           },
           {
             question: "How do I search Codex history across multiple repositories?",
@@ -260,7 +261,7 @@ export const guides: Guide[] = [
           {
             question: "CodeSesh 会扫描 ~/.codex/archived_sessions/ 吗？",
             answer:
-              "目前默认不会。CodeSesh 的 Codex 适配器扫描 ~/.codex/sessions/（或 $CODEX_HOME/sessions/）。在 Codex 中归档后的会话仍以标准 JSONL 文件保留在 archived_sessions/ 中，可直接查阅。",
+              "会。CodeSesh 默认同时扫描 ~/.codex/sessions/ 与 ~/.codex/archived_sessions/（设置了 CODEX_HOME 时为对应根目录），也支持读取压缩后的 rollout-*.jsonl.zst 归档，并在归档与压缩前后保持会话身份一致。",
           },
           {
             question: "怎么跨项目全文搜索 Codex 历史对话？",
@@ -270,7 +271,7 @@ export const guides: Guide[] = [
         ],
       },
       ja: {
-        title: "Codex CLI セッション履歴ビューアー・再生ガイド",
+        title: "Codex CLI セッション履歴一覧・保存場所・再開ガイド",
         description:
           "~/.codex/sessions/ の rollout JSONL や archived_sessions の構成、codex resume での一覧・再開手順、CodeSesh によるローカル検索・再生・コスト確認を解説します。",
         faq: [
@@ -287,7 +288,7 @@ export const guides: Guide[] = [
           {
             question: "CodeSesh は ~/.codex/archived_sessions/ もスキャンしますか？",
             answer:
-              "既定ではスキャンしません。現在の Codex アダプターは ~/.codex/sessions/（または $CODEX_HOME/sessions/）を対象にしています。アーカイブ済みの記録は archived_sessions/ に JSONL として残っています。",
+              "はい。CodeSesh は既定で ~/.codex/sessions/ と ~/.codex/archived_sessions/（CODEX_HOME 設定時はその配下）の両方をスキャンします。圧縮された rollout-*.jsonl.zst にも対応し、アーカイブや圧縮をまたいでもセッション識別を保持します。",
           },
           {
             question: "複数リポジトリをまたいで Codex の履歴を検索するには？",
@@ -302,19 +303,24 @@ export const guides: Guide[] = [
     slug: "cursor-session-history",
     category: "start",
     published: "2026-11-27",
-    updated: "2026-11-27",
+    updated: "2026-12-06",
     quickCommand: "npx codesesh --agent cursor --days 0",
     previewAgent: "cursor",
     copy: {
       en: {
-        title: "Cursor Chat History Search & Viewer (state.vscdb)",
+        title: "Cursor Chat History: Archived Chats & state.vscdb Viewer",
         description:
-          "Find where Cursor stores Composer and chat history in state.vscdb on macOS, Linux, and Windows, and search or replay past Cursor conversations locally with CodeSesh.",
+          "Find where Cursor stores active and archived Composer chats in state.vscdb on macOS, Linux, and Windows, and search past Cursor sessions locally with CodeSesh.",
         faq: [
           {
             question: "Where does Cursor store chat and Composer history?",
             answer:
               "Cursor stores local chat and Composer sessions inside globalStorage/state.vscdb under ~/Library/Application Support/Cursor/User on macOS, ~/.config/Cursor/User on Linux, and %APPDATA%\\Cursor\\User on Windows. Export CURSOR_DATA_PATH if you use a custom data directory.",
+          },
+          {
+            question: "Where can I find archived chats in Cursor?",
+            answer:
+              "Archived chats are hidden from the default active sidebar list in Cursor, so enable the Archived filter in the Agents sidebar (or open the archive icon in versions that show it) to view them inside the editor. CodeSesh indexes and searches records stored in globalStorage/state.vscdb across workspaces via npx codesesh --agent cursor --days 0; if Cursor writes JSONL agent transcripts under ~/.cursor/projects/<project>/agent-transcripts/, you can also inspect those files directly on disk.",
           },
           {
             question: "How do I search Cursor chat history across projects?",
@@ -334,14 +340,19 @@ export const guides: Guide[] = [
         ],
       },
       zh: {
-        title: "Cursor 历史对话搜索与查看器：state.vscdb 解析指南",
+        title: "Cursor 历史与归档对话搜索：state.vscdb 位置与查看指南",
         description:
-          "查找 Cursor 在 macOS、Linux 与 Windows 上的 state.vscdb 聊天记录位置，并用 CodeSesh 只读解析和跨项目搜索回放 Cursor Composer 历史会话。",
+          "查找 Cursor 在 macOS、Linux 与 Windows 上的历史和归档对话（state.vscdb），并用 CodeSesh 只读解析和跨项目搜索回放 Composer 会话。",
         faq: [
           {
             question: "Cursor 的聊天和 Composer 历史保存在本地哪里？",
             answer:
               "Cursor 将对话记录保存在用户数据目录下的 globalStorage/state.vscdb 中：macOS 为 ~/Library/Application Support/Cursor/User，Linux 为 ~/.config/Cursor/User，Windows 为 %APPDATA%\\Cursor\\User。自定义目录可通过 CURSOR_DATA_PATH 指定。",
+          },
+          {
+            question: "Cursor 归档（Archived）的历史对话在哪里找？",
+            answer:
+              "归档后的对话会从 Cursor 默认活跃侧边栏隐藏；在编辑器的 Agents 侧边栏开启 Archived 筛选（部分版本通过归档图标进入）即可查看。CodeSesh 通过 npx codesesh --agent cursor --days 0 跨工作区检索 globalStorage/state.vscdb 中可读的会话记录；若 Cursor 将部分 Agent 对话以 JSONL 保存在 ~/.cursor/projects/<project>/agent-transcripts/ 下，也可以直接查阅该目录。",
           },
           {
             question: "如何跨项目全文搜索 Cursor 的历史对话？",
@@ -361,14 +372,19 @@ export const guides: Guide[] = [
         ],
       },
       ja: {
-        title: "Cursor チャット履歴の検索ビューアー（state.vscdb 解析）",
+        title: "Cursor チャット履歴・アーカイブはどこ？state.vscdb の保存場所と検索",
         description:
-          "macOS・Linux・Windows での Cursor の Composer / チャット履歴（state.vscdb）の保存先と、CodeSesh による読み取り専用の横断検索・再生手順を解説します。",
+          "Cursor でアーカイブしたチャットや Composer 履歴（state.vscdb）の保存場所と探し方を解説。CodeSesh でワークスペース横断検索・再生する手順も紹介します。",
         faq: [
           {
             question: "Cursor のチャットや Composer の履歴はどこに保存されますか？",
             answer:
               "macOS では ~/Library/Application Support/Cursor/User、Linux では ~/.config/Cursor/User、Windows では %APPDATA%\\Cursor\\User 配下の globalStorage/state.vscdb に保存されます。独自パスを使う場合は CURSOR_DATA_PATH を設定します。",
+          },
+          {
+            question: "Cursor のアーカイブしたチャットはどこにありますか？",
+            answer:
+              "アーカイブした会話は通常のアクティブ一覧から非表示になります。Cursor 内では Agents サイドバーで Archived フィルターを有効にする（一部バージョンではアーカイブアイコンから開く）と表示できます。CodeSesh（npx codesesh --agent cursor --days 0）は globalStorage/state.vscdb から読み取れる履歴をワークスペース横断で検索でき、~/.cursor/projects/<project>/agent-transcripts/ に保存される JSONL 記録はディスク上で直接確認できます。",
           },
           {
             question: "複数プロジェクトをまたいで Cursor の履歴を検索するには？",
@@ -393,7 +409,7 @@ export const guides: Guide[] = [
     slug: "opencode-session-history",
     category: "start",
     published: "2026-11-27",
-    updated: "2026-11-27",
+    updated: "2026-12-06",
     quickCommand: "npx codesesh --agent opencode --days 0",
     previewAgent: "opencode",
     copy: {
@@ -452,9 +468,9 @@ export const guides: Guide[] = [
         ],
       },
       ja: {
-        title: "OpenCode のセッション履歴：opencode.db の場所・再開・検索",
+        title: "OpenCode セッション一覧・履歴の保存場所（opencode.db）と再開",
         description:
-          "~/.local/share/opencode/opencode.db の構成と OPENCODE_DB による上書き、opencode -s での再開手順、CodeSesh での検索とコスト確認を解説します。",
+          "~/.local/share/opencode/opencode.db の場所、OpenCode セッション一覧の確認や opencode -s での再開手順、CodeSesh による横断検索とコスト確認を解説します。",
         faq: [
           {
             question: "OpenCode のセッション履歴はどこに保存されますか？",

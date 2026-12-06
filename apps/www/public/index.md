@@ -118,6 +118,7 @@ The initial scan persists backfill progress. Later starts restore from the SQLit
 - OpenCode session history: https://codesesh.xingkaixin.me/guides/opencode-session-history/
 - Gemini CLI session history: https://codesesh.xingkaixin.me/guides/gemini-cli-session-history/
 - LAN access: https://codesesh.xingkaixin.me/guides/lan-access/
+- Tailscale access: https://codesesh.xingkaixin.me/guides/tailscale-access/
 - Multi-machine sync: https://codesesh.xingkaixin.me/guides/multi-machine-sync/
 - Background services: https://codesesh.xingkaixin.me/guides/background-services/
 - Token usage and costs: https://codesesh.xingkaixin.me/guides/usage-and-costs/

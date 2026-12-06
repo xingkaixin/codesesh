@@ -4,7 +4,7 @@ locale: zh
 slug: session-history
 ---
 
-大多数本地 AI 编码 Agent 会把历史会话保存在用户主目录下的隐藏 JSONL 文件夹或 SQLite 数据库中：Claude Code 将完整对话保存在 `~/.claude/projects/`（输入历史在 `~/.claude/history.jsonl`），Codex 将 `rollout-*.jsonl` 保存在 `~/.codex/sessions/`，而 Cursor、OpenCode、Gemini CLI 也各有独立存储路径。CodeSesh 可以把这些本地记录聚合到一个可全文搜索的 Web 界面中，默认不上传任何数据。
+大多数本地 AI 编码 Agent 会把历史会话分散保存在用户主目录下的隐藏 JSONL 文件夹或 SQLite 数据库中。由于各工具的存储格式、目录结构和清理周期互不相同，跨工具找回几周前的改动上下文往往很费劲。CodeSesh 可以把这些本地记录聚合到一个可全文搜索的 Web 界面中，默认不上传任何数据。
 
 如果需要具体工具的目录结构、原生恢复命令和清理机制排查，可直接阅读 [Claude Code](/zh/guides/claude-code-session-history/)、[Codex](/zh/guides/codex-session-history/)、[Cursor](/zh/guides/cursor-session-history/)、[OpenCode](/zh/guides/opencode-session-history/) 和 [Gemini CLI](/zh/guides/gemini-cli-session-history/) 专题指南。
 
@@ -12,23 +12,18 @@ slug: session-history
 
 `~` 代表当前用户主目录。CodeSesh 默认扫描以下本地路径：
 
-| Agent       | 默认历史路径                                                                                                               | 环境变量覆盖                    | 原生恢复命令      |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | ----------------- |
-| Claude Code | `~/.claude/projects/`                                                                                                      | `CLAUDE_CONFIG_DIR`             | `claude --resume` |
-| Codex       | `~/.codex/sessions/`                                                                                                       | `CODEX_HOME`                    | `codex resume`    |
-| Cursor      | `~/Library/Application Support/Cursor/User`（macOS）、`~/.config/Cursor/User`（Linux）、`%APPDATA%\Cursor\User`（Windows） | `CURSOR_DATA_PATH`              | —                 |
-| OpenCode    | `~/.local/share/opencode/opencode.db`                                                                                      | `OPENCODE_DB` / `XDG_DATA_HOME` | `opencode -s`     |
-| Gemini CLI  | `~/.gemini/tmp/`                                                                                                           | `GEMINI_CLI_HOME`               | `gemini --resume` |
-| Droid       | `~/.factory/sessions/`                                                                                                     | `FACTORY_HOME_OVERRIDE`         | `droid --resume`  |
-| Pi          | `~/.pi/agent/sessions/`                                                                                                    | `PI_CODING_AGENT_DIR`           | `pi --session`    |
-| Antigravity | `~/.gemini/antigravity/conversations/`                                                                                     | `ANTIGRAVITY_CONVERSATIONS_DIR` | —                 |
+| Agent                                                  | 默认历史路径                                                                                                               | 环境变量覆盖                    | 原生恢复命令      |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | ----------------- |
+| [Claude Code](/zh/guides/claude-code-session-history/) | `~/.claude/projects/`                                                                                                      | `CLAUDE_CONFIG_DIR`             | `claude --resume` |
+| [Codex](/zh/guides/codex-session-history/)             | `~/.codex/sessions/`                                                                                                       | `CODEX_HOME`                    | `codex resume`    |
+| [Cursor](/zh/guides/cursor-session-history/)           | `~/Library/Application Support/Cursor/User`（macOS）、`~/.config/Cursor/User`（Linux）、`%APPDATA%\Cursor\User`（Windows） | `CURSOR_DATA_PATH`              | —                 |
+| [OpenCode](/zh/guides/opencode-session-history/)       | `~/.local/share/opencode/opencode.db`                                                                                      | `OPENCODE_DB` / `XDG_DATA_HOME` | `opencode -s`     |
+| [Gemini CLI](/zh/guides/gemini-cli-session-history/)   | `~/.gemini/tmp/`                                                                                                           | `GEMINI_CLI_HOME`               | `gemini --resume` |
+| Droid                                                  | `~/.factory/sessions/`                                                                                                     | `FACTORY_HOME_OVERRIDE`         | `droid --resume`  |
+| Pi                                                     | `~/.pi/agent/sessions/`                                                                                                    | `PI_CODING_AGENT_DIR`           | `pi --session`    |
+| Antigravity                                            | `~/.gemini/antigravity/conversations/`                                                                                     | `ANTIGRAVITY_CONVERSATIONS_DIR` | —                 |
 
-请确保启动 CodeSesh 的终端与编码工具使用相同的环境变量。像 `CLAUDE_CONFIG_DIR` 和 `CODEX_HOME` 指向的是工具的根目录，而不是直接指向 `projects/` 或 `sessions/`。
-
-有两个常见细节值得注意：
-
-- **Codex 归档目录：** 当前 Codex 适配器默认扫描 `~/.codex/sessions/`，不扫描 `~/.codex/archived_sessions/`。
-- **Claude Code 输入记录与完整对话分离：** `~/.claude/history.jsonl` 只记录终端输入提示词，完整的回复、工具调用和子 Agent 会话位于 `~/.claude/projects/`。
+请确保启动 CodeSesh 的终端与编码工具使用相同的环境变量。像 `CLAUDE_CONFIG_DIR` 和 `CODEX_HOME` 指向的是工具的根目录，而不是直接指向 `projects/` 或 `sessions/`。各工具的归档目录、保留周期与恢复命令细节请查看上表对应的专题指南。
 
 ## 原生命令行恢复与跨项目检索的区别
 
@@ -78,7 +73,7 @@ npx codesesh --days 0 --agent claudecode,codex
 ## 找不到会话时怎么排查
 
 - **检查时间范围。** 用 `--days 0` 重新启动，或在界面将时间范围从 7 天切到「全部」，同时移除过严的 `--from`、`--to`、`--cwd` 或 `--agent` 参数。
-- **检查清理周期与归档目录。** Claude Code 会按 `cleanupPeriodDays` 自动清理旧本地记录（默认 30 天）；Codex 归档后的会话会移到 `~/.codex/archived_sessions/`。
+- **检查清理周期与归档目录。** Claude Code 会按 `cleanupPeriodDays` 自动清理旧本地记录（默认 30 天）；Codex 归档后的会话会移到 `~/.codex/archived_sessions/`，CodeSesh 会与 `sessions/` 一并扫描。
 - **检查自定义根目录环境变量。** 确认启动 CodeSesh 的终端里能读到 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 等变量。
 - **等待后台索引完成。** 首次全量回填在后台运行，列表先出现会话标题后，全文索引可能仍在进行。
 - **反馈可复现的解析问题。** 如果源文件存在且可读但依然缺失，可[提交 Issue](https://github.com/xingkaixin/codesesh/issues)，附上 CodeSesh 版本、Agent 名称和脱敏后的错误信息。

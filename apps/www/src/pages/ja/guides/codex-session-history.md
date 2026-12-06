@@ -12,7 +12,7 @@ OpenAI Codex CLI はアクティブなローカルセッションを `~/.codex/s
 
 - **アクティブな記録（`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`）：** プロンプト、応答、推論ステップ、実行コマンド、パッチ、トークン使用量を含む JSONL ファイルです。
 - **タイトル索引（`~/.codex/session_index.jsonl`）：** スレッド ID と表示名（`thread_name`）の対応表です。CodeSesh もこれを読み込み、タイトルを一覧や検索結果に反映します。
-- **アーカイブ（`~/.codex/archived_sessions/`）：** Codex 上でアーカイブしたスレッドが移動されます。現在の CodeSesh の Codex アダプターは既定で `sessions/` のみをスキャンし、`archived_sessions/` は対象外です。
+- **アーカイブ（`~/.codex/archived_sessions/`）：** Codex 上でアーカイブしたスレッドが移動されます。CodeSesh は既定で `sessions/` と `archived_sessions/` の両方をスキャンし、圧縮された `rollout-*.jsonl.zst` にも対応します。アーカイブや圧縮をまたいでもセッション識別が保たれます。
 
 JSONL ファイルをエディターで直接開くときは、元のファイルを編集せずに確認してください。
 
@@ -36,6 +36,12 @@ codex resume --last
 
 ```sh
 codex resume <session-id>
+```
+
+ディスク上のアーカイブファイルをターミナルから直接確認する場合：
+
+```sh
+ls -lt "${CODEX_HOME:-$HOME/.codex}/archived_sessions"
 ```
 
 ## CodeSesh で Codex の履歴を検索・再生する
@@ -63,7 +69,7 @@ npx codesesh --agent codex --days 0 --cwd .
 
 ## Codex のセッションが見つからない場合
 
-- **`archived_sessions/` を確認する：** Codex でアーカイブした会話は `sessions/` から `archived_sessions/` に移動するため、既定の CodeSesh スキャンには含まれません。
+- **`archived_sessions/` と圧縮ファイルを確認する：** CodeSesh は `sessions/` と `archived_sessions/`（`.jsonl.zst` 圧縮アーカイブを含む）の両方を既定でスキャンします。表示されない場合は `CODEX_HOME` の不一致や破損ファイルがないか確認してください。
 - **`--days 0` を付ける：** 通常の `npx codesesh` は直近 7 日間のみ表示します。古い履歴を見るには `--days 0` を指定するか、画面で「全期間」を選びます。
 - **`CODEX_HOME` を揃える：** Codex 実行時と同じ `CODEX_HOME` 環境変数が CodeSesh 起動シェルにも設定されているか確認してください。
 - **初回インデックス完了を待つ：** 履歴が多い場合、初回取り込みはバックグラウンドで進みます。完了後に全文検索が可能になります。
