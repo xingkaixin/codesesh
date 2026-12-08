@@ -19,6 +19,7 @@ import {
 import { TOKEN_KINDS, bucketTokens, sumTokenKinds } from "../../lib/token-usage";
 import { cn } from "../../lib/utils";
 import { Panel } from "../ui/panel";
+import { OverflowTooltip } from "../ui/overflow-tooltip";
 
 const SPARK_WIDTH = 300;
 const SPARK_HEIGHT = 40;
@@ -106,12 +107,12 @@ function Metric({
   return (
     <section
       className={cn(
-        "flex min-w-0 flex-col gap-1 px-6 pt-5 pb-4",
+        "@container/kpi flex min-w-0 flex-col gap-1 px-6 pt-5 pb-4",
         divided ? "border-t border-[var(--console-border)] md:border-t-0 md:border-l" : null,
       )}
     >
       <div className="flex min-h-5 items-center gap-1.5 text-xs text-[var(--console-muted)]">
-        <h3 className="min-w-0 truncate font-normal whitespace-nowrap">{label}</h3>
+        <h3 className="min-w-0 shrink-0 font-normal whitespace-nowrap">{label}</h3>
         {badge}
         {delta === null ? null : (
           <span
@@ -129,11 +130,13 @@ function Metric({
           </span>
         )}
       </div>
-      <p className="console-mono text-[34px] leading-[1.15] font-light tracking-[-0.02em] whitespace-nowrap text-[var(--console-text)]">
+      <p className="console-mono text-[34px] leading-[1.15] font-light tracking-[-0.02em] whitespace-nowrap text-[var(--console-text)] @max-[290px]/kpi:text-[26px] @max-[220px]/kpi:text-[22px]">
         {value}
       </p>
       {detail ? (
-        <p className="text-[11px] text-[var(--console-muted)] tabular-nums">{detail}</p>
+        <p className="text-[11px] text-[var(--console-muted)] tabular-nums @max-[220px]/kpi:hidden">
+          {detail}
+        </p>
       ) : null}
       {children}
     </section>
@@ -202,23 +205,37 @@ export function OverviewSummary({
             showEstimatedBadge || showUnmatchedBadge ? (
               <span className="inline-flex shrink-0 items-center gap-1">
                 {showEstimatedBadge ? (
-                  <span
-                    title={t(
+                  <OverflowTooltip
+                    always
+                    text={t(
                       "API value prices this usage at public model rates where an agent records no cost. It is not a bill.",
                     )}
-                    className="whitespace-nowrap rounded-full bg-[var(--console-warning-bg)] px-1.5 text-[11px] font-medium text-[var(--console-warning)]"
                   >
-                    {t("Estimated")}
-                  </span>
+                    <span className="inline-flex items-center whitespace-nowrap rounded-full bg-[var(--console-warning-bg)] px-1.5 text-[11px] font-medium text-[var(--console-warning)]">
+                      <span className="@max-[280px]/kpi:sr-only">{t("Estimated")}</span>
+                      <span
+                        aria-hidden="true"
+                        className="console-mono hidden @max-[280px]/kpi:inline"
+                      >
+                        ~
+                      </span>
+                    </span>
+                  </OverflowTooltip>
                 ) : null}
                 {showUnmatchedBadge ? (
                   <button
                     type="button"
                     onClick={onOpenPricing}
                     aria-haspopup="dialog"
+                    aria-label={t("{0} unmatched", [formatCompact(unmatchedModelCount ?? 0)])}
                     className="console-mono whitespace-nowrap rounded-full border border-[var(--console-warning-border)] bg-[var(--console-warning-bg)] px-1.5 text-[11px] font-medium text-[var(--console-warning)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
                   >
-                    {t("{0} unmatched", [formatCompact(unmatchedModelCount ?? 0)])}
+                    <span className="@max-[250px]/kpi:hidden">
+                      {t("{0} unmatched", [formatCompact(unmatchedModelCount ?? 0)])}
+                    </span>
+                    <span aria-hidden="true" className="hidden @max-[250px]/kpi:inline">
+                      {formatCompact(unmatchedModelCount ?? 0)}
+                    </span>
                   </button>
                 ) : null}
               </span>

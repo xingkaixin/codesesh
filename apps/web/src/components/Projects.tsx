@@ -10,7 +10,13 @@ import {
 } from "../hooks/useProjects";
 import { findAgent, type AgentCatalog } from "../lib/agents";
 import type { DashboardFilters, ProjectSort } from "../lib/api";
-import { formatCompact, formatMoney, formatNumber, formatRelativeTime } from "../lib/format";
+import {
+  formatCompact,
+  formatMoney,
+  formatNumber,
+  formatRelativeTime,
+  formatUsdCompact,
+} from "../lib/format";
 import { getProjectPath } from "../lib/projects";
 import { sessionRoutePath, type IndexedSession } from "../lib/session-indexes";
 import type { TimeWindowPreset } from "../lib/time-window";
@@ -20,7 +26,11 @@ import { OverviewProjectKpisSkeleton } from "./overview/OverviewSkeleton";
 import { ProjectTimeline } from "./project-timeline/ProjectTimeline";
 import { ResourceLoadFailure } from "./ResourceLoadFailure";
 import { Panel } from "./ui/panel";
+import { Menu } from "./ui/popup-menu";
+import { OverflowTooltip, OverflowTooltipGroup } from "./ui/overflow-tooltip";
+import { ScrollFadeStrip } from "./ui/scroll-fade-strip";
 import { SegmentedControl } from "./ui/segmented-control";
+import { SmartMiddleText } from "./ui/smart-middle-text";
 import { cn } from "../lib/utils";
 import { SourceFilter } from "./nodes/SourceFilter";
 
@@ -39,12 +49,18 @@ const PAGER_BUTTON_CLASS =
 function SummaryMetric({
   label,
   value,
+  compactValue,
+  exactValue,
   className,
 }: {
   label: string;
   value: string;
+  compactValue?: string;
+  exactValue?: string;
   className?: string;
 }) {
+  const hasCompact = compactValue !== undefined && compactValue !== value;
+  const tooltipText = exactValue ?? (hasCompact ? value : undefined);
   return (
     <div
       className={cn(
@@ -53,9 +69,18 @@ function SummaryMetric({
       )}
     >
       <span className="text-[11px] text-[var(--console-muted)] sm:text-xs">{label}</span>
-      <span className="console-mono truncate text-lg leading-tight font-light text-[var(--console-text)] sm:text-[26px]">
-        {value}
-      </span>
+      <OverflowTooltip text={tooltipText} always={Boolean(tooltipText)}>
+        <span className="console-mono text-[26px] leading-tight font-light whitespace-nowrap text-[var(--console-text)] @max-[480px]/projects-summary:text-xl @max-[380px]/projects-summary:text-[17px]">
+          {hasCompact ? (
+            <>
+              <span className="@max-[380px]/projects-summary:hidden">{value}</span>
+              <span className="hidden @max-[380px]/projects-summary:inline">{compactValue}</span>
+            </>
+          ) : (
+            value
+          )}
+        </span>
+      </OverflowTooltip>
     </div>
   );
 }
@@ -67,9 +92,11 @@ function ProjectAgents({
   agents: ApiProjectAgentStat[];
   agentCatalog: AgentCatalog;
 }) {
+  const visible = agents.slice(0, 4);
+  const hidden = agents.slice(4);
   return (
     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-      {agents.slice(0, 4).map((agent) => {
+      {visible.map((agent) => {
         const agentInfo = findAgent(agentCatalog, agent.name);
         const label = `${agentInfo?.displayName ?? agent.name} · ${agent.sessions}`;
         return (
@@ -89,6 +116,46 @@ function ProjectAgents({
           </span>
         );
       })}
+      {hidden.length > 0 ? (
+        <Menu.Root modal={false}>
+          <Menu.Trigger
+            aria-label={t("More agents")}
+            className="console-mono inline-flex h-[18px] items-center rounded-full border border-[var(--console-border)] bg-[var(--console-surface-muted)] px-1.5 text-[10px] font-medium text-[var(--console-text-secondary)] motion-hover hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+          >
+            +{hidden.length}
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Positioner side="bottom" align="start" sideOffset={4} className="z-50">
+              <Menu.Popup className="motion-menu min-w-[168px] rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] p-1.5 shadow-[var(--shadow-overlay)] focus-visible:outline-none">
+                {hidden.map((agent) => {
+                  const agentInfo = findAgent(agentCatalog, agent.name);
+                  return (
+                    <div
+                      key={agent.name}
+                      className="flex items-center justify-between gap-3 rounded-md px-2 py-1 text-xs text-[var(--console-text)]"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {agentInfo?.icon ? (
+                          <AgentIcon
+                            icon={agentInfo.icon}
+                            iconColored={agentInfo.iconColored}
+                            alt=""
+                            className="size-3.5 shrink-0 object-contain"
+                          />
+                        ) : null}
+                        <span className="truncate">{agentInfo?.displayName ?? agent.name}</span>
+                      </span>
+                      <span className="console-mono shrink-0 text-[11px] text-[var(--console-muted)]">
+                        {formatNumber(agent.sessions)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
+      ) : null}
     </div>
   );
 }
@@ -286,16 +353,22 @@ export function ProjectsOverview({
           onRetry={retry}
         />
       ) : null}
-      <Panel className="grid grid-cols-3 overflow-hidden">
-        <SummaryMetric label={t("Sessions")} value={formatNumber(page.summary.sessions)} />
+      <Panel className="@container/projects-summary grid grid-cols-3 overflow-hidden">
+        <SummaryMetric
+          label={t("Sessions")}
+          value={formatNumber(page.summary.sessions)}
+          compactValue={formatCompact(page.summary.sessions)}
+        />
         <SummaryMetric
           label={t("Tokens")}
           value={formatCompact(page.summary.tokens)}
+          exactValue={formatNumber(page.summary.tokens)}
           className="border-l"
         />
         <SummaryMetric
           label={t("Total Cost")}
           value={formatMoney(page.summary.cost)}
+          compactValue={formatUsdCompact(page.summary.cost)}
           className="border-l"
         />
       </Panel>
@@ -347,58 +420,67 @@ export function ProjectsOverview({
               </th>
             </tr>
           </thead>
-          <tbody className="block md:table-row-group">
-            {projects.map((project) => {
-              const basePath = getProjectPath({
-                kind: project.identityKind,
-                key: project.identityKey,
-              });
-              const projectTo = sourceNodeId
-                ? `${basePath}?sourceNodeId=${encodeURIComponent(sourceNodeId)}`
-                : basePath;
-              return (
-                <tr
-                  key={`${project.identityKind}:${project.identityKey}`}
-                  className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-1.5 border-b border-[var(--console-border)] px-3.5 py-3 last:border-b-0 hover:bg-[var(--console-surface-muted)] md:table-row md:p-0"
-                >
-                  <th
-                    scope="row"
-                    className="col-span-3 block max-w-none min-w-0 p-0 text-left font-normal md:table-cell md:max-w-0 md:px-4 md:py-2.5"
+          <OverflowTooltipGroup>
+            <tbody className="block md:table-row-group">
+              {projects.map((project) => {
+                const basePath = getProjectPath({
+                  kind: project.identityKind,
+                  key: project.identityKey,
+                });
+                const projectTo = sourceNodeId
+                  ? `${basePath}?sourceNodeId=${encodeURIComponent(sourceNodeId)}`
+                  : basePath;
+                return (
+                  <tr
+                    key={`${project.identityKind}:${project.identityKey}`}
+                    className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-1.5 border-b border-[var(--console-border)] px-3.5 py-3 last:border-b-0 hover:bg-[var(--console-surface-muted)] md:table-row md:p-0"
                   >
-                    <div className="flex items-baseline justify-between gap-2">
-                      <Link
-                        to={projectTo}
-                        className="block min-w-0 flex-1 truncate text-[13.5px] font-medium text-[var(--console-text)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none md:text-[13px]"
-                      >
-                        {project.displayName}
-                      </Link>
-                      <span className="console-mono shrink-0 text-[11px] text-[var(--console-muted)] md:hidden">
-                        {formatRelativeTime(project.lastActivity)}
-                      </span>
-                    </div>
-                    <span className="console-mono block truncate text-[11px] text-[var(--console-muted)]">
-                      {project.identityKey}
-                    </span>
-                  </th>
-                  <td className="block p-0 md:table-cell md:px-3 md:py-2.5">
-                    <ProjectAgents agents={project.agentStats} agentCatalog={agentCatalog} />
-                  </td>
-                  <td className="console-mono block p-0 text-right text-[11.5px] text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs">
-                    {formatNumber(project.sessionCount)}
-                  </td>
-                  <td className="console-mono hidden px-3 py-2.5 text-right text-[var(--console-text)] md:table-cell">
-                    {formatCompact(project.tokens)}
-                  </td>
-                  <td className="console-mono block p-0 text-right text-[11.5px] font-medium text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs md:font-normal">
-                    {formatMoney(project.cost)}
-                  </td>
-                  <td className="console-mono hidden px-4 py-2.5 whitespace-nowrap text-[var(--console-muted)] md:table-cell">
-                    {formatRelativeTime(project.lastActivity)}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
+                    <th
+                      scope="row"
+                      className="col-span-3 block max-w-none min-w-0 p-0 text-left font-normal md:table-cell md:max-w-0 md:px-4 md:py-2.5"
+                    >
+                      <div className="flex items-baseline justify-between gap-2">
+                        <OverflowTooltip text={project.displayName} className="min-w-0 flex-1">
+                          <Link
+                            to={projectTo}
+                            className="block min-w-0 flex-1 truncate text-[13.5px] font-medium text-[var(--console-text)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none md:text-[13px]"
+                          >
+                            {project.displayName}
+                          </Link>
+                        </OverflowTooltip>
+                        <span className="console-mono shrink-0 text-[11px] text-[var(--console-muted)] md:hidden">
+                          {formatRelativeTime(project.lastActivity)}
+                        </span>
+                      </div>
+                      <OverflowTooltip text={project.identityKey} className="block w-full">
+                        <SmartMiddleText
+                          value={project.identityKey}
+                          mode="path"
+                          trailingSegments={2}
+                          className="console-mono text-[11px] text-[var(--console-muted)]"
+                        />
+                      </OverflowTooltip>
+                    </th>
+                    <td className="block p-0 md:table-cell md:px-3 md:py-2.5">
+                      <ProjectAgents agents={project.agentStats} agentCatalog={agentCatalog} />
+                    </td>
+                    <td className="console-mono block p-0 text-right text-[11.5px] text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs">
+                      {formatNumber(project.sessionCount)}
+                    </td>
+                    <td className="console-mono hidden px-3 py-2.5 text-right text-[var(--console-text)] md:table-cell">
+                      {formatCompact(project.tokens)}
+                    </td>
+                    <td className="console-mono block p-0 text-right text-[11.5px] font-medium text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs md:font-normal">
+                      {formatMoney(project.cost)}
+                    </td>
+                    <td className="console-mono hidden px-4 py-2.5 whitespace-nowrap text-[var(--console-muted)] md:table-cell">
+                      {formatRelativeTime(project.lastActivity)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </OverflowTooltipGroup>
         </table>
       </Panel>
 
@@ -464,9 +546,13 @@ function ProjectHero({
           {project.identityKey}
         </p>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
         <SourceFilter value={sourceNodeId} onChange={onChangeSourceNode} />
-        <div role="group" aria-label={t("Filter by agent")} className="flex flex-wrap gap-1.5">
+        <ScrollFadeStrip
+          ariaLabel={t("Filter by agent")}
+          activeKey={activeAgent ?? "__all__"}
+          className="min-w-0 max-w-full"
+        >
           <button
             type="button"
             aria-pressed={!activeAgent}
@@ -499,7 +585,7 @@ function ProjectHero({
               </button>
             );
           })}
-        </div>
+        </ScrollFadeStrip>
       </div>
     </div>
   );

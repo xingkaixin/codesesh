@@ -17,6 +17,8 @@ import { modelColor } from "../../lib/model-breakdown";
 import { cn } from "../../lib/utils";
 import { AgentIcon } from "../AgentIcon";
 import { Panel } from "../ui/panel";
+import { OverflowTooltip, OverflowTooltipGroup } from "../ui/overflow-tooltip";
+import { SmartMiddleText } from "../ui/smart-middle-text";
 
 const MODEL_LIMIT = 5;
 const AGENT_LIMIT = 6;
@@ -188,88 +190,100 @@ function BreakdownCard({
                 </th>
               </tr>
             </thead>
-            <tbody>
-              {rows.map((row) => {
-                const labelContent = (
-                  <>
-                    <span
-                      aria-hidden
-                      className="size-2 shrink-0 rounded-[2px]"
-                      style={{ background: row.color }}
-                    />
-                    {row.icon}
-                    <span className="min-w-0">
+            <OverflowTooltipGroup>
+              <tbody>
+                {rows.map((row) => {
+                  const labelContent = (
+                    <>
                       <span
-                        className={cn(
-                          "block truncate font-medium text-[var(--console-text)]",
-                          row.mono ? "console-mono" : null,
-                        )}
-                      >
-                        {row.label}
+                        aria-hidden
+                        className="size-2 shrink-0 rounded-[2px]"
+                        style={{ background: row.color }}
+                      />
+                      {row.icon}
+                      <span className="min-w-0 flex-1">
+                        <OverflowTooltip text={row.label} className="block w-full">
+                          {row.mono ? (
+                            <SmartMiddleText
+                              value={row.label}
+                              mode="suffix"
+                              className="console-mono font-medium text-[var(--console-text)]"
+                            />
+                          ) : (
+                            <span className="block truncate font-medium text-[var(--console-text)]">
+                              {row.label}
+                            </span>
+                          )}
+                        </OverflowTooltip>
+                        {row.sub ? (
+                          <OverflowTooltip text={row.sub} className="block w-full">
+                            <span className="block truncate text-[10px] text-[var(--console-muted)]">
+                              {row.sub}
+                            </span>
+                          </OverflowTooltip>
+                        ) : null}
                       </span>
-                      {row.sub ? (
-                        <span className="block truncate text-[10px] text-[var(--console-muted)]">
-                          {row.sub}
-                        </span>
-                      ) : null}
-                    </span>
-                  </>
-                );
-                return (
-                  <tr
-                    key={row.key}
-                    data-testid={rowTestId}
-                    className={cn(
-                      "border-t border-[var(--console-border)]",
-                      row.onSelect
-                        ? "cursor-pointer motion-hover hover:bg-[var(--console-surface-muted)]"
-                        : null,
-                      row.active ? "bg-[var(--brand-soft)]" : null,
-                    )}
-                    onClick={
-                      row.onSelect
-                        ? (event) => {
-                            if (event.target instanceof Element && event.target.closest("button")) {
-                              return;
+                    </>
+                  );
+                  return (
+                    <tr
+                      key={row.key}
+                      data-testid={rowTestId}
+                      className={cn(
+                        "border-t border-[var(--console-border)]",
+                        row.onSelect
+                          ? "cursor-pointer motion-hover hover:bg-[var(--console-surface-muted)]"
+                          : null,
+                        row.active ? "bg-[var(--brand-soft)]" : null,
+                      )}
+                      onClick={
+                        row.onSelect
+                          ? (event) => {
+                              if (
+                                event.target instanceof Element &&
+                                event.target.closest("button")
+                              ) {
+                                return;
+                              }
+                              row.onSelect?.();
                             }
-                            row.onSelect?.();
-                          }
-                        : undefined
-                    }
-                  >
-                    <th scope="row" className="py-2 text-left font-normal">
-                      {row.onSelect ? (
-                        <button
-                          type="button"
-                          aria-pressed={row.active}
-                          aria-label={row.actionLabel}
-                          onClick={row.onSelect}
-                          className="flex w-full min-w-0 items-center gap-2 rounded-sm text-left focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-                        >
-                          {labelContent}
-                        </button>
-                      ) : (
-                        <span className="flex min-w-0 items-center gap-2">{labelContent}</span>
-                      )}
-                    </th>
-                    <td className="console-mono py-2 text-right text-[var(--console-text)]">
-                      {formatCompact(row.tokens)}
-                      <span className="block text-[10px] text-[var(--console-muted)]">
-                        {formatShare(row.tokens / totalTokens)}
-                      </span>
-                    </td>
-                    <td className="console-mono py-2 text-right text-[var(--console-text)]">
-                      {row.cost === null || !hasCost ? "—" : formatUsd(row.cost)}
-                      {row.cost === null || !hasCost ? null : (
+                          : undefined
+                      }
+                    >
+                      <th scope="row" className="py-2 text-left font-normal">
+                        {row.onSelect ? (
+                          <button
+                            type="button"
+                            aria-pressed={row.active}
+                            aria-label={row.actionLabel}
+                            onClick={row.onSelect}
+                            className="flex w-full min-w-0 items-center gap-2 rounded-sm text-left focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+                          >
+                            {labelContent}
+                          </button>
+                        ) : (
+                          <span className="flex min-w-0 items-center gap-2">{labelContent}</span>
+                        )}
+                      </th>
+                      <td className="console-mono py-2 text-right text-[var(--console-text)]">
+                        {formatCompact(row.tokens)}
                         <span className="block text-[10px] text-[var(--console-muted)]">
-                          {formatShare(row.cost / totalCost)}
+                          {formatShare(row.tokens / totalTokens)}
                         </span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
+                      </td>
+                      <td className="console-mono py-2 text-right text-[var(--console-text)]">
+                        {row.cost === null || !hasCost ? "—" : formatUsd(row.cost)}
+                        {row.cost === null || !hasCost ? null : (
+                          <span className="block text-[10px] text-[var(--console-muted)]">
+                            {formatShare(row.cost / totalCost)}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </OverflowTooltipGroup>
           </table>
         </div>
       )}
