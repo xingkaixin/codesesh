@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
 
 type SplitResult = { head: string; tail: string } | null;
@@ -26,6 +27,16 @@ function splitModelSuffix(value: string): SplitResult {
   return { head: value.slice(0, -6), tail: value.slice(-6) };
 }
 
+function measureIntrinsicWidth(element: HTMLElement): number {
+  if (typeof document.createRange === "function") {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const width = range.getBoundingClientRect().width;
+    if (width > 0) return width;
+  }
+  return element.scrollWidth;
+}
+
 export function SmartMiddleText({
   value,
   mode = "path",
@@ -40,6 +51,30 @@ export function SmartMiddleText({
   className?: string;
 }) {
   const split = mode === "path" ? splitPath(value, trailingSegments) : splitModelSuffix(value);
+  const headText = split?.head ?? null;
+  const headRef = useRef<HTMLSpanElement | null>(null);
+  const [headWidthPx, setHeadWidthPx] = useState<number | null>(null);
+
+  useLayoutEffect(() => {
+    if (!headText) return;
+    const headEl = headRef.current;
+    if (!headEl) return;
+
+    let active = true;
+    const measure = () => {
+      if (!active) return;
+      const width = measureIntrinsicWidth(headEl);
+      if (width > 0) {
+        setHeadWidthPx((current) => (current === width ? current : width));
+      }
+    };
+
+    measure();
+    void document.fonts?.ready.then(measure);
+    return () => {
+      active = false;
+    };
+  }, [className, headText]);
 
   if (!split) {
     return (
@@ -49,18 +84,19 @@ export function SmartMiddleText({
     );
   }
 
-  const headReserveCh = Math.min(split.head.length, 2.5);
+  const tailMaxWidth =
+    headWidthPx !== null ? `calc(100% - min(${headWidthPx}px, 2.5ch))` : "calc(100% - 2.5ch)";
 
   return (
     <span
       className={cn("flex w-full max-w-full min-w-0 overflow-hidden whitespace-nowrap", className)}
     >
-      <span data-overflow-check="" className="min-w-0 flex-initial truncate">
+      <span ref={headRef} data-overflow-check="" className="min-w-0 flex-initial truncate">
         {split.head}
       </span>
       <span
         data-overflow-check=""
-        style={{ maxWidth: `calc(100% - ${headReserveCh}ch)` }}
+        style={{ maxWidth: tailMaxWidth }}
         className={cn(
           "min-w-0 shrink-0 truncate whitespace-nowrap",
           emphasizeTail && "font-medium text-[var(--console-text)]",
