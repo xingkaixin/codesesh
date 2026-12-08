@@ -49,8 +49,7 @@ export function SmartMiddleText({
     );
   }
 
-  const tailCapClass =
-    split.head.length >= 3 ? "max-w-[calc(100%-2.5ch)]" : "max-w-[calc(100%-2ch)]";
+  const headReserveCh = Math.min(split.head.length, 2.5);
 
   return (
     <span
@@ -61,9 +60,9 @@ export function SmartMiddleText({
       </span>
       <span
         data-overflow-check=""
+        style={{ maxWidth: `calc(100% - ${headReserveCh}ch)` }}
         className={cn(
           "min-w-0 shrink-0 truncate whitespace-nowrap",
-          tailCapClass,
           emphasizeTail && "font-medium text-[var(--console-text)]",
         )}
       >
