@@ -484,7 +484,7 @@ export function SessionDetail({
           onJumpToAnchor={handleJumpToAnchor}
         />
         <div className="flex min-w-0 flex-col gap-6 min-[1280px]:col-start-1 min-[1280px]:row-start-1">
-          <div className="flex flex-col gap-2">
+          <div className="@container/session-actions flex flex-col gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <SessionFilterChips toc={toc} state={filterState} actions={filterActions} />
               {effectiveHighlightQuery ? (
@@ -507,12 +507,18 @@ export function SessionDetail({
                 <button
                   type="button"
                   aria-expanded={sessionFind.open}
+                  title={t("Find in session")}
                   onClick={sessionFind.open ? sessionFind.closeFind : sessionFind.openFind}
-                  className="motion-hover hidden h-7 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none min-[1025px]:inline-flex"
+                  className="motion-hover hidden h-7 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none min-[1025px]:inline-flex @max-[380px]/session-actions:px-2"
                 >
-                  <Search aria-hidden="true" className="size-3.5 text-[var(--console-muted)]" />
-                  {t("Find in session")}
-                  <span className="hidden sm:inline-flex">
+                  <Search
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-[var(--console-muted)]"
+                  />
+                  <span className="@max-[380px]/session-actions:sr-only">
+                    {t("Find in session")}
+                  </span>
+                  <span className="hidden sm:inline-flex @max-[460px]/session-actions:hidden">
                     <Kbd>F</Kbd>
                   </span>
                 </button>
@@ -520,17 +526,20 @@ export function SessionDetail({
                   <button
                     type="button"
                     aria-pressed={allExpanded}
+                    title={allExpanded ? t("Collapse all") : t("Expand all")}
                     onClick={() =>
                       allExpanded ? expandedItems.collapseAll() : expandedItems.expandAll()
                     }
-                    className="motion-hover inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+                    className="motion-hover inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none @max-[380px]/session-actions:px-2"
                   >
                     <ChevronsUpDown className="size-3.5 shrink-0 text-[var(--console-muted)]" />
-                    <StableSwapLabel
-                      active={allExpanded}
-                      activeLabel={t("Collapse all")}
-                      inactiveLabel={t("Expand all")}
-                    />
+                    <span className="@max-[380px]/session-actions:sr-only">
+                      <StableSwapLabel
+                        active={allExpanded}
+                        activeLabel={t("Collapse all")}
+                        inactiveLabel={t("Expand all")}
+                      />
+                    </span>
                   </button>
                 ) : null}
               </div>

@@ -313,4 +313,59 @@ describe("ProjectDashboardView", () => {
     expect(screen.queryByText("Local work session")).toBeNull();
     expect(screen.getByText("Office work session")).toBeTruthy();
   });
+
+  it("shows a +N menu for projects with more than four agents", async () => {
+    const crowdedProject: ApiProjectGroup = {
+      ...projectA,
+      agentStats: [
+        { name: "codex", sessions: 5, messages: 10, tokens: 1_000, cost: 1 },
+        { name: "claudecode", sessions: 4, messages: 8, tokens: 800, cost: 1 },
+        { name: "cursor", sessions: 3, messages: 6, tokens: 600, cost: 1 },
+        { name: "opencode", sessions: 2, messages: 4, tokens: 400, cost: 1 },
+        { name: "antigravity", sessions: 1, messages: 2, tokens: 200, cost: 1 },
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url === "/api/nodes") {
+          return Promise.resolve(
+            jsonResponse({
+              local: { enabled: true, sessions: 1 },
+              nodes: [],
+              tasks: [],
+              version: "1.4.7",
+              minimumWorkerVersion: "1.4.0",
+            }),
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({
+            projects: [crowdedProject],
+            summary: { projects: 1, sessions: 15, tokens: 3_000, cost: 5, latestActivity: 200 },
+          }),
+        );
+      }),
+    );
+
+    const { Wrapper } = createQueryWrapper();
+    render(
+      <Wrapper>
+        <MemoryRouter initialEntries={["/projects"]}>
+          <ProjectsOverview
+            window={{ from: 1, to: 2, days: 7 }}
+            agentCatalog={createAgentCatalog([])}
+            loading={false}
+            error={null}
+            onRetry={vi.fn()}
+          />
+        </MemoryRouter>
+      </Wrapper>,
+    );
+
+    const moreTrigger = await screen.findByRole("button", { name: "More agents" });
+    expect(moreTrigger.textContent).toBe("+1");
+    fireEvent.click(moreTrigger);
+    expect(screen.getByText("antigravity")).toBeTruthy();
+  });
 });

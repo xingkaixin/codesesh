@@ -20,7 +20,7 @@ export function SessionMarkdownActions({ session }: { session: SessionDetail }) 
   } = useCopySessionAsMarkdown();
 
   return (
-    <div className="flex items-center justify-end gap-2">
+    <div className="@container/markdown-actions flex items-center justify-end gap-2">
       <span
         role="status"
         aria-live="polite"
@@ -31,23 +31,25 @@ export function SessionMarkdownActions({ session }: { session: SessionDetail }) 
       <button
         type="button"
         disabled={isCopying}
+        title={t("Copy as Markdown")}
         onClick={() => void copySessionAsMarkdown(session)}
-        className={ACTION_BUTTON_CLASS}
+        className={`${ACTION_BUTTON_CLASS} @max-[380px]/markdown-actions:px-2`}
       >
         <BusyButtonLabel busy={isCopying} busyLabel={t("Copying…")}>
-          <Copy className="size-3.5 text-[var(--console-muted)]" aria-hidden="true" />
-          {t("Copy as Markdown")}
+          <Copy className="size-3.5 shrink-0 text-[var(--console-muted)]" aria-hidden="true" />
+          <span className="@max-[380px]/markdown-actions:sr-only">{t("Copy as Markdown")}</span>
         </BusyButtonLabel>
       </button>
       <button
         type="button"
         disabled={isDownloading}
+        title={t("Download .md")}
         onClick={() => void downloadSessionAsMarkdown(session)}
-        className={ACTION_BUTTON_CLASS}
+        className={`${ACTION_BUTTON_CLASS} @max-[380px]/markdown-actions:px-2`}
       >
         <BusyButtonLabel busy={isDownloading} busyLabel={t("Downloading…")}>
-          <Download className="size-3.5 text-[var(--console-muted)]" aria-hidden="true" />
-          {t("Download .md")}
+          <Download className="size-3.5 shrink-0 text-[var(--console-muted)]" aria-hidden="true" />
+          <span className="@max-[380px]/markdown-actions:sr-only">{t("Download .md")}</span>
         </BusyButtonLabel>
       </button>
     </div>

@@ -12,6 +12,8 @@ import {
   XCircle,
 } from "../ui/icons";
 import { Collapsible } from "../ui/collapsible";
+import { OverflowTooltip, OverflowTooltipGroup } from "../ui/overflow-tooltip";
+import { SmartMiddleText } from "../ui/smart-middle-text";
 import type { FileChangeKind, FileChangeSummary, FileChangeSummaryItem } from "./file-change";
 import { formatTrackedPath } from "./path-extract";
 import {
@@ -111,16 +113,18 @@ function FileTrackerSection({
       </button>
       <Collapsible open={expanded}>
         {() => (
-          <div className="space-y-1 border-t border-[var(--console-border)] p-2">
-            {items.map((item) => (
-              <FileTrackerItem
-                key={`${item.path}:${item.latestAnchorId || item.latestTime}`}
-                item={item}
-                baseDirectory={baseDirectory}
-                onJumpToAnchor={onJumpToAnchor}
-              />
-            ))}
-          </div>
+          <OverflowTooltipGroup>
+            <div className="space-y-1 border-t border-[var(--console-border)] p-2">
+              {items.map((item) => (
+                <FileTrackerItem
+                  key={`${item.path}:${item.latestAnchorId || item.latestTime}`}
+                  item={item}
+                  baseDirectory={baseDirectory}
+                  onJumpToAnchor={onJumpToAnchor}
+                />
+              ))}
+            </div>
+          </OverflowTooltipGroup>
         )}
       </Collapsible>
     </div>
@@ -151,18 +155,29 @@ function FileTrackerItem({
     }
   }
 
+  const trackedPath = formatTrackedPath(item.path, baseDirectory);
+
   return (
-    <div className="flex items-start gap-2 rounded-sm px-2 py-2 motion-hover hover:bg-[var(--console-surface-muted)]">
-      <button
-        type="button"
-        title={item.path}
-        onClick={(event) => jumpToIndex(currentIndex, getActivationScrollBehavior(event.detail))}
-        className="min-w-0 flex-1 text-left"
+    <div className="flex items-center gap-2 rounded-sm px-2 py-1.5 motion-hover hover:bg-[var(--console-surface-muted)]">
+      <OverflowTooltip
+        text={item.path}
+        always={trackedPath !== item.path}
+        className="min-w-0 flex-1"
       >
-        <span className="console-mono block break-all text-xs text-[var(--console-text)]">
-          {formatTrackedPath(item.path, baseDirectory)}
-        </span>
-      </button>
+        <button
+          type="button"
+          onClick={(event) => jumpToIndex(currentIndex, getActivationScrollBehavior(event.detail))}
+          className="block w-full min-w-0 text-left focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+        >
+          <SmartMiddleText
+            value={trackedPath}
+            mode="path"
+            trailingSegments={1}
+            emphasizeTail
+            className="console-mono text-xs text-[var(--console-muted)]"
+          />
+        </button>
+      </OverflowTooltip>
       {item.anchors.length > 1 ? (
         <div className="flex shrink-0 items-center gap-1">
           <button

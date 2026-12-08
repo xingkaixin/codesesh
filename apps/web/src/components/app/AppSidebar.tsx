@@ -27,6 +27,7 @@ import { ResourceLoadFailure } from "../ResourceLoadFailure";
 import { SessionActionsMenu } from "../SessionActionsMenu";
 import { Folder, LayoutDashboard, PanelLeftClose, Search } from "../ui/icons";
 import { Kbd } from "../ui/kbd";
+import { OverflowTooltip, OverflowTooltipGroup } from "../ui/overflow-tooltip";
 import { Link } from "react-router-dom";
 import type { Theme } from "../../hooks/useUiPreferences";
 import { cn } from "../../lib/utils";
@@ -98,7 +99,7 @@ function ProjectNavList({
   }
 
   return (
-    <>
+    <OverflowTooltipGroup>
       {visibleProjects.map((project) => {
         const projectIdentity = getProjectGroupIdentity(project);
         const isSelected = selectedProjectNavigationId === getProjectIdentityKey(projectIdentity);
@@ -115,13 +116,15 @@ function ProjectNavList({
                 aria-hidden="true"
                 className="size-[18px] shrink-0 text-[var(--console-text-secondary)]"
               />
-              <span className="console-mono min-w-0 flex-1 truncate">{project.displayName}</span>
+              <OverflowTooltip text={project.displayName} className="min-w-0 flex-1">
+                <span className="console-mono min-w-0 flex-1 truncate">{project.displayName}</span>
+              </OverflowTooltip>
               <NavCount value={project.sessionCount} />
             </Link>
           </li>
         );
       })}
-    </>
+    </OverflowTooltipGroup>
   );
 }
 
@@ -394,90 +397,101 @@ export function AppSidebar({
               {t("No bookmarks yet")}
             </span>
           ) : (
-            <ul className="flex flex-col gap-0.5">
-              {bookmarkedSessions.map((bookmark) => {
-                const { reference } = bookmark;
-                const isActive =
-                  viewState.mode === "session" &&
-                  viewState.activeAgentKey === reference.agentName &&
-                  viewState.activeSessionId === reference.sessionId &&
-                  (viewState.sourceNodeId ?? "local") === (reference.sourceNodeId ?? "local");
-                const agent = findAgent(agentCatalog, reference.agentName);
-                const available = bookmark.availability === "available";
-                const unavailableTitle = available ? undefined : bookmark.display_title;
-                const availabilityLabel =
-                  bookmark.availability === "agent-unavailable"
-                    ? t("Agent unavailable")
-                    : t("Session unavailable");
-                const title = available
-                  ? getSessionDisplayTitle(bookmark.session)
-                  : (unavailableTitle ?? reference.sessionId);
-                const unavailableDetail = unavailableTitle
-                  ? `${agent?.displayName ?? reference.agentName} · ${reference.sessionId} · ${availabilityLabel}`
-                  : `${agent?.displayName ?? reference.agentName} · ${availabilityLabel}`;
-                const label = (
-                  <>
-                    {agent?.icon ? (
-                      <AgentIcon
-                        icon={agent.icon}
-                        iconColored={agent.iconColored}
-                        alt=""
-                        className="size-4 shrink-0 object-contain"
-                      />
-                    ) : (
-                      <span aria-hidden="true" className="size-4 shrink-0" />
-                    )}
-                    <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate text-xs">{title}</span>
-                      <span className="truncate text-[10px] leading-tight text-[var(--console-muted)]">
-                        {available
-                          ? (agent?.displayName ?? reference.agentName)
-                          : unavailableDetail}
-                      </span>
-                    </span>
-                  </>
-                );
-                return (
-                  <li key={getSessionBookmarkKey(reference)}>
-                    <div
-                      data-active={isActive ? "true" : undefined}
-                      className={cn(
-                        "flex min-h-10 items-center gap-1 rounded-lg pr-1 pl-2 motion-hover",
-                        isActive
-                          ? "bg-[var(--console-sidebar-accent)] font-medium text-[var(--console-text)]"
-                          : "text-[var(--console-text)] hover:bg-[var(--console-sidebar-accent)]/60",
-                        available ? undefined : "text-[var(--console-muted)]",
-                      )}
-                    >
-                      {available ? (
-                        <Link
-                          to={getSessionRoutePath(bookmark.session)}
-                          aria-current={isActive ? "page" : undefined}
-                          className="flex min-w-0 flex-1 items-center gap-2.5 rounded-sm py-1.5 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-                        >
-                          {label}
-                        </Link>
+            <OverflowTooltipGroup>
+              <ul className="flex flex-col gap-0.5">
+                {bookmarkedSessions.map((bookmark) => {
+                  const { reference } = bookmark;
+                  const isActive =
+                    viewState.mode === "session" &&
+                    viewState.activeAgentKey === reference.agentName &&
+                    viewState.activeSessionId === reference.sessionId &&
+                    (viewState.sourceNodeId ?? "local") === (reference.sourceNodeId ?? "local");
+                  const agent = findAgent(agentCatalog, reference.agentName);
+                  const available = bookmark.availability === "available";
+                  const unavailableTitle = available ? undefined : bookmark.display_title;
+                  const availabilityLabel =
+                    bookmark.availability === "agent-unavailable"
+                      ? t("Agent unavailable")
+                      : t("Session unavailable");
+                  const title = available
+                    ? getSessionDisplayTitle(bookmark.session)
+                    : (unavailableTitle ?? reference.sessionId);
+                  const unavailableDetail = unavailableTitle
+                    ? `${agent?.displayName ?? reference.agentName} · ${reference.sessionId} · ${availabilityLabel}`
+                    : `${agent?.displayName ?? reference.agentName} · ${availabilityLabel}`;
+                  const detailText = available
+                    ? (agent?.displayName ?? reference.agentName)
+                    : unavailableDetail;
+                  const label = (
+                    <>
+                      {agent?.icon ? (
+                        <AgentIcon
+                          icon={agent.icon}
+                          iconColored={agent.iconColored}
+                          alt=""
+                          className="size-4 shrink-0 object-contain"
+                        />
                       ) : (
-                        <div
-                          className="flex min-w-0 flex-1 items-center gap-2.5 py-1.5"
-                          aria-disabled="true"
-                        >
-                          {label}
-                        </div>
+                        <span aria-hidden="true" className="size-4 shrink-0" />
                       )}
-                      <SessionActionsMenu
-                        bookmarked
-                        onCopyAsMarkdown={
-                          available ? () => onCopySessionAsMarkdown(bookmark.session) : undefined
-                        }
-                        onRename={() => onRenameBookmarkedSession(bookmark)}
-                        onToggleBookmark={() => onToggleBookmark(bookmark)}
-                      />
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <OverflowTooltip text={title} className="block w-full">
+                          <span className="block truncate text-xs">{title}</span>
+                        </OverflowTooltip>
+                        <OverflowTooltip
+                          text={detailText}
+                          bindFocusOwner={false}
+                          className="block w-full"
+                        >
+                          <span className="block truncate text-[10px] leading-tight text-[var(--console-muted)]">
+                            {detailText}
+                          </span>
+                        </OverflowTooltip>
+                      </span>
+                    </>
+                  );
+                  return (
+                    <li key={getSessionBookmarkKey(reference)}>
+                      <div
+                        data-active={isActive ? "true" : undefined}
+                        className={cn(
+                          "flex min-h-10 items-center gap-1 rounded-lg pr-1 pl-2 motion-hover",
+                          isActive
+                            ? "bg-[var(--console-sidebar-accent)] font-medium text-[var(--console-text)]"
+                            : "text-[var(--console-text)] hover:bg-[var(--console-sidebar-accent)]/60",
+                          available ? undefined : "text-[var(--console-muted)]",
+                        )}
+                      >
+                        {available ? (
+                          <Link
+                            to={getSessionRoutePath(bookmark.session)}
+                            aria-current={isActive ? "page" : undefined}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-sm py-1.5 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+                          >
+                            {label}
+                          </Link>
+                        ) : (
+                          <div
+                            className="flex min-w-0 flex-1 items-center gap-2.5 py-1.5"
+                            aria-disabled="true"
+                          >
+                            {label}
+                          </div>
+                        )}
+                        <SessionActionsMenu
+                          bookmarked
+                          onCopyAsMarkdown={
+                            available ? () => onCopySessionAsMarkdown(bookmark.session) : undefined
+                          }
+                          onRename={() => onRenameBookmarkedSession(bookmark)}
+                          onToggleBookmark={() => onToggleBookmark(bookmark)}
+                        />
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </OverflowTooltipGroup>
           )}
         </section>
 

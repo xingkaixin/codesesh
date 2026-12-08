@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useLocale } from "../hooks/useLocale";
+import { usePopoverDialog } from "../hooks/usePopoverDialog";
 import { t } from "../i18n/translate";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import type { ApiProjectAgentStat, ApiProjectGroup, AppConfig } from "@codesesh/contract";
@@ -10,7 +12,13 @@ import {
 } from "../hooks/useProjects";
 import { findAgent, type AgentCatalog } from "../lib/agents";
 import type { DashboardFilters, ProjectSort } from "../lib/api";
-import { formatCompact, formatMoney, formatNumber, formatRelativeTime } from "../lib/format";
+import {
+  formatCompact,
+  formatMoney,
+  formatNumber,
+  formatRelativeTime,
+  formatUsdCompact,
+} from "../lib/format";
 import { getProjectPath } from "../lib/projects";
 import { sessionRoutePath, type IndexedSession } from "../lib/session-indexes";
 import type { TimeWindowPreset } from "../lib/time-window";
@@ -20,7 +28,10 @@ import { OverviewProjectKpisSkeleton } from "./overview/OverviewSkeleton";
 import { ProjectTimeline } from "./project-timeline/ProjectTimeline";
 import { ResourceLoadFailure } from "./ResourceLoadFailure";
 import { Panel } from "./ui/panel";
+import { OverflowTooltip, OverflowTooltipGroup } from "./ui/overflow-tooltip";
+import { ScrollFadeStrip } from "./ui/scroll-fade-strip";
 import { SegmentedControl } from "./ui/segmented-control";
+import { SmartMiddleText } from "./ui/smart-middle-text";
 import { cn } from "../lib/utils";
 import { SourceFilter } from "./nodes/SourceFilter";
 
@@ -39,24 +50,245 @@ const PAGER_BUTTON_CLASS =
 function SummaryMetric({
   label,
   value,
+  compactValue,
+  exactValue,
+  compact,
   className,
 }: {
   label: string;
   value: string;
+  compactValue?: string;
+  exactValue?: string;
+  compact: boolean;
   className?: string;
 }) {
+  const displayValue = compact && compactValue ? compactValue : value;
+  const tooltipText = exactValue ?? (displayValue !== value ? value : undefined);
   return (
     <div
+      data-summary-metric=""
       className={cn(
-        "flex min-w-0 flex-col gap-0.5 border-[var(--console-border)] px-3 py-3 sm:gap-1 sm:px-5 sm:py-4",
+        "relative flex min-w-0 flex-col gap-0.5 overflow-hidden border-[var(--console-border)] px-3 py-3 sm:gap-1 sm:px-5 sm:py-4",
         className,
       )}
     >
       <span className="text-[11px] text-[var(--console-muted)] sm:text-xs">{label}</span>
-      <span className="console-mono truncate text-lg leading-tight font-light text-[var(--console-text)] sm:text-[26px]">
+      {/* Off-flow ruler keeps the full value's intrinsic width measurable even while compact is active. */}
+      <span
+        aria-hidden="true"
+        data-metric-full=""
+        className="console-mono pointer-events-none invisible absolute text-[26px] leading-tight font-light whitespace-nowrap @max-[560px]/projects-summary:text-xl @max-[420px]/projects-summary:text-lg @max-[360px]/projects-summary:text-base"
+      >
         {value}
       </span>
+      <OverflowTooltip text={tooltipText} always={Boolean(tooltipText)}>
+        <span className="console-mono text-[26px] leading-tight font-light whitespace-nowrap text-[var(--console-text)] @max-[560px]/projects-summary:text-xl @max-[420px]/projects-summary:text-lg @max-[360px]/projects-summary:text-base">
+          {displayValue}
+        </span>
+      </OverflowTooltip>
     </div>
+  );
+}
+
+function ProjectsSummaryStrip({
+  sessions,
+  tokens,
+  cost,
+}: {
+  sessions: number;
+  tokens: number;
+  cost: number;
+}) {
+  const stripRef = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
+
+  const sessionsText = formatNumber(sessions);
+  const tokensText = formatCompact(tokens);
+  const costText = formatMoney(cost);
+
+  useLayoutEffect(() => {
+    const strip = stripRef.current;
+    if (!strip) return;
+
+    const measure = () => {
+      const cells = strip.querySelectorAll<HTMLElement>("[data-summary-metric]");
+      let needsCompact = false;
+      for (const cell of cells) {
+        const ruler = cell.querySelector<HTMLElement>("[data-metric-full]");
+        if (!ruler) continue;
+        const style = window.getComputedStyle(cell);
+        const padX =
+          (Number.parseFloat(style.paddingLeft) || 0) +
+          (Number.parseFloat(style.paddingRight) || 0);
+        const available = cell.clientWidth - padX;
+        if (available > 0 && ruler.scrollWidth > available + 1) {
+          needsCompact = true;
+          break;
+        }
+      }
+      setCompact((current) => (current === needsCompact ? current : needsCompact));
+    };
+
+    let active = true;
+    measure();
+    void document.fonts?.ready.then(() => {
+      if (active) measure();
+    });
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        active = false;
+      };
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(strip);
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [costText, sessionsText, tokensText]);
+
+  return (
+    <div ref={stripRef}>
+      <Panel className="@container/projects-summary grid grid-cols-3 overflow-hidden">
+        <SummaryMetric
+          label={t("Sessions")}
+          value={sessionsText}
+          compactValue={formatCompact(sessions)}
+          compact={compact}
+        />
+        <SummaryMetric
+          label={t("Tokens")}
+          value={tokensText}
+          exactValue={formatNumber(tokens)}
+          compact={compact}
+          className="border-l"
+        />
+        <SummaryMetric
+          label={t("Total Cost")}
+          value={costText}
+          compactValue={formatUsdCompact(cost)}
+          compact={compact}
+          className="border-l"
+        />
+      </Panel>
+    </div>
+  );
+}
+
+function HiddenAgentsPopover({
+  agents,
+  agentCatalog,
+}: {
+  agents: ApiProjectAgentStat[];
+  agentCatalog: AgentCatalog;
+}) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
+  const popupId = useId();
+
+  const closePopup = useCallback((restoreFocus = false) => {
+    setOpen(false);
+    if (restoreFocus) {
+      queueMicrotask(() => triggerRef.current?.focus());
+    }
+  }, []);
+
+  usePopoverDialog(open, triggerRef, popupRef, closePopup);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const trigger = triggerRef.current;
+    const popup = popupRef.current;
+    if (!trigger || !popup) return;
+
+    const updatePosition = () => {
+      const rect = trigger.getBoundingClientRect();
+      const popupRect = popup.getBoundingClientRect();
+      const pad = 8;
+      let top = rect.bottom + 4;
+      if (
+        top + popupRect.height > window.innerHeight - pad &&
+        rect.top - popupRect.height - 4 >= pad
+      ) {
+        top = rect.top - popupRect.height - 4;
+      }
+      top = Math.max(
+        pad,
+        Math.min(top, Math.max(pad, window.innerHeight - popupRect.height - pad)),
+      );
+      const left = Math.max(
+        pad,
+        Math.min(rect.left, Math.max(pad, window.innerWidth - popupRect.width - pad)),
+      );
+      popup.style.top = `${top}px`;
+      popup.style.left = `${left}px`;
+    };
+
+    const handleScroll = () => closePopup(false);
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
+  }, [closePopup, open]);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={t("More agents")}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? popupId : undefined}
+        onClick={() => setOpen((current) => !current)}
+        className="console-mono inline-flex h-[18px] items-center rounded-full border border-[var(--console-border)] bg-[var(--console-surface-muted)] px-1.5 text-[10px] font-medium text-[var(--console-text-secondary)] motion-hover hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+      >
+        +{agents.length}
+      </button>
+      {open && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              ref={popupRef}
+              id={popupId}
+              role="dialog"
+              aria-label={t("More agents")}
+              tabIndex={-1}
+              style={{ position: "fixed", top: 0, left: 0 }}
+              className="motion-menu z-50 min-w-[168px] rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] p-1.5 shadow-[var(--shadow-overlay)] focus-visible:outline-none"
+            >
+              {agents.map((agent) => {
+                const agentInfo = findAgent(agentCatalog, agent.name);
+                return (
+                  <div
+                    key={agent.name}
+                    className="flex items-center justify-between gap-3 rounded-md px-2 py-1 text-xs text-[var(--console-text)]"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {agentInfo?.icon ? (
+                        <AgentIcon
+                          icon={agentInfo.icon}
+                          iconColored={agentInfo.iconColored}
+                          alt=""
+                          className="size-3.5 shrink-0 object-contain"
+                        />
+                      ) : null}
+                      <span className="truncate">{agentInfo?.displayName ?? agent.name}</span>
+                    </span>
+                    <span className="console-mono shrink-0 text-[11px] text-[var(--console-muted)]">
+                      {formatNumber(agent.sessions)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>,
+            document.body,
+          )
+        : null}
+    </>
   );
 }
 
@@ -67,9 +299,11 @@ function ProjectAgents({
   agents: ApiProjectAgentStat[];
   agentCatalog: AgentCatalog;
 }) {
+  const visible = agents.slice(0, 4);
+  const hidden = agents.slice(4);
   return (
     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-      {agents.slice(0, 4).map((agent) => {
+      {visible.map((agent) => {
         const agentInfo = findAgent(agentCatalog, agent.name);
         const label = `${agentInfo?.displayName ?? agent.name} · ${agent.sessions}`;
         return (
@@ -89,6 +323,9 @@ function ProjectAgents({
           </span>
         );
       })}
+      {hidden.length > 0 ? (
+        <HiddenAgentsPopover agents={hidden} agentCatalog={agentCatalog} />
+      ) : null}
     </div>
   );
 }
@@ -286,19 +523,11 @@ export function ProjectsOverview({
           onRetry={retry}
         />
       ) : null}
-      <Panel className="grid grid-cols-3 overflow-hidden">
-        <SummaryMetric label={t("Sessions")} value={formatNumber(page.summary.sessions)} />
-        <SummaryMetric
-          label={t("Tokens")}
-          value={formatCompact(page.summary.tokens)}
-          className="border-l"
-        />
-        <SummaryMetric
-          label={t("Total Cost")}
-          value={formatMoney(page.summary.cost)}
-          className="border-l"
-        />
-      </Panel>
+      <ProjectsSummaryStrip
+        sessions={page.summary.sessions}
+        tokens={page.summary.tokens}
+        cost={page.summary.cost}
+      />
 
       <div className="flex flex-wrap items-center justify-end gap-2">
         <SegmentedControl
@@ -347,58 +576,67 @@ export function ProjectsOverview({
               </th>
             </tr>
           </thead>
-          <tbody className="block md:table-row-group">
-            {projects.map((project) => {
-              const basePath = getProjectPath({
-                kind: project.identityKind,
-                key: project.identityKey,
-              });
-              const projectTo = sourceNodeId
-                ? `${basePath}?sourceNodeId=${encodeURIComponent(sourceNodeId)}`
-                : basePath;
-              return (
-                <tr
-                  key={`${project.identityKind}:${project.identityKey}`}
-                  className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-1.5 border-b border-[var(--console-border)] px-3.5 py-3 last:border-b-0 hover:bg-[var(--console-surface-muted)] md:table-row md:p-0"
-                >
-                  <th
-                    scope="row"
-                    className="col-span-3 block max-w-none min-w-0 p-0 text-left font-normal md:table-cell md:max-w-0 md:px-4 md:py-2.5"
+          <OverflowTooltipGroup>
+            <tbody className="block md:table-row-group">
+              {projects.map((project) => {
+                const basePath = getProjectPath({
+                  kind: project.identityKind,
+                  key: project.identityKey,
+                });
+                const projectTo = sourceNodeId
+                  ? `${basePath}?sourceNodeId=${encodeURIComponent(sourceNodeId)}`
+                  : basePath;
+                return (
+                  <tr
+                    key={`${project.identityKind}:${project.identityKey}`}
+                    className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-1.5 border-b border-[var(--console-border)] px-3.5 py-3 last:border-b-0 hover:bg-[var(--console-surface-muted)] md:table-row md:p-0"
                   >
-                    <div className="flex items-baseline justify-between gap-2">
-                      <Link
-                        to={projectTo}
-                        className="block min-w-0 flex-1 truncate text-[13.5px] font-medium text-[var(--console-text)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none md:text-[13px]"
-                      >
-                        {project.displayName}
-                      </Link>
-                      <span className="console-mono shrink-0 text-[11px] text-[var(--console-muted)] md:hidden">
-                        {formatRelativeTime(project.lastActivity)}
-                      </span>
-                    </div>
-                    <span className="console-mono block truncate text-[11px] text-[var(--console-muted)]">
-                      {project.identityKey}
-                    </span>
-                  </th>
-                  <td className="block p-0 md:table-cell md:px-3 md:py-2.5">
-                    <ProjectAgents agents={project.agentStats} agentCatalog={agentCatalog} />
-                  </td>
-                  <td className="console-mono block p-0 text-right text-[11.5px] text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs">
-                    {formatNumber(project.sessionCount)}
-                  </td>
-                  <td className="console-mono hidden px-3 py-2.5 text-right text-[var(--console-text)] md:table-cell">
-                    {formatCompact(project.tokens)}
-                  </td>
-                  <td className="console-mono block p-0 text-right text-[11.5px] font-medium text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs md:font-normal">
-                    {formatMoney(project.cost)}
-                  </td>
-                  <td className="console-mono hidden px-4 py-2.5 whitespace-nowrap text-[var(--console-muted)] md:table-cell">
-                    {formatRelativeTime(project.lastActivity)}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
+                    <th
+                      scope="row"
+                      className="col-span-3 block max-w-none min-w-0 p-0 text-left font-normal md:table-cell md:max-w-0 md:px-4 md:py-2.5"
+                    >
+                      <div className="flex items-baseline justify-between gap-2">
+                        <OverflowTooltip text={project.displayName} className="min-w-0 flex-1">
+                          <Link
+                            to={projectTo}
+                            className="block min-w-0 flex-1 truncate text-[13.5px] font-medium text-[var(--console-text)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none md:text-[13px]"
+                          >
+                            {project.displayName}
+                          </Link>
+                        </OverflowTooltip>
+                        <span className="console-mono shrink-0 text-[11px] text-[var(--console-muted)] md:hidden">
+                          {formatRelativeTime(project.lastActivity)}
+                        </span>
+                      </div>
+                      <OverflowTooltip text={project.identityKey} className="block w-full">
+                        <SmartMiddleText
+                          value={project.identityKey}
+                          mode="path"
+                          trailingSegments={2}
+                          className="console-mono text-[11px] text-[var(--console-muted)]"
+                        />
+                      </OverflowTooltip>
+                    </th>
+                    <td className="block p-0 md:table-cell md:px-3 md:py-2.5">
+                      <ProjectAgents agents={project.agentStats} agentCatalog={agentCatalog} />
+                    </td>
+                    <td className="console-mono block p-0 text-right text-[11.5px] text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs">
+                      {formatNumber(project.sessionCount)}
+                    </td>
+                    <td className="console-mono hidden px-3 py-2.5 text-right text-[var(--console-text)] md:table-cell">
+                      {formatCompact(project.tokens)}
+                    </td>
+                    <td className="console-mono block p-0 text-right text-[11.5px] font-medium text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs md:font-normal">
+                      {formatMoney(project.cost)}
+                    </td>
+                    <td className="console-mono hidden px-4 py-2.5 whitespace-nowrap text-[var(--console-muted)] md:table-cell">
+                      {formatRelativeTime(project.lastActivity)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </OverflowTooltipGroup>
         </table>
       </Panel>
 
@@ -464,9 +702,13 @@ function ProjectHero({
           {project.identityKey}
         </p>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
         <SourceFilter value={sourceNodeId} onChange={onChangeSourceNode} />
-        <div role="group" aria-label={t("Filter by agent")} className="flex flex-wrap gap-1.5">
+        <ScrollFadeStrip
+          ariaLabel={t("Filter by agent")}
+          activeKey={activeAgent ?? "__all__"}
+          className="min-w-0 max-w-full"
+        >
           <button
             type="button"
             aria-pressed={!activeAgent}
@@ -499,7 +741,7 @@ function ProjectHero({
               </button>
             );
           })}
-        </div>
+        </ScrollFadeStrip>
       </div>
     </div>
   );
