@@ -117,7 +117,7 @@ export function AppPageHeader({
             <OverflowTooltipGroup>
               <nav
                 aria-label={t("Breadcrumb")}
-                className="flex min-w-0 items-center gap-1.5 text-sm text-[var(--console-muted)]"
+                className="@container/breadcrumb flex w-full min-w-0 items-center gap-1.5 text-sm text-[var(--console-muted)]"
               >
                 {crumbs.map((item, index) => {
                   const first = index === 0;
@@ -133,16 +133,23 @@ export function AppPageHeader({
                           : first
                             ? "flex shrink-0"
                             : secondLast
-                              ? "hidden shrink-0 sm:flex"
-                              : "hidden shrink-0 min-[1025px]:flex",
+                              ? "hidden shrink-0 @[480px]/breadcrumb:flex"
+                              : "hidden shrink-0 @[720px]/breadcrumb:flex",
                       )}
                     >
                       {item.to && !last ? (
-                        <OverflowTooltip text={item.label} className="max-w-48">
+                        <OverflowTooltip
+                          text={item.label}
+                          className={
+                            first
+                              ? "max-w-28 @[720px]/breadcrumb:max-w-36"
+                              : "max-w-36 @[720px]/breadcrumb:max-w-44"
+                          }
+                        >
                           <Link
                             to={item.to}
                             className={cn(
-                              "block max-w-48 truncate rounded-sm motion-hover hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
+                              "block max-w-full truncate rounded-sm motion-hover hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
                               item.mono && "console-mono",
                             )}
                           >
@@ -171,12 +178,12 @@ export function AppPageHeader({
                         <>
                           <CollapsedBreadcrumbsMenu
                             items={crumbs.slice(1, -1)}
-                            className="flex sm:hidden"
+                            className="flex @[480px]/breadcrumb:hidden"
                           />
                           {crumbs.length > 3 ? (
                             <CollapsedBreadcrumbsMenu
                               items={crumbs.slice(1, -2)}
-                              className="hidden sm:flex min-[1025px]:hidden"
+                              className="hidden @[480px]/breadcrumb:flex @[720px]/breadcrumb:hidden"
                             />
                           ) : null}
                         </>

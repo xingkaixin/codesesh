@@ -32,14 +32,12 @@ export function SmartMiddleText({
   trailingSegments = 1,
   emphasizeTail = false,
   className,
-  tailClassName,
 }: {
   value: string;
   mode?: "path" | "suffix";
   trailingSegments?: 1 | 2;
   emphasizeTail?: boolean;
   className?: string;
-  tailClassName?: string;
 }) {
   const split = mode === "path" ? splitPath(value, trailingSegments) : splitModelSuffix(value);
 
@@ -52,15 +50,17 @@ export function SmartMiddleText({
   }
 
   return (
-    <span className={cn("inline-flex max-w-full min-w-0 whitespace-nowrap", className)}>
-      <span data-overflow-check="" className="min-w-0 flex-initial truncate">
+    <span
+      className={cn("inline-flex max-w-full min-w-0 overflow-hidden whitespace-nowrap", className)}
+    >
+      <span data-overflow-check="" className="min-w-[2.5ch] flex-initial truncate">
         {split.head}
       </span>
       <span
+        data-overflow-check=""
         className={cn(
-          "shrink-0 whitespace-nowrap",
+          "max-w-[75%] min-w-0 shrink-0 truncate whitespace-nowrap",
           emphasizeTail && "font-medium text-[var(--console-text)]",
-          tailClassName,
         )}
       >
         {split.tail}

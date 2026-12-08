@@ -630,16 +630,22 @@ const ToolItem = memo(function ToolItem({
       <span className="inline-flex size-[22px] shrink-0 items-center justify-center rounded-md bg-[var(--console-surface-muted)] text-[var(--console-text-secondary)]">
         <ToolIcon className="size-3.5" />
       </span>
-      <span className="console-mono shrink-0 text-xs font-medium text-[var(--console-text)] @max-[320px]/tool-header:sr-only">
+      <span
+        className={
+          strategy.secondaryText
+            ? "console-mono max-w-[45%] min-w-0 shrink-0 truncate text-xs font-medium text-[var(--console-text)]"
+            : "console-mono min-w-0 flex-1 truncate text-xs font-medium text-[var(--console-text)]"
+        }
+      >
         {strategy.title}
       </span>
-      <OverflowTooltip text={strategy.secondaryText} className="min-w-0 flex-1">
-        <span className="console-mono min-w-0 flex-1 truncate text-[11px] text-[var(--console-muted)]">
-          {strategy.secondaryText
-            ? renderHighlightedText(strategy.secondaryText, highlightQuery)
-            : null}
-        </span>
-      </OverflowTooltip>
+      {strategy.secondaryText ? (
+        <OverflowTooltip text={strategy.secondaryText} className="min-w-0 flex-1">
+          <span className="console-mono min-w-0 flex-1 truncate text-[11px] text-[var(--console-muted)]">
+            {renderHighlightedText(strategy.secondaryText, highlightQuery)}
+          </span>
+        </OverflowTooltip>
+      ) : null}
       <span
         title={t(statusMeta.label)}
         className={`${STATUS_CHIP_CLASS} ${statusMeta.className} @max-[420px]/tool-header:size-5 @max-[420px]/tool-header:justify-center @max-[420px]/tool-header:px-0`}

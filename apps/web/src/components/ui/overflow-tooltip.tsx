@@ -59,12 +59,14 @@ export function OverflowTooltipGroup({ children }: { children: ReactNode }) {
 }
 
 function isElementOverflowing(container: HTMLElement): boolean {
-  if (container.scrollWidth > container.clientWidth + 1) return true;
-  if (container.scrollHeight > container.clientHeight + 1) return true;
-  const targets = container.querySelectorAll<HTMLElement>("[data-overflow-check]");
-  for (const target of targets) {
-    if (target.scrollWidth > target.clientWidth + 1) return true;
-    if (target.scrollHeight > target.clientHeight + 1) return true;
+  const check = (el: HTMLElement) =>
+    el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1;
+
+  if (check(container)) return true;
+  const descendants = container.querySelectorAll<HTMLElement>("*");
+  for (const el of descendants) {
+    if (el.classList.contains("sr-only")) continue;
+    if (check(el)) return true;
   }
   return false;
 }

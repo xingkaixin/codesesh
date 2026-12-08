@@ -16,14 +16,12 @@ export function ScrollFadeStrip({
   activeKey,
   fadeBg = "var(--console-bg)",
   className,
-  contentClassName,
   children,
 }: {
   ariaLabel?: string;
   activeKey?: string;
   fadeBg?: string;
   className?: string;
-  contentClassName?: string;
   children: ReactNode;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -92,10 +90,7 @@ export function ScrollFadeStrip({
         role={ariaLabel ? "group" : undefined}
         aria-label={ariaLabel}
         onScroll={updateEdges}
-        className={cn(
-          "session-timeline-viewport flex max-w-full items-center gap-1.5 overflow-x-auto overscroll-x-contain py-0.5",
-          contentClassName,
-        )}
+        className="session-timeline-viewport flex max-w-full items-center gap-1.5 overflow-x-auto overscroll-x-contain py-0.5"
       >
         {children}
       </div>

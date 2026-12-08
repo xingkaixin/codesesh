@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useLocale } from "../hooks/useLocale";
+import { usePopoverDialog } from "../hooks/usePopoverDialog";
 import { t } from "../i18n/translate";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import type { ApiProjectAgentStat, ApiProjectGroup, AppConfig } from "@codesesh/contract";
@@ -26,7 +28,6 @@ import { OverviewProjectKpisSkeleton } from "./overview/OverviewSkeleton";
 import { ProjectTimeline } from "./project-timeline/ProjectTimeline";
 import { ResourceLoadFailure } from "./ResourceLoadFailure";
 import { Panel } from "./ui/panel";
-import { Menu } from "./ui/popup-menu";
 import { OverflowTooltip, OverflowTooltipGroup } from "./ui/overflow-tooltip";
 import { ScrollFadeStrip } from "./ui/scroll-fade-strip";
 import { SegmentedControl } from "./ui/segmented-control";
@@ -70,11 +71,11 @@ function SummaryMetric({
     >
       <span className="text-[11px] text-[var(--console-muted)] sm:text-xs">{label}</span>
       <OverflowTooltip text={tooltipText} always={Boolean(tooltipText)}>
-        <span className="console-mono text-[26px] leading-tight font-light whitespace-nowrap text-[var(--console-text)] @max-[480px]/projects-summary:text-xl @max-[380px]/projects-summary:text-[17px]">
+        <span className="console-mono text-[26px] leading-tight font-light whitespace-nowrap text-[var(--console-text)] @max-[560px]/projects-summary:text-xl @max-[520px]/projects-summary:text-lg @max-[380px]/projects-summary:text-base">
           {hasCompact ? (
             <>
-              <span className="@max-[380px]/projects-summary:hidden">{value}</span>
-              <span className="hidden @max-[380px]/projects-summary:inline">{compactValue}</span>
+              <span className="@max-[520px]/projects-summary:hidden">{value}</span>
+              <span className="hidden @max-[520px]/projects-summary:inline">{compactValue}</span>
             </>
           ) : (
             value
@@ -82,6 +83,123 @@ function SummaryMetric({
         </span>
       </OverflowTooltip>
     </div>
+  );
+}
+
+function HiddenAgentsPopover({
+  agents,
+  agentCatalog,
+}: {
+  agents: ApiProjectAgentStat[];
+  agentCatalog: AgentCatalog;
+}) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
+  const popupId = useId();
+
+  const closePopup = useCallback((restoreFocus = false) => {
+    setOpen(false);
+    if (restoreFocus) {
+      queueMicrotask(() => triggerRef.current?.focus());
+    }
+  }, []);
+
+  usePopoverDialog(open, triggerRef, popupRef, closePopup);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const trigger = triggerRef.current;
+    const popup = popupRef.current;
+    if (!trigger || !popup) return;
+
+    const updatePosition = () => {
+      const rect = trigger.getBoundingClientRect();
+      const popupRect = popup.getBoundingClientRect();
+      const pad = 8;
+      let top = rect.bottom + 4;
+      if (
+        top + popupRect.height > window.innerHeight - pad &&
+        rect.top - popupRect.height - 4 >= pad
+      ) {
+        top = rect.top - popupRect.height - 4;
+      }
+      top = Math.max(
+        pad,
+        Math.min(top, Math.max(pad, window.innerHeight - popupRect.height - pad)),
+      );
+      const left = Math.max(
+        pad,
+        Math.min(rect.left, Math.max(pad, window.innerWidth - popupRect.width - pad)),
+      );
+      popup.style.top = `${top}px`;
+      popup.style.left = `${left}px`;
+    };
+
+    const handleScroll = () => closePopup(false);
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
+  }, [closePopup, open]);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={t("More agents")}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? popupId : undefined}
+        onClick={() => setOpen((current) => !current)}
+        className="console-mono inline-flex h-[18px] items-center rounded-full border border-[var(--console-border)] bg-[var(--console-surface-muted)] px-1.5 text-[10px] font-medium text-[var(--console-text-secondary)] motion-hover hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+      >
+        +{agents.length}
+      </button>
+      {open && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              ref={popupRef}
+              id={popupId}
+              role="dialog"
+              aria-label={t("More agents")}
+              tabIndex={-1}
+              style={{ position: "fixed", top: 0, left: 0 }}
+              className="motion-menu z-50 min-w-[168px] rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] p-1.5 shadow-[var(--shadow-overlay)] focus-visible:outline-none"
+            >
+              {agents.map((agent) => {
+                const agentInfo = findAgent(agentCatalog, agent.name);
+                return (
+                  <div
+                    key={agent.name}
+                    className="flex items-center justify-between gap-3 rounded-md px-2 py-1 text-xs text-[var(--console-text)]"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {agentInfo?.icon ? (
+                        <AgentIcon
+                          icon={agentInfo.icon}
+                          iconColored={agentInfo.iconColored}
+                          alt=""
+                          className="size-3.5 shrink-0 object-contain"
+                        />
+                      ) : null}
+                      <span className="truncate">{agentInfo?.displayName ?? agent.name}</span>
+                    </span>
+                    <span className="console-mono shrink-0 text-[11px] text-[var(--console-muted)]">
+                      {formatNumber(agent.sessions)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>,
+            document.body,
+          )
+        : null}
+    </>
   );
 }
 
@@ -117,44 +235,7 @@ function ProjectAgents({
         );
       })}
       {hidden.length > 0 ? (
-        <Menu.Root modal={false}>
-          <Menu.Trigger
-            aria-label={t("More agents")}
-            className="console-mono inline-flex h-[18px] items-center rounded-full border border-[var(--console-border)] bg-[var(--console-surface-muted)] px-1.5 text-[10px] font-medium text-[var(--console-text-secondary)] motion-hover hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-          >
-            +{hidden.length}
-          </Menu.Trigger>
-          <Menu.Portal>
-            <Menu.Positioner side="bottom" align="start" sideOffset={4} className="z-50">
-              <Menu.Popup className="motion-menu min-w-[168px] rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] p-1.5 shadow-[var(--shadow-overlay)] focus-visible:outline-none">
-                {hidden.map((agent) => {
-                  const agentInfo = findAgent(agentCatalog, agent.name);
-                  return (
-                    <div
-                      key={agent.name}
-                      className="flex items-center justify-between gap-3 rounded-md px-2 py-1 text-xs text-[var(--console-text)]"
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        {agentInfo?.icon ? (
-                          <AgentIcon
-                            icon={agentInfo.icon}
-                            iconColored={agentInfo.iconColored}
-                            alt=""
-                            className="size-3.5 shrink-0 object-contain"
-                          />
-                        ) : null}
-                        <span className="truncate">{agentInfo?.displayName ?? agent.name}</span>
-                      </span>
-                      <span className="console-mono shrink-0 text-[11px] text-[var(--console-muted)]">
-                        {formatNumber(agent.sessions)}
-                      </span>
-                    </div>
-                  );
-                })}
-              </Menu.Popup>
-            </Menu.Positioner>
-          </Menu.Portal>
-        </Menu.Root>
+        <HiddenAgentsPopover agents={hidden} agentCatalog={agentCatalog} />
       ) : null}
     </div>
   );

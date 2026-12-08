@@ -85,11 +85,7 @@ export function SearchFilterBar({
             />
           </FilterRow>
         ) : null}
-        <FilterRow
-          label={t("Project")}
-          scroll={projects.length > 6}
-          activeKey={selectedProjectKey ?? "__all__"}
-        >
+        <FilterRow label={t("Project")} scroll activeKey={selectedProjectKey ?? "__all__"}>
           <FilterChip
             active={!filters.project}
             onClick={() => onChangeFilters((current) => ({ ...current, project: undefined }))}

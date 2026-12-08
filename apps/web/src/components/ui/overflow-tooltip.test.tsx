@@ -24,7 +24,7 @@ describe("OverflowTooltip", () => {
           <span data-testid="short">Short label</span>
         </OverflowTooltip>
         <OverflowTooltip text="First very long label">
-          <span data-testid="first" data-overflow-check="">
+          <span data-testid="first" className="block truncate">
             First very long label
           </span>
         </OverflowTooltip>
