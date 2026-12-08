@@ -27,12 +27,12 @@ function splitModelSuffix(value: string): SplitResult {
   return { head: value.slice(0, -6), tail: value.slice(-6) };
 }
 
-function measureIntrinsicWidth(element: HTMLElement): number {
+function measureIntrinsicWidth(element: HTMLElement): number | null {
+  if (element.getClientRects().length === 0) return null;
   if (typeof document.createRange === "function") {
     const range = document.createRange();
     range.selectNodeContents(element);
-    const width = range.getBoundingClientRect().width;
-    if (width > 0) return width;
+    return range.getBoundingClientRect().width;
   }
   return element.scrollWidth;
 }
@@ -64,7 +64,7 @@ export function SmartMiddleText({
     const measure = () => {
       if (!active) return;
       const width = measureIntrinsicWidth(headEl);
-      if (width > 0) {
+      if (width !== null) {
         setHeadWidthPx((current) => (current === width ? current : width));
       }
     };
