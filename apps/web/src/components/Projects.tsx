@@ -52,36 +52,125 @@ function SummaryMetric({
   value,
   compactValue,
   exactValue,
+  compact,
   className,
 }: {
   label: string;
   value: string;
   compactValue?: string;
   exactValue?: string;
+  compact: boolean;
   className?: string;
 }) {
-  const hasCompact = compactValue !== undefined && compactValue !== value;
-  const tooltipText = exactValue ?? (hasCompact ? value : undefined);
+  const displayValue = compact && compactValue ? compactValue : value;
+  const tooltipText = exactValue ?? (displayValue !== value ? value : undefined);
   return (
     <div
+      data-summary-metric=""
       className={cn(
-        "flex min-w-0 flex-col gap-0.5 border-[var(--console-border)] px-3 py-3 sm:gap-1 sm:px-5 sm:py-4",
+        "relative flex min-w-0 flex-col gap-0.5 overflow-hidden border-[var(--console-border)] px-3 py-3 sm:gap-1 sm:px-5 sm:py-4",
         className,
       )}
     >
       <span className="text-[11px] text-[var(--console-muted)] sm:text-xs">{label}</span>
+      {/* Off-flow ruler keeps the full value's intrinsic width measurable even while compact is active. */}
+      <span
+        aria-hidden="true"
+        data-metric-full=""
+        className="console-mono pointer-events-none invisible absolute text-[26px] leading-tight font-light whitespace-nowrap @max-[560px]/projects-summary:text-xl @max-[420px]/projects-summary:text-lg @max-[360px]/projects-summary:text-base"
+      >
+        {value}
+      </span>
       <OverflowTooltip text={tooltipText} always={Boolean(tooltipText)}>
-        <span className="console-mono text-[26px] leading-tight font-light whitespace-nowrap text-[var(--console-text)] @max-[560px]/projects-summary:text-xl @max-[520px]/projects-summary:text-lg @max-[380px]/projects-summary:text-base">
-          {hasCompact ? (
-            <>
-              <span className="@max-[520px]/projects-summary:hidden">{value}</span>
-              <span className="hidden @max-[520px]/projects-summary:inline">{compactValue}</span>
-            </>
-          ) : (
-            value
-          )}
+        <span className="console-mono text-[26px] leading-tight font-light whitespace-nowrap text-[var(--console-text)] @max-[560px]/projects-summary:text-xl @max-[420px]/projects-summary:text-lg @max-[360px]/projects-summary:text-base">
+          {displayValue}
         </span>
       </OverflowTooltip>
+    </div>
+  );
+}
+
+function ProjectsSummaryStrip({
+  sessions,
+  tokens,
+  cost,
+}: {
+  sessions: number;
+  tokens: number;
+  cost: number;
+}) {
+  const stripRef = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
+
+  const sessionsText = formatNumber(sessions);
+  const tokensText = formatCompact(tokens);
+  const costText = formatMoney(cost);
+
+  useLayoutEffect(() => {
+    const strip = stripRef.current;
+    if (!strip) return;
+
+    const measure = () => {
+      const cells = strip.querySelectorAll<HTMLElement>("[data-summary-metric]");
+      let needsCompact = false;
+      for (const cell of cells) {
+        const ruler = cell.querySelector<HTMLElement>("[data-metric-full]");
+        if (!ruler) continue;
+        const style = window.getComputedStyle(cell);
+        const padX =
+          (Number.parseFloat(style.paddingLeft) || 0) +
+          (Number.parseFloat(style.paddingRight) || 0);
+        const available = cell.clientWidth - padX;
+        if (available > 0 && ruler.scrollWidth > available + 1) {
+          needsCompact = true;
+          break;
+        }
+      }
+      setCompact((current) => (current === needsCompact ? current : needsCompact));
+    };
+
+    let active = true;
+    measure();
+    void document.fonts?.ready.then(() => {
+      if (active) measure();
+    });
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        active = false;
+      };
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(strip);
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [costText, sessionsText, tokensText]);
+
+  return (
+    <div ref={stripRef}>
+      <Panel className="@container/projects-summary grid grid-cols-3 overflow-hidden">
+        <SummaryMetric
+          label={t("Sessions")}
+          value={sessionsText}
+          compactValue={formatCompact(sessions)}
+          compact={compact}
+        />
+        <SummaryMetric
+          label={t("Tokens")}
+          value={tokensText}
+          exactValue={formatNumber(tokens)}
+          compact={compact}
+          className="border-l"
+        />
+        <SummaryMetric
+          label={t("Total Cost")}
+          value={costText}
+          compactValue={formatUsdCompact(cost)}
+          compact={compact}
+          className="border-l"
+        />
+      </Panel>
     </div>
   );
 }
@@ -434,25 +523,11 @@ export function ProjectsOverview({
           onRetry={retry}
         />
       ) : null}
-      <Panel className="@container/projects-summary grid grid-cols-3 overflow-hidden">
-        <SummaryMetric
-          label={t("Sessions")}
-          value={formatNumber(page.summary.sessions)}
-          compactValue={formatCompact(page.summary.sessions)}
-        />
-        <SummaryMetric
-          label={t("Tokens")}
-          value={formatCompact(page.summary.tokens)}
-          exactValue={formatNumber(page.summary.tokens)}
-          className="border-l"
-        />
-        <SummaryMetric
-          label={t("Total Cost")}
-          value={formatMoney(page.summary.cost)}
-          compactValue={formatUsdCompact(page.summary.cost)}
-          className="border-l"
-        />
-      </Panel>
+      <ProjectsSummaryStrip
+        sessions={page.summary.sessions}
+        tokens={page.summary.tokens}
+        cost={page.summary.cost}
+      />
 
       <div className="flex flex-wrap items-center justify-end gap-2">
         <SegmentedControl

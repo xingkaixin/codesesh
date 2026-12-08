@@ -7,7 +7,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type FocusEvent,
   type PointerEvent,
   type ReactNode,
 } from "react";
@@ -18,6 +17,8 @@ const INITIAL_DELAY_MS = 280;
 const WARM_WINDOW_MS = 400;
 const VIEWPORT_PADDING = 8;
 const OFFSET_PX = 6;
+const FOCUSABLE_OWNER_SELECTOR =
+  "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]";
 
 interface TooltipGroupController {
   isWarm: () => boolean;
@@ -71,9 +72,24 @@ function isElementOverflowing(container: HTMLElement): boolean {
   return false;
 }
 
+function findFocusOwner(anchor: HTMLElement): HTMLElement | null {
+  return (
+    anchor.querySelector<HTMLElement>(FOCUSABLE_OWNER_SELECTOR) ??
+    anchor.closest<HTMLElement>(FOCUSABLE_OWNER_SELECTOR)
+  );
+}
+
 function supportsHover(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;
   return window.matchMedia("(hover: hover)").matches;
+}
+
+function matchesFocusVisible(el: HTMLElement): boolean {
+  try {
+    return el.matches(":focus-visible");
+  } catch {
+    return document.activeElement === el;
+  }
 }
 
 export function OverflowTooltip({
@@ -139,14 +155,48 @@ export function OverflowTooltip({
     [scheduleShow],
   );
 
-  const handleFocus = useCallback(
-    (event: FocusEvent<HTMLSpanElement>) => {
-      if (event.target instanceof HTMLElement && event.target.matches(":focus-visible")) {
+  useEffect(() => {
+    const anchor = anchorRef.current;
+    if (!anchor) return;
+    const owner = findFocusOwner(anchor);
+    if (!owner) return;
+
+    const handleOwnerFocus = () => {
+      if (matchesFocusVisible(owner)) {
         scheduleShow();
       }
-    },
-    [scheduleShow],
-  );
+    };
+    const handleOwnerBlur = () => hide();
+
+    owner.addEventListener("focus", handleOwnerFocus);
+    owner.addEventListener("blur", handleOwnerBlur);
+    return () => {
+      owner.removeEventListener("focus", handleOwnerFocus);
+      owner.removeEventListener("blur", handleOwnerBlur);
+    };
+  }, [hide, scheduleShow]);
+
+  useEffect(() => {
+    if (!open) return;
+    const anchor = anchorRef.current;
+    if (!anchor) return;
+    const target = findFocusOwner(anchor) ?? anchor;
+    const previous = target.getAttribute("aria-describedby");
+    const tokens = previous ? previous.split(/\s+/).filter(Boolean) : [];
+    if (!tokens.includes(id)) {
+      target.setAttribute("aria-describedby", [...tokens, id].join(" "));
+    }
+    return () => {
+      const current = target.getAttribute("aria-describedby");
+      if (!current) return;
+      const remaining = current.split(/\s+/).filter((token) => token.length > 0 && token !== id);
+      if (remaining.length > 0) {
+        target.setAttribute("aria-describedby", remaining.join(" "));
+      } else {
+        target.removeAttribute("aria-describedby");
+      }
+    };
+  }, [id, open]);
 
   useEffect(() => {
     return () => {
@@ -184,12 +234,20 @@ export function OverflowTooltip({
       tip.style.left = `${left}px`;
     };
 
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        hide();
+      }
+    };
+
     position();
     window.addEventListener("scroll", hide, true);
     window.addEventListener("resize", position);
+    window.addEventListener("keydown", handleKeyDown);
     return () => {
       window.removeEventListener("scroll", hide, true);
       window.removeEventListener("resize", position);
+      window.removeEventListener("keydown", handleKeyDown);
     };
   }, [hide, open, text]);
 
@@ -198,12 +256,9 @@ export function OverflowTooltip({
       <span
         ref={anchorRef}
         className={cn("inline-flex max-w-full min-w-0 items-center", className)}
-        aria-describedby={open ? id : undefined}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={hide}
         onPointerDown={hide}
-        onFocus={handleFocus}
-        onBlur={hide}
       >
         {children}
       </span>

@@ -66,4 +66,29 @@ describe("OverflowTooltip", () => {
     fireEvent.pointerEnter(secondTrigger, { pointerType: "mouse" });
     expect(screen.getByRole("tooltip").textContent).toBe("Second very long label");
   });
+
+  it("binds keyboard focus, aria-describedby, and Escape dismissal to the focus owner", () => {
+    render(
+      <button type="button" data-testid="outer-btn">
+        <OverflowTooltip text="Outer button long label" always>
+          <span>Outer button long label</span>
+        </OverflowTooltip>
+      </button>,
+    );
+
+    const outerButton = screen.getByTestId("outer-btn");
+    vi.spyOn(outerButton, "matches").mockReturnValue(true);
+
+    fireEvent.focus(outerButton);
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.textContent).toBe("Outer button long label");
+    expect(outerButton.getAttribute("aria-describedby")).toBe(tooltip.id);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(outerButton.getAttribute("aria-describedby")).toBeNull();
+  });
 });

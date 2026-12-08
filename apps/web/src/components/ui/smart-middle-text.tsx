@@ -51,15 +51,22 @@ export function SmartMiddleText({
 
   return (
     <span
-      className={cn("inline-flex max-w-full min-w-0 overflow-hidden whitespace-nowrap", className)}
+      className={cn("flex w-full max-w-full min-w-0 overflow-hidden whitespace-nowrap", className)}
     >
-      <span data-overflow-check="" className="min-w-[2.5ch] flex-initial truncate">
+      {/* Higher shrink weight collapses the repeated prefix to its 2.5ch floor before the tail truncates. */}
+      <span
+        data-overflow-check=""
+        className={cn(
+          "flex-[0_10000_auto] truncate",
+          split.head.length >= 3 ? "min-w-[2.5ch]" : "min-w-0",
+        )}
+      >
         {split.head}
       </span>
       <span
         data-overflow-check=""
         className={cn(
-          "max-w-[75%] min-w-0 shrink-0 truncate whitespace-nowrap",
+          "min-w-0 flex-[0_1_auto] truncate whitespace-nowrap",
           emphasizeTail && "font-medium text-[var(--console-text)]",
         )}
       >
