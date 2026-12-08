@@ -216,7 +216,11 @@ function BreakdownCard({
                           )}
                         </OverflowTooltip>
                         {row.sub ? (
-                          <OverflowTooltip text={row.sub} className="block w-full">
+                          <OverflowTooltip
+                            text={row.sub}
+                            bindFocusOwner={false}
+                            className="block w-full"
+                          >
                             <span className="block truncate text-[10px] text-[var(--console-muted)]">
                               {row.sub}
                             </span>

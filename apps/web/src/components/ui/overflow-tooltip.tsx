@@ -95,11 +95,13 @@ function matchesFocusVisible(el: HTMLElement): boolean {
 export function OverflowTooltip({
   text,
   always = false,
+  bindFocusOwner = true,
   className,
   children,
 }: {
   text?: string | null;
   always?: boolean;
+  bindFocusOwner?: boolean;
   className?: string;
   children: ReactNode;
 }) {
@@ -109,6 +111,10 @@ export function OverflowTooltip({
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const openTimerRef = useRef<number | null>(null);
   const [open, setOpen] = useState(false);
+
+  if (!text && open) {
+    setOpen(false);
+  }
 
   const clearTimer = useCallback(() => {
     if (openTimerRef.current !== null) {
@@ -156,6 +162,7 @@ export function OverflowTooltip({
   );
 
   useEffect(() => {
+    if (!bindFocusOwner) return;
     const anchor = anchorRef.current;
     if (!anchor) return;
     const owner = findFocusOwner(anchor);
@@ -174,13 +181,19 @@ export function OverflowTooltip({
       owner.removeEventListener("focus", handleOwnerFocus);
       owner.removeEventListener("blur", handleOwnerBlur);
     };
-  }, [hide, scheduleShow]);
+  }, [bindFocusOwner, hide, scheduleShow]);
 
   useEffect(() => {
-    if (!open) return;
+    if (text) return;
+    clearTimer();
+    group.deactivate(id, false);
+  }, [clearTimer, group, id, text]);
+
+  useEffect(() => {
+    if (!open || !text) return;
     const anchor = anchorRef.current;
     if (!anchor) return;
-    const target = findFocusOwner(anchor) ?? anchor;
+    const target = (bindFocusOwner ? findFocusOwner(anchor) : null) ?? anchor;
     const previous = target.getAttribute("aria-describedby");
     const tokens = previous ? previous.split(/\s+/).filter(Boolean) : [];
     if (!tokens.includes(id)) {
@@ -196,7 +209,7 @@ export function OverflowTooltip({
         target.removeAttribute("aria-describedby");
       }
     };
-  }, [id, open]);
+  }, [bindFocusOwner, id, open, text]);
 
   useEffect(() => {
     return () => {

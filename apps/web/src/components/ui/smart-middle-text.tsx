@@ -49,24 +49,21 @@ export function SmartMiddleText({
     );
   }
 
+  const tailCapClass =
+    split.head.length >= 3 ? "max-w-[calc(100%-2.5ch)]" : "max-w-[calc(100%-2ch)]";
+
   return (
     <span
       className={cn("flex w-full max-w-full min-w-0 overflow-hidden whitespace-nowrap", className)}
     >
-      {/* Higher shrink weight collapses the repeated prefix to its 2.5ch floor before the tail truncates. */}
-      <span
-        data-overflow-check=""
-        className={cn(
-          "flex-[0_10000_auto] truncate",
-          split.head.length >= 3 ? "min-w-[2.5ch]" : "min-w-0",
-        )}
-      >
+      <span data-overflow-check="" className="min-w-0 flex-initial truncate">
         {split.head}
       </span>
       <span
         data-overflow-check=""
         className={cn(
-          "min-w-0 flex-[0_1_auto] truncate whitespace-nowrap",
+          "min-w-0 shrink-0 truncate whitespace-nowrap",
+          tailCapClass,
           emphasizeTail && "font-medium text-[var(--console-text)]",
         )}
       >

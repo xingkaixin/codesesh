@@ -91,4 +91,35 @@ describe("OverflowTooltip", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
     expect(outerButton.getAttribute("aria-describedby")).toBeNull();
   });
+
+  it("closes and clears aria-describedby when text becomes empty and stays closed if text returns", () => {
+    const { rerender } = render(
+      <OverflowTooltip text="$1,234,567.89" always>
+        <span data-testid="val">$1.23M</span>
+      </OverflowTooltip>,
+    );
+
+    const trigger = screen.getByTestId("val").parentElement!;
+    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(screen.getByRole("tooltip").textContent).toBe("$1,234,567.89");
+    expect(trigger.getAttribute("aria-describedby")).toBeTruthy();
+
+    rerender(
+      <OverflowTooltip text={undefined} always>
+        <span data-testid="val">$1,234,567.89</span>
+      </OverflowTooltip>,
+    );
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(trigger.getAttribute("aria-describedby")).toBeNull();
+
+    rerender(
+      <OverflowTooltip text="$1,234,567.89" always>
+        <span data-testid="val">$1.23M</span>
+      </OverflowTooltip>,
+    );
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
 });

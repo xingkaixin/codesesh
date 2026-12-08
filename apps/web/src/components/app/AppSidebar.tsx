@@ -438,7 +438,11 @@ export function AppSidebar({
                         <OverflowTooltip text={title} className="block w-full">
                           <span className="block truncate text-xs">{title}</span>
                         </OverflowTooltip>
-                        <OverflowTooltip text={detailText} className="block w-full">
+                        <OverflowTooltip
+                          text={detailText}
+                          bindFocusOwner={false}
+                          className="block w-full"
+                        >
                           <span className="block truncate text-[10px] leading-tight text-[var(--console-muted)]">
                             {detailText}
                           </span>
