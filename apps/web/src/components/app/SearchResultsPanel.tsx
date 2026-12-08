@@ -23,6 +23,7 @@ import { EmptyState } from "../ui/empty-state";
 import { RefreshCw, Search, XCircle } from "../ui/icons";
 import { Kbd } from "../ui/kbd";
 import { Panel } from "../ui/panel";
+import { OverflowTooltip, OverflowTooltipGroup } from "../ui/overflow-tooltip";
 import { SearchFilterBar } from "./SearchFilterBar";
 import type { SearchFilterState, SearchLoadState, SearchProjectOption } from "./types";
 
@@ -349,116 +350,130 @@ export function SearchResultsPanel({
             )}
           </p>
         ) : null}
-        <Panel aria-label={t("Search results")} className="overflow-hidden">
-          {results.map((result, index) => {
-            const agentKey = result.reference.agentName.toLowerCase();
-            const agentLabel = agentNameMap.get(agentKey) ?? result.reference.agentName;
-            const agent = agentByKey.get(agentKey);
-            const resultKey = getSessionReferenceKey(result.reference);
-            const isSelected = index === selectedIndex;
-            const isUnmountedChild = Boolean(result.session.parent_reference) && !result.parent;
-            const snippet = result.snippet || getSessionDisplayTitle(result.session);
+        <OverflowTooltipGroup>
+          <Panel aria-label={t("Search results")} className="overflow-hidden">
+            {results.map((result, index) => {
+              const agentKey = result.reference.agentName.toLowerCase();
+              const agentLabel = agentNameMap.get(agentKey) ?? result.reference.agentName;
+              const agent = agentByKey.get(agentKey);
+              const resultKey = getSessionReferenceKey(result.reference);
+              const isSelected = index === selectedIndex;
+              const isUnmountedChild = Boolean(result.session.parent_reference) && !result.parent;
+              const snippet = result.snippet || getSessionDisplayTitle(result.session);
 
-            return (
-              <Link
-                key={resultKey}
-                ref={(node) => registerResultRef(resultKey, node)}
-                to={searchResultPath(result)}
-                state={{ searchQuery: query }}
-                onClick={onOpenResult}
-                onPointerEnter={(event) => {
-                  if (event.pointerType === "mouse") onSelectIndex?.(index);
-                }}
-                onFocus={() => onSelectIndex?.(index)}
-                data-selected={isSelected ? "true" : undefined}
-                className={cn(
-                  "flex gap-3.5 border-b border-[var(--console-border)] px-[18px] py-3.5 last:border-b-0 motion-hover focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none focus-visible:ring-inset",
-                  isSelected
-                    ? "bg-[var(--brand-soft)] shadow-[inset_2px_0_0_var(--brand)]"
-                    : "hover:bg-[var(--console-surface-muted)]",
-                )}
-              >
-                <span className={AGENT_BOX_CLASS}>
-                  {agent?.icon ? (
-                    <AgentIcon
-                      icon={agent.icon}
-                      iconColored={agent.iconColored}
-                      alt=""
-                      className="size-4 object-contain"
-                    />
-                  ) : null}
-                </span>
-                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                  <div className="flex min-w-0 items-baseline gap-1.5 text-[13px] leading-[1.4] font-semibold text-[var(--console-text)]">
-                    {result.parent ? (
-                      <>
-                        <span className="max-w-[40%] shrink-0 truncate font-normal text-[var(--console-muted)]">
-                          {result.parent.title}
-                        </span>
-                        <span
-                          aria-hidden="true"
-                          className="shrink-0 font-normal text-[var(--console-muted)]"
-                        >
-                          ›
-                        </span>
-                      </>
-                    ) : null}
-                    <h2 className="min-w-0 break-words">
-                      {getSessionDisplayTitle(result.session)}
-                    </h2>
-                  </div>
-                  <p
-                    className={cn(
-                      "line-clamp-2 leading-[1.65] break-words text-[var(--console-text-secondary)]",
-                      result.snippet && MONO_MATCH_TYPES.has(result.matchType)
-                        ? "console-mono text-[11.5px]"
-                        : "text-xs",
-                    )}
-                  >
-                    {renderHighlightedSnippet(
-                      snippet,
-                      result.snippet ? result.snippetHighlights : [],
-                    )}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--console-muted)]">
-                    <span className="inline-flex h-5 items-center rounded-full bg-[var(--console-surface-muted)] px-2 font-medium">
-                      {t(SEARCH_MATCH_LABELS[result.matchType])}
-                    </span>
-                    <span>{agentLabel}</span>
-                    <span aria-hidden="true">·</span>
-                    <span
-                      className="console-mono max-w-full truncate"
-                      title={result.session.directory}
-                    >
-                      {resolveProjectDisplayName(
-                        result.session.project_identity,
-                        projectDisplayNames,
-                      ) ?? result.session.directory}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="console-mono">
-                      {formatRelativeTime(
-                        result.session.time_updated ?? result.session.time_created,
-                      )}
-                    </span>
-                    {isUnmountedChild ? (
-                      <span className="inline-flex h-5 items-center rounded-full border border-[var(--console-border-strong)] px-2">
-                        {t("Unmounted")}
-                      </span>
-                    ) : null}
-                    {result.reference.sourceNodeId && result.reference.sourceNodeId !== "local" ? (
-                      <SourceBadge
-                        sourceNodeId={result.reference.sourceNodeId}
-                        nodes={nodes.data?.nodes}
+              return (
+                <Link
+                  key={resultKey}
+                  ref={(node) => registerResultRef(resultKey, node)}
+                  to={searchResultPath(result)}
+                  state={{ searchQuery: query }}
+                  onClick={onOpenResult}
+                  onPointerEnter={(event) => {
+                    if (event.pointerType === "mouse") onSelectIndex?.(index);
+                  }}
+                  onFocus={() => onSelectIndex?.(index)}
+                  data-selected={isSelected ? "true" : undefined}
+                  className={cn(
+                    "flex gap-3.5 border-b border-[var(--console-border)] px-[18px] py-3.5 last:border-b-0 motion-hover focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none focus-visible:ring-inset",
+                    isSelected
+                      ? "bg-[var(--brand-soft)] shadow-[inset_2px_0_0_var(--brand)]"
+                      : "hover:bg-[var(--console-surface-muted)]",
+                  )}
+                >
+                  <span className={AGENT_BOX_CLASS}>
+                    {agent?.icon ? (
+                      <AgentIcon
+                        icon={agent.icon}
+                        iconColored={agent.iconColored}
+                        alt=""
+                        className="size-4 object-contain"
                       />
                     ) : null}
-                    <SmartTagChips tags={result.session.smart_tags} limit={3} />
+                  </span>
+                  <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                    <div className="flex min-w-0 items-baseline gap-1.5 text-[13px] leading-[1.4] font-semibold text-[var(--console-text)]">
+                      {result.parent ? (
+                        <>
+                          <span className="max-w-[40%] shrink-0 truncate font-normal text-[var(--console-muted)]">
+                            {result.parent.title}
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className="shrink-0 font-normal text-[var(--console-muted)]"
+                          >
+                            ›
+                          </span>
+                        </>
+                      ) : null}
+                      <h2 className="min-w-0 break-words [overflow-wrap:anywhere]">
+                        {getSessionDisplayTitle(result.session)}
+                      </h2>
+                    </div>
+                    <p
+                      className={cn(
+                        "line-clamp-2 leading-[1.65] break-words text-[var(--console-text-secondary)] [overflow-wrap:anywhere]",
+                        result.snippet && MONO_MATCH_TYPES.has(result.matchType)
+                          ? "console-mono text-[11.5px]"
+                          : "text-xs",
+                      )}
+                    >
+                      {renderHighlightedSnippet(
+                        snippet,
+                        result.snippet ? result.snippetHighlights : [],
+                      )}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--console-muted)]">
+                      <span className="inline-flex h-5 items-center rounded-full bg-[var(--console-surface-muted)] px-2 font-medium">
+                        {t(SEARCH_MATCH_LABELS[result.matchType])}
+                      </span>
+                      <span>{agentLabel}</span>
+                      <span aria-hidden="true">·</span>
+                      {(() => {
+                        const projectLabel =
+                          resolveProjectDisplayName(
+                            result.session.project_identity,
+                            projectDisplayNames,
+                          ) ?? result.session.directory;
+                        return (
+                          <OverflowTooltip
+                            text={result.session.directory}
+                            always={Boolean(
+                              result.session.directory && projectLabel !== result.session.directory,
+                            )}
+                            className="max-w-full"
+                          >
+                            <span className="console-mono block max-w-full truncate">
+                              {projectLabel}
+                            </span>
+                          </OverflowTooltip>
+                        );
+                      })()}
+                      <span aria-hidden="true">·</span>
+                      <span className="console-mono">
+                        {formatRelativeTime(
+                          result.session.time_updated ?? result.session.time_created,
+                        )}
+                      </span>
+                      {isUnmountedChild ? (
+                        <span className="inline-flex h-5 items-center rounded-full border border-[var(--console-border-strong)] px-2">
+                          {t("Unmounted")}
+                        </span>
+                      ) : null}
+                      {result.reference.sourceNodeId &&
+                      result.reference.sourceNodeId !== "local" ? (
+                        <SourceBadge
+                          sourceNodeId={result.reference.sourceNodeId}
+                          nodes={nodes.data?.nodes}
+                        />
+                      ) : null}
+                      <SmartTagChips tags={result.session.smart_tags} limit={3} />
+                    </div>
                   </div>
-                </div>
-              </Link>
-            );
-          })}
-        </Panel>
+                </Link>
+              );
+            })}
+          </Panel>
+        </OverflowTooltipGroup>
       </div>
       <SearchResultPreview
         result={selected}

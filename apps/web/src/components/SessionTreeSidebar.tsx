@@ -22,6 +22,7 @@ import { cn } from "../lib/utils";
 import { isRenderProfilerEnabled, recordRenderProfileEntry } from "./RenderProfiler";
 import { SessionActionMenuItems } from "./SessionActionsMenu";
 import { ChevronRight, MoreHorizontal } from "./ui/icons";
+import { OverflowTooltip, OverflowTooltipGroup } from "./ui/overflow-tooltip";
 
 interface SessionTreeSidebarProps {
   sessions: SessionHead[];
@@ -719,185 +720,189 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
   );
 
   return (
-    <div
-      role="tree"
-      ref={treeRef}
-      aria-label={t("Sessions")}
-      className="session-tree h-[min(560px,calc(100vh-410px))] min-h-56 overflow-y-auto"
-      onScroll={() => syncScrollAnchor(visibleRows)}
-    >
+    <OverflowTooltipGroup>
       <div
-        role="presentation"
-        className="relative"
-        style={{ height: visibleRows.length * TREE_ROW_STRIDE }}
+        role="tree"
+        ref={treeRef}
+        aria-label={t("Sessions")}
+        className="session-tree h-[min(560px,calc(100vh-410px))] min-h-56 overflow-y-auto"
+        onScroll={() => syncScrollAnchor(visibleRows)}
       >
-        {[...mounted]
-          .sort((a, b) => a - b)
-          .map((index) => {
-            const row = visibleRows[index]!;
-            const { item, level, hasChildren, expanded } = row;
-            const isSession = item.kind === "session" && item.session !== undefined;
-            const reference = item.sessionReference;
-            const isActive = isSession && reference === activeSessionReference;
-            const isSelected = isSession && reference === selectedSessionReference;
-            const isHighlighted =
-              (isActive && !hasPendingSessionSelection) ||
-              (isSelected && (hasPendingSessionSelection || activeSessionReference === null));
-            const isMenuOpen = isSession && reference === openMenuSessionReference;
+        <div
+          role="presentation"
+          className="relative"
+          style={{ height: visibleRows.length * TREE_ROW_STRIDE }}
+        >
+          {[...mounted]
+            .sort((a, b) => a - b)
+            .map((index) => {
+              const row = visibleRows[index]!;
+              const { item, level, hasChildren, expanded } = row;
+              const isSession = item.kind === "session" && item.session !== undefined;
+              const reference = item.sessionReference;
+              const isActive = isSession && reference === activeSessionReference;
+              const isSelected = isSession && reference === selectedSessionReference;
+              const isHighlighted =
+                (isActive && !hasPendingSessionSelection) ||
+                (isSelected && (hasPendingSessionSelection || activeSessionReference === null));
+              const isMenuOpen = isSession && reference === openMenuSessionReference;
 
-            return (
-              <div
-                key={item.id}
-                ref={(element) => registerRowRef(item.id, element)}
-                role="treeitem"
-                tabIndex={item.id === tabbableItemId ? 0 : -1}
-                aria-level={level}
-                aria-posinset={row.position}
-                aria-setsize={row.siblingCount}
-                aria-expanded={hasChildren ? expanded : undefined}
-                aria-selected={isSession ? isHighlighted : undefined}
-                aria-label={item.label}
-                data-active={isActive ? "true" : undefined}
-                data-selected={isSelected ? "true" : undefined}
-                data-session-reference={reference}
-                style={{
-                  top: index * TREE_ROW_STRIDE,
-                  height: TREE_ROW_STRIDE - 2,
-                  paddingLeft: level > 1 ? (level - 1) * 12 + 4 : undefined,
-                }}
-                onFocus={() => setFocusedItemId(item.id)}
-                onKeyDown={(event) => handleRowKeyDown(event, row)}
-                onClick={() => {
-                  if (item.session) onSelectSession(item.session);
-                  else if (hasChildren) toggleExpanded(item.id);
-                }}
-                className={cn(
-                  "group/tree-row motion-hover absolute inset-x-0 flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs select-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
-                  isHighlighted
-                    ? "bg-[var(--console-sidebar-accent)] font-medium text-[var(--console-text)]"
-                    : "text-[var(--console-text-secondary)] hover:bg-[var(--console-sidebar-accent)]/60 hover:text-[var(--console-text)]",
-                  isSelected &&
-                    hasPendingSessionSelection &&
-                    "ring-1 ring-[var(--brand)]/50 ring-inset",
-                )}
-              >
-                {level > 1 ? (
-                  <span
-                    aria-hidden="true"
-                    style={{ left: `${(level - 1) * 12 - 2}px` }}
-                    className="pointer-events-none absolute top-0 bottom-0 w-px bg-[var(--console-border-strong)]"
-                  />
-                ) : null}
+              return (
+                <div
+                  key={item.id}
+                  ref={(element) => registerRowRef(item.id, element)}
+                  role="treeitem"
+                  tabIndex={item.id === tabbableItemId ? 0 : -1}
+                  aria-level={level}
+                  aria-posinset={row.position}
+                  aria-setsize={row.siblingCount}
+                  aria-expanded={hasChildren ? expanded : undefined}
+                  aria-selected={isSession ? isHighlighted : undefined}
+                  aria-label={item.label}
+                  data-active={isActive ? "true" : undefined}
+                  data-selected={isSelected ? "true" : undefined}
+                  data-session-reference={reference}
+                  style={{
+                    top: index * TREE_ROW_STRIDE,
+                    height: TREE_ROW_STRIDE - 2,
+                    paddingLeft: level > 1 ? (level - 1) * 12 + 4 : undefined,
+                  }}
+                  onFocus={() => setFocusedItemId(item.id)}
+                  onKeyDown={(event) => handleRowKeyDown(event, row)}
+                  onClick={() => {
+                    if (item.session) onSelectSession(item.session);
+                    else if (hasChildren) toggleExpanded(item.id);
+                  }}
+                  className={cn(
+                    "group/tree-row motion-hover absolute inset-x-0 flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs select-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
+                    isHighlighted
+                      ? "bg-[var(--console-sidebar-accent)] font-medium text-[var(--console-text)]"
+                      : "text-[var(--console-text-secondary)] hover:bg-[var(--console-sidebar-accent)]/60 hover:text-[var(--console-text)]",
+                    isSelected &&
+                      hasPendingSessionSelection &&
+                      "ring-1 ring-[var(--brand)]/50 ring-inset",
+                  )}
+                >
+                  {level > 1 ? (
+                    <span
+                      aria-hidden="true"
+                      style={{ left: `${(level - 1) * 12 - 2}px` }}
+                      className="pointer-events-none absolute top-0 bottom-0 w-px bg-[var(--console-border-strong)]"
+                    />
+                  ) : null}
 
-                {hasChildren ? (
-                  isSession ? (
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label={t("Sub-sessions")}
-                      aria-expanded={expanded}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        toggleExpanded(item.id);
-                      }}
-                      className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-[var(--console-muted)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)]"
-                    >
+                  {hasChildren ? (
+                    isSession ? (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        aria-label={t("Sub-sessions")}
+                        aria-expanded={expanded}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          toggleExpanded(item.id);
+                        }}
+                        className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-[var(--console-muted)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)]"
+                      >
+                        <ChevronRight
+                          aria-hidden="true"
+                          className={cn(
+                            "size-3 transition-transform duration-150",
+                            expanded && "rotate-90",
+                          )}
+                        />
+                      </button>
+                    ) : (
                       <ChevronRight
                         aria-hidden="true"
                         className={cn(
-                          "size-3 transition-transform duration-150",
+                          "size-3 shrink-0 text-[var(--console-muted)] transition-transform duration-150",
                           expanded && "rotate-90",
                         )}
                       />
-                    </button>
-                  ) : (
-                    <ChevronRight
-                      aria-hidden="true"
+                    )
+                  ) : null}
+
+                  <OverflowTooltip text={item.label} className="min-w-0 flex-1">
+                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  </OverflowTooltip>
+
+                  {item.count !== undefined ? (
+                    <span className="console-mono shrink-0 text-[10.5px] text-[var(--console-muted)]">
+                      {item.count}
+                    </span>
+                  ) : null}
+
+                  {isSession && item.session ? (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={t("Session options")}
+                      aria-haspopup="menu"
+                      aria-expanded={isMenuOpen}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        openSessionMenu(
+                          item.session!,
+                          event.currentTarget,
+                          event.currentTarget,
+                          event.detail === 0,
+                        );
+                      }}
                       className={cn(
-                        "size-3 shrink-0 text-[var(--console-muted)] transition-transform duration-150",
-                        expanded && "rotate-90",
+                        "motion-hover motion-press inline-flex size-5 shrink-0 items-center justify-center rounded-sm border border-transparent text-[var(--console-muted)] hover:border-[var(--console-border)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
+                        isMenuOpen || isActive || isSelected
+                          ? "opacity-100"
+                          : "opacity-0 group-focus-within/tree-row:opacity-100 group-hover/tree-row:opacity-100",
                       )}
-                    />
-                  )
-                ) : null}
+                    >
+                      <MoreHorizontal className="size-3.5" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })}
+        </div>
 
-                <span className="min-w-0 flex-1 truncate" title={item.label}>
-                  {item.label}
-                </span>
-
-                {item.count !== undefined ? (
-                  <span className="console-mono shrink-0 text-[10.5px] text-[var(--console-muted)]">
-                    {item.count}
-                  </span>
-                ) : null}
-
-                {isSession && item.session ? (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-label={t("Session options")}
-                    aria-haspopup="menu"
-                    aria-expanded={isMenuOpen}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      openSessionMenu(
-                        item.session!,
-                        event.currentTarget,
-                        event.currentTarget,
-                        event.detail === 0,
-                      );
-                    }}
-                    className={cn(
-                      "motion-hover motion-press inline-flex size-5 shrink-0 items-center justify-center rounded-sm border border-transparent text-[var(--console-muted)] hover:border-[var(--console-border)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
-                      isMenuOpen || isActive || isSelected
-                        ? "opacity-100"
-                        : "opacity-0 group-focus-within/tree-row:opacity-100 group-hover/tree-row:opacity-100",
-                    )}
-                  >
-                    <MoreHorizontal className="size-3.5" aria-hidden="true" />
-                  </button>
-                ) : null}
-              </div>
-            );
-          })}
-      </div>
-
-      <Menu.Root
-        open={menuSession !== null}
-        onOpenChange={(open) => {
-          if (!open) setMenuSession(null);
-        }}
-        modal={false}
-      >
-        <Menu.Portal>
-          <Menu.Positioner
-            anchor={menuAnchorRef}
-            side="bottom"
-            align="end"
-            sideOffset={4}
-            className="z-40"
-          >
-            <Menu.Popup
-              onFocus={(event) => {
-                if (menuKeyboardOpen.current && event.target === event.currentTarget) {
-                  event.currentTarget.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-                }
-              }}
-              finalFocus={menuTriggerRef}
-              className="motion-menu w-40 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] p-1 shadow-[var(--shadow-overlay)] focus-visible:outline-none"
+        <Menu.Root
+          open={menuSession !== null}
+          onOpenChange={(open) => {
+            if (!open) setMenuSession(null);
+          }}
+          modal={false}
+        >
+          <Menu.Portal>
+            <Menu.Positioner
+              anchor={menuAnchorRef}
+              side="bottom"
+              align="end"
+              sideOffset={4}
+              className="z-40"
             >
-              {menuSession ? (
-                <SessionActionMenuItems
-                  bookmarked={bookmarkedSessionReferences.has(getSessionReferenceKey(menuSession))}
-                  onCopyAsMarkdown={() => onCopySessionAsMarkdown(menuSession)}
-                  onRename={() => onRenameSession(menuSession)}
-                  onToggleBookmark={() => onToggleBookmark(menuSession)}
-                />
-              ) : null}
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
-    </div>
+              <Menu.Popup
+                onFocus={(event) => {
+                  if (menuKeyboardOpen.current && event.target === event.currentTarget) {
+                    event.currentTarget.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+                  }
+                }}
+                finalFocus={menuTriggerRef}
+                className="motion-menu w-40 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] p-1 shadow-[var(--shadow-overlay)] focus-visible:outline-none"
+              >
+                {menuSession ? (
+                  <SessionActionMenuItems
+                    bookmarked={bookmarkedSessionReferences.has(
+                      getSessionReferenceKey(menuSession),
+                    )}
+                    onCopyAsMarkdown={() => onCopySessionAsMarkdown(menuSession)}
+                    onRename={() => onRenameSession(menuSession)}
+                    onToggleBookmark={() => onToggleBookmark(menuSession)}
+                  />
+                ) : null}
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
+      </div>
+    </OverflowTooltipGroup>
   );
 });

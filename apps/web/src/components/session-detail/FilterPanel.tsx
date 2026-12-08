@@ -8,6 +8,7 @@ import type * as React from "react";
 
 import { Collapsible } from "../ui/collapsible";
 import { ChevronDown } from "../ui/icons";
+import { OverflowTooltip, OverflowTooltipGroup } from "../ui/overflow-tooltip";
 import { TriStateCheckbox, type CheckState } from "../ui/tri-state-checkbox";
 import { FileChangeTracker } from "./FileChangeTracker";
 import type { FileChangeSummary } from "./file-change";
@@ -162,25 +163,26 @@ function ToolGroup({
               onChange={(event) => actions.setToolQuery(event.target.value)}
               className="console-mono w-full rounded-sm border border-[var(--console-border-strong)] bg-[var(--console-surface-muted)] px-2 py-1 text-[11px] text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
             />
-            {visibleTools.map((tool) => (
-              <div key={tool.id} className="flex items-center gap-2 px-0.5">
-                <TriStateCheckbox
-                  size={14}
-                  label={tool.label}
-                  state={state.excluded.has(tool.id) ? "unchecked" : "checked"}
-                  onToggle={() => actions.toggleTool(tool.id)}
-                />
-                <span
-                  title={tool.label}
-                  className="console-mono min-w-0 flex-1 break-all text-xs text-[var(--console-text)]"
-                >
-                  {tool.label}
-                </span>
-                <span className="console-mono min-w-5 shrink-0 text-right text-[10px] text-[var(--console-muted)]">
-                  {tool.count}
-                </span>
-              </div>
-            ))}
+            <OverflowTooltipGroup>
+              {visibleTools.map((tool) => (
+                <div key={tool.id} className="flex items-center gap-2 px-0.5">
+                  <TriStateCheckbox
+                    size={14}
+                    label={tool.label}
+                    state={state.excluded.has(tool.id) ? "unchecked" : "checked"}
+                    onToggle={() => actions.toggleTool(tool.id)}
+                  />
+                  <OverflowTooltip text={tool.label} className="min-w-0 flex-1">
+                    <span className="console-mono min-w-0 flex-1 truncate text-xs text-[var(--console-text)]">
+                      {tool.label}
+                    </span>
+                  </OverflowTooltip>
+                  <span className="console-mono min-w-5 shrink-0 text-right text-[10px] text-[var(--console-muted)]">
+                    {tool.count}
+                  </span>
+                </div>
+              ))}
+            </OverflowTooltipGroup>
             <div className="flex flex-wrap gap-1.5 pt-0.5">
               <QuickAction onClick={() => actions.setAllTools(true)}>{t("Select all")}</QuickAction>
               <QuickAction onClick={() => actions.setAllTools(false)}>{t("Clear all")}</QuickAction>

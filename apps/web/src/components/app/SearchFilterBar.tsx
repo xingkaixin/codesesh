@@ -8,6 +8,7 @@ import { SMART_TAGS } from "@codesesh/contract";
 import { getProjectIdentityKey } from "../../lib/projects";
 import { AgentIcon } from "../AgentIcon";
 import { Panel } from "../ui/panel";
+import { ScrollFadeStrip } from "../ui/scroll-fade-strip";
 import { FilterChip } from "./FilterChip";
 import { COST_RANGE_OPTIONS } from "../../lib/search";
 import type { SearchFilterState, SearchProjectOption } from "./types";
@@ -21,11 +22,27 @@ export const FILE_ACTIVITY_OPTIONS: Array<{ kind: FileActivityKind; label: strin
   { kind: "delete", label: "Delete" },
 ];
 
-function FilterRow({ label, children }: { label: string; children: ReactNode }) {
+function FilterRow({
+  label,
+  scroll = false,
+  activeKey,
+  children,
+}: {
+  label: string;
+  scroll?: boolean;
+  activeKey?: string;
+  children: ReactNode;
+}) {
   return (
     <div className="grid grid-cols-[64px_minmax(0,1fr)] items-start gap-x-3 gap-y-2">
       <span className="pt-[5px] text-[11px] text-[var(--console-muted)]">{label}</span>
-      <div className="flex flex-wrap gap-1.5">{children}</div>
+      {scroll ? (
+        <ScrollFadeStrip fadeBg="var(--console-surface)" activeKey={activeKey}>
+          {children}
+        </ScrollFadeStrip>
+      ) : (
+        <div className="flex flex-wrap gap-1.5">{children}</div>
+      )}
     </div>
   );
 }
@@ -68,7 +85,11 @@ export function SearchFilterBar({
             />
           </FilterRow>
         ) : null}
-        <FilterRow label={t("Project")}>
+        <FilterRow
+          label={t("Project")}
+          scroll={projects.length > 6}
+          activeKey={selectedProjectKey ?? "__all__"}
+        >
           <FilterChip
             active={!filters.project}
             onClick={() => onChangeFilters((current) => ({ ...current, project: undefined }))}
