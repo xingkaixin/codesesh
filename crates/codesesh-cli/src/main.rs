@@ -688,7 +688,7 @@ async fn serve(
         codesesh_core::pricing::MODELS_DEV_URL,
     );
     let result = if let (Some(cert), Some(key)) = (args.tls_cert, args.tls_key) {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
             .await
             .context("Unable to read the TLS certificate or key")?;
