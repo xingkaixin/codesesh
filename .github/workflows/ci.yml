@@ -141,7 +141,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: rustup toolchain install 1.90.0 --profile minimal --component clippy,rustfmt
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mr-boxington-action@03efec5a4a796908e6d590288858f9781069173b # v1.8.1
         with:
           version: "2.0.0"
       - name: Route Cargo commands through mbx
@@ -184,7 +184,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install 1.90.0 --profile minimal --component clippy
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mr-boxington-action@03efec5a4a796908e6d590288858f9781069173b # v1.8.1
         if: runner.os == 'macOS'
         with:
           version: "2.0.0"
