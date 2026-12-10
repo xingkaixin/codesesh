@@ -667,10 +667,48 @@ fn smart_tag_distribution_aggregates_and_sorts_by_cost_then_sessions() {
     out_of_window.stats.total_cost = 99.0;
     out_of_window.smart_tags = vec!["refactoring".into()];
 
+    let mut continued_later = head("continued", None, 500);
+    continued_later.stats.message_count = 1;
+    continued_later.smart_tags = vec!["git-ops".into(), "bugfix".into()];
+    let continued_ref = continued_later.reference.clone();
+    let facts = CostFactsIndex::from(DashboardCostFacts {
+        messages: vec![MessageCostFact {
+            reference: continued_ref.clone(),
+            time: 200.0,
+            message_count: 1,
+            model: Some("model".into()),
+            input_tokens: 10.0,
+            output_tokens: 2.0,
+            reasoning_tokens: 0.0,
+            cache_read_tokens: 0.0,
+            cache_create_tokens: 0.0,
+            cost: 1.0,
+            cost_source: None,
+        }],
+        sessions: vec![SessionCostSummary {
+            reference: continued_ref,
+            message_count: 1,
+            untimed_message_count: 0,
+            input_tokens: 10.0,
+            output_tokens: 2.0,
+            reasoning_tokens: 0.0,
+            cache_read_tokens: 0.0,
+            cache_create_tokens: 0.0,
+            untimed_input_tokens: 0.0,
+            untimed_output_tokens: 0.0,
+            untimed_reasoning_tokens: 0.0,
+            untimed_cache_read_tokens: 0.0,
+            untimed_cache_create_tokens: 0.0,
+            message_cost: 1.0,
+            untimed_message_cost: 0.0,
+            model_costs: vec![],
+        }],
+    });
+
     let names = vec!["codex".into()];
     let scope = DashboardScope::default();
     let result = build_dashboard(
-        &[s1, s2, s3, s4, out_of_window],
+        &[s1, s2, s3, s4, out_of_window, continued_later],
         &DashboardOptions {
             by_agent_names: &names,
             scope: &scope,
@@ -678,11 +716,13 @@ fn smart_tag_distribution_aggregates_and_sorts_by_cost_then_sessions() {
             to: 250.0,
             agent_info: None,
             compare: None,
-            cost_facts: None,
+            cost_facts: Some(&facts),
             time_zone: &"UTC".parse().unwrap(),
         },
     )
     .unwrap();
+
+    assert!((result.totals.cost - 4.5).abs() < 1e-9);
 
     assert_eq!(
         result.smart_tag_distribution,

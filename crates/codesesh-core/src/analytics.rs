@@ -358,7 +358,9 @@ fn accumulate<'a>(
             if let Some(slot) = slot {
                 project.sparkline[slot] += cost;
             }
-            for_each_smart_tag(session, |tag| acc.smart_tags[tag].1 += cost);
+            if in_window(session.time_updated, from, Some(to)) {
+                for_each_smart_tag(session, |tag| acc.smart_tags[tag].1 += cost);
+            }
             match c.model_costs {
                 ContributionModelCosts::None => {}
                 ContributionModelCosts::Single(model, mc_cost, mc_rec) => {
@@ -575,7 +577,7 @@ pub(crate) fn build_dashboard_with_tree(
         .into_iter()
         .filter_map(|tag| {
             let (sessions, cost) = acc.smart_tags[tag.index()];
-            (sessions > 0 || cost > 0.0).then_some(DashboardSmartTagStat {
+            (sessions > 0).then_some(DashboardSmartTagStat {
                 tag,
                 sessions,
                 cost,

@@ -590,7 +590,6 @@ export function AppRouteContent({ load, search, route }: AppRouteContentProps) {
     (tag: SmartTag, scope: DashboardFilters) => {
       onChangeFilters(
         {
-          ...(scope.project ? { project: scope.project } : {}),
           ...(scope.agent ? { agent: scope.agent } : {}),
           ...(scope.sourceNodeId ? { sourceNodeId: scope.sourceNodeId } : {}),
           tag,

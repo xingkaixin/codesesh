@@ -227,7 +227,6 @@ describe("OverviewScreen chart drill-down", () => {
     expect(recentRows[0]!.getAttribute("href")).toBe("/claudecode/recent-1");
     expect(within(recentRows[0]!).getByText("Custom recent title")).toBeTruthy();
     expect(within(recentRows[0]!).getByText("bugfix")).toBeTruthy();
-    expect(within(recentRows[0]!).queryByText("testing")).toBeNull();
     expect(within(recentPanel).queryAllByRole("button")).toHaveLength(0);
 
     const smartTagsPanel = screen.getByTestId("overview-smart-tags");

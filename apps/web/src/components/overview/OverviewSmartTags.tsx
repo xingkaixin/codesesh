@@ -49,7 +49,7 @@ export function OverviewSmartTags({
             const tagLabel = t(entry.tag);
             const rowContent = (
               <>
-                <span className="flex w-28 shrink-0 items-center gap-2 sm:w-36">
+                <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-2">
                   <span
                     aria-hidden="true"
                     className="size-2 shrink-0 rounded-[2px]"
@@ -61,7 +61,7 @@ export function OverviewSmartTags({
                 </span>
                 <span
                   aria-hidden="true"
-                  className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--console-surface-muted)]"
+                  className="col-span-3 row-start-2 h-2 min-w-0 overflow-hidden rounded-full bg-[var(--console-surface-muted)] sm:col-span-1 sm:col-start-2 sm:row-start-1"
                 >
                   {widthPercent > 0 ? (
                     <span
@@ -70,14 +70,16 @@ export function OverviewSmartTags({
                     />
                   ) : null}
                 </span>
-                <span className="console-mono w-20 shrink-0 text-right text-[11px] text-[var(--console-muted)] tabular-nums sm:w-24">
+                <span className="console-mono col-start-2 row-start-1 shrink-0 text-right text-[11px] whitespace-nowrap text-[var(--console-muted)] tabular-nums sm:col-start-3">
                   {t("{0} sessions", [formatInt(entry.sessions)])}
                 </span>
-                <span className="console-mono w-16 shrink-0 text-right text-xs font-medium text-[var(--console-text)] tabular-nums">
+                <span className="console-mono col-start-3 row-start-1 shrink-0 text-right text-xs font-medium whitespace-nowrap text-[var(--console-text)] tabular-nums sm:col-start-4">
                   {hasCost ? formatUsd(entry.cost) : "—"}
                 </span>
               </>
             );
+            const rowGridClass =
+              "grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1.5 sm:grid-cols-[9rem_minmax(4rem,1fr)_minmax(5.5rem,auto)_minmax(4rem,auto)] sm:gap-x-3";
 
             return (
               <li key={entry.tag} data-testid="overview-smart-tag-row">
@@ -87,14 +89,15 @@ export function OverviewSmartTags({
                     aria-label={t("Search {0} sessions", [tagLabel])}
                     onClick={() => onSelectTag(entry.tag)}
                     className={cn(
-                      "flex w-full items-center gap-3 rounded-sm py-2.5 text-left motion-hover hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
+                      rowGridClass,
+                      "rounded-sm py-2.5 text-left motion-hover hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
                       "-mx-2 w-[calc(100%+1rem)] px-2",
                     )}
                   >
                     {rowContent}
                   </button>
                 ) : (
-                  <div className="flex items-center gap-3 py-2.5">{rowContent}</div>
+                  <div className={cn(rowGridClass, "py-2.5")}>{rowContent}</div>
                 )}
               </li>
             );
