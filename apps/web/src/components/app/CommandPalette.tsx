@@ -88,9 +88,7 @@ interface RemoteSearchState {
 
 interface RemoteRecentState {
   fetchKey: string;
-  status: "loaded" | "failed";
   results: SearchResult[];
-  error?: string;
 }
 
 const SECTION_LABELS: Record<PaletteSectionId, string> = {
@@ -172,17 +170,14 @@ export function CommandPalette({
         if (controller.signal.aborted) return;
         setRemoteRecent({
           fetchKey: recentFetchKey,
-          status: "loaded",
           results: data.results.slice(0, PALETTE_RECENT_LIMIT),
         });
       })
-      .catch((error: unknown) => {
+      .catch(() => {
         if (controller.signal.aborted) return;
         setRemoteRecent({
           fetchKey: recentFetchKey,
-          status: "failed",
           results: [],
-          error: error instanceof Error ? error.message : t("Search request failed"),
         });
       });
     return () => controller.abort();
@@ -273,9 +268,7 @@ export function CommandPalette({
 
   const items = useMemo<PaletteItem[]>(() => {
     if (isSearchMode) {
-      const results = searchMatchesCurrentQuery
-        ? remoteSearch.results
-        : (remoteSearch?.results ?? []);
+      const results = searchMatchesCurrentQuery ? remoteSearch.results : [];
       return results.map((result) => ({
         kind: "session",
         id: `result:${getSessionReferenceKey(result.reference)}`,
@@ -555,7 +548,7 @@ export function CommandPalette({
                     {t("Retry Search")}
                   </button>
                 </div>
-              ) : (searchPending && items.length === 0) || recentLoading ? (
+              ) : searchPending ? (
                 <div className="space-y-1 px-2 py-1" aria-busy="true">
                   <p className="sr-only" aria-live="polite">
                     {t("Searching…")}
@@ -593,7 +586,29 @@ export function CommandPalette({
                   </button>
                 </div>
               ) : (
-                <div className={cn("flex flex-col gap-2", searchPending && "opacity-60")}>
+                <div className="flex flex-col gap-2">
+                  {recentLoading ? (
+                    <div aria-busy="true" aria-label={t("Recent Sessions")}>
+                      <div className="flex items-center justify-between px-4 pt-1.5 pb-1 text-[11px] font-medium text-[var(--console-muted)]">
+                        <span>{t("Recent Sessions")}</span>
+                      </div>
+                      <div className="space-y-1 px-2 py-1">
+                        {Array.from({ length: 3 }, (_, index) => (
+                          <div
+                            key={index}
+                            data-testid="palette-skeleton"
+                            className="flex items-center gap-3 rounded-lg px-2.5 py-2"
+                          >
+                            <div className="skeleton-shimmer size-6 shrink-0 rounded-md" />
+                            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                              <div className="skeleton-shimmer h-3.5 w-3/5 rounded-sm" />
+                              <div className="skeleton-shimmer h-3 w-2/5 rounded-sm" />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
                   {sections.map((section) => (
                     <div key={section.id} role="group" aria-label={t(SECTION_LABELS[section.id])}>
                       <div className="flex items-center justify-between px-4 pt-1.5 pb-1 text-[11px] font-medium text-[var(--console-muted)]">

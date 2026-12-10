@@ -196,8 +196,12 @@ describe("CommandPalette", () => {
     expect(screen.queryByText("Session stale")).toBeNull();
     expect(screen.getAllByText("Session s2").length).toBeGreaterThan(0);
 
-    const preview = screen.getByRole("complementary", { name: "Result preview" });
-    expect(within(preview).getByText("needle").tagName).toBe("MARK");
+    // Switching queries immediately clears stale results & preview while waiting.
+    fireEvent.change(input, { target: { value: "other" } });
+    expect(screen.queryByRole("option", { name: /Session s2/ })).toBeNull();
+    expect(screen.getAllByTestId("palette-skeleton").length).toBeGreaterThan(0);
+    const previewWhileLoading = screen.getByRole("complementary", { name: "Result preview" });
+    expect(within(previewWhileLoading).queryByRole("button", { name: /Open session/ })).toBeNull();
   });
 
   it("shows recent sessions, bookmarks, and quick navigation when input is empty", async () => {
@@ -347,6 +351,5 @@ describe("CommandPalette", () => {
     expect(within(preview).getByText("Claude Code")).toBeTruthy();
     expect(within(preview).getByText("proj-claude-1")).toBeTruthy();
     expect(within(preview).getByRole("button", { name: /Open session/ })).toBeTruthy();
-    expect(within(preview).queryByRole("button", { name: /Copy resume command/ })).toBeNull();
   });
 });

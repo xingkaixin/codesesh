@@ -323,13 +323,6 @@ export default function App() {
     },
     [submitSearch],
   );
-  const handleSidebarOpenSearch = useCallback(() => {
-    if (searchMode) {
-      openSearchAndFocus();
-      return;
-    }
-    openCommandPalette();
-  }, [openCommandPalette, openSearchAndFocus, searchMode]);
   const recentPaletteSessions = useMemo(
     () =>
       commandPaletteMounted
@@ -882,7 +875,7 @@ export default function App() {
               onRenameBookmarkedSession: sessionAliases.openBookmark,
               onRetryProjects: () => void retryProjects(),
               onRetryBookmarks: () => void refreshBookmarks(),
-              onOpenSearch: handleSidebarOpenSearch,
+              onOpenSearch: openCommandPalette,
               onOpenPricing: () => openPricingDrawer(sidebarPricingTab),
               onManageNodes: () => setNodesPanelOpen(true),
               onChangeTheme: setTheme,
