@@ -543,6 +543,7 @@ fn configure(
             *action = None;
             worker_pairing(home, hub, pair_token, pair_token_stdin)?
         }
+        _ => anyhow::bail!("Missing service role"),
     };
     configured.watch = false;
     configured.service_run = None;

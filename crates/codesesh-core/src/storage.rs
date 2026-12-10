@@ -185,14 +185,30 @@ impl Cache {
             .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    pub(crate) fn head(&self, reference: &SessionReference) -> Result<Option<SessionHead>> {
+    pub fn head(&self, reference: &SessionReference) -> Result<Option<SessionHead>> {
         Ok(self.connection.query_row(&format!("SELECT {} FROM sessions WHERE source_node_id=? AND agent_name=? AND session_id=? AND publication_id IS NULL", snapshot::HEAD_COLUMNS),params![reference.source_node_id,reference.agent_name,reference.session_id],snapshot::head).optional()?)
+    }
+
+    pub fn search(
+        &self,
+        query: &str,
+        options: &crate::search::SearchOptions,
+    ) -> Result<Vec<crate::search::SearchResult>> {
+        crate::search::execute(&self.connection, query, options)
+    }
+
+    pub fn list_file_activity(
+        &self,
+        options: &crate::search::FileActivityOptions,
+    ) -> Result<Vec<crate::wire::FileActivityResult>> {
+        crate::search::list_file_activity(&self.connection, options)
     }
 
     pub fn open_read_only(path: &Path) -> Result<Self> {
         let connection =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        connection.execute_batch("PRAGMA query_only=ON;")?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         anyhow::ensure!(
             version == CACHE_SCHEMA_VERSION,

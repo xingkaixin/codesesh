@@ -230,6 +230,18 @@ pub struct AgentSource {
 }
 
 impl AgentSource {
+    pub fn is_present(&self) -> std::io::Result<bool> {
+        if let Some(path) = crate::agents::database_path(&self.agent, &self.scan_path) {
+            return path.try_exists();
+        }
+        for root in self.scan_roots()? {
+            if root.try_exists()? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn scan_roots(&self) -> std::io::Result<Vec<PathBuf>> {
         let mut roots = vec![self.scan_path.clone()];
         let Some(profiles) = &self.antigravity_profiles else {

@@ -48,15 +48,7 @@ fn project_identities_current(heads: &[SessionHead]) -> bool {
     })
 }
 fn source_present(source: &AgentSource) -> Result<bool> {
-    if let Some(path) = agents::database_path(&source.agent, &source.scan_path) {
-        return Ok(path.try_exists()?);
-    }
-    for root in source.scan_roots()? {
-        if root.try_exists()? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(source.is_present()?)
 }
 fn output(mut heads: Vec<SessionHead>, options: &ScanOptions) -> SessionIndex {
     if let Some(cwd) = options.cwd.as_deref().filter(|cwd| !cwd.is_empty()) {

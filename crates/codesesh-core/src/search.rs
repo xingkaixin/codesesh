@@ -97,7 +97,7 @@ pub(crate) fn scope_where(
     Ok((filters.where_sql(), filters.params))
 }
 
-pub(crate) fn execute(
+pub fn execute(
     connection: &Connection,
     query: &str,
     options: &SearchOptions,
