@@ -134,7 +134,7 @@ export function CommandPalette({
   const [wasOpen, setWasOpen] = useState(open);
   const [openCount, setOpenCount] = useState(open ? 1 : 0);
   const [query, setQuery] = useState("");
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [remoteSearch, setRemoteSearch] = useState<RemoteSearchState | null>(null);
   const [remoteRecent, setRemoteRecent] = useState<RemoteRecentState | null>(null);
   const [searchRetryNonce, setSearchRetryNonce] = useState(0);
@@ -144,7 +144,7 @@ export function CommandPalette({
     if (open) {
       setOpenCount((count) => count + 1);
       setQuery("");
-      setSelectedIndex(0);
+      setSelectedId(null);
       setRemoteSearch(null);
     }
   }
@@ -201,7 +201,7 @@ export function CommandPalette({
             status: "loaded",
             results: data.results.slice(0, PALETTE_RESULT_LIMIT),
           });
-          setSelectedIndex(0);
+          setSelectedId(null);
         })
         .catch((error: unknown) => {
           if (controller.signal.aborted) return;
@@ -363,7 +363,8 @@ export function CommandPalette({
     return grouped;
   }, [items]);
 
-  const boundedSelectedIndex = items.length > 0 ? Math.min(selectedIndex, items.length - 1) : 0;
+  const foundSelectedIndex = selectedId ? items.findIndex((item) => item.id === selectedId) : -1;
+  const boundedSelectedIndex = foundSelectedIndex >= 0 ? foundSelectedIndex : 0;
   const selectedItem = items[boundedSelectedIndex] ?? null;
   const activeOptionId = selectedItem ? `${listboxId}-option-${boundedSelectedIndex}` : undefined;
 
@@ -380,12 +381,14 @@ export function CommandPalette({
     (delta: number) => {
       if (items.length === 0) return;
       shouldScrollSelectedRef.current = true;
-      setSelectedIndex((current) => {
-        const clamped = Math.min(current, items.length - 1);
-        return (clamped + delta + items.length) % items.length;
+      setSelectedId((currentId) => {
+        const currentIndex = currentId ? items.findIndex((item) => item.id === currentId) : -1;
+        const baseIndex = currentIndex >= 0 ? currentIndex : 0;
+        const nextIndex = (baseIndex + delta + items.length) % items.length;
+        return items[nextIndex]?.id ?? null;
       });
     },
-    [items.length],
+    [items],
   );
 
   const activateNavTarget = useCallback(
@@ -493,7 +496,7 @@ export function CommandPalette({
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
-                setSelectedIndex(0);
+                setSelectedId(null);
               }}
               placeholder={t("Search sessions, messages, or jump to…")}
               className="w-full min-w-0 bg-transparent text-sm text-[var(--console-text)] outline-none placeholder:text-[var(--console-muted)]"
@@ -504,7 +507,7 @@ export function CommandPalette({
                 aria-label={t("Clear search")}
                 onClick={() => {
                   setQuery("");
-                  setSelectedIndex(0);
+                  setSelectedId(null);
                   inputRef.current?.focus();
                 }}
                 className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-[var(--console-muted)] motion-hover hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
@@ -637,7 +640,7 @@ export function CommandPalette({
                                   else itemRefs.current.delete(item.id);
                                 }}
                                 onPointerEnter={(event) => {
-                                  if (event.pointerType === "mouse") setSelectedIndex(itemIndex);
+                                  if (event.pointerType === "mouse") setSelectedId(item.id);
                                 }}
                                 onClick={() => activateNavTarget(item.target)}
                                 className={cn(
@@ -688,7 +691,7 @@ export function CommandPalette({
                                 else itemRefs.current.delete(item.id);
                               }}
                               onPointerEnter={(event) => {
-                                if (event.pointerType === "mouse") setSelectedIndex(itemIndex);
+                                if (event.pointerType === "mouse") setSelectedId(item.id);
                               }}
                               onClick={() => openSessionResult(result, item.searchQuery)}
                               className={cn(
