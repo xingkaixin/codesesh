@@ -644,3 +644,74 @@ fn count_agents_in_activity_window_matches_filter_activity_window() {
         assert_eq!(actual, expected, "window=({from:?}, {to:?})");
     }
 }
+
+#[test]
+fn smart_tag_distribution_aggregates_and_sorts_by_cost_then_sessions() {
+    let mut s1 = head("s1", None, 200);
+    s1.stats.total_cost = 2.0;
+    s1.smart_tags = vec!["bugfix".into(), "testing".into(), "bugfix".into()];
+
+    let mut s2 = head("s2", None, 210);
+    s2.stats.total_cost = 1.5;
+    s2.smart_tags = vec!["feature-dev".into(), "testing".into()];
+
+    let mut s3 = head("s3", None, 220);
+    s3.stats.total_cost = 0.0;
+    s3.smart_tags = vec!["docs".into()];
+
+    let mut s4 = head("s4", None, 230);
+    s4.stats.total_cost = 0.0;
+    s4.smart_tags = vec!["docs".into(), "planning".into()];
+
+    let mut out_of_window = head("old", None, 50);
+    out_of_window.stats.total_cost = 99.0;
+    out_of_window.smart_tags = vec!["refactoring".into()];
+
+    let names = vec!["codex".into()];
+    let scope = DashboardScope::default();
+    let result = build_dashboard(
+        &[s1, s2, s3, s4, out_of_window],
+        &DashboardOptions {
+            by_agent_names: &names,
+            scope: &scope,
+            from: Some(150.0),
+            to: 250.0,
+            agent_info: None,
+            compare: None,
+            cost_facts: None,
+            time_zone: &"UTC".parse().unwrap(),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        result.smart_tag_distribution,
+        vec![
+            DashboardSmartTagStat {
+                tag: SmartTag::Testing,
+                sessions: 2,
+                cost: 3.5,
+            },
+            DashboardSmartTagStat {
+                tag: SmartTag::Bugfix,
+                sessions: 1,
+                cost: 2.0,
+            },
+            DashboardSmartTagStat {
+                tag: SmartTag::FeatureDev,
+                sessions: 1,
+                cost: 1.5,
+            },
+            DashboardSmartTagStat {
+                tag: SmartTag::Docs,
+                sessions: 2,
+                cost: 0.0,
+            },
+            DashboardSmartTagStat {
+                tag: SmartTag::Planning,
+                sessions: 1,
+                cost: 0.0,
+            },
+        ]
+    );
+}

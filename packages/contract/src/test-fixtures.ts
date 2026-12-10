@@ -138,6 +138,7 @@ export const SAMPLE_DASHBOARD_DATA = {
       session: toPublicSessionHead(SAMPLE_SESSION_HEAD),
     },
   ],
+  smartTagDistribution: [{ tag: "bugfix", sessions: 1, cost: 0.042 }],
   recentFileActivities: [],
   activeHours: null,
   modelCost: null,

@@ -3,6 +3,7 @@ import type { DashboardAgentStat } from "./DashboardAgentStat";
 import type { DashboardDailyBucket } from "./DashboardDailyBucket";
 import type { DashboardProjectRollup } from "./DashboardProjectRollup";
 import type { DashboardProjectStat } from "./DashboardProjectStat";
+import type { DashboardSmartTagStat } from "./DashboardSmartTagStat";
 import type { DashboardTotals } from "./DashboardTotals";
 import type { ModelCostEntry } from "./ModelCostEntry";
 import type { ModelDistributionEntry } from "./ModelDistributionEntry";
@@ -19,4 +20,5 @@ export type DashboardAggregate = {
   perProject: Array<DashboardProjectStat>;
   projectRollup: DashboardProjectRollup;
   recentSessions: Array<PublicReferencedSessionHead>;
+  smartTagDistribution: Array<DashboardSmartTagStat>;
 };

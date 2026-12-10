@@ -4,6 +4,7 @@ import type { DashboardAgentStat } from "./DashboardAgentStat";
 import type { DashboardDailyBucket } from "./DashboardDailyBucket";
 import type { DashboardProjectRollup } from "./DashboardProjectRollup";
 import type { DashboardProjectStat } from "./DashboardProjectStat";
+import type { DashboardSmartTagStat } from "./DashboardSmartTagStat";
 import type { DashboardTotals } from "./DashboardTotals";
 import type { DashboardWindow } from "./DashboardWindow";
 import type { FileActivityResult } from "./FileActivityResult";
@@ -25,4 +26,5 @@ export type DashboardData = {
   perProject: Array<DashboardProjectStat>;
   projectRollup: DashboardProjectRollup;
   recentSessions: Array<PublicReferencedSessionHead>;
+  smartTagDistribution: Array<DashboardSmartTagStat>;
 };

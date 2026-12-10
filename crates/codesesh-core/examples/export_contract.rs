@@ -55,6 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     wire::DashboardPreviousTotals::export_all(&config)?;
     wire::DashboardTotals::export_all(&config)?;
     wire::ScopeCounts::export_all(&config)?;
+    wire::DashboardSmartTagStat::export_all(&config)?;
     wire::DashboardAggregate::export_all(&config)?;
     wire::DashboardActiveHours::export_all(&config)?;
     wire::DashboardWindow::export_all(&config)?;
