@@ -1043,10 +1043,53 @@ async fn service_status_json_emits_valid_json_for_hub_and_worker() {
         services_dir.join("worker.log").to_string_lossy().as_ref()
     );
 
-    let rejected_watch = command(home.path())
-        .args(["hub", "status", "--watch", "--json"])
+    // Enabled service whose manager probe cannot spawn still returns not-responding JSON.
+    std::fs::write(services_dir.join("hub.enabled"), b"enabled").unwrap();
+    let not_responding_output = command(home.path())
+        .env("PATH", "")
+        .args(["hub", "status", "--json"])
         .output()
         .unwrap();
-    assert!(!rejected_watch.status.success());
-    assert!(rejected_watch.stdout.is_empty());
+    assert!(
+        not_responding_output.status.success(),
+        "hub status --json not-responding failed: {}",
+        String::from_utf8_lossy(&not_responding_output.stderr)
+    );
+    let not_responding_json: Value = serde_json::from_slice(&not_responding_output.stdout).unwrap();
+    assert_eq!(not_responding_json["role"], "hub");
+    assert_eq!(not_responding_json["state"], "not-responding");
+    assert_eq!(
+        not_responding_json["service_log"],
+        services_dir.join("hub.log").to_string_lossy().as_ref()
+    );
+    assert_eq!(not_responding_json["last_exit"]["detail"], "bind failed");
+    assert!(not_responding_json.get("service_manager").is_none());
+
+    for (argv, expected_error) in [
+        (
+            ["hub", "status", "--watch", "--json"].as_slice(),
+            "--watch and --json cannot be used together",
+        ),
+        (
+            ["hub", "stop", "--json"].as_slice(),
+            "--json is only supported with status",
+        ),
+        (
+            ["worker", "open", "--json"].as_slice(),
+            "--json is only supported with status",
+        ),
+    ] {
+        let rejected = command(home.path())
+            .stderr(Stdio::piped())
+            .args(argv)
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success(), "{argv:?}");
+        assert!(rejected.stdout.is_empty(), "{argv:?}");
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            stderr.contains(expected_error),
+            "{argv:?}: expected {expected_error:?} in stderr, got: {stderr}"
+        );
+    }
 }
