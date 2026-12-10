@@ -442,12 +442,13 @@ export function SessionDetail({
     <div
       ref={detailRef}
       data-testid="session-detail"
-      className="mx-auto w-full max-w-[1440px] space-y-8 px-2 md:px-4"
+      className="mx-auto w-full max-w-[1440px] space-y-4 px-2 md:px-4"
     >
-      <div className="space-y-3">
-        <SessionStats session={session} toc={toc} />
-        <SessionMarkdownActions session={session} />
-      </div>
+      <SessionStats
+        session={session}
+        toc={toc}
+        actions={<SessionMarkdownActions session={session} />}
+      />
       {pageControls}
       <SessionSubSessions childSessions={childSessions} />
       <SessionSummarySection
@@ -483,7 +484,7 @@ export function SessionDetail({
           baseDirectory={session.directory}
           onJumpToAnchor={handleJumpToAnchor}
         />
-        <div className="flex min-w-0 flex-col gap-6 min-[1280px]:col-start-1 min-[1280px]:row-start-1">
+        <div className="flex min-w-0 flex-col gap-4 min-[1280px]:col-start-1 min-[1280px]:row-start-1">
           <div className="@container/session-actions flex flex-col gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <SessionFilterChips toc={toc} state={filterState} actions={filterActions} />
@@ -546,7 +547,7 @@ export function SessionDetail({
             </div>
           </div>
           {sessionFind.open || filteredMessages.length > 0 ? (
-            <div className="sticky top-[calc(46px+env(safe-area-inset-top,0px))] z-20 -mx-2 flex flex-col gap-2 bg-[var(--console-bg)] px-2 py-2.5 min-[1025px]:top-0 min-[1025px]:py-3">
+            <div className="sticky top-[calc(46px+env(safe-area-inset-top,0px))] z-20 -mx-2 flex flex-col gap-2 bg-[var(--console-bg)] px-2 py-2 min-[1025px]:top-0">
               <div className="hidden min-[1025px]:block">
                 <Collapsible open={sessionFind.open}>
                   {() => (
