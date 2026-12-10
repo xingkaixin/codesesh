@@ -16,7 +16,13 @@ import { hasScanStatusIssue } from "../../lib/scan-format";
 import { cn } from "../../lib/utils";
 import { summarizeHubNodes, type HubNodesHealth } from "../nodes/node-status";
 import { Globe, X } from "../ui/icons";
-import { LANGUAGE_OPTIONS, LocalSummary, NodeSummary, THEME_OPTIONS } from "./SidebarFooter";
+import {
+  LANGUAGE_OPTIONS,
+  LocalSummary,
+  NodeSummary,
+  PricingTriggerButton,
+  THEME_OPTIONS,
+} from "./SidebarFooter";
 
 declare const __APP_VERSION__: string;
 
@@ -176,7 +182,7 @@ export function MobileUtilityMenu({
                 </div>
 
                 <div className="overflow-hidden rounded-xl bg-[linear-gradient(90deg,var(--ember-from),var(--ember-to))] px-3 py-2.5 text-[var(--ember-fg)] shadow-[var(--shadow-raised)]">
-                  <div className="flex flex-col gap-2">
+                  <div className="flex flex-col gap-1.5">
                     {hubEnabled ? (
                       <NodeSummary
                         onManage={() => {
@@ -184,34 +190,26 @@ export function MobileUtilityMenu({
                           onManageNodes?.();
                         }}
                         sessionCount={sessionCount}
-                        pricingAttentionCount={pricingAttentionCount}
-                        pricingError={pricingError}
-                        onOpenPricing={
-                          onOpenPricing
-                            ? () => {
-                                closeMenu(false);
-                                onOpenPricing();
-                              }
-                            : undefined
-                        }
                       />
                     ) : (
-                      <LocalSummary
-                        sessionCount={sessionCount}
-                        pricingAttentionCount={pricingAttentionCount}
-                        pricingError={pricingError}
-                        onOpenPricing={
-                          onOpenPricing
-                            ? () => {
-                                closeMenu(false);
-                                onOpenPricing();
-                              }
-                            : undefined
-                        }
-                      />
+                      <LocalSummary sessionCount={sessionCount} />
                     )}
                   </div>
                 </div>
+
+                {onOpenPricing ? (
+                  <div className="mt-2">
+                    <PricingTriggerButton
+                      pricingAttentionCount={pricingAttentionCount}
+                      pricingError={pricingError}
+                      onOpenPricing={() => {
+                        closeMenu(false);
+                        onOpenPricing();
+                      }}
+                      className="w-full justify-between"
+                    />
+                  </div>
+                ) : null}
 
                 <div className="mt-3 flex flex-col gap-2.5">
                   <div className="flex flex-col gap-1">

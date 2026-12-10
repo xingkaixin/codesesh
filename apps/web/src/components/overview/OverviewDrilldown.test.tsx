@@ -65,6 +65,25 @@ const richDashboard: DashboardData = {
     { model: "claude-sonnet-4-5", cost: 0.35, costRecorded: 0.35, costEstimated: 0 },
     { model: "gpt-5-codex", cost: 0.15, costRecorded: 0.15, costEstimated: 0 },
   ],
+  recentSessions: Array.from({ length: 6 }, (_, index) => ({
+    reference: { agentName: "claudecode", sessionId: `recent-${index + 1}` },
+    session: {
+      ...SAMPLE_DASHBOARD_DATA.recentSessions[0]!.session,
+      reference: { agentName: "claudecode", sessionId: `recent-${index + 1}` },
+      title: `Recent task ${index + 1}`,
+      display_title: index === 0 ? "Custom recent title" : undefined,
+      smart_tags: index === 0 ? ["bugfix", "testing"] : [],
+      stats: {
+        ...SAMPLE_DASHBOARD_DATA.recentSessions[0]!.session.stats,
+        message_count: 10 + index,
+        total_cost: 0.12 + index * 0.05,
+      },
+    },
+  })),
+  smartTagDistribution: [
+    { tag: "bugfix", sessions: 4, cost: 0.35 },
+    { tag: "feature-dev", sessions: 2, cost: 0.15 },
+  ],
 };
 
 function LocationSearch() {
@@ -162,5 +181,81 @@ describe("OverviewScreen chart drill-down", () => {
     fireEvent.click(activeCodexButton);
     const clearedCodexButton = await screen.findByRole("button", { name: "Filter by Codex" });
     expect(clearedCodexButton.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("renders recent sessions and smart tags on global dashboard only and drills into search by tag", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(JSON.stringify(richDashboard), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        ),
+      ),
+    );
+
+    const onSelectTag = vi.fn();
+    const agentCatalog = createAgentCatalog([
+      {
+        name: "claudecode",
+        displayName: "Claude Code",
+        icon: "/agents/claude.svg",
+        count: 4,
+        resumeCommandPrefix: null,
+      },
+    ]);
+    const { Wrapper } = createQueryWrapper();
+
+    const { rerender } = render(
+      <Wrapper>
+        <MemoryRouter initialEntries={["/?range=7d"]}>
+          <OverviewScreen
+            window={{ from: 1, to: 2, days: 7 }}
+            agentCatalog={agentCatalog}
+            rangePreset="7d"
+            onSelectTag={onSelectTag}
+          />
+        </MemoryRouter>
+      </Wrapper>,
+    );
+
+    const recentPanel = await screen.findByTestId("overview-recent-sessions");
+    const recentRows = within(recentPanel).getAllByTestId("overview-recent-session-row");
+    expect(recentRows).toHaveLength(5);
+    expect(recentRows[0]!.getAttribute("href")).toBe("/claudecode/recent-1");
+    expect(within(recentRows[0]!).getByText("Custom recent title")).toBeTruthy();
+    expect(within(recentRows[0]!).getByText("bugfix")).toBeTruthy();
+    expect(within(recentRows[0]!).queryByText("testing")).toBeNull();
+    expect(within(recentPanel).queryAllByRole("button")).toHaveLength(0);
+
+    const smartTagsPanel = screen.getByTestId("overview-smart-tags");
+    expect(within(smartTagsPanel).getAllByTestId("overview-smart-tag-row")).toHaveLength(2);
+    fireEvent.click(within(smartTagsPanel).getByRole("button", { name: "Search bugfix sessions" }));
+    expect(onSelectTag).toHaveBeenCalledWith("bugfix", {
+      project: undefined,
+      agent: undefined,
+      sourceNodeId: undefined,
+    });
+
+    rerender(
+      <Wrapper>
+        <MemoryRouter initialEntries={["/?range=7d"]}>
+          <OverviewScreen
+            project={{ kind: "git_remote", key: "github.com/example/project" }}
+            window={{ from: 1, to: 2, days: 7 }}
+            agentCatalog={agentCatalog}
+            rangePreset="7d"
+            onSelectTag={onSelectTag}
+          />
+        </MemoryRouter>
+      </Wrapper>,
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("overview-recent-sessions")).toBeNull();
+      expect(screen.queryByTestId("overview-smart-tags")).toBeNull();
+    });
   });
 });
