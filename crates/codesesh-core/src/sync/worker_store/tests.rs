@@ -428,3 +428,14 @@ fn schema2_worker_migrates_source_fingerprints_in_place_and_updates_incrementall
             .is_none()
     );
 }
+
+#[test]
+fn worker_store_open_sets_wal_journal_size_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = WorkerStore::open(&dir.path().join("worker.db")).unwrap();
+    let limit: i64 = store
+        .db
+        .pragma_query_value(None, "journal_size_limit", |row| row.get(0))
+        .unwrap();
+    assert_eq!(limit, crate::storage::WAL_JOURNAL_SIZE_LIMIT);
+}

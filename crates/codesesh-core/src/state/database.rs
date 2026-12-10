@@ -32,7 +32,10 @@ pub(super) fn open(path: Option<&Path>) -> Result<Connection> {
     }
     .context("SQLite state database is unavailable")?;
     db.busy_timeout(Duration::from_secs(5))?;
-    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=FILE;")?;
+    db.execute_batch(&format!(
+        "PRAGMA journal_mode=WAL; PRAGMA journal_size_limit={}; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=FILE;",
+        crate::storage::WAL_JOURNAL_SIZE_LIMIT,
+    ))?;
     if let Some(path) = path {
         private(path, 0o600);
         for suffix in ["-wal", "-shm", "-journal"] {

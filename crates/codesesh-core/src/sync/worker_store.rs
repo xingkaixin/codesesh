@@ -114,9 +114,10 @@ impl WorkerStore {
         }
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
-        db.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
-        )?;
+        db.execute_batch(&format!(
+            "PRAGMA journal_mode=WAL; PRAGMA journal_size_limit={}; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
+            crate::storage::WAL_JOURNAL_SIZE_LIMIT,
+        ))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
         ensure!(
             (0..=WORKER_SCHEMA_VERSION).contains(&version),

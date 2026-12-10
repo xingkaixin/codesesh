@@ -1443,3 +1443,71 @@ fn schema41_migrates_source_fingerprints_in_place_and_live_edits_write_only_chan
     let stored_checkpoint: serde_json::Value = serde_json::from_str(&stored_checkpoint).unwrap();
     assert!(stored_checkpoint.get("sourceStateDelta").is_none());
 }
+
+#[test]
+fn oversized_wal_truncates_within_journal_size_limit_after_checkpoint() {
+    let root = tempfile::tempdir().unwrap();
+    let db_path = root.path().join("codesesh.db");
+    let wal_path = root.path().join("codesesh.db-wal");
+    let mut cache = Cache::open(Some(&db_path)).unwrap();
+    let limit: i64 = cache
+        .connection()
+        .pragma_query_value(None, "journal_size_limit", |row| row.get(0))
+        .unwrap();
+    assert_eq!(limit, WAL_JOURNAL_SIZE_LIMIT);
+
+    // Hold a read snapshot on a second connection so burst writes grow the WAL past the limit.
+    let reader = Cache::open_read_only(&db_path).unwrap();
+    reader
+        .connection()
+        .execute_batch("BEGIN DEFERRED; SELECT COUNT(*) FROM cache_meta;")
+        .unwrap();
+
+    let payload = "x".repeat(64 * 1024);
+    let tx = cache.connection.transaction().unwrap();
+    for i in 0..160 {
+        tx.execute(
+            "INSERT INTO cache_meta(key, value) VALUES (?1, ?2)",
+            params![format!("wal_bloat:{i}"), payload],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+
+    let bloated_size = std::fs::metadata(&wal_path).unwrap().len();
+    assert!(
+        bloated_size > WAL_JOURNAL_SIZE_LIMIT as u64,
+        "expected WAL to exceed limit ({WAL_JOURNAL_SIZE_LIMIT}), got {bloated_size}"
+    );
+
+    // Release the read snapshot while keeping the reader open so SQLite does not unlink the WAL.
+    reader.connection().execute_batch("ROLLBACK").unwrap();
+    let busy: i64 = cache
+        .connection()
+        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(busy, 0);
+
+    // SQLite truncates the WAL to journal_size_limit when the next write resets the log.
+    cache
+        .connection()
+        .execute(
+            "INSERT OR REPLACE INTO cache_meta(key, value) VALUES ('wal_reset', '1')",
+            [],
+        )
+        .unwrap();
+    let truncated_size = std::fs::metadata(&wal_path).unwrap().len();
+    assert!(
+        truncated_size <= WAL_JOURNAL_SIZE_LIMIT as u64,
+        "expected WAL to truncate within limit ({WAL_JOURNAL_SIZE_LIMIT}), got {truncated_size}"
+    );
+
+    // Connection replacement after large FTS indexing must preserve journal_size_limit.
+    cache.reclaim_connection.set(true);
+    assert!(cache.release_index_memory().unwrap());
+    let replaced_limit: i64 = cache
+        .connection()
+        .pragma_query_value(None, "journal_size_limit", |row| row.get(0))
+        .unwrap();
+    assert_eq!(replaced_limit, WAL_JOURNAL_SIZE_LIMIT);
+}
