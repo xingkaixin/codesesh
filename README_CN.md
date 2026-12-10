@@ -21,15 +21,15 @@ CodeSesh 做三件事：
 
 ### 找回
 
-- **结构化搜索** —— 检索标题、消息、工具输出和文件路径，按 Agent、项目、智能标签、工具、文件活动和成本筛选。支持中文子串和代码标识符片段匹配，消息结果直接定位到首条命中，浏览器返回即可回到结果列表
+- **瞬时命令面板与结构化搜索** —— 按 `⌘K` / `Ctrl+K` 在当前页面之上浮层打开瞬时搜索，输入即搜并附带预览、收藏与快捷导航；也可一键或按 `Shift+Enter` 展开完整结构化搜索，按 Agent、项目、智能标签、工具、文件活动和成本筛选标题、消息、工具输出与文件路径。支持中文子串和代码标识符片段匹配，消息结果直接定位到首条命中，浏览器返回即可回到结果列表
 - **项目** —— 按仓库身份跨 Agent 归组，子 Agent 会话挂在父会话下
 - **文件活动** —— 跳转到被读取、编辑、创建、删除或移动的文件，并找到涉及它们的会话
-- **收藏与别名** —— 在 Dashboard 保留重要会话，并为其设置在搜索和活动视图中通用的名称
+- **收藏与别名** —— 在侧边栏和命令面板中固定重要会话，并为其设置在搜索和活动视图中通用的名称
 - **时间范围** —— 无需重启即可切换滚动预设、全部历史或自定义范围
 
 ### 看清
 
-- **Dashboard** —— 所选范围内的每日活跃、Agent 分布、模型 Token 占比、智能标签和最新活动
+- **Dashboard** —— 所选范围内的核心指标、最近会话、每日 Token 活跃、模型与 Agent 分布、工作类型（智能标签）分布及活跃时段
 - **Token 与成本** —— Token 总量、缓存 Token、记录成本和按模型价格的估算，并标明记录值或估算值
 - **模型定价规则** —— 将模型别名映射到目录价格，或按每百万 Token 设置美元单价，支持免费模型。单机与 Hub 模式均可直接重算缓存中的估算，无需重新扫描来源历史
 - **智能标签** —— 将会话标注为修复、重构、功能开发、测试、文档、规划、Git、构建发布或探索
@@ -40,6 +40,7 @@ CodeSesh 做三件事：
 - **完整回放** —— 分页或完整阅读消息、工具调用和推理，并保留阅读位置；支持会话内查找和父子会话跳转
 - **Markdown 导出** —— 复制整段对话或单条消息，或下载为 `.md` 文件，带进新的提示、Issue 或笔记
 - **恢复命令** —— 为受支持的 Agent 复制兼容 worktree 的恢复命令，并显示来源机器
+- **本地 CLI 查询与只读 MCP 服务** —— 在终端检索和读取会话（`codesesh search`、`codesesh show`），或通过只读 stdio MCP 服务（`codesesh mcp`）向兼容 MCP 的编程 Agent 暴露本地历史与文件轨迹
 
 **底层能力：** 零配置、默认本地运行（无账号、无遥测）、实时刷新、带可恢复历史索引的 SQLite 缓存、键盘导航、浅色与深色主题，以及英文、简体中文、日文界面。
 
@@ -267,6 +268,45 @@ npx codesesh -j
 目录、项目身份、时间戳、token/成本统计与智能标签），**不包含**消息、工具调用、推理过程与文件
 活动，因此不能作为历史记录的备份。会话内容仍保存在各 Agent 自己的数据目录中。
 
+### 本地 CLI 查询与只读 MCP 服务
+
+无需启动 Web 服务，即可在终端检索和读取本地会话（始终只读，不修改 Agent 原始历史）：
+
+```bash
+# 搜索缓存中的本地会话（省略 --days 默认搜索全部历史）
+codesesh search "auth middleware" --agent claudecode --cwd . --limit 10
+codesesh search --tag bugfix --file-kind edit --json
+
+# 查看单个会话的元数据、文件活动和消息内容
+codesesh show claudecode://3b0e4ead-eba9-43e7-9fac-b30647e189f8 --limit 20 --no-tools
+codesesh show claudecode://3b0e4ead-eba9-43e7-9fac-b30647e189f8 --role assistant --json
+
+# 启动本地只读 stdio MCP 服务（基于 stdin/stdout 的 JSON-RPC 2.0）
+codesesh mcp
+```
+
+`codesesh mcp` 提供四个只读工具：
+
+- `list_recent_sessions` —— 按 Agent、项目或天数列出最近会话
+- `search_sessions` —— 支持全文、CJK 子串与结构化筛选的跨会话搜索
+- `get_session` —— 读取单个会话的元数据、文件活动与分页消息
+- `get_file_history` —— 查询读取、编辑、写入或删除过指定路径文件的会话
+
+MCP 客户端配置示例：
+
+```json
+{
+  "mcpServers": {
+    "codesesh": {
+      "command": "codesesh",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+传入 `--no-cache` 可使用临时缓存执行查询，不触碰持久缓存或状态库。当已有 CodeSesh 实例持有缓存锁，或处于 Hub/Worker 数据目录时，查询命令仅以只读方式读取现有缓存，不会修改 Hub 或 Worker 状态。
+
 ### CLI 参数一览
 
 | 参数 | 简写 | 默认值 | 说明 |
@@ -289,7 +329,7 @@ npx codesesh -j
 | `--json` | `-j` | `false` | 输出会话索引 JSON 后退出（仅元数据，不含消息） |
 | `--no-open` | — | `false` | 不自动打开浏览器 |
 | `--trace` | — | `false` | 打印性能追踪日志 |
-| `--cache` | — | `true` | 优先使用缓存扫描结果 |
+| `--cache` | — | `true` | 优先使用缓存扫描结果（`--no-cache` 禁用持久缓存） |
 | `--clear-cache` | — | `false` | 启动前清空扫描缓存 |
 | `-v` | — | — | 打印版本号 |
 | `-h` / `--help` | — | — | 显示帮助信息 |
@@ -333,15 +373,15 @@ npx codesesh --host 127.0.0.1 --remote-access --trust-proxy \
 
 CodeSesh 启动后，你将看到：
 
-1. **Dashboard** —— 总会话数、总消息数、总 Token、最新活动、每日活跃趋势、Agent 分布、所选日期范围内的模型 Token 占比、Token 趋势、智能标签、收藏会话和最近会话
-2. **结构化全局搜索** —— 检索标题、消息、工具输出和文件路径，并按 Agent、项目、标签、工具、文件活动或成本缩小范围
+1. **Dashboard** —— 展示所选日期范围内的核心指标、紧凑的最近会话列表、每日 Token 活跃、模型与 Agent 分布、按智能标签统计的工作类型分布以及活跃时段
+2. **瞬时命令面板与结构化搜索** —— 按 `⌘K` / `Ctrl+K`（或点击侧边栏搜索）在当前页面之上浮层打开命令面板，支持输入即搜、实时预览、收藏和快捷导航；按 `Shift+Enter` 或点击展开可进入完整结构化搜索页，按 Agent、项目、标签、工具、文件活动或成本筛选
 3. **项目视图** —— 查看项目总量、最近活动、Agent 构成、项目级 Dashboard 和单个仓库或项目身份下的会话
-4. **会话树侧边栏** —— 按 Agent 或项目身份浏览会话，将嵌套子 Agent 会话保留在父会话下，并按 Agent 或智能标签筛选
+4. **侧边栏导航与会话树** —— 切换总览、项目、收藏会话以及按 Agent 或项目身份归组的嵌套会话树；底部将来源状态卡片与偏好设置、独立的**模型定价**按钮分离
 5. **时间范围控制** —— 通过滚动时间预设、全部历史或自定义日期范围筛选整个 Web UI
 6. **会话列表** —— 按最新时间排序浏览会话，每张卡片显示标题、工作目录、消息数和总成本
-7. **会话别名、智能标签与收藏** —— 在本地重命名会话、通过智能标签识别会话意图，并固定需要反复查看的内容
-8. **会话详情** —— 点击任意会话查看完整回放，包括 receipt 摘要、用户消息、Assistant 回复、工具调用、推理步骤、模型标签、文件活动和 Agent 恢复命令复制
-9. **快捷键** —— 通过快捷键面板查看导航、全局搜索、聚焦搜索和分组跳转操作
+7. **会话别名、智能标签与收藏** —— 在本地重命名会话、通过智能标签识别会话意图，并在侧边栏与命令面板中固定重要会话
+8. **会话详情** —— 点击任意会话查看完整回放，顶部提供紧凑单行指标条（消息数、悬停/点击展开的 Token 构成明细、记录/估算 API 价值和模型标签）与行内 Markdown 复制/导出操作，并包含会话收据 PNG、用户消息、Assistant 回复、工具调用、推理步骤、文件活动和 Agent 恢复命令复制
+9. **快捷键** —— 通过快捷键面板（`?`）查看导航、命令面板和分组跳转操作
 10. **实时同步** —— 服务运行期间，本地新增或更新的会话会自动反映到界面
 
 ---
@@ -485,7 +525,7 @@ crates/codesesh-core/src/pricing/      Model prices and fixed pricing generation
 crates/codesesh-core/src/analytics/    Dashboard and project aggregation
 crates/codesesh-core/src/search/       Structured search and file activity
 crates/codesesh-core/src/state/        Bookmarks and aliases
-crates/codesesh-cli/src/               Clap CLI, Axum HTTP, embedded Web, and logs
+crates/codesesh-cli/src/               Clap CLI, Axum HTTP, local queries, stdio MCP, embedded Web, and logs
 crates/codesesh-cli/npm/               Thin npm launcher
 packages/contract/src/                Browser-safe contracts and pure logic
 packages/contract/src/generated/      Rust-generated TypeScript wire types

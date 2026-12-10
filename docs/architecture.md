@@ -1,12 +1,13 @@
 # CodeSesh 运行时架构
 
-后端由 Rust 实现：`crates/codesesh-core` 负责解析、查询、定价与持久化，`crates/codesesh-cli` 负责 CLI 参数、HTTP/SSE、安全边界、Worker 同步与系统服务生命周期。Web UI 与产品站使用 TypeScript；npm 主包仅按平台启动原生可执行文件，无旧后端回退。
+后端由 Rust 实现：`crates/codesesh-core` 负责解析、查询、定价与持久化，`crates/codesesh-cli` 负责 CLI 参数、HTTP/SSE、本地只读查询、stdio MCP、安全边界、Worker 同步与系统服务生命周期。Web UI 与产品站使用 TypeScript；npm 主包仅按平台启动原生可执行文件，无旧后端回退。
 
 ## 运行模式
 
 1. **默认单机 Web 模式**：启动时从 SQLite 恢复快照并立即提供 HTTP/SSE，后台检查官方价格并分批核对历史费用；`AgentScanner` 按“同 Agent 串行、跨 Agent 有界并发”扫描来源，经唯一 SQLite writer 事务提交会话/消息/FTS/checkpoint 后再发布不可变内存快照与 SSE；`notify` 文件事件归并后触发刷新。原生发布二进制内嵌 Web 静态资源。
 2. **一次性 `--json` 模式**：在 blocking 任务中扫描所选 Agent、写入持久或临时缓存、输出 JSON 后退出，不启动 HTTP 或监听；扫描故障输出诊断并以非零码退出。
 3. **Hub / Worker 模式**：Worker 复用 `AgentScanner` 采集本机并写入持久化 outbox（`crates/codesesh-core/src/sync/worker_store.rs`），主动向 Hub 心跳与分批上传；Hub 不采集，经同一 SQLite writer 按 `(source_node_id, agent, session_id)` 提交并与单机共用查询、统计、定价与 UI。同一数据目录的单机与 Hub/Worker 互斥（由 `crates/codesesh-cli/src/node_identity.rs` 模式锁约束）。
+4. **本地只读查询与 stdio MCP 模式**：`codesesh search`、`codesesh show` 与 `codesesh mcp`（`crates/codesesh-cli/src/query.rs`、`crates/codesesh-cli/src/mcp.rs`）复用 `codesesh-core` 的 SQLite 缓存、FTS/CJK 搜索、会话读取与文件活动查询。单机空闲时按 `state.db` 只读价格覆盖增量刷新缓存后以只读连接查询；已有实例持锁或处于 Hub/Worker 目录时直接只读现有缓存，不触碰 Hub/Worker 状态；`--no-cache` 使用临时目录，不创建或迁移持久状态库。
 
 <!-- repo-fact:agent-source-kinds:start -->
 - 文件系统: Claude Code · Qoder · Qoder CN · Codex · Droid · DSH · Gemini CLI · Grok · Kimi-Cli · Kimi-Code · Pi · oh-my-pi
