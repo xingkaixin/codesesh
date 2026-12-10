@@ -26,8 +26,9 @@ pub struct Args {
     pub json: bool,
     #[arg(global = true, short = 'a', long)]
     pub agent: Option<String>,
-    #[arg(global = true, short = 'd', long, default_value = "7", default_missing_value="", num_args=0..=1, allow_negative_numbers = true)]
-    pub days: String,
+    #[arg(global = true, short = 'd', long, default_missing_value = "", num_args = 0..=1, allow_negative_numbers = true)]
+    #[serde(default)]
+    pub days: Option<String>,
     #[arg(global = true, short = 'p', long, allow_negative_numbers = true)]
     pub port: Option<String>,
     #[arg(global = true, long, default_value = "127.0.0.1")]
@@ -98,6 +99,57 @@ pub enum Role {
         #[arg(long, value_enum)]
         history: Option<History>,
     },
+    /// Search local sessions without modifying agent history.
+    Search {
+        /// Search query (full-text, CJK, or qualifiers like file: and cost:).
+        query: Vec<String>,
+        /// Filter by smart tag (repeatable or comma-separated).
+        #[arg(long = "tag", value_delimiter = ',')]
+        tags: Vec<String>,
+        /// Filter by tool name (repeatable or comma-separated).
+        #[arg(long = "tool", value_delimiter = ',')]
+        tools: Vec<String>,
+        /// Filter by file activity kind (read, edit, write, delete).
+        #[arg(long)]
+        file_kind: Option<String>,
+        /// Maximum number of results to return.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show metadata and messages for a session (agent://id or node:agent://id).
+    Show {
+        /// Session reference (agent://session-id or source_node_id:agent://session-id).
+        reference: String,
+        /// Number of messages to skip.
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Maximum number of messages to return.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Filter messages by role.
+        #[arg(long, value_enum)]
+        role: Option<ShowRole>,
+        /// Omit tool call parts from output.
+        #[arg(long)]
+        no_tools: bool,
+    },
+    /// Run a local read-only stdio MCP server (JSON-RPC 2.0 over stdin/stdout).
+    Mcp,
+}
+
+impl Role {
+    pub fn is_distributed(&self) -> bool {
+        matches!(self, Self::Hub { .. } | Self::Worker { .. })
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize,
+)]
+pub enum ShowRole {
+    User,
+    Assistant,
+    Tool,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
@@ -185,7 +237,8 @@ impl Args {
             bail!("--watch is only supported with hub/worker status");
         }
 
-        if self.command.is_some() && (self.json || self.no_cache || !self.cache || self.clear_cache)
+        if self.command.as_ref().is_some_and(Role::is_distributed)
+            && (self.json || self.no_cache || !self.cache || self.clear_cache)
         {
             bail!(
                 "Hub/Worker requires persistent state and does not support --json, --no-cache, --cache=false, or --clear-cache."
@@ -259,7 +312,7 @@ impl Args {
         let mut days = if from.is_some() {
             None
         } else {
-            parse_days(&self.days)
+            parse_days(self.days.as_deref().unwrap_or("7"))
         };
         let from = from.or_else(|| {
             calendar_window_start(
@@ -361,7 +414,7 @@ fn parse_days(value: &str) -> Option<u32> {
         .filter(|days| u64::from(*days) * 86_400_000 <= 9_007_199_254_740_991)
 }
 
-fn parse_date(value: Option<&str>, end: bool) -> Result<Option<f64>> {
+pub(crate) fn parse_date(value: Option<&str>, end: bool) -> Result<Option<f64>> {
     let Some(value) = value.filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
@@ -407,7 +460,7 @@ fn local_timestamp(date: NaiveDateTime) -> Result<f64> {
     };
     Ok(timestamp.context("Invalid local date")? as f64)
 }
-fn calendar_window_start(days: Option<u32>, timestamp: f64) -> Option<f64> {
+pub(crate) fn calendar_window_start(days: Option<u32>, timestamp: f64) -> Option<f64> {
     let days = days.filter(|days| *days > 0)?;
     let date = match configured_time_zone() {
         Some(zone) => zone
@@ -499,5 +552,120 @@ mod tests {
         let restored: Args = serde_json::from_value(serialized).unwrap();
         assert!(!restored.no_auth);
         assert!(restored.auth_enabled());
+    }
+
+    #[test]
+    fn parses_search_show_and_mcp_subcommands_and_preserves_default_days_for_server() {
+        let server = Args::parse_from(["codesesh"]);
+        assert_eq!(server.days, None);
+        assert_eq!(server.plan().unwrap().days, Some(7));
+
+        let server_all_time = Args::parse_from(["codesesh", "--days", "0"]);
+        let all_time_plan = server_all_time.plan().unwrap();
+        assert_eq!(all_time_plan.days, Some(0));
+        assert_eq!(all_time_plan.from, None);
+
+        let search_default = Args::parse_from(["codesesh", "search"]);
+        assert_eq!(search_default.days, None);
+        assert!(!search_default.json);
+        match search_default.command {
+            Some(Role::Search {
+                query,
+                tags,
+                tools,
+                file_kind,
+                limit,
+            }) => {
+                assert!(query.is_empty());
+                assert!(tags.is_empty());
+                assert!(tools.is_empty());
+                assert_eq!(file_kind, None);
+                assert_eq!(limit, 20);
+            }
+            _ => panic!("expected Search subcommand"),
+        }
+
+        let search_full = Args::parse_from([
+            "codesesh",
+            "search",
+            "hello",
+            "world",
+            "--agent",
+            "codex",
+            "--cwd",
+            "/work/app",
+            "--tag",
+            "bugfix,testing",
+            "--tool",
+            "apply_patch",
+            "--file-kind",
+            "edit",
+            "--days",
+            "14",
+            "--from",
+            "2026-01-01",
+            "--to",
+            "2026-01-31",
+            "--limit",
+            "5",
+            "--json",
+        ]);
+        assert!(search_full.json);
+        assert_eq!(search_full.agent.as_deref(), Some("codex"));
+        assert_eq!(search_full.cwd.as_deref(), Some("/work/app"));
+        assert_eq!(search_full.days.as_deref(), Some("14"));
+        assert_eq!(search_full.from.as_deref(), Some("2026-01-01"));
+        assert_eq!(search_full.to.as_deref(), Some("2026-01-31"));
+        match search_full.command {
+            Some(Role::Search {
+                query,
+                tags,
+                tools,
+                file_kind,
+                limit,
+            }) => {
+                assert_eq!(query, vec!["hello", "world"]);
+                assert_eq!(tags, vec!["bugfix", "testing"]);
+                assert_eq!(tools, vec!["apply_patch"]);
+                assert_eq!(file_kind.as_deref(), Some("edit"));
+                assert_eq!(limit, 5);
+            }
+            _ => panic!("expected Search subcommand"),
+        }
+
+        let show = Args::parse_from([
+            "codesesh",
+            "show",
+            "worker-1:claudecode://sess-9",
+            "--offset",
+            "2",
+            "--limit",
+            "10",
+            "--role",
+            "assistant",
+            "--no-tools",
+            "--json",
+        ]);
+        assert!(show.json);
+        match show.command {
+            Some(Role::Show {
+                reference,
+                offset,
+                limit,
+                role,
+                no_tools,
+            }) => {
+                assert_eq!(reference, "worker-1:claudecode://sess-9");
+                assert_eq!(offset, 2);
+                assert_eq!(limit, Some(10));
+                assert_eq!(role, Some(ShowRole::Assistant));
+                assert!(no_tools);
+            }
+            _ => panic!("expected Show subcommand"),
+        }
+
+        let mcp = Args::parse_from(["codesesh", "mcp"]);
+        assert!(matches!(mcp.command, Some(Role::Mcp)));
+        assert!(!mcp.command.as_ref().unwrap().is_distributed());
     }
 }

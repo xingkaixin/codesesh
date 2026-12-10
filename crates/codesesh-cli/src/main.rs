@@ -2,10 +2,12 @@ mod assets;
 mod cache_open;
 mod http;
 mod logging;
+mod mcp;
 mod migration;
 mod node_identity;
 mod options;
 mod pricing_refresh;
+mod query;
 mod service;
 mod trace;
 mod worker;
@@ -80,8 +82,55 @@ async fn run() -> Result<()> {
     } else if service::dispatch(&args, &environment.home).await? {
         return Ok(());
     }
+    match &args.command {
+        Some(options::Role::Search {
+            query: query_terms,
+            tags,
+            tools,
+            file_kind,
+            limit,
+        }) => {
+            return query::run_search_cli(
+                &args,
+                &environment,
+                query_terms,
+                tags,
+                tools,
+                file_kind.as_deref(),
+                *limit,
+            )
+            .await;
+        }
+        Some(options::Role::Show {
+            reference,
+            offset,
+            limit,
+            role,
+            no_tools,
+        }) => {
+            return query::run_show_cli(
+                &args,
+                &environment,
+                reference,
+                *offset,
+                *limit,
+                *role,
+                *no_tools,
+            )
+            .await;
+        }
+        Some(options::Role::Mcp) => {
+            return mcp::run(environment, !args.cache || args.no_cache).await;
+        }
+        _ => {}
+    }
     let plan = args.plan()?;
-    let _mode_lock = node_identity::mode_lock(&environment.home, args.command.is_some())?;
+    let _mode_lock = node_identity::mode_lock(
+        &environment.home,
+        args.command
+            .as_ref()
+            .is_some_and(options::Role::is_distributed),
+    )?;
     let migration_warnings = migration::run(&args, &environment.home).await?;
     let logger = start_logging(&args, &plan, migration_warnings, started)?;
     if let Some(options::Role::Worker {
