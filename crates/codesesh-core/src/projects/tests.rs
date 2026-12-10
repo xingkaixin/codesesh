@@ -326,7 +326,9 @@ fn real_fs_direct_git_matches_git_cli_for_repos_worktrees_and_includes() {
             None
         );
         let expected_origin = git_output(dir, &["config", "--get", "remote.origin.url"]);
-        let actual_origin = fs.git(&["config", "--get", "remote.origin.url"], dir_str);
+        let actual_origin = fs
+            .git(&["config", "--get", "remote.origin.url"], dir_str)
+            .map(|v| v.trim().to_owned());
         assert_eq!(actual_origin, expected_origin);
 
         let direct_common = direct_git(&["rev-parse", "--git-common-dir"], dir_str).unwrap();
