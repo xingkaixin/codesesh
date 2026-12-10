@@ -24,10 +24,10 @@ CodeSesh does three jobs:
 
 ### Find
 
-- **Instant command palette & structured search.** Press `⌘K` / `Ctrl+K` to search live over the current view with a preview pane, bookmarks, and quick navigation, or expand to full-page structured search to filter titles, messages, tool output, and file paths by agent, project, smart tag, tool, file activity, and cost. Chinese substrings and code identifier parts match, message results open at the first hit, and browser Back returns to your results
+- **Instant command palette & structured search.** Press `⌘K` / `Ctrl+K` to search live over the current view (with a preview pane on wide screens, quick access to bookmarked sessions, and quick navigation), or expand to full-page structured search to filter titles, messages, tool output, and file paths by agent, project, smart tag, tool, file activity, and cost. Chinese substrings and code identifier parts match, message results open at the first hit, and browser Back returns to your results from full-page search
 - **Projects.** Group sessions by repository identity across agents, with subagent sessions nested under their parent
 - **File activity.** Jump to files that were read, edited, created, deleted, or moved, and find the sessions that touched them
-- **Bookmarks and aliases.** Pin important sessions in the sidebar and command palette, and give them names that carry through search and activity views
+- **Bookmarks and aliases.** Pin important sessions in the sidebar, open bookmarked sessions from the sidebar or command palette, and give them names that carry through search and activity views
 - **Time ranges.** Switch between rolling presets, all history, or a custom range without restarting
 
 ### See
@@ -132,10 +132,10 @@ npx codesesh --agent claudecode
 # Print the session index as JSON instead of starting the server
 npx codesesh --json
 
-# Search local sessions from the CLI
+# Search local sessions from the CLI (omitting --days searches all time; pass --json for JSON results)
 npx codesesh search "auth middleware" --agent claudecode --cwd .
 
-# Inspect a session's metadata, file activity, and messages
+# Inspect a session's metadata and messages (replace with a reference from `codesesh search`; add --json for fileActivity)
 npx codesesh show claudecode://3b0e4ead-eba9-43e7-9fac-b30647e189f8 --limit 20
 
 # Start a local read-only stdio MCP server (list_recent_sessions, search_sessions, get_session, get_file_history)
@@ -145,7 +145,9 @@ npx codesesh mcp
 npx codesesh --trace
 ```
 
-## CLI options
+## CLI options (default command)
+
+These flags and defaults apply when running `codesesh` without a subcommand (`search`, `show`, and `mcp` define their own defaults and JSON output shapes):
 
 | Flag        | Alias | Default | Description                                                 |
 | ----------- | ----- | ------- | ----------------------------------------------------------- |

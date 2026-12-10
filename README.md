@@ -21,10 +21,10 @@ CodeSesh does three jobs:
 
 ### Find
 
-- **Instant command palette & structured search.** Press `⌘K` / `Ctrl+K` to search live over the current view with a preview pane, bookmarks, and quick navigation, or expand to full-page structured search to filter titles, messages, tool output, and file paths by agent, project, smart tag, tool, file activity, and cost. Chinese substrings and code identifier parts match, message results open at the first hit, and browser Back returns to your results
+- **Instant command palette & structured search.** Press `⌘K` / `Ctrl+K` to search live over the current view (with a preview pane on wide screens, quick access to bookmarked sessions, and quick navigation), or expand to full-page structured search to filter titles, messages, tool output, and file paths by agent, project, smart tag, tool, file activity, and cost. Chinese substrings and code identifier parts match, message results open at the first hit, and browser Back returns to your results from full-page search
 - **Projects.** Group sessions by repository identity across agents, with subagent sessions nested under their parent
 - **File activity.** Jump to files that were read, edited, created, deleted, or moved, and find the sessions that touched them
-- **Bookmarks and aliases.** Pin important sessions in the sidebar and command palette, and give them names that carry through search and activity views
+- **Bookmarks and aliases.** Pin important sessions in the sidebar, open bookmarked sessions from the sidebar or command palette, and give them names that carry through search and activity views
 - **Time ranges.** Switch between rolling presets, all history, or a custom range without restarting
 
 ### See
@@ -281,8 +281,9 @@ Search and read local sessions without starting the Web server or mutating agent
 codesesh search "auth middleware" --agent claudecode --cwd . --limit 10
 codesesh search --tag bugfix --file-kind edit --json
 
-# Inspect a session's metadata, file activity, and messages
+# Inspect a session's metadata and messages (replace with a reference from `codesesh search`)
 codesesh show claudecode://3b0e4ead-eba9-43e7-9fac-b30647e189f8 --limit 20 --no-tools
+# Pass --json to include structured metadata, messages, and fileActivity
 codesesh show claudecode://3b0e4ead-eba9-43e7-9fac-b30647e189f8 --role assistant --json
 
 # Run a local read-only stdio MCP server (JSON-RPC 2.0 over stdin/stdout)
@@ -309,9 +310,11 @@ Example MCP client configuration:
 }
 ```
 
-Pass `--no-cache` to query using an ephemeral cache without touching persistent cache or state files. When another CodeSesh instance holds the cache lock, or on a Hub/Worker home directory, query commands read the existing cache read-only without modifying Hub or Worker state.
+Pass `--no-cache` to scan local agent sources into an ephemeral cache without writing the persistent cache or creating/migrating `state.db` (existing `state.db` pricing overrides are still loaded read-only when present). When another CodeSesh instance holds the cache lock, or on a Hub/Worker home directory, query commands open the existing cache read-only when present; if no cache exists yet, they scan available local sources into an ephemeral cache (or return empty results if none exist) without modifying Hub or Worker state.
 
-### CLI options reference
+### CLI options reference (default command)
+
+These flags and defaults apply when running `codesesh` without a subcommand (subcommands such as `search`, `show`, and `mcp` define their own defaults and JSON output shapes as shown above):
 
 | Flag | Alias | Default | Description |
 |------|-------|---------|-------------|
@@ -382,14 +385,14 @@ In the **Model pricing** drawer, select **Update models and prices** to download
 Once CodeSesh is running, here's what you'll find:
 
 1. **Dashboard.** Start from summary KPIs, a compact recent sessions list, daily token activity, model and agent breakdowns, work types by smart tag, and active hours for the selected date range.
-2. **Instant command palette & structured search.** Press `⌘K` / `Ctrl+K` (or click Search in the sidebar) to open a floating command palette over the current view with live search, preview, bookmarks, and quick navigation. Press `Shift+Enter` or expand to open full-page structured search with filters for agent, project, tag, tool, file activity, and cost.
+2. **Instant command palette & structured search.** Press `⌘K` / `Ctrl+K` (or click Search in the sidebar) to open a floating command palette over the current view with live search, a wide-screen preview pane, quick access to bookmarked sessions, and quick navigation. Press `Shift+Enter` or expand to open full-page structured search with filters for agent, project, tag, tool, file activity, and cost.
 3. **Projects.** Browse project-level totals, recent activity, agent mix, scoped dashboards, and sessions for a single repository or project identity.
-4. **Sidebar navigation & session tree.** Switch between Overview, Projects, pinned bookmarks, and nested session trees grouped by agent or project identity. The footer separates source status from preferences and the **Pricing** trigger.
+4. **Sidebar navigation & session tree.** Switch between Overview, Projects, and pinned bookmarks. On agent pages, the sidebar session tree groups sessions by project; on project pages, it shows that project's session tree. The footer separates source status from preferences and the **Pricing** trigger.
 5. **Time range control.** Filter the entire Web UI with rolling presets, all history, or a custom date range.
 6. **Session list.** Browse your sessions sorted by most recent. Each card shows the session title, working directory, message count, and total cost.
-7. **Session aliases, smart tags & bookmarks.** Rename sessions locally, see their intent from smart tags, and pin important sessions in the sidebar and command palette.
-8. **Session detail.** Click any session to open a full replay with a compact single-row metrics ribbon (messages, token breakdown tooltip, recorded/estimated API value, and models), inline Markdown copy/export, a receipt PNG dialog, user messages, assistant responses, tool invocations, reasoning steps, tracked file activity, and agent resume command copy.
-9. **Keyboard shortcuts.** Use the shortcuts panel (`?`) to navigate sessions, open the command palette, and move between grouped content.
+7. **Session aliases, smart tags & bookmarks.** Rename sessions locally, see their intent from smart tags, pin important sessions in the sidebar, and jump to bookmarked sessions from the sidebar or command palette.
+8. **Session detail.** Click any session to open a full replay with a compact metrics strip (messages, tool calls, total tokens with cache-hit tooltip when available, and cost labeled when estimated), inline Markdown copy/export, a receipt PNG dialog, user messages, assistant responses with model labels, tool invocations, reasoning steps, tracked file activity, and agent resume command copy.
+9. **Keyboard shortcuts.** Use the shortcuts panel (`?`) to move between sessions or results, jump to the first or last item, and open the command palette.
 10. **Live updates.** New or changed local sessions appear in the Web UI automatically while the server is running.
 
 ---

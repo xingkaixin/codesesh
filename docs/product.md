@@ -4,7 +4,7 @@
 
 ## 定位与用户
 
-CodeSesh 只读本机（或多机自托管）AI 编码 Agent 的原生历史，归一为统一会话并在 Web UI、本地 CLI 或只读 MCP 服务中浏览、搜索和统计。它不改写 Agent 数据，也不代替 Agent 执行任务。目标用户是同时使用多个 AI 编码 Agent 的个人开发者；需要常驻或多机聚合的用户使用 Hub/Worker 模式。
+CodeSesh 只读本机（或多机自托管）AI 编码 Agent 的原生历史，归一为统一会话并在 Web UI 中浏览、搜索和统计，同时提供本地只读 CLI（`search` / `show`）与 stdio MCP 接口用于检索和读取单会话历史。它不改写 Agent 数据，也不代替 Agent 执行任务。目标用户是同时使用多个 AI 编码 Agent 的个人开发者；需要常驻或多机聚合的用户使用 Hub/Worker 模式。
 
 ## 核心任务
 
