@@ -917,7 +917,7 @@ async fn service_status_json_emits_valid_json_for_hub_and_worker() {
     use axum::{Json, Router, http::HeaderMap, http::StatusCode, routing::get};
 
     let home = tempfile::tempdir().unwrap();
-    let services_dir = home.path().join(".codesesh/services");
+    let services_dir = home.path().join(".codesesh").join("services");
     std::fs::create_dir_all(&services_dir).unwrap();
 
     let stopped_output = command(home.path())
@@ -944,7 +944,8 @@ async fn service_status_json_emits_valid_json_for_hub_and_worker() {
     assert_eq!(
         stopped_json["application_log_dir"],
         home.path()
-            .join(".codesesh/logs")
+            .join(".codesesh")
+            .join("logs")
             .to_string_lossy()
             .as_ref()
     );
