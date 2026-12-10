@@ -147,7 +147,7 @@ npx codesesh --trace
 
 ## CLI options (default command)
 
-These flags and defaults apply when running `codesesh` without a subcommand (`search`, `show`, and `mcp` define their own defaults and JSON output shapes):
+These flags and defaults apply when running `codesesh` without a subcommand (`search` and `show` define their own defaults and `--json` output shapes; `mcp` communicates over stdio JSON-RPC):
 
 | Flag        | Alias | Default | Description                                                 |
 | ----------- | ----- | ------- | ----------------------------------------------------------- |

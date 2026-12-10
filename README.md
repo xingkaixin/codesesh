@@ -310,11 +310,11 @@ Example MCP client configuration:
 }
 ```
 
-Pass `--no-cache` to scan local agent sources into an ephemeral cache without writing the persistent cache or creating/migrating `state.db` (existing `state.db` pricing overrides are still loaded read-only when present). When another CodeSesh instance holds the cache lock, or on a Hub/Worker home directory, query commands open the existing cache read-only when present; if no cache exists yet, they scan available local sources into an ephemeral cache (or return empty results if none exist) without modifying Hub or Worker state.
+Pass `--no-cache` to scan local agent sources into an ephemeral cache without writing the persistent cache or creating/migrating `state.db` (existing `state.db` pricing overrides are still loaded read-only when present). When another CodeSesh instance holds the cache lock, or on a Hub/Worker home directory, query commands open the existing cache read-only when present; if no cache exists yet, they scan available local sources into an ephemeral cache (or query an empty ephemeral cache if no local sources exist — returning empty lists for search/list queries and `Session not found` for `show` / `get_session`) without modifying Hub or Worker state.
 
 ### CLI options reference (default command)
 
-These flags and defaults apply when running `codesesh` without a subcommand (subcommands such as `search`, `show`, and `mcp` define their own defaults and JSON output shapes as shown above):
+These flags and defaults apply when running `codesesh` without a subcommand (`search` and `show` define their own defaults and `--json` output shapes as shown above; `mcp` communicates over stdio JSON-RPC):
 
 | Flag | Alias | Default | Description |
 |------|-------|---------|-------------|
@@ -392,7 +392,7 @@ Once CodeSesh is running, here's what you'll find:
 6. **Session list.** Browse your sessions sorted by most recent. Each card shows the session title, working directory, message count, and total cost.
 7. **Session aliases, smart tags & bookmarks.** Rename sessions locally, see their intent from smart tags, pin important sessions in the sidebar, and jump to bookmarked sessions from the sidebar or command palette.
 8. **Session detail.** Click any session to open a full replay with a compact metrics strip (messages, tool calls, total tokens with cache-hit tooltip when available, and cost labeled when estimated), inline Markdown copy/export, a receipt PNG dialog, user messages, assistant responses with model labels, tool invocations, reasoning steps, tracked file activity, and agent resume command copy.
-9. **Keyboard shortcuts.** Use the shortcuts panel (`?`) to move between sessions or results, jump to the first or last item, and open the command palette.
+9. **Keyboard shortcuts.** Open the shortcuts panel (`?`) to view keys for moving between sessions or results, jumping to the first or last item, and opening the command palette.
 10. **Live updates.** New or changed local sessions appear in the Web UI automatically while the server is running.
 
 ---
