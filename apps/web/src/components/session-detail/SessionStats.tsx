@@ -22,15 +22,8 @@ function RibbonMetric({
   tooltip?: string;
   separated?: boolean;
 }) {
-  const valueNode = (
-    <span
-      tabIndex={tooltip ? 0 : undefined}
-      className={cn(
-        "inline-flex items-baseline gap-1.5 rounded-sm",
-        tooltip &&
-          "cursor-default focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
-      )}
-    >
+  const valueContent = (
+    <>
       <span
         className={cn(
           "console-mono text-[13px] leading-none font-medium text-[var(--console-text)]",
@@ -51,7 +44,7 @@ function RibbonMetric({
           {badge}
         </span>
       ) : null}
-    </span>
+    </>
   );
 
   return (
@@ -64,11 +57,16 @@ function RibbonMetric({
       <dt className="text-xs text-[var(--console-muted)]">{label}</dt>
       <dd className="inline-flex min-w-0 items-baseline">
         {tooltip ? (
-          <OverflowTooltip text={tooltip} always>
-            {valueNode}
+          <OverflowTooltip text={tooltip} always openOnPress>
+            <button
+              type="button"
+              className="inline-flex cursor-pointer items-baseline gap-1.5 rounded-sm focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+            >
+              {valueContent}
+            </button>
           </OverflowTooltip>
         ) : (
-          valueNode
+          <span className="inline-flex items-baseline gap-1.5 rounded-sm">{valueContent}</span>
         )}
       </dd>
     </div>

@@ -9,13 +9,7 @@ import { BusyButtonLabel } from "../ui/stable-button-label";
 const ACTION_BUTTON_CLASS =
   "motion-hover motion-press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60";
 
-export function SessionMarkdownActions({
-  session,
-  className,
-}: {
-  session: SessionDetail;
-  className?: string;
-}) {
+export function SessionMarkdownActions({ session }: { session: SessionDetail }) {
   useLocale();
 
   const {
@@ -27,12 +21,12 @@ export function SessionMarkdownActions({
   } = useCopySessionAsMarkdown();
 
   return (
-    <div className={cn("flex min-w-0 items-center justify-end gap-2", className)}>
+    <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1.5 md:w-auto md:flex-nowrap">
       <span
         role="status"
         aria-live="polite"
         className={cn(
-          "max-w-[220px] min-w-0 truncate text-xs text-[var(--console-muted)]",
+          "order-2 w-full text-right text-xs leading-snug break-words text-[var(--console-muted)] md:order-none md:w-auto md:max-w-[220px] md:truncate",
           !sessionCopyNotice && "sr-only",
         )}
       >

@@ -2,7 +2,6 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { SessionDetail } from "@codesesh/contract";
 import { SAMPLE_SESSION_HEAD } from "@codesesh/contract/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SessionMarkdownActions } from "./SessionMarkdownActions";
 import { SessionStats } from "./SessionStats";
 import type { SessionDetailToc } from "./toc";
 
@@ -62,15 +61,9 @@ afterEach(() => {
 });
 
 describe("SessionStats", () => {
-  it("renders compact metrics with breakdown tooltips, estimated badge, and markdown actions", () => {
+  it("renders compact metrics with hover, press, and keyboard breakdown tooltips", () => {
     const session = makeSession();
-    render(
-      <SessionStats
-        session={session}
-        toc={makeToc()}
-        actions={<SessionMarkdownActions session={session} />}
-      />,
-    );
+    render(<SessionStats session={session} toc={makeToc()} />);
 
     expect(screen.getByText("28")).toBeTruthy();
     expect(screen.getByText("(6/22)")).toBeTruthy();
@@ -80,25 +73,23 @@ describe("SessionStats", () => {
     expect(screen.getByText("$1.42")).toBeTruthy();
     expect(screen.getByText("Estimated")).toBeTruthy();
 
-    expect(screen.getByRole("button", { name: "Copy as Markdown" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Download .md" })).toBeTruthy();
-    expect(screen.getByRole("status")).toBeTruthy();
-
-    const messagesTrigger = screen.getByText("(6/22)").closest("span[tabindex]")!.parentElement!;
-    fireEvent.pointerEnter(messagesTrigger, { pointerType: "mouse" });
+    const messagesButton = screen.getByText("(6/22)").closest("button")!;
+    fireEvent.pointerEnter(messagesButton.parentElement!, { pointerType: "mouse" });
     act(() => {
       vi.advanceTimersByTime(300);
     });
     expect(screen.getByRole("tooltip").textContent).toBe("You 6 · Agent 22");
 
-    fireEvent.pointerLeave(messagesTrigger);
-    const toolsTrigger = screen.getByText("16").closest("span[tabindex]")!.parentElement!;
-    fireEvent.pointerEnter(toolsTrigger, { pointerType: "mouse" });
+    fireEvent.pointerLeave(messagesButton.parentElement!);
+    const toolsButton = screen.getByText("16").closest("button")!;
+    fireEvent.click(toolsButton);
     expect(screen.getByRole("tooltip").textContent).toBe("Bash 8 · Read 6");
 
-    fireEvent.pointerLeave(toolsTrigger);
-    const tokensTrigger = screen.getByText("· 86%").closest("span[tabindex]")!.parentElement!;
-    fireEvent.pointerEnter(tokensTrigger, { pointerType: "mouse" });
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    const tokensButton = screen.getByText("· 86%").closest("button")!;
+    fireEvent.pointerEnter(tokensButton.parentElement!, { pointerType: "mouse" });
     expect(screen.getByRole("tooltip").textContent).toBe("Cache hit 86%");
 
     fireEvent.keyDown(window, { key: "Escape" });
@@ -133,7 +124,7 @@ describe("SessionStats", () => {
     expect(screen.queryByText("Estimated")).toBeNull();
     expect(screen.queryByText(/%/)).toBeNull();
 
-    const messagesFocusTarget = screen.getByText("28").closest("span[tabindex]") as HTMLElement;
+    const messagesFocusTarget = screen.getByText("28").closest("button") as HTMLElement;
     vi.spyOn(messagesFocusTarget, "matches").mockReturnValue(true);
     fireEvent.focus(messagesFocusTarget);
     act(() => {

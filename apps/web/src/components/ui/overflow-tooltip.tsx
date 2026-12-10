@@ -96,12 +96,14 @@ export function OverflowTooltip({
   text,
   always = false,
   bindFocusOwner = true,
+  openOnPress = false,
   className,
   children,
 }: {
   text?: string | null;
   always?: boolean;
   bindFocusOwner?: boolean;
+  openOnPress?: boolean;
   className?: string;
   children: ReactNode;
 }) {
@@ -160,6 +162,15 @@ export function OverflowTooltip({
     },
     [scheduleShow],
   );
+
+  const handleClick = useCallback(() => {
+    if (!openOnPress || !text) return;
+    const anchor = anchorRef.current;
+    if (!anchor) return;
+    if (!always && !isElementOverflowing(anchor)) return;
+    if (open) hide();
+    else showNow();
+  }, [always, hide, open, openOnPress, showNow, text]);
 
   useEffect(() => {
     if (!bindFocusOwner) return;
@@ -252,17 +263,25 @@ export function OverflowTooltip({
         hide();
       }
     };
+    const handleOutsidePointerDown = (event: globalThis.PointerEvent) => {
+      if (!openOnPress) return;
+      const target = event.target as Node | null;
+      if (target && anchor.contains(target)) return;
+      hide();
+    };
 
     position();
     window.addEventListener("scroll", hide, true);
     window.addEventListener("resize", position);
     window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("pointerdown", handleOutsidePointerDown, true);
     return () => {
       window.removeEventListener("scroll", hide, true);
       window.removeEventListener("resize", position);
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
     };
-  }, [hide, open, text]);
+  }, [hide, open, openOnPress, text]);
 
   return (
     <>
@@ -271,7 +290,8 @@ export function OverflowTooltip({
         className={cn("inline-flex max-w-full min-w-0 items-center", className)}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={hide}
-        onPointerDown={hide}
+        onPointerDown={openOnPress ? undefined : hide}
+        onClick={openOnPress ? handleClick : undefined}
       >
         {children}
       </span>
