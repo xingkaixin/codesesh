@@ -21,15 +21,15 @@ CodeSesh does three jobs:
 
 ### Find
 
-- **Structured search.** Search titles, messages, tool output, and file paths. Filter by agent, project, smart tag, tool, file activity, and cost. Chinese substrings and code identifier parts match, message results open at the first hit, and browser Back returns to your results
+- **Instant command palette & structured search.** Press `⌘K` / `Ctrl+K` to search live over the current view (with a preview pane on wide screens, quick access to bookmarked sessions, and quick navigation), or expand to full-page structured search to filter titles, messages, tool output, and file paths by agent, project, smart tag, tool, file activity, and cost. Chinese substrings and code identifier parts match, message results open at the first hit, and browser Back returns to your results from full-page search
 - **Projects.** Group sessions by repository identity across agents, with subagent sessions nested under their parent
 - **File activity.** Jump to files that were read, edited, created, deleted, or moved, and find the sessions that touched them
-- **Bookmarks and aliases.** Keep important sessions on the dashboard and give them names that carry through search and activity views
+- **Bookmarks and aliases.** Pin important sessions in the sidebar, open bookmarked sessions from the sidebar or command palette, and give them names that carry through search and activity views
 - **Time ranges.** Switch between rolling presets, all history, or a custom range without restarting
 
 ### See
 
-- **Dashboard.** Daily activity, agent distribution, model token shares, smart tags, and latest activity for the selected range
+- **Dashboard.** Summary KPIs, recent sessions, daily token activity, model and agent breakdowns, work types (smart tags), and active hours for the selected range
 - **Tokens and cost.** Token totals, cache tokens, recorded costs, and model-based estimates, always labeled as recorded or estimated
 - **Model pricing rules.** Map model aliases to catalog prices or set USD rates per million tokens, including free models. Recalculate cached estimates in standalone or Hub mode without rescanning source history
 - **Smart tags.** Sessions labeled as bugfix, refactoring, feature work, testing, docs, planning, git, build/deploy, or exploration
@@ -40,6 +40,7 @@ CodeSesh does three jobs:
 - **Full replay.** Messages, tool calls, and reasoning, paged or complete, with your reading position kept. Find text within a session and move between parent and child sessions
 - **Markdown export.** Copy a conversation or a single message, or download it as a `.md` file for a new prompt, issue, or note
 - **Resume commands.** Copy worktree-aware resume commands for supported agents, with the source machine shown
+- **Local CLI & read-only MCP server.** Query local sessions, transcripts, and file history from the terminal (`codesesh search`, `codesesh show`) or expose them read-only to MCP-compatible coding agents (`codesesh mcp`)
 
 **Under the hood:** zero configuration, local by default (no account or telemetry), live refresh, an SQLite cache with resumable history indexing, keyboard navigation, light and dark themes, and an English, Simplified Chinese, and Japanese UI.
 
@@ -271,7 +272,49 @@ smart tags. It does **not** include messages, tool calls, reasoning or file acti
 a backup of your history. Session content stays in each
 agent's own data directory.
 
-### CLI options reference
+### Local CLI queries and read-only MCP server
+
+Search and read local sessions without starting the Web server or mutating agent history:
+
+```bash
+# Search across all cached sessions (omitting --days searches all time)
+codesesh search "auth middleware" --agent claudecode --cwd . --limit 10
+codesesh search --tag bugfix --file-kind edit --json
+
+# Inspect a session's metadata and messages (replace with a reference from `codesesh search`)
+codesesh show claudecode://3b0e4ead-eba9-43e7-9fac-b30647e189f8 --limit 20 --no-tools
+# Pass --json to include structured metadata, messages, and fileActivity
+codesesh show claudecode://3b0e4ead-eba9-43e7-9fac-b30647e189f8 --role assistant --json
+
+# Run a local read-only stdio MCP server (JSON-RPC 2.0 over stdin/stdout)
+codesesh mcp
+```
+
+`codesesh mcp` exposes four read-only tools:
+
+- `list_recent_sessions` — list recent sessions filtered by agent, project, or days
+- `search_sessions` — full-text, CJK, and structured filter search across sessions
+- `get_session` — read metadata, file activity, and paginated messages for one session
+- `get_file_history` — find sessions that read, edited, wrote, or deleted matching file paths
+
+Example MCP client configuration:
+
+```json
+{
+  "mcpServers": {
+    "codesesh": {
+      "command": "codesesh",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Pass `--no-cache` to scan local agent sources into an ephemeral cache without writing the persistent cache or creating/migrating `state.db` (existing `state.db` pricing overrides are still loaded read-only when present). When another CodeSesh instance holds the cache lock, or on a Hub/Worker home directory, query commands open the existing cache read-only when present; if no cache exists yet, they scan available local sources into an ephemeral cache (or query an empty ephemeral cache if no local sources exist — returning empty lists for search/list queries and `Session not found` for `show` / `get_session`) without modifying Hub or Worker state.
+
+### CLI options reference (default command)
+
+These flags and defaults apply when running `codesesh` without a subcommand (`search` and `show` define their own defaults and `--json` output shapes as shown above; `mcp` communicates over stdio JSON-RPC):
 
 | Flag | Alias | Default | Description |
 |------|-------|---------|-------------|
@@ -293,7 +336,7 @@ agent's own data directory.
 | `--json` | `-j` | `false` | Print the session index as JSON and exit (metadata only, no messages) |
 | `--no-open` | — | `false` | Don't auto-open the browser |
 | `--trace` | — | `false` | Print performance trace logs |
-| `--cache` | — | `true` | Use cached scan results when available |
+| `--cache` | — | `true` | Use cached scan results when available (`--no-cache` disables persistent cache) |
 | `--clear-cache` | — | `false` | Clear scan cache before starting |
 | `-v` | — | — | Print version number |
 | `-h` / `--help` | — | — | Show help |
@@ -341,15 +384,15 @@ In the **Model pricing** drawer, select **Update models and prices** to download
 
 Once CodeSesh is running, here's what you'll find:
 
-1. **Dashboard.** Start from a summary view with total sessions, total messages, total tokens, latest activity, daily activity, agent distribution, model token shares for the selected date range, token trends, smart tags, bookmarks, and recent sessions.
-2. **Structured global search.** Query titles, messages, tool output, and file paths, then narrow results by agent, project, tag, tool, file activity, or cost.
+1. **Dashboard.** Start from summary KPIs, a compact recent sessions list, daily token activity, model and agent breakdowns, work types by smart tag, and active hours for the selected date range.
+2. **Instant command palette & structured search.** Press `⌘K` / `Ctrl+K` (or click Search in the sidebar) to open a floating command palette over the current view with live search, a wide-screen preview pane, quick access to bookmarked sessions, and quick navigation. Press `Shift+Enter` or expand to open full-page structured search with filters for agent, project, tag, tool, file activity, and cost.
 3. **Projects.** Browse project-level totals, recent activity, agent mix, scoped dashboards, and sessions for a single repository or project identity.
-4. **Session tree sidebar.** Browse sessions grouped by agent or project identity, with nested subagent sessions kept under their parents, and filter by agent or smart tag.
+4. **Sidebar navigation & session tree.** Switch between Overview, Projects, and pinned bookmarks. On agent pages, the sidebar session tree groups sessions by project; on project pages, it shows that project's session tree. The footer separates source status from preferences and the **Pricing** trigger.
 5. **Time range control.** Filter the entire Web UI with rolling presets, all history, or a custom date range.
 6. **Session list.** Browse your sessions sorted by most recent. Each card shows the session title, working directory, message count, and total cost.
-7. **Session aliases, smart tags & bookmarks.** Rename sessions locally, see their intent from smart tags, and pin the ones you want to revisit.
-8. **Session detail.** Click any session to open a full replay with a receipt-style summary, user messages, assistant responses, tool invocations, reasoning steps, model labels, tracked file activity, and agent resume command copy.
-9. **Keyboard shortcuts.** Use the shortcuts panel to navigate sessions, open global search, focus search, and move between grouped content.
+7. **Session aliases, smart tags & bookmarks.** Rename sessions locally, see their intent from smart tags, pin important sessions in the sidebar, and jump to bookmarked sessions from the sidebar or command palette.
+8. **Session detail.** Click any session to open a full replay with a compact metrics strip (messages, tool calls, total tokens with cache-hit tooltip when available, and cost labeled when estimated), inline Markdown copy/export, a receipt PNG dialog, user messages, assistant responses with model labels, tool invocations, reasoning steps, tracked file activity, and agent resume command copy.
+9. **Keyboard shortcuts.** Open the shortcuts panel (`?`) to view keys for moving between sessions or results, jumping to the first or last item, and opening the command palette.
 10. **Live updates.** New or changed local sessions appear in the Web UI automatically while the server is running.
 
 ---
@@ -499,7 +542,7 @@ crates/codesesh-core/src/pricing/      Model prices and fixed pricing generation
 crates/codesesh-core/src/analytics/    Dashboard and project aggregation
 crates/codesesh-core/src/search/       Structured search and file activity
 crates/codesesh-core/src/state/        Bookmarks and aliases
-crates/codesesh-cli/src/               Clap CLI, Axum HTTP, embedded Web, and logs
+crates/codesesh-cli/src/               Clap CLI, Axum HTTP, local queries, stdio MCP, embedded Web, and logs
 crates/codesesh-cli/npm/               Thin npm launcher
 packages/contract/src/                Browser-safe contracts and pure logic
 packages/contract/src/generated/      Rust-generated TypeScript wire types
