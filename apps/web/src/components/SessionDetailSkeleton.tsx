@@ -29,28 +29,22 @@ export function SessionDetailSkeleton() {
   useLocale();
 
   return (
-    <div aria-hidden className="mx-auto w-full max-w-[1440px] space-y-6 px-2 md:px-4">
-      <div className="space-y-3">
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {[0, 1, 2, 3].map((slot) => (
-            <div
-              key={slot}
-              className="rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-4 py-3 shadow-[var(--shadow-raised)]"
-            >
-              <SkeletonBlock className="h-3 w-20" />
-              <SkeletonBlock className="mt-2 h-6 w-24" />
-              <SkeletonBlock className="mt-2 h-2.5 w-28" />
-            </div>
-          ))}
+    <div aria-hidden className="mx-auto w-full max-w-[1440px] space-y-4 px-2 md:px-4">
+      <div className="flex min-h-11 flex-col gap-2 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-3.5 py-2 shadow-[var(--shadow-raised)] md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-x-4 md:gap-y-2 md:py-1.5">
+        <div className="grid grid-cols-2 gap-x-3 gap-y-2 md:flex md:flex-wrap md:items-center md:gap-x-4">
+          <SkeletonBlock className="h-3.5 w-28" />
+          <SkeletonBlock className="h-3.5 w-20" />
+          <SkeletonBlock className="h-3.5 w-28" />
+          <SkeletonBlock className="h-3.5 w-20" />
         </div>
-        <div className="flex justify-end gap-2">
+        <div className="flex items-center justify-end gap-1.5 border-t border-[var(--console-border)] pt-2 md:ml-auto md:border-t-0 md:pt-0">
           <SkeletonBlock className="h-7 w-32" />
           <SkeletonBlock className="h-7 w-28" />
         </div>
       </div>
 
       <div className="grid gap-6 min-[1280px]:grid-cols-[minmax(0,1fr)_300px] min-[1280px]:items-start">
-        <div className="flex min-w-0 flex-col gap-6 min-[1280px]:col-start-1 min-[1280px]:row-start-1">
+        <div className="flex min-w-0 flex-col gap-4 min-[1280px]:col-start-1 min-[1280px]:row-start-1">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <SkeletonBlock className="h-7 w-20 rounded-full" />

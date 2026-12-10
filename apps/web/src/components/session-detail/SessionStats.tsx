@@ -1,37 +1,74 @@
+import type { ReactNode } from "react";
+import type { SessionDetail } from "@codesesh/contract";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
-import type { SessionDetail } from "@codesesh/contract";
 import { formatCompact, formatInt, formatShare, formatUsd } from "../../lib/format";
 import { cn } from "../../lib/utils";
+import { OverflowTooltip, OverflowTooltipGroup } from "../ui/overflow-tooltip";
 import type { SessionDetailToc } from "./toc";
 
-function Stat({
+function RibbonMetric({
   label,
-  badge,
   value,
-  detail,
+  secondary,
+  badge,
+  tooltip,
+  separated = false,
 }: {
   label: string;
-  badge?: string;
   value: string;
-  detail?: string;
+  secondary?: string;
+  badge?: string;
+  tooltip?: string;
+  separated?: boolean;
 }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-4 py-3 shadow-[var(--shadow-raised)]">
-      <span className="flex items-center gap-2 text-xs text-[var(--console-muted)]">
-        {label}
-        {badge ? (
-          <span className="rounded-full bg-[var(--console-warning-bg)] px-2 text-[11px] font-medium text-[var(--console-warning)]">
-            {badge}
-          </span>
-        ) : null}
-      </span>
-      <span className="console-mono text-[22px] leading-tight font-light text-[var(--console-text)]">
+  const valueContent = (
+    <>
+      <span
+        className={cn(
+          "console-mono text-[13px] leading-none font-medium text-[var(--console-text)]",
+          tooltip &&
+            !secondary &&
+            "underline decoration-[var(--console-border-strong)] decoration-dotted underline-offset-4",
+        )}
+      >
         {value}
       </span>
-      {detail ? (
-        <span className="text-[11px] text-[var(--console-muted)] tabular-nums">{detail}</span>
+      {secondary ? (
+        <span className="console-mono text-[11px] leading-none text-[var(--console-muted)]">
+          {secondary}
+        </span>
       ) : null}
+      {badge ? (
+        <span className="inline-flex self-center items-center rounded-full bg-[var(--console-warning-bg)] px-1.5 py-0.5 text-[10px] leading-none font-medium text-[var(--console-warning)]">
+          {badge}
+        </span>
+      ) : null}
+    </>
+  );
+
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 md:flex-nowrap md:whitespace-nowrap",
+        separated && "md:ml-3 md:border-l md:border-[var(--console-border)] md:pl-3",
+      )}
+    >
+      <dt className="text-xs text-[var(--console-muted)]">{label}</dt>
+      <dd className="inline-flex min-w-0 items-baseline">
+        {tooltip ? (
+          <OverflowTooltip text={tooltip} always openOnPress>
+            <button
+              type="button"
+              className="inline-flex cursor-pointer items-baseline gap-1.5 rounded-sm focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+            >
+              {valueContent}
+            </button>
+          </OverflowTooltip>
+        ) : (
+          <span className="inline-flex items-baseline gap-1.5 rounded-sm">{valueContent}</span>
+        )}
+      </dd>
     </div>
   );
 }
@@ -40,10 +77,12 @@ function Stat({
 export function SessionStats({
   session,
   toc,
+  actions,
   className,
 }: {
   session: SessionDetail;
   toc: SessionDetailToc;
+  actions?: ReactNode;
   className?: string;
 }) {
   useLocale();
@@ -57,6 +96,8 @@ export function SessionStats({
         formatInt(messageTotal),
       ])
     : undefined;
+  const userCount = formatInt(toc.counts.user);
+  const agentCount = formatInt(toc.counts.agent_message);
   const toolCalls = toc.tools.reduce((sum, tool) => sum + tool.count, 0);
   const topTools = toc.tools
     .toSorted((a, b) => b.count - a.count)
@@ -65,31 +106,49 @@ export function SessionStats({
     .join(" · ");
   const tokens = stats.total_tokens ?? stats.total_input_tokens + stats.total_output_tokens;
   const cacheRead = stats.total_cache_read_tokens ?? 0;
+  const cacheHit = tokens > 0 ? formatShare(cacheRead / tokens) : undefined;
 
   return (
-    <div className={cn("grid grid-cols-2 gap-3 lg:grid-cols-4", className)}>
-      <Stat
-        label={t("Messages")}
-        value={formatInt(messageTotal)}
-        detail={
-          loadedNote ??
-          t("You {0} · Agent {1}", [
-            formatInt(toc.counts.user),
-            formatInt(toc.counts.agent_message),
-          ])
-        }
-      />
-      <Stat label={t("Tool calls")} value={formatInt(toolCalls)} detail={loadedNote ?? topTools} />
-      <Stat
-        label={t("Tokens")}
-        value={formatCompact(tokens)}
-        detail={tokens > 0 ? t("Cache hit {0}", [formatShare(cacheRead / tokens)]) : undefined}
-      />
-      <Stat
-        label={t("Cost")}
-        badge={stats.cost_source === "estimated" ? t("Estimated") : undefined}
-        value={formatUsd(stats.total_cost)}
-      />
-    </div>
+    <OverflowTooltipGroup>
+      <div
+        className={cn(
+          "flex min-h-11 flex-col gap-2 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-3.5 py-2 shadow-[var(--shadow-raised)] md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-x-4 md:gap-y-2 md:py-1.5",
+          className,
+        )}
+      >
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 md:flex md:min-w-0 md:flex-wrap md:items-center md:gap-x-0 md:gap-y-1.5">
+          <RibbonMetric
+            label={t("Messages")}
+            value={formatInt(messageTotal)}
+            secondary={partial ? undefined : `(${userCount}/${agentCount})`}
+            tooltip={loadedNote ?? t("You {0} · Agent {1}", [userCount, agentCount])}
+          />
+          <RibbonMetric
+            label={t("Tool calls")}
+            value={formatInt(toolCalls)}
+            tooltip={loadedNote ?? (topTools || undefined)}
+            separated
+          />
+          <RibbonMetric
+            label={t("Tokens")}
+            value={formatCompact(tokens)}
+            secondary={cacheHit ? `· ${cacheHit}` : undefined}
+            tooltip={cacheHit ? t("Cache hit {0}", [cacheHit]) : undefined}
+            separated
+          />
+          <RibbonMetric
+            label={t("Cost")}
+            value={formatUsd(stats.total_cost)}
+            badge={stats.cost_source === "estimated" ? t("Estimated") : undefined}
+            separated
+          />
+        </dl>
+        {actions ? (
+          <div className="flex min-w-0 items-center justify-end border-t border-[var(--console-border)] pt-2 md:ml-auto md:shrink-0 md:border-t-0 md:pt-0">
+            {actions}
+          </div>
+        ) : null}
+      </div>
+    </OverflowTooltipGroup>
   );
 }
