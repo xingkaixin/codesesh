@@ -1043,10 +1043,13 @@ async fn service_status_json_emits_valid_json_for_hub_and_worker() {
         services_dir.join("worker.log").to_string_lossy().as_ref()
     );
 
-    // Enabled service whose manager probe cannot spawn still returns not-responding JSON.
+    // Enabled service without a live control endpoint still returns not-responding JSON
+    // (and on Unix, clearing PATH forces native::status spawn failure, omitting service_manager).
     std::fs::write(services_dir.join("hub.enabled"), b"enabled").unwrap();
-    let not_responding_output = command(home.path())
-        .env("PATH", "")
+    let mut not_responding_cmd = command(home.path());
+    #[cfg(unix)]
+    not_responding_cmd.env("PATH", "");
+    let not_responding_output = not_responding_cmd
         .args(["hub", "status", "--json"])
         .output()
         .unwrap();
@@ -1063,6 +1066,7 @@ async fn service_status_json_emits_valid_json_for_hub_and_worker() {
         services_dir.join("hub.log").to_string_lossy().as_ref()
     );
     assert_eq!(not_responding_json["last_exit"]["detail"], "bind failed");
+    #[cfg(unix)]
     assert!(not_responding_json.get("service_manager").is_none());
 
     for (argv, expected_error) in [
