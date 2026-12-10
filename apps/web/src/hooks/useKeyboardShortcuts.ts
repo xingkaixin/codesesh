@@ -14,6 +14,8 @@ interface KeyboardShortcutsDeps {
   parentSessionPath?: string | null;
   shortcutHelpOpen: boolean;
   setShortcutHelpOpen: (open: boolean) => void;
+  commandPaletteOpen: boolean;
+  onToggleCommandPalette: () => void;
   isSearchMode: boolean;
   activeSearchQuery: string;
   searchResults: SearchResult[];
@@ -38,6 +40,8 @@ export function useKeyboardShortcuts(deps: KeyboardShortcutsDeps) {
     parentSessionPath,
     shortcutHelpOpen,
     setShortcutHelpOpen,
+    commandPaletteOpen,
+    onToggleCommandPalette,
     isSearchMode,
     activeSearchQuery,
     searchResults,
@@ -52,10 +56,11 @@ export function useKeyboardShortcuts(deps: KeyboardShortcutsDeps) {
     const key = event.key;
     if ((event.metaKey || event.ctrlKey) && key.toLowerCase() === "k") {
       event.preventDefault();
-      openSearch();
-      setSelectedSearchIndex(0);
+      onToggleCommandPalette();
       return;
     }
+
+    if (commandPaletteOpen) return;
 
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.isComposing) return;

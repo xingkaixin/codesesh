@@ -69,7 +69,7 @@ import { useCopySessionAsMarkdown } from "./hooks/useCopySessionAsMarkdown";
 import { useMobileScrollRestoration } from "./hooks/useMobileScrollRestoration";
 import { useSessionAliasDialog } from "./hooks/useSessionAliasDialog";
 import { APP_ROUTE_IDS } from "./lib/app-routes";
-import { readSearchUrlState } from "./lib/search";
+import { buildLocalRecentResults, readSearchUrlState } from "./lib/search";
 import { formatTimeWindowLabel } from "./lib/scan-format";
 import { cn } from "./lib/utils";
 
@@ -130,6 +130,11 @@ const SessionAliasDialog = lazy(() =>
 const ShortcutHelpDialog = lazy(() =>
   import("./components/app/ShortcutHelpDialog").then((module) => ({
     default: module.ShortcutHelpDialog,
+  })),
+);
+const CommandPalette = lazy(() =>
+  import("./components/app/CommandPalette").then((module) => ({
+    default: module.CommandPalette,
   })),
 );
 
@@ -224,6 +229,19 @@ export default function App() {
     setPricingDrawerOpen(true);
   }, []);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [commandPaletteMounted, setCommandPaletteMounted] = useState(false);
+  const openCommandPalette = useCallback(() => {
+    setShortcutHelpOpen(false);
+    setCommandPaletteMounted(true);
+    setCommandPaletteOpen(true);
+  }, []);
+  const closeCommandPalette = useCallback(() => setCommandPaletteOpen(false), []);
+  const toggleCommandPalette = useCallback(() => {
+    setShortcutHelpOpen(false);
+    setCommandPaletteMounted(true);
+    setCommandPaletteOpen((open) => !open);
+  }, []);
   const [sessionDock, setSessionDock] = useState<SessionDockOverride | null>(null);
   const [openSessionReceipt, setOpenSessionReceipt] = useState<(() => void) | null>(null);
   const [quickNavPath, setQuickNavPath] = useState<string | null>(null);
@@ -298,6 +316,27 @@ export default function App() {
     openSearch();
     searchControlsRef.current?.focusAndSelect();
   }, [openSearch]);
+  const openFullSearchFromPalette = useCallback(
+    (query: string) => {
+      setCommandPaletteOpen(false);
+      submitSearch(query);
+    },
+    [submitSearch],
+  );
+  const handleSidebarOpenSearch = useCallback(() => {
+    if (searchMode) {
+      openSearchAndFocus();
+      return;
+    }
+    openCommandPalette();
+  }, [openCommandPalette, openSearchAndFocus, searchMode]);
+  const recentPaletteSessions = useMemo(
+    () =>
+      commandPaletteMounted
+        ? buildLocalRecentResults(sessionIndexes, {}, undefined).slice(0, 8)
+        : [],
+    [commandPaletteMounted, sessionIndexes],
+  );
   const clearSearchInput = useCallback(() => {
     searchControlsRef.current?.clear();
   }, []);
@@ -569,6 +608,8 @@ export default function App() {
     parentSessionPath,
     shortcutHelpOpen,
     setShortcutHelpOpen,
+    commandPaletteOpen,
+    onToggleCommandPalette: toggleCommandPalette,
     isSearchMode,
     activeSearchQuery,
     searchResults,
@@ -824,6 +865,7 @@ export default function App() {
               sourceNodes: sourceNodes.data?.nodes,
               isSearchMode,
               shortcutHelpOpen,
+              commandPaletteOpen,
               hubEnabled,
               sessionCount,
               pricingAttentionCount: pricingPending ? null : pricingAttentionCount,
@@ -840,7 +882,7 @@ export default function App() {
               onRenameBookmarkedSession: sessionAliases.openBookmark,
               onRetryProjects: () => void retryProjects(),
               onRetryBookmarks: () => void refreshBookmarks(),
-              onOpenSearch: openSearchAndFocus,
+              onOpenSearch: handleSidebarOpenSearch,
               onOpenPricing: () => openPricingDrawer(sidebarPricingTab),
               onManageNodes: () => setNodesPanelOpen(true),
               onChangeTheme: setTheme,
@@ -936,6 +978,20 @@ export default function App() {
                 pricing={modelPricing}
                 scopeLabel={formatTimeWindowLabel(timeWindow)}
                 sessionCount={sessionCount}
+              />
+            </Suspense>
+          ) : null}
+          {commandPaletteMounted ? (
+            <Suspense fallback={null}>
+              <CommandPalette
+                open={commandPaletteOpen}
+                onClose={closeCommandPalette}
+                onOpenFullSearch={openFullSearchFromPalette}
+                agentCatalog={agentCatalog}
+                projectDisplayNames={sessionIndexes.projectDisplayNames}
+                recentSessions={recentPaletteSessions}
+                bookmarkedSessions={bookmarkedSessions}
+                timeWindow={loadedWindow}
               />
             </Suspense>
           ) : null}

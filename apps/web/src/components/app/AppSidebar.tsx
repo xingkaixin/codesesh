@@ -146,6 +146,7 @@ export interface AppSidebarViewModel {
   sourceNodes?: SourceNode[];
   isSearchMode: boolean;
   shortcutHelpOpen: boolean;
+  commandPaletteOpen?: boolean;
   hubEnabled: boolean;
   sessionCount: number;
   /** `null` while unmatched models are still being counted. */
@@ -203,6 +204,7 @@ export function AppSidebar({
     sourceNodes,
     isSearchMode,
     shortcutHelpOpen,
+    commandPaletteOpen = false,
     hubEnabled,
     sessionCount,
     pricingAttentionCount,
@@ -258,7 +260,7 @@ export function AppSidebar({
     sessions: sidebarSessions,
     sessionLookup: sidebarSessionLookup,
     isSearchMode,
-    shortcutHelpOpen,
+    shortcutHelpOpen: shortcutHelpOpen || commandPaletteOpen,
     onOpenSession: onSelectFlatSidebarSession,
   });
   const handleSelectSession = useCallback(
