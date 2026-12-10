@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -59,7 +59,18 @@ pub(super) fn open(path: Option<&Path>) -> Result<Connection> {
     Ok(db)
 }
 
-fn exists(db: &Connection, name: &str) -> Result<bool> {
+pub(super) fn open_read_only(path: &Path) -> Result<Connection> {
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .context("SQLite state database is unavailable")?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    db.execute_batch("PRAGMA query_only=ON; PRAGMA temp_store=FILE;")?;
+    Ok(db)
+}
+
+pub(super) fn exists(db: &Connection, name: &str) -> Result<bool> {
     Ok(db
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE name=? AND type IN ('table','view')",

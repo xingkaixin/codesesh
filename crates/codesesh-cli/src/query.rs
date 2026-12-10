@@ -369,7 +369,7 @@ fn present_sources(environment: &PathEnvironment, agents: &[String]) -> Vec<Agen
 }
 
 fn load_pricing_overrides(home: &Path) -> Result<Vec<ModelPriceOverrideRecord>> {
-    StateStore::from_environment(home)?.list_model_price_overrides()
+    StateStore::list_model_price_overrides_read_only(home)
 }
 
 fn discover_into(
@@ -409,7 +409,8 @@ fn discover_into(
 fn acquire_discovery_locks(home: &Path) -> Option<(std::fs::File, std::fs::File)> {
     let root = codesesh_core::app_paths::root(home);
     if root.join("services/hub.enabled").exists()
-        || (root.join("worker.db").exists() && root.join("hub-identity").exists())
+        || root.join("hub-identity").exists()
+        || root.join("worker.db").exists()
     {
         return None;
     }

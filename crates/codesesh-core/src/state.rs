@@ -240,13 +240,25 @@ impl StateStore {
     }
 
     pub fn list_model_price_overrides(&self) -> Result<Vec<ModelPriceOverrideRecord>> {
-        Ok(self
-            .db
-            .prepare(
-                "SELECT model_key,display_model,rule_kind,target_model,input_per_1m,output_per_1m,cache_read_per_1m,cache_write_per_1m,acknowledged_official_hash,acknowledged_official_json,created_at,updated_at FROM model_price_overrides ORDER BY updated_at DESC, model_key ASC",
-            )?
-            .query_map([], model_price_override_row)?
-            .collect::<rusqlite::Result<_>>()?)
+        list_model_price_overrides_from(&self.db)
+    }
+
+    pub fn list_model_price_overrides_read_only(
+        home: &Path,
+    ) -> Result<Vec<ModelPriceOverrideRecord>> {
+        if std::env::var("CODESESH_STATE_STORE").as_deref() == Ok("memory") {
+            return Ok(Vec::new());
+        }
+        let path = state_directory(home, std::env::consts::OS, |key| std::env::var(key).ok())
+            .join("state.db");
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let db = database::open_read_only(&path)?;
+        if !database::exists(&db, "model_price_overrides")? {
+            return Ok(Vec::new());
+        }
+        list_model_price_overrides_from(&db)
     }
 
     pub fn upsert_model_price_override(
@@ -330,6 +342,15 @@ impl StateStore {
         )?;
         Ok(deleted > 0)
     }
+}
+
+fn list_model_price_overrides_from(db: &Connection) -> Result<Vec<ModelPriceOverrideRecord>> {
+    Ok(db
+        .prepare(
+            "SELECT model_key,display_model,rule_kind,target_model,input_per_1m,output_per_1m,cache_read_per_1m,cache_write_per_1m,acknowledged_official_hash,acknowledged_official_json,created_at,updated_at FROM model_price_overrides ORDER BY updated_at DESC, model_key ASC",
+        )?
+        .query_map([], model_price_override_row)?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 fn validate_rates(rates: &PricingRatePerMillion) -> Result<()> {

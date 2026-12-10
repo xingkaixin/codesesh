@@ -138,9 +138,11 @@ impl Server {
                 ));
             }
         };
+        let valid_id = |id: &Value| id.is_string() || id.is_number() || id.is_null();
         let raw_id = raw
             .as_object()
             .and_then(|object| object.get("id"))
+            .filter(|id| valid_id(id))
             .cloned()
             .unwrap_or(Value::Null);
         let request: JsonRpcRequest = match serde_json::from_value(raw) {
@@ -153,6 +155,15 @@ impl Server {
                 ));
             }
         };
+        if let Some(ref id) = request.id
+            && !valid_id(id)
+        {
+            return Some(error_response(
+                Value::Null,
+                JSONRPC_INVALID_REQUEST,
+                "Invalid Request: id must be a string, number, or null".into(),
+            ));
+        }
         if request.jsonrpc != "2.0" {
             return Some(error_response(
                 request.id.unwrap_or(Value::Null),
