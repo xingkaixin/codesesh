@@ -1152,4 +1152,25 @@ export const messages = {
   "Scroll right": ["向右滚动", "右にスクロール"],
   "Hidden breadcrumbs": ["折叠的层级路径", "折りたたまれたパンくず"],
   "More agents": ["更多 Agent", "その他の Agent"],
+  "Quick navigation": ["快捷导航", "クイック移動"],
+  "View usage overview and activity": [
+    "查看用量概览与活跃趋势",
+    "使用量とアクティビティの概要を表示",
+  ],
+  "Browse sessions grouped by project": ["按项目浏览全部会话", "プロジェクト別にセッションを閲覧"],
+  "Open full search": ["打开完整搜索", "詳細検索を開く"],
+  "Filter by agent, project, tag, tool, or cost": [
+    "按 Agent、项目、标签、工具或费用筛选",
+    "Agent・プロジェクト・タグ・ツール・コストで絞り込み",
+  ],
+  "Search sessions, messages, or jump to…": [
+    "搜索会话、消息，或快速跳转…",
+    "セッションやメッセージを検索、または移動…",
+  ],
+  "Clear search": ["清空搜索", "検索をクリア"],
+  "Press Shift+Enter to search with filters or change the time range.": [
+    "按 Shift+Enter 进入完整搜索以使用筛选或更改时间范围。",
+    "Shift+Enter で詳細検索を開き、フィルターや期間を変更できます。",
+  ],
+  "Select a session to preview": ["选择一个会话以预览", "プレビューするセッションを選択"],
 } as const;

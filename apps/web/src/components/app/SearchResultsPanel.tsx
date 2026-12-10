@@ -8,7 +8,7 @@ import { useNodes } from "../../hooks/useNodes";
 import { SourceBadge, sourceName } from "../nodes/SourceBadge";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
-import type { Dispatch, ReactNode, SetStateAction } from "react";
+import type { Dispatch, SetStateAction } from "react";
 import { Link } from "react-router-dom";
 import { formatCompact, formatInt, formatRelativeTime, formatUsd } from "../../lib/format";
 import { resolveProjectDisplayName } from "../../lib/projects";
@@ -25,6 +25,7 @@ import { Kbd } from "../ui/kbd";
 import { Panel } from "../ui/panel";
 import { OverflowTooltip, OverflowTooltipGroup } from "../ui/overflow-tooltip";
 import { SearchFilterBar } from "./SearchFilterBar";
+import { MONO_MATCH_TYPES, SEARCH_MATCH_LABELS, renderHighlightedSnippet } from "./SearchMatch";
 import type { SearchFilterState, SearchLoadState, SearchProjectOption } from "./types";
 
 const SEARCH_MESSAGES = {
@@ -38,37 +39,8 @@ const SEARCH_MESSAGES = {
   ],
 } as const;
 
-const MONO_MATCH_TYPES = new Set<SearchResult["matchType"]>(["tool_output", "file_path"]);
-
 const AGENT_BOX_CLASS =
   "inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-[var(--console-surface)] shadow-[0_0_0_1px_var(--console-border)]";
-
-const SEARCH_MATCH_LABELS: Record<SearchResult["matchType"], string> = {
-  recent: "Recent",
-  title: "Title",
-  user_message: "User message",
-  assistant_reply: "Assistant reply",
-  tool_output: "Tool output",
-  file_path: "File path",
-};
-
-function renderHighlightedSnippet(
-  snippet: string,
-  highlights: SearchResult["snippetHighlights"],
-): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  let cursor = 0;
-
-  for (const { start, end } of highlights) {
-    if (start < cursor || end <= start || end > snippet.length) continue;
-    if (start > cursor) nodes.push(snippet.slice(cursor, start));
-    nodes.push(<mark key={`${start}-${end}`}>{snippet.slice(start, end)}</mark>);
-    cursor = end;
-  }
-
-  if (cursor < snippet.length) nodes.push(snippet.slice(cursor));
-  return nodes;
-}
 
 function SearchResultPreview({
   result,
