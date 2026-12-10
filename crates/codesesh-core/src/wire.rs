@@ -818,6 +818,13 @@ pub struct ScopeCounts {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
+pub struct DashboardSmartTagStat {
+    pub tag: SmartTag,
+    pub sessions: usize,
+    pub cost: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
 pub struct DashboardAggregate {
     pub totals: DashboardTotals,
     #[serde(rename = "scopeCounts")]
@@ -836,6 +843,8 @@ pub struct DashboardAggregate {
     pub project_rollup: DashboardProjectRollup,
     #[serde(rename = "recentSessions")]
     pub recent_sessions: Vec<PublicReferencedSessionHead>,
+    #[serde(rename = "smartTagDistribution")]
+    pub smart_tag_distribution: Vec<DashboardSmartTagStat>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]

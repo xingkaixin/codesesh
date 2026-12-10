@@ -15,7 +15,13 @@ import { Link, useLocation } from "react-router-dom";
 import type { SessionDetailPhase } from "../../hooks/useSessionDetail";
 import type { AgentCatalog } from "../../lib/agents";
 import type { DashboardFilters } from "../../lib/api";
-import type { AgentInfo, AppConfig, ApiProjectGroup, SessionHead } from "@codesesh/contract";
+import type {
+  AgentInfo,
+  AppConfig,
+  ApiProjectGroup,
+  SessionHead,
+  SmartTag,
+} from "@codesesh/contract";
 import { getSessionRouteKey, type IndexedSession } from "../../lib/session-indexes";
 import type { TimeWindowPreset } from "../../lib/time-window";
 import type { ViewState } from "../../lib/view-state";
@@ -304,9 +310,11 @@ function LoadError({ load }: { load: LoadModel }) {
 function RootRouteContent({
   route,
   onSelectModel,
+  onSelectTag,
 }: {
   route: RootRouteModel;
   onSelectModel: (model: string, scope: DashboardFilters) => void;
+  onSelectTag: (tag: SmartTag, scope: DashboardFilters) => void;
 }) {
   useLocale();
 
@@ -320,6 +328,7 @@ function RootRouteContent({
           unmatchedModelCount={route.overview.unmatchedModelCount}
           onOpenPricing={route.overview.onOpenPricing}
           onSelectModel={onSelectModel}
+          onSelectTag={onSelectTag}
         />
       </LazySurface>
     </RenderProfiler>
@@ -531,15 +540,19 @@ function InvalidRouteContent() {
 function RouteContent({
   route,
   onSelectModel,
+  onSelectTag,
 }: {
   route: AppRouteModel;
   onSelectModel: (model: string, scope: DashboardFilters) => void;
+  onSelectTag: (tag: SmartTag, scope: DashboardFilters) => void;
 }) {
   useLocale();
 
   switch (route.mode) {
     case "root":
-      return <RootRouteContent route={route} onSelectModel={onSelectModel} />;
+      return (
+        <RootRouteContent route={route} onSelectModel={onSelectModel} onSelectTag={onSelectTag} />
+      );
     case "projects":
       return <ProjectsRouteContent route={route} />;
     case "project":
@@ -573,10 +586,26 @@ export function AppRouteContent({ load, search, route }: AppRouteContentProps) {
     [onChangeFilters],
   );
 
+  const handleSelectTag = useCallback(
+    (tag: SmartTag, scope: DashboardFilters) => {
+      onChangeFilters(
+        {
+          ...(scope.agent ? { agent: scope.agent } : {}),
+          ...(scope.sourceNodeId ? { sourceNodeId: scope.sourceNodeId } : {}),
+          tag,
+        },
+        "",
+      );
+    },
+    [onChangeFilters],
+  );
+
   if (load.loading) {
     return route.mode === "session" ? <SessionDetailSkeleton /> : <OverviewSkeleton />;
   }
   if (search.active) return <SearchRouteContent search={search} controlsRef={search.controls} />;
   if (load.error) return <LoadError load={load} />;
-  return <RouteContent route={route} onSelectModel={handleSelectModel} />;
+  return (
+    <RouteContent route={route} onSelectModel={handleSelectModel} onSelectTag={handleSelectTag} />
+  );
 }

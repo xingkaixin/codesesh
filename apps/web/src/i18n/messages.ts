@@ -1173,4 +1173,9 @@ export const messages = {
     "Shift+Enter で詳細検索を開き、フィルターや期間を変更できます。",
   ],
   "Select a session to preview": ["选择一个会话以预览", "プレビューするセッションを選択"],
+  "Recent sessions": ["最近会话", "最近のセッション"],
+  "Work types": ["工作类型", "作業タイプ"],
+  "{0} tags": ["{0} 个标签", "{0} タグ"],
+  "No tagged sessions": ["暂无已标记会话", "タグ付きセッションなし"],
+  "Search {0} sessions": ["搜索 {0} 会话", "{0} のセッションを検索"],
 } as const;

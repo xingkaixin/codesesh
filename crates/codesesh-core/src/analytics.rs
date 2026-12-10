@@ -26,12 +26,12 @@ pub use unmatched::query_unmatched_models;
 #[cfg(test)]
 use crate::session_list::SessionTree;
 use crate::{
-    model::{CostSource, SessionHead},
+    model::{CostSource, SessionHead, SmartTag},
     session_list::{SessionTreeView, in_window},
     wire::{
         DashboardAgentStat, DashboardAggregate, DashboardDailyBucket, DashboardPreviousTotals,
-        DashboardProjectRollup, DashboardProjectStat, DashboardTotals, ModelCostEntry,
-        ModelDistributionEntry, ScopeCounts, closed, referenced,
+        DashboardProjectRollup, DashboardProjectStat, DashboardSmartTagStat, DashboardTotals,
+        ModelCostEntry, ModelDistributionEntry, ScopeCounts, closed, referenced,
     },
 };
 use attribution::{ContributionModelCosts, ContributionModels, FactsSource};
@@ -123,6 +123,7 @@ struct Acc<'a> {
     project_keys: HashSet<(&'a str, &'a str)>,
     recent: Vec<usize>,
     sparkline: HashMap<NaiveDate, usize>,
+    smart_tags: [(usize, f64); SmartTag::ALL.len()],
 }
 impl<'a> Acc<'a> {
     fn new(names: &[String], scope: &DashboardScope, end: NaiveDate) -> Self {
@@ -159,6 +160,7 @@ impl<'a> Acc<'a> {
             project_keys: HashSet::new(),
             recent: Vec::with_capacity(11),
             sparkline,
+            smart_tags: [(0, 0.0); SmartTag::ALL.len()],
         }
     }
     fn agent(&mut self, name: &str) -> &mut Metrics {
@@ -294,6 +296,7 @@ fn accumulate<'a>(
             acc.recent.insert(index, entry);
             acc.recent.truncate(10);
         }
+        for_each_smart_tag(session, |tag| acc.smart_tags[tag].0 += 1);
     }
     attribution::visit_contributions(tree, options.scope, from, to, facts, |c| {
         let active_usage = !(c.messages == 0
@@ -354,6 +357,9 @@ fn accumulate<'a>(
             project.estimated |= estimated;
             if let Some(slot) = slot {
                 project.sparkline[slot] += cost;
+            }
+            if in_window(session.time_updated, from, Some(to)) {
+                for_each_smart_tag(session, |tag| acc.smart_tags[tag].1 += cost);
             }
             match c.model_costs {
                 ContributionModelCosts::None => {}
@@ -567,6 +573,23 @@ pub(crate) fn build_dashboard_with_tree(
         .iter()
         .map(|&i| referenced(tree.sessions[i].clone()))
         .collect::<Result<_, _>>()?;
+    let mut smart_tag_distribution: Vec<DashboardSmartTagStat> = SmartTag::ALL
+        .into_iter()
+        .filter_map(|tag| {
+            let (sessions, cost) = acc.smart_tags[tag.index()];
+            (sessions > 0).then_some(DashboardSmartTagStat {
+                tag,
+                sessions,
+                cost,
+            })
+        })
+        .collect();
+    smart_tag_distribution.sort_by(|a, b| {
+        b.cost
+            .total_cmp(&a.cost)
+            .then_with(|| b.sessions.cmp(&a.sessions))
+            .then_with(|| a.tag.index().cmp(&b.tag.index()))
+    });
     Ok(DashboardAggregate {
         totals,
         scope_counts: ScopeCounts {
@@ -580,7 +603,22 @@ pub(crate) fn build_dashboard_with_tree(
         per_project,
         project_rollup,
         recent_sessions,
+        smart_tag_distribution,
     })
+}
+
+fn for_each_smart_tag(session: &SessionHead, mut f: impl FnMut(usize)) {
+    let mut seen = 0u16;
+    for raw in &session.smart_tags {
+        if let Some(tag) = SmartTag::parse(raw) {
+            let index = tag.index();
+            let bit = 1u16 << index;
+            if seen & bit == 0 {
+                seen |= bit;
+                f(index);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

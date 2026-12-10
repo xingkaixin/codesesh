@@ -431,6 +431,7 @@ function createFixtureData(sessionCount) {
     perProject: [],
     projectRollup: { projects: 1, sessions: sessionCount, tokens: sessionCount * 100, cost: 0 },
     recentSessions: [],
+    smartTagDistribution: [],
     recentFileActivities: [],
     window: { days: 0, to: now },
   };

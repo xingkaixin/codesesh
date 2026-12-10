@@ -26,6 +26,49 @@ pub enum SmartTag {
     Planning,
 }
 
+impl SmartTag {
+    pub const ALL: [Self; 9] = [
+        Self::Bugfix,
+        Self::Refactoring,
+        Self::FeatureDev,
+        Self::Testing,
+        Self::Docs,
+        Self::GitOps,
+        Self::BuildDeploy,
+        Self::Exploration,
+        Self::Planning,
+    ];
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "bugfix" => Some(Self::Bugfix),
+            "refactoring" => Some(Self::Refactoring),
+            "feature-dev" => Some(Self::FeatureDev),
+            "testing" => Some(Self::Testing),
+            "docs" => Some(Self::Docs),
+            "git-ops" => Some(Self::GitOps),
+            "build-deploy" => Some(Self::BuildDeploy),
+            "exploration" => Some(Self::Exploration),
+            "planning" => Some(Self::Planning),
+            _ => None,
+        }
+    }
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Bugfix => 0,
+            Self::Refactoring => 1,
+            Self::FeatureDev => 2,
+            Self::Testing => 3,
+            Self::Docs => 4,
+            Self::GitOps => 5,
+            Self::BuildDeploy => 6,
+            Self::Exploration => 7,
+            Self::Planning => 8,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum FileActivityKind {

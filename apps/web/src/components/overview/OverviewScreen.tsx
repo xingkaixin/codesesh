@@ -18,7 +18,7 @@ import { useCallback, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import type { AgentCatalog } from "../../lib/agents";
-import type { AppConfig } from "@codesesh/contract";
+import type { AppConfig, SmartTag } from "@codesesh/contract";
 import type { DashboardFilters } from "../../lib/api";
 import { writeCustomTimeWindow, type TimeWindowPreset } from "../../lib/time-window";
 import { useDashboard } from "../../hooks/useDashboard";
@@ -28,11 +28,13 @@ import { OverviewAgentBreakdown, OverviewModelBreakdown } from "./OverviewBreakd
 import { OverviewDailyTokens } from "./OverviewDailyTokens";
 import { OverviewFilterBar } from "./OverviewFilterBar";
 import { OverviewProjectKpis } from "./OverviewProjectKpis";
+import { OverviewRecentSessions } from "./OverviewRecentSessions";
 import {
   OverviewChartsSkeleton,
   OverviewProjectKpisSkeleton,
   OverviewSkeleton,
 } from "./OverviewSkeleton";
+import { OverviewSmartTags } from "./OverviewSmartTags";
 import { OverviewSummary } from "./OverviewSummary";
 
 export function OverviewScreen({
@@ -42,6 +44,7 @@ export function OverviewScreen({
   sourceNodeId: controlledSourceNodeId,
   onSourceNodeChange,
   onSelectModel,
+  onSelectTag,
   window,
   agentCatalog,
   rangePreset,
@@ -56,6 +59,7 @@ export function OverviewScreen({
   sourceNodeId?: string;
   onSourceNodeChange?: (sourceNodeId?: string) => void;
   onSelectModel?: (model: string, scope: DashboardFilters) => void;
+  onSelectTag?: (tag: SmartTag, scope: DashboardFilters) => void;
   window: AppConfig["window"] | null;
   agentCatalog: AgentCatalog;
   rangePreset: TimeWindowPreset;
@@ -118,6 +122,13 @@ export function OverviewScreen({
     [agent, onSelectModel, project, sourceNodeId],
   );
 
+  const handleSelectTag = useCallback(
+    (tag: SmartTag) => {
+      onSelectTag?.(tag, { project, agent, sourceNodeId });
+    },
+    [agent, onSelectTag, project, sourceNodeId],
+  );
+
   const filters: DashboardFilters = { project, agent, sourceNodeId };
   const { dashboard, error, retry } = useDashboard(window, filters);
 
@@ -157,13 +168,19 @@ export function OverviewScreen({
               agentCatalog={agentCatalog}
             />
           ) : (
-            <OverviewSummary
-              totals={dashboard.totals}
-              daily={dashboard.dailyActivity}
-              rangeDays={dashboard.window.days}
-              unmatchedModelCount={unmatchedModelCount}
-              onOpenPricing={onOpenPricing}
-            />
+            <>
+              <OverviewSummary
+                totals={dashboard.totals}
+                daily={dashboard.dailyActivity}
+                rangeDays={dashboard.window.days}
+                unmatchedModelCount={unmatchedModelCount}
+                onOpenPricing={onOpenPricing}
+              />
+              <OverviewRecentSessions
+                sessions={dashboard.recentSessions}
+                agentCatalog={agentCatalog}
+              />
+            </>
           )}
           {children}
           <OverviewDailyTokens daily={dashboard.dailyActivity} onSelectDay={handleSelectDay} />
@@ -181,6 +198,12 @@ export function OverviewScreen({
               onSelectAgent={handleSelectAgent}
             />
           </div>
+          {!project ? (
+            <OverviewSmartTags
+              distribution={dashboard.smartTagDistribution}
+              onSelectTag={onSelectTag ? handleSelectTag : undefined}
+            />
+          ) : null}
           <OverviewActiveHours activity={dashboard.activeHours} />
         </>
       ) : error ? (

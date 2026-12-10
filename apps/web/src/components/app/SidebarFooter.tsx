@@ -41,15 +41,19 @@ export const THEME_OPTIONS: { value: Theme; label: string }[] = [
 const MENU_ITEM_CLASS =
   "flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs text-[var(--console-text)] outline-none data-[highlighted]:bg-[var(--brand-soft)]";
 
-function PricingTriggerButton({
+export function PricingTriggerButton({
   pricingAttentionCount = 0,
   pricingError = false,
   onOpenPricing,
+  className,
 }: {
   pricingAttentionCount?: number | null;
   pricingError?: boolean;
   onOpenPricing: () => void;
+  className?: string;
 }) {
+  useLocale();
+
   return (
     <button
       type="button"
@@ -62,14 +66,17 @@ function PricingTriggerButton({
             ? t("Counting unmatched models")
             : undefined
       }
-      className="motion-hover inline-flex min-w-[84px] shrink-0 items-center justify-center gap-1.5 rounded-full bg-[var(--ember-glass)] px-2.5 py-0.5 text-xs font-medium hover:bg-[var(--ember-glass-hover)] focus-visible:ring-2 focus-visible:ring-[var(--ember-fg)] focus-visible:outline-none"
+      className={cn(
+        "motion-hover inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text)] shadow-[var(--shadow-raised)] hover:bg-[var(--console-bg)] focus-visible:ring-2 focus-visible:ring-[var(--brand-line)] focus-visible:outline-none",
+        className,
+      )}
     >
       <span>{t("Pricing")}</span>
       {pricingError ? (
         <span
           role="img"
           aria-label={t("Pricing status unavailable")}
-          className="console-mono inline-flex items-center justify-center rounded-full bg-[var(--ember-fg)] px-1.5 text-[10px] font-bold text-[var(--console-error)]"
+          className="console-mono inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-[var(--console-error-border)] bg-[var(--console-error-bg)] px-1 text-[10px] font-bold text-[var(--console-error)]"
         >
           !
         </span>
@@ -77,10 +84,10 @@ function PricingTriggerButton({
         <span
           role="img"
           aria-label={t("Counting unmatched models")}
-          className="size-2 animate-pulse rounded-full border-[1.5px] border-[var(--ember-fg)] motion-reduce:animate-none"
+          className="size-2 animate-pulse rounded-full border-[1.5px] border-[var(--console-muted)] motion-reduce:animate-none"
         />
       ) : pricingAttentionCount > 0 ? (
-        <span className="console-mono inline-flex items-center gap-1 rounded-full bg-[var(--ember-fg)] px-1.5 text-[10px] font-semibold text-[var(--console-accent)]">
+        <span className="console-mono inline-flex h-4 min-w-4 items-center justify-center gap-1 rounded-full bg-[var(--brand-soft)] px-1.5 text-[10px] font-semibold text-[var(--brand-ink)]">
           <span aria-hidden="true" className="size-1.5 rounded-full bg-[var(--brand)]" />
           {formatInt(pricingAttentionCount)}
         </span>
@@ -92,15 +99,9 @@ function PricingTriggerButton({
 export function NodeSummary({
   onManage,
   sessionCount,
-  pricingAttentionCount = 0,
-  pricingError = false,
-  onOpenPricing,
 }: {
   onManage: () => void;
   sessionCount?: number;
-  pricingAttentionCount?: number | null;
-  pricingError?: boolean;
-  onOpenPricing?: () => void;
 }) {
   useLocale();
   const nodes = useNodes();
@@ -132,23 +133,10 @@ export function NodeSummary({
           {t("Manage")}
         </button>
       </div>
-      {subtitle !== null || onOpenPricing ? (
-        <div className="flex items-center justify-between gap-2">
-          {subtitle !== null ? (
-            <p className="min-w-0 truncate text-[11px] leading-snug text-[var(--ember-muted)] tabular-nums">
-              {subtitle}
-            </p>
-          ) : (
-            <span className="flex-1" />
-          )}
-          {onOpenPricing ? (
-            <PricingTriggerButton
-              pricingAttentionCount={pricingAttentionCount}
-              pricingError={pricingError}
-              onOpenPricing={onOpenPricing}
-            />
-          ) : null}
-        </div>
+      {subtitle !== null ? (
+        <p className="min-w-0 truncate text-[11px] leading-snug text-[var(--ember-muted)] tabular-nums">
+          {subtitle}
+        </p>
       ) : null}
     </>
   );
@@ -176,17 +164,7 @@ function StatusDot({ status }: { status: HubNodesHealth }) {
   );
 }
 
-export function LocalSummary({
-  sessionCount,
-  pricingAttentionCount = 0,
-  pricingError = false,
-  onOpenPricing,
-}: {
-  sessionCount: number;
-  pricingAttentionCount?: number | null;
-  pricingError?: boolean;
-  onOpenPricing?: () => void;
-}) {
+export function LocalSummary({ sessionCount }: { sessionCount: number }) {
   useLocale();
   const scanStatus = useScanStatus();
   const status: HubNodesHealth = hasScanStatusIssue(scanStatus) ? "degraded" : "healthy";
@@ -197,13 +175,6 @@ export function LocalSummary({
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">
           {t("Local source")}
         </span>
-        {onOpenPricing ? (
-          <PricingTriggerButton
-            pricingAttentionCount={pricingAttentionCount}
-            pricingError={pricingError}
-            onOpenPricing={onOpenPricing}
-          />
-        ) : null}
       </div>
       <p className="text-[11px] leading-snug text-[var(--ember-muted)] tabular-nums">
         {scanStatus?.active
@@ -238,15 +209,15 @@ export function PreferencesMenu({
       <Menu.Trigger
         ref={triggerRef}
         aria-label={t("Preferences")}
-        className="motion-hover flex w-full items-center gap-2 rounded-lg bg-[var(--console-surface)] p-2 text-left text-[var(--console-text)] shadow-[var(--shadow-raised)] hover:bg-[var(--console-bg)] focus-visible:ring-2 focus-visible:ring-[var(--brand-line)] focus-visible:outline-none data-[popup-open]:ring-2 data-[popup-open]:ring-[var(--brand-line)]"
+        className="motion-hover flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-2 text-left text-[var(--console-text)] shadow-[var(--shadow-raised)] hover:bg-[var(--console-bg)] focus-visible:ring-2 focus-visible:ring-[var(--brand-line)] focus-visible:outline-none data-[popup-open]:ring-2 data-[popup-open]:ring-[var(--brand-line)]"
       >
-        <Globe aria-hidden="true" className="size-4 shrink-0" />
+        <Globe aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate text-xs">
           {languageLabel} · {t(resolvedTheme === "dark" ? "Dark" : "Light")}
         </span>
         <ChevronsUpDown
           aria-hidden="true"
-          className="size-4 shrink-0 text-[var(--console-muted)]"
+          className="size-3.5 shrink-0 text-[var(--console-muted)]"
         />
       </Menu.Trigger>
       <Menu.Portal>
@@ -354,31 +325,29 @@ export function SidebarFooter({
   const [nodesOpen, setNodesOpen] = useState(false);
   const handleManageNodes = onManageNodes ?? (() => setNodesOpen(true));
   return (
-    <div className="mt-2 mr-2 shrink-0">
+    <div className="mt-2 mr-2 flex shrink-0 flex-col gap-1.5">
       <div className="relative overflow-hidden rounded-2xl bg-[linear-gradient(90deg,var(--ember-from),var(--ember-to))] text-[var(--ember-fg)] shadow-[var(--shadow-overlay)]">
-        <div className="flex flex-col gap-2 px-3 pt-3 pb-2">
+        <div className="flex flex-col gap-1.5 px-3 py-2.5">
           {hubEnabled ? (
-            <NodeSummary
-              onManage={handleManageNodes}
-              sessionCount={sessionCount}
-              pricingAttentionCount={pricingAttentionCount}
-              pricingError={pricingError}
-              onOpenPricing={onOpenPricing}
-            />
+            <NodeSummary onManage={handleManageNodes} sessionCount={sessionCount} />
           ) : (
-            <LocalSummary
-              sessionCount={sessionCount}
-              pricingAttentionCount={pricingAttentionCount}
-              pricingError={pricingError}
-              onOpenPricing={onOpenPricing}
-            />
+            <LocalSummary sessionCount={sessionCount} />
           )}
-          <PreferencesMenu
-            theme={theme}
-            onChangeTheme={onChangeTheme}
-            onShowShortcuts={onShowShortcuts}
-          />
         </div>
+      </div>
+      <div className="flex items-center gap-1.5">
+        <PreferencesMenu
+          theme={theme}
+          onChangeTheme={onChangeTheme}
+          onShowShortcuts={onShowShortcuts}
+        />
+        {onOpenPricing ? (
+          <PricingTriggerButton
+            pricingAttentionCount={pricingAttentionCount}
+            pricingError={pricingError}
+            onOpenPricing={onOpenPricing}
+          />
+        ) : null}
       </div>
       {!onManageNodes && nodesOpen ? (
         <Suspense fallback={null}>
