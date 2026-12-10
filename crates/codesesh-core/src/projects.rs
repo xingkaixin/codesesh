@@ -61,7 +61,7 @@ impl IdentityFs for RealFs {
     }
     fn git(&self, args: &[&str], cwd: &str) -> Option<String> {
         if let Some(result) = direct_git(args, cwd) {
-            return result;
+            return Some(result);
         }
         let mut child = Command::new("git")
             .args(args)
@@ -108,12 +108,11 @@ struct DirectGitDirs {
     common_dir_normalized: String,
 }
 
-// Outer None means fall back to spawning git; Some(inner) is a definitive direct result.
-fn direct_git(args: &[&str], cwd: &str) -> Option<Option<String>> {
+fn direct_git(args: &[&str], cwd: &str) -> Option<String> {
     match args {
         ["rev-parse", "--git-common-dir"] => {
             let dirs = resolve_direct_git_dirs(cwd)?;
-            Some(Some(dirs.common_dir_normalized))
+            Some(dirs.common_dir_normalized)
         }
         ["config", "--get", "remote.origin.url"] => {
             if std::env::var_os("GIT_CONFIG").is_some() {
@@ -195,7 +194,7 @@ fn resolve_direct_git_dirs(cwd: &str) -> Option<DirectGitDirs> {
     })
 }
 
-fn parse_origin_url(dirs: &DirectGitDirs) -> Option<Option<String>> {
+fn parse_origin_url(dirs: &DirectGitDirs) -> Option<String> {
     // When extensions.worktreeConfig is enabled without a config.worktree file in git_dir,
     // git reads only common_dir/config, so checking file existence here is sufficient.
     if dirs.git_dir.join("config.worktree").try_exists().ok()? {
@@ -238,7 +237,7 @@ fn parse_origin_url(dirs: &DirectGitDirs) -> Option<Option<String>> {
             last_url = Some(url);
         }
     }
-    Some(last_url)
+    last_url
 }
 
 fn parse_git_config_section(after_open: &str) -> Option<(bool, &str)> {
@@ -702,7 +701,9 @@ fn probe_git_root(
         Some(previous) if probed.timed_out => previous,
         _ => probed,
     };
-    if let Some(cache) = cache {
+    if !probe.timed_out
+        && let Some(cache) = cache
+    {
         cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
