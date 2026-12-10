@@ -1,4 +1,4 @@
-use super::{CACHE_SCHEMA_VERSION, Cache};
+use super::{CACHE_SCHEMA_VERSION, Cache, WAL_JOURNAL_SIZE_LIMIT};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::{cell::Cell, time::Duration};
@@ -34,7 +34,7 @@ impl Cache {
             "FULL"
         };
         connection.execute_batch(&format!(
-            "PRAGMA foreign_keys=ON; PRAGMA temp_store=FILE; PRAGMA journal_mode=WAL; PRAGMA synchronous={synchronous}; PRAGMA cache_size=-16384"
+            "PRAGMA foreign_keys=ON; PRAGMA temp_store=FILE; PRAGMA journal_mode=WAL; PRAGMA journal_size_limit={WAL_JOURNAL_SIZE_LIMIT}; PRAGMA synchronous={synchronous}; PRAGMA cache_size=-16384"
         ))?;
         let registry: Option<String> = self
             .connection

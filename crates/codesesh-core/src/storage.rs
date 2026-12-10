@@ -24,6 +24,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::{path::Path, sync::Arc};
 
 pub(crate) const CACHE_SCHEMA_VERSION: i64 = 42;
+// Bound WAL retention after burst writes while keeping headroom above SQLite's ~4 MiB auto-checkpoint cycle.
+pub(crate) const WAL_JOURNAL_SIZE_LIMIT: i64 = 8 * 1024 * 1024;
 
 pub struct StorageProgress {
     pub phase: String,
@@ -227,7 +229,9 @@ impl Cache {
             None => Connection::open_in_memory()?,
         };
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
-        connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=FILE;")?;
+        connection.execute_batch(&format!(
+            "PRAGMA foreign_keys=ON; PRAGMA temp_store=FILE; PRAGMA journal_size_limit={WAL_JOURNAL_SIZE_LIMIT};"
+        ))?;
         schema::ensure_with_progress(&connection, path, &mut progress)?;
         connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA cache_size=-16384")?;
         // Startup migration or repair may have populated FTS before writes are tracked.
