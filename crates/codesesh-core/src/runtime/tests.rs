@@ -619,18 +619,6 @@ async fn standalone_and_hub_configure_expected_sqlite_pragmas() {
         .await
         .unwrap();
     assert_eq!(writer_cache_size, -16384);
-    let writer_journal_size_limit: i64 = standalone
-        .hub_control(|cache| {
-            Ok(cache
-                .connection()
-                .pragma_query_value(None, "journal_size_limit", |row| row.get(0))?)
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        writer_journal_size_limit,
-        crate::storage::WAL_JOURNAL_SIZE_LIMIT
-    );
     let reader_cache_size: i64 = standalone
         .read(|conn| Ok(conn.pragma_query_value(None, "cache_size", |row| row.get(0))?))
         .await

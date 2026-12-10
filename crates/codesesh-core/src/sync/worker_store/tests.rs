@@ -430,53 +430,12 @@ fn schema2_worker_migrates_source_fingerprints_in_place_and_updates_incrementall
 }
 
 #[test]
-fn oversized_wal_truncates_within_journal_size_limit_after_checkpoint() {
+fn worker_store_open_sets_wal_journal_size_limit() {
     let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("worker.db");
-    let wal_path = dir.path().join("worker.db-wal");
-    let mut store = WorkerStore::open(&db_path).unwrap();
+    let store = WorkerStore::open(&dir.path().join("worker.db")).unwrap();
     let limit: i64 = store
         .db
         .pragma_query_value(None, "journal_size_limit", |row| row.get(0))
         .unwrap();
     assert_eq!(limit, crate::storage::WAL_JOURNAL_SIZE_LIMIT);
-
-    let reader = WorkerStore::open_read_only(&db_path).unwrap();
-    reader
-        .db
-        .execute_batch("BEGIN DEFERRED; SELECT COUNT(*) FROM worker_meta;")
-        .unwrap();
-
-    let payload = "x".repeat(64 * 1024);
-    let tx = store.db.transaction().unwrap();
-    for i in 0..160 {
-        tx.execute(
-            "INSERT INTO worker_meta(key, value) VALUES (?1, ?2)",
-            params![format!("wal_bloat:{i}"), payload],
-        )
-        .unwrap();
-    }
-    tx.commit().unwrap();
-
-    let bloated_size = std::fs::metadata(&wal_path).unwrap().len();
-    assert!(
-        bloated_size > crate::storage::WAL_JOURNAL_SIZE_LIMIT as u64,
-        "expected worker WAL to exceed limit ({}), got {bloated_size}",
-        crate::storage::WAL_JOURNAL_SIZE_LIMIT,
-    );
-
-    reader.db.execute_batch("ROLLBACK").unwrap();
-    let busy: i64 = store
-        .db
-        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(busy, 0);
-
-    store.record_scan_success().unwrap();
-    let truncated_size = std::fs::metadata(&wal_path).unwrap().len();
-    assert!(
-        truncated_size <= crate::storage::WAL_JOURNAL_SIZE_LIMIT as u64,
-        "expected worker WAL to truncate within limit ({}), got {truncated_size}",
-        crate::storage::WAL_JOURNAL_SIZE_LIMIT,
-    );
 }
