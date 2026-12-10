@@ -31,8 +31,8 @@ test("searches indexed messages and opens a result", async ({ page }) => {
 
   await page.goto("/");
   await page.locator("aside").getByRole("button", { name: "Search Sessions" }).click();
-  await page.getByRole("searchbox", { name: "Search Sessions" }).fill("needle");
-  await page.getByRole("searchbox", { name: "Search Sessions" }).press("Enter");
+  await page.getByRole("combobox", { name: "Search Sessions" }).fill("needle");
+  await page.getByRole("combobox", { name: "Search Sessions" }).press("Shift+Enter");
   await expect(page.getByRole("heading", { level: 1, name: /^Search/ })).toBeVisible();
 
   const searchResult = page

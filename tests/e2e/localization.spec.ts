@@ -16,7 +16,8 @@ test.describe("localized product UI", () => {
     await expect(page.getByRole("heading", { level: 1, name: "概览" })).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
     await page.getByRole("button", { name: "搜索会话" }).click();
-    await page.getByRole("searchbox", { name: "搜索会话" }).fill("Dashboard 日本語");
+    await page.getByRole("combobox", { name: "搜索会话" }).fill("Dashboard 日本語");
+    await page.getByRole("combobox", { name: "搜索会话" }).press("Shift+Enter");
     await chooseLanguage(page, "偏好设置", "日本語");
     await expect(page.getByRole("heading", { level: 1, name: /^検索/ })).toBeVisible();
     await expect(page.getByRole("searchbox", { name: "セッションを検索" })).toHaveValue(

@@ -595,3 +595,35 @@ describe("App mobile navigation", () => {
     }
   });
 });
+
+describe("App command palette", () => {
+  it("opens over the active route on Cmd+K without replacing it and escalates to full search on Shift+Enter", async () => {
+    responses["/api/search"] = { results: [] };
+    const { router } = renderAppAt("/projects");
+
+    await screen.findByRole("heading", { level: 1, name: /^All projects/ });
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+
+    const paletteInput = await screen.findByRole(
+      "combobox",
+      { name: "Search Sessions" },
+      { timeout: LAZY_SURFACE_TIMEOUT_MS },
+    );
+    expect(router.state.location.pathname).toBe("/projects");
+    expect(router.state.location.search).toBe("");
+
+    fireEvent.change(paletteInput, { target: { value: "needle" } });
+    fireEvent.keyDown(paletteInput, { key: "Enter", shiftKey: true });
+
+    expect(
+      await screen.findByRole(
+        "button",
+        { name: /Exit search/ },
+        { timeout: LAZY_SURFACE_TIMEOUT_MS },
+      ),
+    ).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/projects");
+    expect(router.state.location.search).toBe("?q=needle");
+  });
+});
