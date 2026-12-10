@@ -10,6 +10,7 @@ use codesesh_core::{
     },
     pricing::PricingController,
     search::{FileActivityOptions, QueryScope, SearchOptions, SearchResult},
+    state::{ModelPriceOverrideRecord, StateStore},
     storage::Cache,
 };
 use serde::Serialize;
@@ -367,17 +368,22 @@ fn present_sources(environment: &PathEnvironment, agents: &[String]) -> Vec<Agen
         .collect()
 }
 
+fn load_pricing_overrides(home: &Path) -> Result<Vec<ModelPriceOverrideRecord>> {
+    StateStore::from_environment(home)?.list_model_price_overrides()
+}
+
 fn discover_into(
     path: &Path,
     environment: &PathEnvironment,
     sources: &[AgentSource],
+    overrides: Vec<ModelPriceOverrideRecord>,
 ) -> Result<()> {
     if sources.is_empty() {
         return Ok(());
     }
-    let pricing_controller = PricingController::load_with_overrides(&environment.home, Vec::new());
+    let pricing_controller = PricingController::load_with_overrides(&environment.home, overrides);
     let pricing = pricing_controller.snapshot()?.pricing;
-    let local_source = resolve_local_source(&environment.home, path, &pricing)?;
+    let local_source = local_source_node_id();
     if let Err(error) = discovery::json_scan::run(
         sources,
         &ScanOptions::default(),
@@ -400,27 +406,11 @@ fn discover_into(
     Ok(())
 }
 
-fn resolve_local_source(
-    home: &Path,
-    cache_path: &Path,
-    pricing: &codesesh_core::pricing::Pricing,
-) -> Result<String> {
-    let root = codesesh_core::app_paths::root(home);
-    if root.join("worker.db").exists() && root.join("hub-identity").exists() {
-        let mut worker = codesesh_core::sync::WorkerStore::open(&root.join("worker.db"))?;
-        let mut cache = Cache::open(Some(cache_path))?;
-        if let Some(node) =
-            cache.resume_local_worker(&mut worker, &node_identity::hub_id(home)?, pricing)?
-        {
-            return Ok(node);
-        }
-    }
-    Ok(local_source_node_id())
-}
-
 fn acquire_discovery_locks(home: &Path) -> Option<(std::fs::File, std::fs::File)> {
     let root = codesesh_core::app_paths::root(home);
-    if root.join("services/hub.enabled").exists() {
+    if root.join("services/hub.enabled").exists()
+        || (root.join("worker.db").exists() && root.join("hub-identity").exists())
+    {
         return None;
     }
     let hub_lock = node_identity::lock(home, "hub.lock").ok()?;
@@ -440,7 +430,14 @@ pub fn open_query_cache(
         if sources.is_empty() {
             let _ = Cache::open(Some(&path))?;
         } else {
-            discover_into(&path, environment, &sources)?;
+            let overrides = match load_pricing_overrides(&environment.home) {
+                Ok(overrides) => overrides,
+                Err(error) => {
+                    eprintln!("Warning: model pricing overrides unavailable: {error:#}");
+                    Vec::new()
+                }
+            };
+            discover_into(&path, environment, &sources, overrides)?;
         }
         let cache = Cache::open_read_only(&path)?;
         return Ok(QueryCache {
@@ -451,49 +448,47 @@ pub fn open_query_cache(
 
     let persistent = codesesh_core::app_paths::root(&environment.home).join("codesesh.db");
     if persistent.exists() {
-        match Cache::open_read_only(&persistent) {
-            Ok(cache) => {
-                if cache.has_sessions()? {
+        if let Some(_locks) = acquire_discovery_locks(&environment.home) {
+            let sources = present_sources(environment, agents);
+            if !sources.is_empty() {
+                match load_pricing_overrides(&environment.home) {
+                    Ok(overrides) => {
+                        discover_into(&persistent, environment, &sources, overrides)?;
+                    }
+                    Err(error) => {
+                        if let Some(logger) = logging::current() {
+                            logger.warn(
+                                "query.pricing_overrides.unavailable",
+                                &serde_json::json!({"error": format!("{error:#}")}),
+                            );
+                        }
+                        eprintln!(
+                            "Warning: skipping incremental refresh because pricing overrides are unavailable: {error:#}"
+                        );
+                    }
+                }
+            }
+            match Cache::open_read_only(&persistent) {
+                Ok(cache) => {
                     return Ok(QueryCache {
                         cache,
                         _temporary: None,
                     });
                 }
-                let sources = present_sources(environment, &[]);
-                if !sources.is_empty()
-                    && let Some(_locks) = acquire_discovery_locks(&environment.home)
-                {
-                    drop(cache);
-                    discover_into(&persistent, environment, &sources)?;
+                Err(_) => {
+                    let upgraded = Cache::open(Some(&persistent))?;
+                    drop(upgraded);
                     return Ok(QueryCache {
                         cache: Cache::open_read_only(&persistent)?,
                         _temporary: None,
                     });
                 }
-                return Ok(QueryCache {
-                    cache,
-                    _temporary: None,
-                });
-            }
-            Err(open_error) => {
-                let Some(_locks) = acquire_discovery_locks(&environment.home) else {
-                    return Err(open_error);
-                };
-                let upgraded = Cache::open(Some(&persistent))?;
-                let empty = !upgraded.has_sessions()?;
-                drop(upgraded);
-                if empty {
-                    let sources = present_sources(environment, &[]);
-                    if !sources.is_empty() {
-                        discover_into(&persistent, environment, &sources)?;
-                    }
-                }
-                return Ok(QueryCache {
-                    cache: Cache::open_read_only(&persistent)?,
-                    _temporary: None,
-                });
             }
         }
+        return Ok(QueryCache {
+            cache: Cache::open_read_only(&persistent)?,
+            _temporary: None,
+        });
     }
 
     let sources = present_sources(environment, &[]);
@@ -505,7 +500,14 @@ pub fn open_query_cache(
         });
     }
     if let Some(_locks) = acquire_discovery_locks(&environment.home) {
-        discover_into(&persistent, environment, &sources)?;
+        let overrides = match load_pricing_overrides(&environment.home) {
+            Ok(overrides) => overrides,
+            Err(error) => {
+                eprintln!("Warning: model pricing overrides unavailable: {error:#}");
+                Vec::new()
+            }
+        };
+        discover_into(&persistent, environment, &sources, overrides)?;
         if persistent.exists() {
             return Ok(QueryCache {
                 cache: Cache::open_read_only(&persistent)?,
@@ -515,7 +517,8 @@ pub fn open_query_cache(
     }
     let temporary = cache_open::TemporaryDirectory::new("codesesh-query");
     let fallback = temporary.path().join("codesesh.db");
-    discover_into(&fallback, environment, &sources)?;
+    let overrides = load_pricing_overrides(&environment.home).unwrap_or_default();
+    discover_into(&fallback, environment, &sources, overrides)?;
     Ok(QueryCache {
         cache: Cache::open_read_only(&fallback)?,
         _temporary: Some(temporary),
@@ -816,28 +819,7 @@ pub fn load_session_view(
 ) -> Result<Option<SessionView>> {
     let agents = vec![request.reference.agent_name.clone()];
     let cache = open_query_cache(environment, &agents, no_cache)?;
-    if let Some(view) = execute_show(&cache, request)? {
-        return Ok(Some(view));
-    }
-    // If a local session isn't in an existing persistent cache yet, try refreshing only its agent.
-    if !no_cache && request.reference.source_node_id == LOCAL_SOURCE_NODE_ID {
-        let sources = present_sources(environment, &agents);
-        if !sources.is_empty()
-            && let Some(_locks) = acquire_discovery_locks(&environment.home)
-        {
-            drop(cache);
-            let persistent = codesesh_core::app_paths::root(&environment.home).join("codesesh.db");
-            discover_into(&persistent, environment, &sources)?;
-            if persistent.exists() {
-                let refreshed = QueryCache {
-                    cache: Cache::open_read_only(&persistent)?,
-                    _temporary: None,
-                };
-                return execute_show(&refreshed, request);
-            }
-        }
-    }
-    Ok(None)
+    execute_show(&cache, request)
 }
 
 pub async fn run_show_cli(

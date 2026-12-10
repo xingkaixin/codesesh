@@ -189,14 +189,6 @@ impl Cache {
         Ok(self.connection.query_row(&format!("SELECT {} FROM sessions WHERE source_node_id=? AND agent_name=? AND session_id=? AND publication_id IS NULL", snapshot::HEAD_COLUMNS),params![reference.source_node_id,reference.agent_name,reference.session_id],snapshot::head).optional()?)
     }
 
-    pub fn has_sessions(&self) -> Result<bool> {
-        Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sessions WHERE publication_id IS NULL)",
-            [],
-            |row| row.get::<_, bool>(0),
-        )?)
-    }
-
     pub fn search(
         &self,
         query: &str,

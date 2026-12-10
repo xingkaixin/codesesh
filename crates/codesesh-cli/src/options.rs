@@ -555,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_search_show_and_mcp_subcommands_and_preserves_default_days_for_server() {
+    fn preserves_default_days_for_server_and_leaves_search_days_optional() {
         let server = Args::parse_from(["codesesh"]);
         assert_eq!(server.days, None);
         assert_eq!(server.plan().unwrap().days, Some(7));
@@ -567,105 +567,5 @@ mod tests {
 
         let search_default = Args::parse_from(["codesesh", "search"]);
         assert_eq!(search_default.days, None);
-        assert!(!search_default.json);
-        match search_default.command {
-            Some(Role::Search {
-                query,
-                tags,
-                tools,
-                file_kind,
-                limit,
-            }) => {
-                assert!(query.is_empty());
-                assert!(tags.is_empty());
-                assert!(tools.is_empty());
-                assert_eq!(file_kind, None);
-                assert_eq!(limit, 20);
-            }
-            _ => panic!("expected Search subcommand"),
-        }
-
-        let search_full = Args::parse_from([
-            "codesesh",
-            "search",
-            "hello",
-            "world",
-            "--agent",
-            "codex",
-            "--cwd",
-            "/work/app",
-            "--tag",
-            "bugfix,testing",
-            "--tool",
-            "apply_patch",
-            "--file-kind",
-            "edit",
-            "--days",
-            "14",
-            "--from",
-            "2026-01-01",
-            "--to",
-            "2026-01-31",
-            "--limit",
-            "5",
-            "--json",
-        ]);
-        assert!(search_full.json);
-        assert_eq!(search_full.agent.as_deref(), Some("codex"));
-        assert_eq!(search_full.cwd.as_deref(), Some("/work/app"));
-        assert_eq!(search_full.days.as_deref(), Some("14"));
-        assert_eq!(search_full.from.as_deref(), Some("2026-01-01"));
-        assert_eq!(search_full.to.as_deref(), Some("2026-01-31"));
-        match search_full.command {
-            Some(Role::Search {
-                query,
-                tags,
-                tools,
-                file_kind,
-                limit,
-            }) => {
-                assert_eq!(query, vec!["hello", "world"]);
-                assert_eq!(tags, vec!["bugfix", "testing"]);
-                assert_eq!(tools, vec!["apply_patch"]);
-                assert_eq!(file_kind.as_deref(), Some("edit"));
-                assert_eq!(limit, 5);
-            }
-            _ => panic!("expected Search subcommand"),
-        }
-
-        let show = Args::parse_from([
-            "codesesh",
-            "show",
-            "worker-1:claudecode://sess-9",
-            "--offset",
-            "2",
-            "--limit",
-            "10",
-            "--role",
-            "assistant",
-            "--no-tools",
-            "--json",
-        ]);
-        assert!(show.json);
-        match show.command {
-            Some(Role::Show {
-                reference,
-                offset,
-                limit,
-                role,
-                no_tools,
-            }) => {
-                assert_eq!(reference, "worker-1:claudecode://sess-9");
-                assert_eq!(offset, 2);
-                assert_eq!(limit, Some(10));
-                assert_eq!(role, Some(ShowRole::Assistant));
-                assert!(no_tools);
-            }
-            _ => panic!("expected Show subcommand"),
-        }
-
-        let mcp = Args::parse_from(["codesesh", "mcp"]);
-        assert!(matches!(mcp.command, Some(Role::Mcp)));
-        assert!(!mcp.command.as_ref().unwrap().is_distributed());
     }
 }

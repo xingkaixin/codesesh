@@ -806,6 +806,49 @@ fn cli_search_discovers_agent_files_read_only_when_cache_missing() {
     assert_eq!(shown_json["ref"], ref_str);
     assert_eq!(shown_json["totalMessages"], 2);
 
-    // Agent source file must remain strictly untouched.
+    // Append a second Codex session after the cache already contains sessions, and verify
+    // default incremental refresh indexes it without requiring --no-cache.
+    let second_path =
+        dir.join("rollout-2026-01-01T00-01-00-00000000-0000-0000-0000-000000000043.jsonl");
+    let second_content = [
+        json!({
+            "type": "session_meta",
+            "timestamp": now - 1_000,
+            "payload": { "cwd": home.path(), "model": "gpt-5" }
+        }),
+        json!({
+            "type": "response_item",
+            "timestamp": now - 500,
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{ "type": "input_text", "text": "Locate incremental_followup_needle" }]
+            }
+        }),
+    ]
+    .into_iter()
+    .map(|line| line.to_string())
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    std::fs::write(&second_path, &second_content).unwrap();
+
+    let followup = run_cli(
+        home.path(),
+        &["search", "incremental_followup_needle", "--json"],
+    );
+    assert!(
+        followup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&followup.stderr)
+    );
+    let followup_json: Value = serde_json::from_slice(&followup.stdout).unwrap();
+    assert_eq!(followup_json["count"], 1);
+
+    // Agent source files must remain strictly untouched.
     assert_eq!(std::fs::read_to_string(&source_path).unwrap(), content);
+    assert_eq!(
+        std::fs::read_to_string(&second_path).unwrap(),
+        second_content
+    );
 }

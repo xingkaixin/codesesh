@@ -128,8 +128,8 @@ impl Server {
     }
 
     fn handle_line(&self, line: &str) -> Option<JsonRpcResponse> {
-        let request: JsonRpcRequest = match serde_json::from_str(line) {
-            Ok(request) => request,
+        let raw: Value = match serde_json::from_str(line) {
+            Ok(value) => value,
             Err(error) => {
                 return Some(error_response(
                     Value::Null,
@@ -138,14 +138,27 @@ impl Server {
                 ));
             }
         };
-        if request.jsonrpc != "2.0" {
-            return request.id.map(|id| {
-                error_response(
-                    id,
+        let raw_id = raw
+            .as_object()
+            .and_then(|object| object.get("id"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let request: JsonRpcRequest = match serde_json::from_value(raw) {
+            Ok(request) => request,
+            Err(error) => {
+                return Some(error_response(
+                    raw_id,
                     JSONRPC_INVALID_REQUEST,
-                    "Invalid Request: jsonrpc must be \"2.0\"".into(),
-                )
-            });
+                    format!("Invalid Request: {error}"),
+                ));
+            }
+        };
+        if request.jsonrpc != "2.0" {
+            return Some(error_response(
+                request.id.unwrap_or(Value::Null),
+                JSONRPC_INVALID_REQUEST,
+                "Invalid Request: jsonrpc must be \"2.0\"".into(),
+            ));
         }
         let Some(id) = request.id else {
             // JSON-RPC 2.0 notifications do not produce responses.
