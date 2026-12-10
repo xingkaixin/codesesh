@@ -163,6 +163,14 @@ export function OverflowTooltip({
     [scheduleShow],
   );
 
+  const handlePointerLeave = useCallback(
+    (event: PointerEvent<HTMLSpanElement>) => {
+      if (openOnPress && event.pointerType === "touch") return;
+      hide();
+    },
+    [hide, openOnPress],
+  );
+
   const handleClick = useCallback(() => {
     if (!openOnPress || !text) return;
     const anchor = anchorRef.current;
@@ -289,7 +297,7 @@ export function OverflowTooltip({
         ref={anchorRef}
         className={cn("inline-flex max-w-full min-w-0 items-center", className)}
         onPointerEnter={handlePointerEnter}
-        onPointerLeave={hide}
+        onPointerLeave={handlePointerLeave}
         onPointerDown={openOnPress ? undefined : hide}
         onClick={openOnPress ? handleClick : undefined}
       >

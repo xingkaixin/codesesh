@@ -80,8 +80,16 @@ describe("SessionStats", () => {
     });
     expect(screen.getByRole("tooltip").textContent).toBe("You 6 · Agent 22");
 
-    fireEvent.pointerLeave(messagesButton.parentElement!);
+    fireEvent.pointerLeave(messagesButton.parentElement!, { pointerType: "mouse" });
     const toolsButton = screen.getByText("16").closest("button")!;
+    fireEvent.click(toolsButton);
+    expect(screen.getByRole("tooltip").textContent).toBe("Bash 8 · Read 6");
+
+    // Touch tap emits pointerleave before click; a second tap should toggle closed.
+    fireEvent.pointerLeave(toolsButton.parentElement!, { pointerType: "touch" });
+    fireEvent.click(toolsButton);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
     fireEvent.click(toolsButton);
     expect(screen.getByRole("tooltip").textContent).toBe("Bash 8 · Read 6");
 
