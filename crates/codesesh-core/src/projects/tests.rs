@@ -317,27 +317,107 @@ fn real_fs_direct_git_matches_git_cli_for_repos_worktrees_and_includes() {
         resolved.replace('\\', "/")
     };
 
-    // Repo and worktree without local origin fall back to git CLI for config (preserving global/includeIf)
+    // Repo and worktree without local origin resolve directly to Some(None) without spawning git
     // and match git rev-parse --git-common-dir.
     for dir in [&root, &worktree] {
         let dir_str = dir.to_str().unwrap();
-        assert!(direct_git(&["config", "--get", "remote.origin.url"], dir_str).is_none());
+        assert_eq!(
+            direct_git(&["config", "--get", "remote.origin.url"], dir_str),
+            Some(None)
+        );
         let expected_origin = git_output(dir, &["config", "--get", "remote.origin.url"]);
         let actual_origin = fs.git(&["config", "--get", "remote.origin.url"], dir_str);
         assert_eq!(actual_origin, expected_origin);
         assert_eq!(actual_origin, None);
 
+        let direct_common = direct_git(&["rev-parse", "--git-common-dir"], dir_str)
+            .flatten()
+            .unwrap();
         let expected_common = git_output(dir, &["rev-parse", "--git-common-dir"]).unwrap();
         let actual_common = fs.git(&["rev-parse", "--git-common-dir"], dir_str).unwrap();
+        assert_eq!(
+            resolve_common(dir_str, &direct_common),
+            resolve_common(dir_str, &expected_common)
+        );
         assert_eq!(
             resolve_common(dir_str, &actual_common),
             resolve_common(dir_str, &expected_common)
         );
     }
 
-    // Continuation lines in unrelated sections and relative/malformed gitdir files fall back to git.
+    // extensions.worktreeConfig = true resolves directly when config.worktree is absent,
+    // and falls back to git only for a worktree whose git_dir has config.worktree.
     let config_path = root.join(".git/config");
     let base_config = std::fs::read_to_string(&config_path).unwrap();
+    std::fs::write(
+        &config_path,
+        format!("{base_config}\n[extensions]\n\tworktreeConfig = true\n"),
+    )
+    .unwrap();
+    for dir in [&root, &worktree] {
+        let dir_str = dir.to_str().unwrap();
+        assert_eq!(
+            direct_git(&["config", "--get", "remote.origin.url"], dir_str),
+            Some(None)
+        );
+    }
+    std::fs::write(
+        &config_path,
+        format!(
+            "{base_config}\n[extensions]\n\tworktreeConfig = true\n[remote \"origin\"]\n\turl = https://github.com/acme/shared.git\n"
+        ),
+    )
+    .unwrap();
+    for dir in [&root, &worktree] {
+        let dir_str = dir.to_str().unwrap();
+        assert_eq!(
+            direct_git(&["config", "--get", "remote.origin.url"], dir_str),
+            Some(Some("https://github.com/acme/shared.git".into()))
+        );
+        assert_eq!(
+            fs.git(&["config", "--get", "remote.origin.url"], dir_str)
+                .map(|v| v.trim().to_owned()),
+            git_output(dir, &["config", "--get", "remote.origin.url"])
+        );
+    }
+    let main_worktree_config = root.join(".git/config.worktree");
+    std::fs::write(
+        &main_worktree_config,
+        "[remote \"origin\"]\n\turl = https://github.com/acme/main-override.git\n",
+    )
+    .unwrap();
+    assert_eq!(
+        direct_git(&["config", "--get", "remote.origin.url"], root_str),
+        None
+    );
+    assert_eq!(
+        fs.git(&["config", "--get", "remote.origin.url"], root_str)
+            .map(|v| v.trim().to_owned()),
+        Some("https://github.com/acme/main-override.git".into())
+    );
+    assert_eq!(
+        direct_git(&["config", "--get", "remote.origin.url"], wt_str),
+        Some(Some("https://github.com/acme/shared.git".into()))
+    );
+    let linked_worktree_config = root.join(".git/worktrees/wt/config.worktree");
+    std::fs::write(
+        &linked_worktree_config,
+        "[remote \"origin\"]\n\turl = https://github.com/acme/wt-override.git\n",
+    )
+    .unwrap();
+    assert_eq!(
+        direct_git(&["config", "--get", "remote.origin.url"], wt_str),
+        None
+    );
+    assert_eq!(
+        fs.git(&["config", "--get", "remote.origin.url"], wt_str)
+            .map(|v| v.trim().to_owned()),
+        Some("https://github.com/acme/wt-override.git".into())
+    );
+    std::fs::remove_file(&main_worktree_config).unwrap();
+    std::fs::remove_file(&linked_worktree_config).unwrap();
+
+    // Continuation lines in unrelated sections and relative/malformed gitdir files fall back to git.
     std::fs::write(
         &config_path,
         format!("{base_config}\n[core]\n\tcomment = line1\\\n[remote \"origin\"]\n\turl = https://github.com/acme/fake.git\n"),
@@ -411,7 +491,10 @@ fn real_fs_direct_git_matches_git_cli_for_repos_worktrees_and_includes() {
         format!("{base_config}\n[include]\n\tpath = {included_escaped}\n"),
     )
     .unwrap();
-    assert!(direct_git(&["config", "--get", "remote.origin.url"], root_str).is_none());
+    assert_eq!(
+        direct_git(&["config", "--get", "remote.origin.url"], root_str),
+        None
+    );
     for dir in [&root, &worktree] {
         let dir_str = dir.to_str().unwrap();
         let expected = git_output(dir, &["config", "--get", "remote.origin.url"]);
@@ -421,6 +504,134 @@ fn real_fs_direct_git_matches_git_cli_for_repos_worktrees_and_includes() {
         assert_eq!(actual, expected);
         assert_eq!(actual.as_deref(), Some("git@github.com:acme/included.git"));
     }
+}
+
+#[derive(Default)]
+struct CountingFs {
+    files: HashMap<String, String>,
+    remotes: HashMap<String, String>,
+    git_calls: Cell<usize>,
+    fail_with_timeout: Cell<bool>,
+    timed_out: Cell<bool>,
+}
+impl IdentityFs for CountingFs {
+    fn exists(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+    fn read_text(&self, path: &str) -> Option<String> {
+        self.files.get(path).cloned()
+    }
+    fn git(&self, args: &[&str], cwd: &str) -> Option<String> {
+        self.git_calls.set(self.git_calls.get() + 1);
+        if self.fail_with_timeout.get() {
+            self.timed_out.set(true);
+            return None;
+        }
+        if args[0] == "config" {
+            self.remotes.get(cwd).cloned()
+        } else {
+            Some(".git".into())
+        }
+    }
+    fn timed_out(&self) -> bool {
+        self.timed_out.get()
+    }
+}
+
+#[test]
+fn git_root_cache_reuses_probe_across_subdirectories_and_preserves_semantics() {
+    let cache = Mutex::new(IdentityCache::default());
+    let mut fs = CountingFs::default();
+    fs.files.insert("/repo/.git".into(), String::new());
+    fs.files.insert("/repo/apps/web".into(), String::new());
+    fs.files.insert(
+        "/repo/package.json".into(),
+        r#"{"name":"codesesh-monorepo"}"#.into(),
+    );
+    fs.remotes.insert(
+        "/repo".into(),
+        "git@github.com:xingkaixin/codesesh.git".into(),
+    );
+
+    // Existing and missing subdirectories under the same .git root share one git root probe.
+    let sub_a =
+        probe_directory_with_cache("/repo/apps/web", &fs, "/Users/test", "v2", Some(&cache));
+    let sub_b =
+        probe_directory_with_cache("/repo/apps/deleted", &fs, "/Users/test", "v2", Some(&cache));
+    assert_eq!(fs.git_calls.get(), 1);
+    assert!(sub_a.exists);
+    assert!(!sub_b.exists);
+    assert_eq!(sub_a.default.identity.kind, "git_remote");
+    assert_eq!(sub_a.default.identity, sub_b.default.identity);
+    assert_eq!(sub_a.default.identity.display_name, "codesesh-monorepo");
+
+    // Recorded git remotes still borrow manifest_name when matching cached git_origin.
+    let recorded = apply_identity_context(
+        &sub_b,
+        &["https://github.com/xingkaixin/codesesh.git".into()],
+        None,
+        "v2",
+    );
+    assert_eq!(recorded.identity.display_name, "codesesh-monorepo");
+
+    // Loose home stays loose even when $HOME/.git exists and a subdirectory resolves via it.
+    fs.files.insert("/Users/test/.git".into(), String::new());
+    fs.files.insert("/Users/test/sub".into(), String::new());
+    fs.remotes.insert(
+        "/Users/test".into(),
+        "git@github.com:test/dotfiles.git".into(),
+    );
+    let home_loose =
+        probe_directory_with_cache("/Users/test", &fs, "/Users/test", "v2", Some(&cache));
+    let home_sub =
+        probe_directory_with_cache("/Users/test/sub", &fs, "/Users/test", "v2", Some(&cache));
+    assert_eq!(home_loose.default.identity.kind, "loose");
+    assert_eq!(home_sub.default.identity.kind, "git_remote");
+    assert_eq!(home_sub.default.identity.key, "github.com/test/dotfiles");
+    assert_eq!(fs.git_calls.get(), 2);
+
+    // Expiring the git root and hitting a timeout retains the previous healthy git root probe.
+    cache
+        .lock()
+        .unwrap()
+        .git_roots
+        .entries
+        .get_mut("/repo")
+        .unwrap()
+        .expires_at = Instant::now();
+    fs.fail_with_timeout.set(true);
+    fs.timed_out.set(false);
+    let after_timeout =
+        probe_directory_with_cache("/repo/apps/web", &fs, "/Users/test", "v2", Some(&cache));
+    assert_eq!(after_timeout.default.identity.kind, "git_remote");
+    assert_eq!(
+        after_timeout.default.identity.key,
+        "github.com/xingkaixin/codesesh"
+    );
+    assert!(!after_timeout.timed_out);
+    let calls_after_expired_retry = fs.git_calls.get();
+
+    // A fresh timeout with no prior root entry is reused by sibling subdirs and preserves timed_out.
+    fs.files.insert("/slow/.git".into(), String::new());
+    fs.files.insert("/slow/a".into(), String::new());
+    fs.files.insert("/slow/b".into(), String::new());
+    fs.timed_out.set(false);
+    let slow_a = probe_directory_with_cache("/slow/a", &fs, "/Users/test", "v2", Some(&cache));
+    let calls_after_slow_a = fs.git_calls.get();
+    assert!(calls_after_slow_a > calls_after_expired_retry);
+    assert!(slow_a.timed_out);
+    assert_eq!(slow_a.default.identity.kind, "path");
+
+    fs.timed_out.set(false);
+    let slow_b = probe_directory_with_cache("/slow/b", &fs, "/Users/test", "v2", Some(&cache));
+    assert_eq!(fs.git_calls.get(), calls_after_slow_a);
+    assert!(slow_b.timed_out);
+    assert_eq!(slow_b.default.identity.kind, "path");
+
+    let previous = identity("git_remote", "github.com/acme/slow", "slow".into());
+    let retained = apply_identity_context(&slow_b, &[], Some((&previous, Some("prev-sig"))), "v2");
+    assert_eq!(retained.identity, previous);
+    assert_eq!(retained.input_signature, "prev-sig");
 }
 
 fn session(id: &str, parent: Option<&str>, time: i64) -> crate::model::SessionHead {

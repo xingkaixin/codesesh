@@ -61,7 +61,7 @@ impl IdentityFs for RealFs {
     }
     fn git(&self, args: &[&str], cwd: &str) -> Option<String> {
         if let Some(result) = direct_git(args, cwd) {
-            return Some(result);
+            return result;
         }
         let mut child = Command::new("git")
             .args(args)
@@ -108,11 +108,12 @@ struct DirectGitDirs {
     common_dir_normalized: String,
 }
 
-fn direct_git(args: &[&str], cwd: &str) -> Option<String> {
+// Outer None means fall back to spawning git; Some(inner) is a definitive direct result.
+fn direct_git(args: &[&str], cwd: &str) -> Option<Option<String>> {
     match args {
         ["rev-parse", "--git-common-dir"] => {
             let dirs = resolve_direct_git_dirs(cwd)?;
-            Some(dirs.common_dir_normalized)
+            Some(Some(dirs.common_dir_normalized))
         }
         ["config", "--get", "remote.origin.url"] => {
             if std::env::var_os("GIT_CONFIG").is_some() {
@@ -194,7 +195,9 @@ fn resolve_direct_git_dirs(cwd: &str) -> Option<DirectGitDirs> {
     })
 }
 
-fn parse_origin_url(dirs: &DirectGitDirs) -> Option<String> {
+fn parse_origin_url(dirs: &DirectGitDirs) -> Option<Option<String>> {
+    // When extensions.worktreeConfig is enabled without a config.worktree file in git_dir,
+    // git reads only common_dir/config, so checking file existence here is sufficient.
     if dirs.git_dir.join("config.worktree").try_exists().ok()? {
         return None;
     }
@@ -206,7 +209,6 @@ fn parse_origin_url(dirs: &DirectGitDirs) -> Option<String> {
         || lower.contains("[include\t")
         || lower.contains("[include.")
         || lower.contains("[includeif")
-        || lower.contains("worktreeconfig")
     {
         return None;
     }
@@ -236,7 +238,7 @@ fn parse_origin_url(dirs: &DirectGitDirs) -> Option<String> {
             last_url = Some(url);
         }
     }
-    last_url
+    Some(last_url)
 }
 
 fn parse_git_config_section(after_open: &str) -> Option<(bool, &str)> {
@@ -361,6 +363,8 @@ fn parse_git_config_value(raw: &str) -> Option<String> {
     Some(out)
 }
 
+const IDENTITY_CACHE_TTL: Duration = Duration::from_secs(600);
+
 #[derive(Clone)]
 struct DirectoryProbe {
     exists: bool,
@@ -371,15 +375,95 @@ struct DirectoryProbe {
     default_has_manifest: bool,
 }
 
-struct CacheEntry {
-    probe: DirectoryProbe,
-    time: Instant,
+#[derive(Clone)]
+struct GitRootProbe {
+    origin: Option<String>,
+    common_dir: Option<String>,
+    manifest_name: Option<String>,
+    timed_out: bool,
+}
+
+struct CacheEntry<T> {
+    value: T,
+    expires_at: Instant,
     used: u64,
 }
+
+enum CacheLookup<T> {
+    Fresh(T),
+    Expired(T),
+    Miss,
+}
+
+struct TtlLruCache<T> {
+    entries: HashMap<String, CacheEntry<T>>,
+    clock: u64,
+}
+
+impl<T> Default for TtlLruCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            clock: 0,
+        }
+    }
+}
+
+impl<T: Clone> TtlLruCache<T> {
+    fn lookup(&mut self, key: &str) -> CacheLookup<T> {
+        let fresh = self
+            .entries
+            .get(key)
+            .is_some_and(|entry| Instant::now() < entry.expires_at);
+        if fresh {
+            self.clock = self.clock.wrapping_add(1);
+            let tick = self.clock;
+            let entry = self.entries.get_mut(key).unwrap();
+            entry.used = tick;
+            CacheLookup::Fresh(entry.value.clone())
+        } else if let Some(entry) = self.entries.remove(key) {
+            CacheLookup::Expired(entry.value)
+        } else {
+            CacheLookup::Miss
+        }
+    }
+
+    fn insert(&mut self, key: String, value: T) {
+        self.clock = self.clock.wrapping_add(1);
+        let tick = self.clock;
+        self.entries.insert(
+            key,
+            CacheEntry {
+                value,
+                expires_at: Instant::now() + IDENTITY_CACHE_TTL,
+                used: tick,
+            },
+        );
+        while self.entries.len() > IDENTITY_CACHE_MAX_ENTRIES {
+            if let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.clock = 0;
+    }
+}
+
 #[derive(Default)]
 struct IdentityCache {
-    entries: HashMap<String, CacheEntry>,
-    clock: u64,
+    directories: TtlLruCache<DirectoryProbe>,
+    git_roots: TtlLruCache<GitRootProbe>,
 }
 static CACHE: LazyLock<Mutex<IdentityCache>> =
     LazyLock::new(|| Mutex::new(IdentityCache::default()));
@@ -387,8 +471,8 @@ static CACHE: LazyLock<Mutex<IdentityCache>> =
 #[cfg(test)]
 pub(crate) fn clear_identity_cache() {
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    cache.entries.clear();
-    cache.clock = 0;
+    cache.directories.clear();
+    cache.git_roots.clear();
 }
 
 pub(crate) fn normalize_project_directory(directory: &str) -> String {
@@ -480,65 +564,35 @@ pub(crate) fn compute_identity_projection_with_context(
     previous: Option<(&ProjectIdentity, Option<&str>)>,
 ) -> ProjectIdentityProjection {
     let key = path::normalize(directory);
-    let mut cached_probe = None;
-    let probe = {
-        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        let fresh = cache
-            .entries
-            .get(&key)
-            .is_some_and(|entry| entry.time.elapsed() < Duration::from_secs(600));
-        if fresh {
-            cache.clock = cache.clock.wrapping_add(1);
-            let tick = cache.clock;
-            let entry = cache.entries.get_mut(&key).unwrap();
-            entry.used = tick;
-            Some(entry.probe.clone())
-        } else {
-            if let Some(entry) = cache.entries.remove(&key) {
-                cached_probe = Some(entry.probe);
-            }
-            None
-        }
-    };
-    let probe = match probe {
-        Some(probe) => probe,
-        None => {
-            let home = if cfg!(windows) {
-                std::env::var("USERPROFILE")
-            } else {
-                std::env::var("HOME")
-            }
-            .unwrap_or_default();
-            let fs = RealFs::default();
-            let probed = probe_directory(directory, &fs, &home, PROJECT_IDENTITY_RESOLVER_REVISION);
+    let cached = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .directories
+        .lookup(&key);
+    let probe = match cached {
+        CacheLookup::Fresh(probe) => probe,
+        CacheLookup::Expired(previous_probe) => {
+            let probed = probe_real_directory(directory);
             // A timed-out git lookup is no evidence of a new identity; switching would re-parse the whole project.
-            let probe = match cached_probe {
-                Some(previous) if fs.timed_out.get() => previous,
-                _ => probed,
+            let probe = if probed.timed_out {
+                previous_probe
+            } else {
+                probed
             };
-            let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            cache.clock = cache.clock.wrapping_add(1);
-            let tick = cache.clock;
-            cache.entries.insert(
-                key,
-                CacheEntry {
-                    probe: probe.clone(),
-                    time: Instant::now(),
-                    used: tick,
-                },
-            );
-            while cache.entries.len() > IDENTITY_CACHE_MAX_ENTRIES {
-                if let Some(oldest) = cache
-                    .entries
-                    .iter()
-                    .min_by_key(|(_, entry)| entry.used)
-                    .map(|(directory, _)| directory.clone())
-                {
-                    cache.entries.remove(&oldest);
-                } else {
-                    break;
-                }
-            }
+            CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .directories
+                .insert(key, probe.clone());
+            probe
+        }
+        CacheLookup::Miss => {
+            let probe = probe_real_directory(directory);
+            CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .directories
+                .insert(key, probe.clone());
             probe
         }
     };
@@ -547,6 +601,23 @@ pub(crate) fn compute_identity_projection_with_context(
         recorded_git_remotes,
         previous,
         PROJECT_IDENTITY_RESOLVER_REVISION,
+    )
+}
+
+fn probe_real_directory(directory: &str) -> DirectoryProbe {
+    let home = if cfg!(windows) {
+        std::env::var("USERPROFILE")
+    } else {
+        std::env::var("HOME")
+    }
+    .unwrap_or_default();
+    let fs = RealFs::default();
+    probe_directory_with_cache(
+        directory,
+        &fs,
+        &home,
+        PROJECT_IDENTITY_RESOLVER_REVISION,
+        Some(&CACHE),
     )
 }
 
@@ -573,11 +644,80 @@ pub(crate) fn resolve_identity_projection_with_context(
     apply_identity_context(&probe, recorded_git_remotes, previous, revision)
 }
 
+#[cfg(test)]
 fn probe_directory(
     directory: &str,
     fs: &impl IdentityFs,
     home: &str,
     revision: &str,
+) -> DirectoryProbe {
+    probe_directory_with_cache(directory, fs, home, revision, None)
+}
+
+fn probe_git_root(
+    root: &str,
+    fs: &impl IdentityFs,
+    cache: Option<&Mutex<IdentityCache>>,
+) -> GitRootProbe {
+    let expired = if let Some(cache) = cache {
+        match cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .git_roots
+            .lookup(root)
+        {
+            CacheLookup::Fresh(probe) => return probe,
+            CacheLookup::Expired(previous) => Some(previous),
+            CacheLookup::Miss => None,
+        }
+    } else {
+        None
+    };
+
+    let origin = fs
+        .git(&["config", "--get", "remote.origin.url"], root)
+        .and_then(|value| normalize_git_remote(&value));
+    let manifest_name = manifest_name(root, fs);
+    let common_dir = if origin.is_some() {
+        None
+    } else {
+        fs.git(&["rev-parse", "--git-common-dir"], root)
+            .filter(|value| !value.trim().is_empty())
+            .map(|common| {
+                let common = common.trim();
+                if common.starts_with('/') || path::windows(common) {
+                    common.into()
+                } else {
+                    path::join(root, common)
+                }
+            })
+    };
+    let probed = GitRootProbe {
+        origin,
+        common_dir,
+        manifest_name,
+        timed_out: fs.timed_out(),
+    };
+    let probe = match expired {
+        Some(previous) if probed.timed_out => previous,
+        _ => probed,
+    };
+    if let Some(cache) = cache {
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .git_roots
+            .insert(root.to_owned(), probe.clone());
+    }
+    probe
+}
+
+fn probe_directory_with_cache(
+    directory: &str,
+    fs: &impl IdentityFs,
+    home: &str,
+    revision: &str,
+    cache: Option<&Mutex<IdentityCache>>,
 ) -> DirectoryProbe {
     let loose = || identity("loose", "loose", "Loose".into());
     if directory.is_empty() {
@@ -614,52 +754,44 @@ fn probe_directory(
         };
     }
     let exists = fs.exists(&absolute);
+    let mut timed_out = false;
     if let Some(root) = find_ancestor(&absolute, fs, &[".git"]) {
-        let git_origin = fs
-            .git(&["config", "--get", "remote.origin.url"], &root)
-            .and_then(|value| normalize_git_remote(&value));
-        let git_manifest_name = manifest_name(&root, fs);
-        if let Some(remote) = &git_origin {
-            let display = git_manifest_name
+        let git_root = probe_git_root(&root, fs, cache);
+        timed_out |= git_root.timed_out;
+        if let Some(remote) = &git_root.origin {
+            let display = git_root
+                .manifest_name
                 .clone()
                 .unwrap_or_else(|| remote_tail(remote));
             return DirectoryProbe {
                 exists,
-                timed_out: fs.timed_out(),
+                timed_out,
                 git_origin: Some(remote.clone()),
-                git_manifest_name: git_manifest_name.clone(),
+                git_manifest_name: git_root.manifest_name.clone(),
                 default: projection(
                     identity("git_remote", remote, display.clone()),
                     revision,
                     &["git_remote", &root, remote, &display],
                 ),
-                default_has_manifest: git_manifest_name.is_some(),
+                default_has_manifest: git_root.manifest_name.is_some(),
             };
         }
-        if let Some(common) = fs
-            .git(&["rev-parse", "--git-common-dir"], &root)
-            .filter(|value| !value.trim().is_empty())
-        {
-            let common = common.trim();
-            let key = if common.starts_with('/') || path::windows(common) {
-                common.into()
-            } else {
-                path::join(&root, common)
-            };
-            let display = git_manifest_name
+        if let Some(key) = &git_root.common_dir {
+            let display = git_root
+                .manifest_name
                 .clone()
                 .unwrap_or_else(|| fallback_display_name(&root));
             return DirectoryProbe {
                 exists,
-                timed_out: fs.timed_out(),
+                timed_out,
                 git_origin: None,
-                git_manifest_name: git_manifest_name.clone(),
+                git_manifest_name: git_root.manifest_name.clone(),
                 default: projection(
-                    identity("git_common_dir", &key, display.clone()),
+                    identity("git_common_dir", key, display.clone()),
                     revision,
-                    &["git_common_dir", &root, &key, &display],
+                    &["git_common_dir", &root, key, &display],
                 ),
-                default_has_manifest: git_manifest_name.is_some(),
+                default_has_manifest: git_root.manifest_name.is_some(),
             };
         }
     }
@@ -670,7 +802,7 @@ fn probe_directory(
             .unwrap_or_else(|| fallback_display_name(&root));
         return DirectoryProbe {
             exists,
-            timed_out: fs.timed_out(),
+            timed_out,
             git_origin: None,
             git_manifest_name: None,
             default: projection(
@@ -690,7 +822,7 @@ fn probe_directory(
     {
         return DirectoryProbe {
             exists,
-            timed_out: fs.timed_out(),
+            timed_out,
             git_origin: None,
             git_manifest_name: None,
             default: projection(
@@ -703,7 +835,7 @@ fn probe_directory(
     }
     DirectoryProbe {
         exists,
-        timed_out: fs.timed_out(),
+        timed_out,
         git_origin: None,
         git_manifest_name: None,
         default: projection(
