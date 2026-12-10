@@ -911,3 +911,190 @@ async fn hub_remote_access_no_auth_serves_without_token_and_keeps_worker_and_ori
     );
     drop(process);
 }
+
+#[tokio::test]
+async fn service_status_json_emits_valid_json_for_hub_and_worker() {
+    use axum::{Json, Router, http::HeaderMap, http::StatusCode, routing::get};
+
+    let home = tempfile::tempdir().unwrap();
+    let services_dir = home.path().join(".codesesh").join("services");
+    std::fs::create_dir_all(&services_dir).unwrap();
+
+    let stopped_output = command(home.path())
+        .args(["hub", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        stopped_output.status.success(),
+        "hub status --json failed: {}",
+        String::from_utf8_lossy(&stopped_output.stderr)
+    );
+    let stopped_json: Value = serde_json::from_slice(&stopped_output.stdout).unwrap_or_else(|e| {
+        panic!(
+            "stdout was not valid JSON ({e}): {}",
+            String::from_utf8_lossy(&stopped_output.stdout)
+        )
+    });
+    assert_eq!(stopped_json["role"], "hub");
+    assert_eq!(stopped_json["state"], "stopped");
+    assert_eq!(
+        stopped_json["service_log"],
+        services_dir.join("hub.log").to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        stopped_json["application_log_dir"],
+        home.path()
+            .join(".codesesh")
+            .join("logs")
+            .to_string_lossy()
+            .as_ref()
+    );
+    assert!(stopped_json.get("last_exit").is_none());
+
+    std::fs::write(
+        services_dir.join("hub.last.json"),
+        serde_json::to_vec(&json!({
+            "pid": 1234,
+            "phase": "failed",
+            "detail": "bind failed",
+            "progress": null,
+            "url": null,
+            "updated_at": 1700000000000_i64,
+            "stopping": false
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let failed_output = command(home.path())
+        .args(["hub", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(failed_output.status.success());
+    let failed_json: Value = serde_json::from_slice(&failed_output.stdout).unwrap();
+    assert_eq!(failed_json["state"], "stopped");
+    assert_eq!(failed_json["last_exit"]["phase"], "failed");
+    assert_eq!(failed_json["last_exit"]["detail"], "bind failed");
+    assert_eq!(failed_json["last_exit"]["pid"], 1234);
+
+    let token = "status-test-token";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let app = Router::new().route(
+            "/status",
+            get(move |headers: HeaderMap| async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok());
+                if auth != Some(&format!("Bearer {token}")) {
+                    return Err(StatusCode::UNAUTHORIZED);
+                }
+                Ok(Json(json!({
+                    "pid": 5678,
+                    "phase": "connected",
+                    "detail": "Streaming to Hub",
+                    "progress": null,
+                    "url": null,
+                    "updated_at": 1700000005000_i64,
+                    "stopping": false
+                })))
+            }),
+        );
+        let _ = axum::serve(listener, app).await;
+    });
+    std::fs::write(
+        services_dir.join("worker.runtime.json"),
+        serde_json::to_vec(&json!({
+            "endpoint": format!("http://{address}"),
+            "token": token
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let home_path = home.path().to_owned();
+    let running_output = tokio::task::spawn_blocking(move || {
+        command(&home_path)
+            .args(["worker", "status", "--json"])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    server.abort();
+    assert!(
+        running_output.status.success(),
+        "worker status --json failed: {}",
+        String::from_utf8_lossy(&running_output.stderr)
+    );
+    let running_json: Value = serde_json::from_slice(&running_output.stdout).unwrap_or_else(|e| {
+        panic!(
+            "stdout was not valid JSON ({e}): {}",
+            String::from_utf8_lossy(&running_output.stdout)
+        )
+    });
+    assert_eq!(running_json["role"], "worker");
+    assert_eq!(running_json["state"], "running");
+    assert_eq!(running_json["pid"], 5678);
+    assert_eq!(running_json["phase"], "connected");
+    assert_eq!(running_json["detail"], "Streaming to Hub");
+    assert_eq!(running_json["stopping"], false);
+    assert_eq!(
+        running_json["service_log"],
+        services_dir.join("worker.log").to_string_lossy().as_ref()
+    );
+
+    // Enabled service without a live control endpoint still returns not-responding JSON
+    // (and on Unix, clearing PATH forces native::status spawn failure, omitting service_manager).
+    std::fs::write(services_dir.join("hub.enabled"), b"enabled").unwrap();
+    let mut not_responding_cmd = command(home.path());
+    #[cfg(unix)]
+    not_responding_cmd.env("PATH", "");
+    let not_responding_output = not_responding_cmd
+        .args(["hub", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        not_responding_output.status.success(),
+        "hub status --json not-responding failed: {}",
+        String::from_utf8_lossy(&not_responding_output.stderr)
+    );
+    let not_responding_json: Value = serde_json::from_slice(&not_responding_output.stdout).unwrap();
+    assert_eq!(not_responding_json["role"], "hub");
+    assert_eq!(not_responding_json["state"], "not-responding");
+    assert_eq!(
+        not_responding_json["service_log"],
+        services_dir.join("hub.log").to_string_lossy().as_ref()
+    );
+    assert_eq!(not_responding_json["last_exit"]["detail"], "bind failed");
+    #[cfg(unix)]
+    assert!(not_responding_json.get("service_manager").is_none());
+
+    for (argv, expected_error) in [
+        (
+            ["hub", "status", "--watch", "--json"].as_slice(),
+            "--watch and --json cannot be used together",
+        ),
+        (
+            ["hub", "stop", "--json"].as_slice(),
+            "--json is only supported with status",
+        ),
+        (
+            ["worker", "open", "--json"].as_slice(),
+            "--json is only supported with status",
+        ),
+    ] {
+        let rejected = command(home.path())
+            .stderr(Stdio::piped())
+            .args(argv)
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success(), "{argv:?}");
+        assert!(rejected.stdout.is_empty(), "{argv:?}");
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            stderr.contains(expected_error),
+            "{argv:?}: expected {expected_error:?} in stderr, got: {stderr}"
+        );
+    }
+}

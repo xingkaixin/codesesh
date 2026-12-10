@@ -94,6 +94,60 @@ struct Report {
     updated_at: i64,
     stopping: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum StatusState {
+    Running,
+    Stopped,
+    NotResponding,
+}
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct StatusProgress {
+    done: u64,
+    total: u64,
+}
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct LastExit {
+    pid: u32,
+    phase: Phase,
+    detail: String,
+    updated_at: i64,
+}
+impl From<Report> for LastExit {
+    fn from(report: Report) -> Self {
+        Self {
+            pid: report.pid,
+            phase: report.phase,
+            detail: report.detail,
+            updated_at: report.updated_at,
+        }
+    }
+}
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct StatusOutput {
+    role: ServiceRole,
+    state: StatusState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phase: Option<Phase>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<StatusProgress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stopping: Option<bool>,
+    service_log: String,
+    application_log_dir: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    service_manager: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_exit: Option<LastExit>,
+}
 const SERVICE_LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
 
 fn root(home: &Path) -> PathBuf {
@@ -200,8 +254,9 @@ fn display(role: ServiceRole, report: &Report) {
     }
 }
 
-fn display_logs(home: &Path, role: ServiceRole) {
-    let directory = load(home, role)
+fn log_paths(home: &Path, role: ServiceRole) -> (PathBuf, PathBuf) {
+    let service_log = path(home, role, "log");
+    let application_log_dir = load(home, role)
         .ok()
         .and_then(|config| {
             config
@@ -210,11 +265,87 @@ fn display_logs(home: &Path, role: ServiceRole) {
                 .map(|directory| config.directory.join(directory))
         })
         .unwrap_or_else(|| codesesh_core::app_paths::root(home).join("logs"));
+    (service_log, application_log_dir)
+}
+
+fn last_failed_exit(home: &Path, role: ServiceRole) -> Option<Report> {
+    let bytes = std::fs::read(path(home, role, "last.json")).ok()?;
+    let last = serde_json::from_slice::<Report>(&bytes).ok()?;
+    (last.phase == Phase::Failed).then_some(last)
+}
+
+fn build_status(
+    home: &Path,
+    role: ServiceRole,
+    report: Option<Report>,
+    enabled: bool,
+    service_manager: Option<String>,
+) -> StatusOutput {
+    let (service_log, application_log_dir) = log_paths(home, role);
+    let service_log = service_log.to_string_lossy().into_owned();
+    let application_log_dir = application_log_dir.to_string_lossy().into_owned();
+    match report {
+        Some(report) => StatusOutput {
+            role,
+            state: StatusState::Running,
+            pid: Some(report.pid),
+            phase: Some(report.phase),
+            detail: Some(report.detail),
+            progress: report
+                .progress
+                .map(|(done, total)| StatusProgress { done, total }),
+            url: report.url,
+            updated_at: Some(report.updated_at),
+            stopping: Some(report.stopping),
+            service_log,
+            application_log_dir,
+            service_manager: None,
+            last_exit: None,
+        },
+        None => StatusOutput {
+            role,
+            state: if enabled {
+                StatusState::NotResponding
+            } else {
+                StatusState::Stopped
+            },
+            pid: None,
+            phase: None,
+            detail: None,
+            progress: None,
+            url: None,
+            updated_at: None,
+            stopping: None,
+            service_log,
+            application_log_dir,
+            service_manager: service_manager
+                .map(|output| output.trim().to_owned())
+                .filter(|output| !output.is_empty()),
+            last_exit: last_failed_exit(home, role).map(LastExit::from),
+        },
+    }
+}
+
+async fn collect_status(home: &Path, role: ServiceRole) -> StatusOutput {
+    let report = request(home, role, false).await.ok();
+    let enabled = report.is_none() && path(home, role, "enabled").exists();
+    let service_manager = if enabled {
+        // Optional diagnostic: still emit the determined not-responding status if the
+        // service manager probe fails or times out.
+        native::status(home, role).await.ok()
+    } else {
+        None
+    };
+    build_status(home, role, report, enabled, service_manager)
+}
+
+fn display_logs(home: &Path, role: ServiceRole) {
+    let (service_log, application_log_dir) = log_paths(home, role);
+    println!("Service stdout/stderr: {}", service_log.display());
     println!(
-        "Service stdout/stderr: {}",
-        path(home, role, "log").display()
+        "Application logs: {} (codesesh-*.log)",
+        application_log_dir.display()
     );
-    println!("Application logs: {} (codesesh-*.log)", directory.display());
 }
 
 pub async fn dispatch(args: &crate::options::Args, home: &Path) -> Result<bool> {
@@ -225,8 +356,16 @@ pub async fn dispatch(args: &crate::options::Args, home: &Path) -> Result<bool> 
         !args.watch || action == Action::Status,
         "--watch is only supported with status"
     );
+    ensure!(
+        !args.json || action == Action::Status,
+        "--json is only supported with status"
+    );
+    ensure!(
+        !(args.watch && args.json),
+        "--watch and --json cannot be used together"
+    );
     match action {
-        Action::Status => show_status(home, role, args.watch).await?,
+        Action::Status => show_status(home, role, args.watch, args.json).await?,
         Action::Open => open_console(home, role).await?,
         Action::Start | Action::Stop | Action::Restart => {
             start_or_stop(args, home, role, action).await?
@@ -235,7 +374,12 @@ pub async fn dispatch(args: &crate::options::Args, home: &Path) -> Result<bool> 
     Ok(true)
 }
 
-async fn show_status(home: &Path, role: ServiceRole, watch: bool) -> Result<()> {
+async fn show_status(home: &Path, role: ServiceRole, watch: bool, json: bool) -> Result<()> {
+    if json {
+        let status = collect_status(home, role).await;
+        println!("{}", serde_json::to_string(&status)?);
+        return Ok(());
+    }
     display_logs(home, role);
     if watch && request(home, role, false).await.is_ok() {
         return watch_status(home, role, None).await;
@@ -251,10 +395,7 @@ async fn show_status(home: &Path, role: ServiceRole, watch: bool) -> Result<()> 
                 println!("{}: stopped", role.name());
                 println!("Start with: codesesh {} start", role.name());
             }
-            if let Ok(bytes) = std::fs::read(path(home, role, "last.json"))
-                && let Ok(last) = serde_json::from_slice::<Report>(&bytes)
-                && last.phase == Phase::Failed
-            {
+            if let Some(last) = last_failed_exit(home, role) {
                 println!("Last exit: {} — {}", last.phase, last.detail);
             }
         }
@@ -667,5 +808,142 @@ mod tests {
         rotate_service_log(&log, 10).unwrap();
         assert!(!log.exists());
         assert_eq!(std::fs::read(&backup).unwrap(), b"new-oversized-log");
+    }
+
+    #[test]
+    fn status_output_serializes_running_stopped_and_not_responding_states() {
+        use clap::Parser;
+        use serde_json::json;
+
+        let home = tempfile::tempdir().unwrap();
+        let config = Configuration {
+            version: 1,
+            args: crate::options::Args::parse_from(["codesesh", "hub", "start"]),
+            directory: home.path().into(),
+            environment: [("CODESESH_LOG_DIR".into(), "custom-logs".into())].into(),
+        };
+        write_private(
+            &path(home.path(), ServiceRole::Hub, "json"),
+            &serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+
+        let expected_service_log = path(home.path(), ServiceRole::Hub, "log")
+            .to_string_lossy()
+            .into_owned();
+        let expected_app_logs = home
+            .path()
+            .join("custom-logs")
+            .to_string_lossy()
+            .into_owned();
+
+        let failed_last = Report {
+            pid: 99,
+            phase: Phase::Failed,
+            detail: "Address already in use".into(),
+            progress: None,
+            url: None,
+            updated_at: 1_700_000_000_000,
+            stopping: false,
+        };
+        write_private(
+            &path(home.path(), ServiceRole::Hub, "last.json"),
+            &serde_json::to_vec(&failed_last).unwrap(),
+        )
+        .unwrap();
+
+        let running = build_status(
+            home.path(),
+            ServiceRole::Hub,
+            Some(Report {
+                pid: 4242,
+                phase: Phase::DirectoryMigration,
+                detail: "Migrating".into(),
+                progress: Some((3, 10)),
+                url: Some("http://127.0.0.1:4521".into()),
+                updated_at: 1_700_000_001_000,
+                stopping: true,
+            }),
+            true,
+            Some("ignored".into()),
+        );
+        assert_eq!(
+            serde_json::to_value(&running).unwrap(),
+            json!({
+                "role": "hub",
+                "state": "running",
+                "pid": 4242,
+                "phase": "directory-migration",
+                "detail": "Migrating",
+                "progress": { "done": 3, "total": 10 },
+                "url": "http://127.0.0.1:4521",
+                "updated_at": 1_700_000_001_000_i64,
+                "stopping": true,
+                "service_log": expected_service_log,
+                "application_log_dir": expected_app_logs,
+            })
+        );
+
+        let not_responding = build_status(
+            home.path(),
+            ServiceRole::Hub,
+            None,
+            true,
+            Some("state = not running\n".into()),
+        );
+        assert_eq!(
+            serde_json::to_value(&not_responding).unwrap(),
+            json!({
+                "role": "hub",
+                "state": "not-responding",
+                "service_log": expected_service_log,
+                "application_log_dir": expected_app_logs,
+                "service_manager": "state = not running",
+                "last_exit": {
+                    "pid": 99,
+                    "phase": "failed",
+                    "detail": "Address already in use",
+                    "updated_at": 1_700_000_000_000_i64,
+                },
+            })
+        );
+
+        let stopped_after_failure = build_status(home.path(), ServiceRole::Hub, None, false, None);
+        assert_eq!(
+            serde_json::to_value(&stopped_after_failure).unwrap(),
+            json!({
+                "role": "hub",
+                "state": "stopped",
+                "service_log": expected_service_log,
+                "application_log_dir": expected_app_logs,
+                "last_exit": {
+                    "pid": 99,
+                    "phase": "failed",
+                    "detail": "Address already in use",
+                    "updated_at": 1_700_000_000_000_i64,
+                },
+            })
+        );
+
+        let clean_last = Report {
+            phase: Phase::Stopped,
+            detail: "Service exited normally".into(),
+            ..failed_last
+        };
+        write_private(
+            &path(home.path(), ServiceRole::Hub, "last.json"),
+            &serde_json::to_vec(&clean_last).unwrap(),
+        )
+        .unwrap();
+        let stopped_clean = build_status(home.path(), ServiceRole::Hub, None, false, None);
+        assert_eq!(
+            serde_json::to_value(&stopped_clean).unwrap(),
+            json!({
+                "role": "hub",
+                "state": "stopped",
+                "service_log": expected_service_log,
+                "application_log_dir": expected_app_logs,
+            })
+        );
     }
 }
