@@ -1172,6 +1172,5 @@ export const messages = {
     "按 Shift+Enter 进入完整搜索以使用筛选或更改时间范围。",
     "Shift+Enter で詳細検索を開き、フィルターや期間を変更できます。",
   ],
-  "Copy resume command": ["复制继续会话命令", "再開コマンドをコピー"],
   "Select a session to preview": ["选择一个会话以预览", "プレビューするセッションを選択"],
 } as const;

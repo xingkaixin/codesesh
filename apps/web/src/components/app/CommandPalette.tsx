@@ -19,8 +19,6 @@ import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
 import { findAgent, type AgentCatalog } from "../../lib/agents";
 import { fetchSearchResults } from "../../lib/api";
-import { buildResumeCommand } from "../../lib/build-resume-command";
-import { writeToClipboard } from "../../lib/clipboard";
 import { formatCompact, formatInt, formatRelativeTime, formatUsd } from "../../lib/format";
 import { resolveProjectDisplayName } from "../../lib/projects";
 import { searchResultPath } from "../../lib/search";
@@ -32,8 +30,6 @@ import { BUTTON_OUTLINE_CLASS, BUTTON_PRIMARY_CLASS } from "../ui/dialog-styles"
 import {
   ArrowUpRight,
   Bookmark,
-  Check,
-  Copy,
   Folder,
   LayoutDashboard,
   LoaderCircle,
@@ -144,7 +140,6 @@ export function CommandPalette({
   const [remoteSearch, setRemoteSearch] = useState<RemoteSearchState | null>(null);
   const [remoteRecent, setRemoteRecent] = useState<RemoteRecentState | null>(null);
   const [searchRetryNonce, setSearchRetryNonce] = useState(0);
-  const [copiedResultKey, setCopiedResultKey] = useState<string | null>(null);
 
   if (open !== wasOpen) {
     setWasOpen(open);
@@ -153,7 +148,6 @@ export function CommandPalette({
       setQuery("");
       setSelectedIndex(0);
       setRemoteSearch(null);
-      setCopiedResultKey(null);
     }
   }
 
@@ -162,12 +156,6 @@ export function CommandPalette({
       suppressFinalFocusRef.current = false;
     }
   }, [open]);
-
-  useEffect(() => {
-    if (!copiedResultKey) return;
-    const timerId = window.setTimeout(() => setCopiedResultKey(null), 1500);
-    return () => window.clearTimeout(timerId);
-  }, [copiedResultKey]);
 
   const trimmedQuery = query.trim();
   const windowFrom = timeWindow?.from;
@@ -476,17 +464,6 @@ export function CommandPalette({
   const selectedAgentLabel = selectedSession
     ? (selectedAgent?.displayName ?? selectedSession.reference.agentName)
     : "";
-  const selectedResultKey = selectedSession
-    ? getSessionReferenceKey(selectedSession.reference)
-    : null;
-  const selectedResumeCommand = selectedSession
-    ? buildResumeCommand({
-        resumeCommandPrefix: selectedAgent?.resumeCommandPrefix ?? null,
-        sessionId: selectedSession.reference.sessionId,
-        directory: selectedSession.session.directory,
-      })
-    : null;
-  const resumeCopied = Boolean(selectedResultKey && copiedResultKey === selectedResultKey);
 
   return (
     <Dialog.Root open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
@@ -881,37 +858,6 @@ export function CommandPalette({
                         Enter
                       </kbd>
                     </button>
-                    {selectedResumeCommand && selectedResultKey ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void writeToClipboard(selectedResumeCommand).then((ok) => {
-                            if (ok) setCopiedResultKey(selectedResultKey);
-                          });
-                        }}
-                        aria-label={
-                          resumeCopied
-                            ? t("Resume command copied: {0}", [selectedResumeCommand])
-                            : t("Copy resume command: {0}", [selectedResumeCommand])
-                        }
-                        className={cn(
-                          "inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-medium motion-hover focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
-                          resumeCopied
-                            ? "border-[var(--positive)] bg-[var(--positive-soft)] text-[var(--positive)]"
-                            : "border-[var(--console-border-strong)] bg-[var(--console-surface)] text-[var(--console-text)] hover:bg-[var(--console-surface-muted)]",
-                        )}
-                      >
-                        {resumeCopied ? (
-                          <Check aria-hidden="true" className="size-3.5 shrink-0" />
-                        ) : (
-                          <Copy aria-hidden="true" className="size-3.5 shrink-0" />
-                        )}
-                        <span>{resumeCopied ? t("Copied") : t("Copy resume command")}</span>
-                        <span className="sr-only" aria-live="polite">
-                          {resumeCopied ? t("Resume command copied") : ""}
-                        </span>
-                      </button>
-                    ) : null}
                   </div>
                 </>
               ) : selectedItem?.kind === "nav" ? (

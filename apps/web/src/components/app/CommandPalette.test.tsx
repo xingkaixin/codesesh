@@ -323,14 +323,8 @@ describe("CommandPalette", () => {
     });
   });
 
-  it("copies the resume command from the preview pane when supported and hides it otherwise", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
-
-    const resumable = makeSearchResult(
+  it("renders session metadata and open action in the preview pane", async () => {
+    const first = makeSearchResult(
       "claude-1",
       "claudecode",
       { matchType: "recent", snippet: "" },
@@ -344,33 +338,15 @@ describe("CommandPalette", () => {
         },
       },
     );
-    const nonResumable = makeSearchResult("codex-1", "codex", {
-      matchType: "recent",
-      snippet: "",
-    });
 
-    renderPalette({ recentSessions: [resumable, nonResumable] });
+    renderPalette({ recentSessions: [first] });
 
     const preview = screen.getByRole("complementary", { name: "Result preview" });
     expect(within(preview).getByText(/8 messages/)).toBeTruthy();
     expect(within(preview).getByText(/\$1\.25/)).toBeTruthy();
     expect(within(preview).getByText("Claude Code")).toBeTruthy();
     expect(within(preview).getByText("proj-claude-1")).toBeTruthy();
-
-    const copyButton = within(preview).getByRole("button", { name: /Copy resume command/ });
-    fireEvent.click(copyButton);
-
-    await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith("cd '/repo/app' && claude --resume 'claude-1'");
-      expect(within(preview).getByText("Copied")).toBeTruthy();
-    });
-
-    // Move selection to the agent without resumeCommandPrefix; button should not render.
-    const input = screen.getByRole("combobox", { name: "Search Sessions" });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    expect(
-      within(preview).getByRole("heading", { level: 3, name: "Session codex-1" }),
-    ).toBeTruthy();
+    expect(within(preview).getByRole("button", { name: /Open session/ })).toBeTruthy();
     expect(within(preview).queryByRole("button", { name: /Copy resume command/ })).toBeNull();
   });
 });
