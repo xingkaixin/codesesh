@@ -1,5 +1,36 @@
 # Changelog
 
+## [1.5.5] - 2026-12-11
+
+本版新增只读 CLI 查询命令（`codesesh search`、`codesesh show`）与本地 stdio MCP 服务（`codesesh mcp`），将 Web 界面全局搜索升级为悬浮即时命令面板，在首页总览补充「最近会话」与「工作类型」分布卡片，将会话详情顶部统计压缩为紧凑信息条并全面优化文本溢出体验；同时限制了 SQLite WAL 文件残留体积、补齐 Hub/Worker 状态 `--json` 输出，并减少了项目识别阶段多余的 `git` 子进程调用。（#983、#985–#992、#994–#1003）
+
+### 功能
+
+- 新增本地只读 CLI 查询子命令（`codesesh search`、`codesesh show`）与本地 stdio MCP 服务（`codesesh mcp`，提供 `search_sessions`、`get_session`、`list_projects` 与 `file_history` 工具）；以只读方式读取本地缓存与 `state.db` 定价覆盖，空闲单机环境下支持安全增量刷新，同时不触碰 Hub/Worker 数据目录与 Agent 原始历史。（#1001）
+- 将 `⌘K` / `Ctrl+K` 与侧边栏搜索入口升级为悬浮即时命令面板（`CommandPalette`），支持防抖实时 `/api/search`、空输入展示最近会话/收藏/快捷导航、异步刷新保持键盘选中项、桌面端实时预览面板，以及一键进入完整搜索页。（#1000）
+- 在 `DashboardAggregate` 中新增 `smartTagDistribution`（`DashboardSmartTagStat`），在全局总览页新增「最近会话」与支持点击下钻搜索的「工作类型」分布面板，并将 `SidebarFooter` 与 `MobileUtilityMenu` 中的定价入口拆分为独立按钮。（#1002）
+- 将会话详情页顶部 4 张统计卡片与 Markdown 复制/下载栏合并为紧凑 Meta Ribbon 信息条，对齐加载骨架屏，并为触屏设备补充点击展开/收起的指标说明提示（`openOnPress`）。（#999）
+- 优化 Web 界面各处的文本与组件溢出处理：新增中间省略路径与模型 ID 的 `SmartMiddleText`、仅在溢出时显示的条件提示 `OverflowTooltip` / `OverflowTooltipGroup`、带边缘渐隐与滚动箭头的 `ScrollFadeStrip` 标签条、可折叠中间层级的面包屑（`···`）、紧凑 KPI 数值悬停提示以及项目多 Agent 的 `+N` 弹层。（#987）
+
+### 修复
+
+- 为 `codesesh hub status --json` 与 `codesesh worker status --json` 补齐合法的机器可读 JSON 输出（即使服务管理器探测失败也完整输出 `not-responding` JSON 状态），并拒绝 `--json` 与非 `status` 子命令或 `--watch` 的无效组合。（#998）
+- 为所有可写 SQLite WAL 连接（`codesesh.db`、`worker.db`、`state.db` 与内存索引连接）设置 `PRAGMA journal_size_limit = 8388608`（8 MiB），并保留退出时的被动 checkpoint，使检查点后超大的 `-wal` 文件及时截断而不阻塞活跃读连接。（#997）
+
+### 性能
+
+- 避免项目身份探测时多余的 `git` 子进程派生：当 `.git/config` 解析正常但无 `remote.origin.url`，或启用了 `extensions.worktreeConfig` 但不存在 `config.worktree` 时不再回退调用 `git`，并按 `.git` 祖先根目录缓存探测结果。（#996）
+
+### 构建
+
+- 更新 Rust、npm 与 GitHub Actions 依赖：随 `rustls` 0.23.48 将 `codesesh-cli` 的加密后端从弃用的 `ring` 切换至 `aws_lc_rs`，升级 `icu_collator` 至 2.4.1、`sha2` 至 0.11.3、`windows-sys` 至 0.101.0、`@tanstack/react-query` 至 5.108.6、`tailwind-merge` 至 3.7.3、`astro` 至 7.4.14、`vite` 至 8.4.1，以及工作区开发与 CI 工具链（`oxlint`、`oxfmt`、`playwright`、`turbo`、`prettier`、`mbx`、`actions/setup-node`、`softprops/action-gh-release`）。（#983、#988–#992、#994、#995）
+
+### 文档
+
+- 同步 `README.md`、`README_CN.md`、`crates/codesesh-cli/README.md`、`docs/architecture.md` 与 `docs/product.md`，补齐命令面板、总览工作类型与最近会话、CLI `search`/`show` 查询以及 `codesesh mcp` 服务说明。（#1003）
+- 完善产品站指南内链轮转（`GuideLayout.astro`、`Footer.astro`、`llms.txt`、`llms-full.txt`、`index.md`），优化中英日三语 Claude Code、Codex、Cursor 与 OpenCode 指南的 SEO 元数据与归档路径说明。（#986）
+- 精简与审计 Agent 和工程文档，并在 CI 中加入文档索引与生成契约的自动校验。（#985）
+
 ## [1.5.4] - 2026-12-04
 
 本版为 Web 界面带来移动端适配与可安装的 PWA 外壳，新增多地址 `--host` 绑定、Tailscale 远程访问支持与显式 `--no-auth` 开关，大幅降低后端查询延迟、网络传输体积与前端打包大小，并消除了控制台与产品站的布局偏移问题。（#972–#981）

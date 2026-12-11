@@ -101,6 +101,37 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.5.5",
+        date: "2026-12-11",
+        title: "CLI queries, local MCP server, instant command palette, and sharper workspaces",
+        summary:
+          "CodeSesh 1.5.5 brings local AI coding history directly to your terminal and coding agents with read-only search/show commands and a stdio MCP server, upgrades Cmd/Ctrl+K into a floating instant command palette with live preview, enriches the Dashboard with recent sessions and work types, compacts session headers while refining text overflow, and bounds SQLite WAL disk growth.",
+        direction:
+          "Make past coding sessions effortlessly reachable wherever you work—inside the browser, from the terminal, or directly inside your AI coding agent—while staying strictly read-only and light on local resources.",
+        highlights: [
+          {
+            title: "Read-only CLI queries and local stdio MCP server",
+            description:
+              "Run codesesh search and codesesh show right from your shell, or connect AI coding agents via codesesh mcp to search sessions, read transcripts, list projects, and inspect file history without modifying any original agent files.",
+          },
+          {
+            title: "Floating instant command palette with live preview",
+            description:
+              "Press Cmd/Ctrl+K anywhere in the Web UI to search live without leaving your current page. Empty queries surface recent sessions, bookmarks, and quick navigation, desktop screens show a live preview pane, and Shift+Enter escalates to full-page search.",
+          },
+          {
+            title: "Richer Dashboard, compact session headers, and cleaner overflow",
+            description:
+              "The Dashboard now shows recent sessions and a clickable work-types breakdown alongside a standalone Pricing button. Session details merge stats and Markdown export into a slim top ribbon, while long paths, model names, breadcrumbs, and chip strips truncate cleanly with tooltips only when clipped.",
+          },
+          {
+            title: "Bounded WAL disk usage, quieter Git probing, and JSON service status",
+            description:
+              "SQLite caches cap WAL retention to 8 MiB after checkpoints, project scanning skips unnecessary Git subprocesses, and codesesh hub/worker status --json returns reliable machine-readable output for scripts and automation.",
+          },
+        ],
+      },
+      {
         version: "1.5.4",
         date: "2026-12-04",
         title: "Mobile PWA experience, Tailscale multi-host access, and faster, steadier pages",
@@ -1222,6 +1253,37 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.5.5",
+        date: "2026-12-11",
+        title: "只读 CLI 查询、本地 MCP 服务、悬浮即时命令面板与更利落的界面",
+        summary:
+          "CodeSesh 1.5.5 把本地编码历史直接带进终端与 AI Agent 工作流：新增只读的 search/show 命令和本地 stdio MCP 服务，将 Cmd/Ctrl+K 升级为带实时预览的悬浮命令面板，在首页总览加入最近会话与工作类型分布，压缩会话顶部信息条并全面优化长文本溢出，同时限制了 SQLite WAL 文件增长并补齐服务状态的 JSON 输出。",
+        direction:
+          "让过往编码会话无论在浏览器、命令行还是 AI 编程 Agent 中都能随手检索和复用，同时始终保持只读安全与克制的本地资源占用。",
+        highlights: [
+          {
+            title: "只读 CLI 查询与本地 stdio MCP 服务",
+            description:
+              "在终端直接使用 codesesh search 与 codesesh show 检索和查看历史会话，或通过 codesesh mcp 把本地会话搜索、详情读取、项目列表与文件变更历史接入你的 AI 编程 Agent，全程只读不改动原始记录。",
+          },
+          {
+            title: "带实时预览的悬浮即时命令面板",
+            description:
+              "在任意页面按 Cmd/Ctrl+K 即可浮层实时搜索，无需跳离当前上下文；空输入自动列出最近会话、收藏与快捷入口，桌面端同步展示命中摘要预览，按 Shift+Enter 可一键进入完整搜索页。",
+          },
+          {
+            title: "总览增强、紧凑会话顶栏与更清晰的长文本显示",
+            description:
+              "首页新增最近会话列表与可点击下钻的工作类型分布，侧边栏定价入口也独立出来更易触达；会话详情顶部将指标与 Markdown 导出收拢为一行信息条，长路径、模型名、面包屑和标签条在溢出时更易辨认。",
+          },
+          {
+            title: "控制 WAL 磁盘占用、减少 Git 调用并支持服务状态 JSON",
+            description:
+              "本地 SQLite 缓存会在检查点后自动收缩过大的 WAL 文件，项目扫描跳过不必要的 Git 子进程派生，codesesh hub/worker status --json 也能稳定输出便于脚本解析的状态数据。",
+          },
+        ],
+      },
+      {
         version: "1.5.4",
         date: "2026-12-04",
         title: "移动端 PWA 体验、Tailscale 多地址访问，页面更快更稳",
@@ -2316,6 +2378,37 @@ export const changelogCopy = {
       itemsOne: "{count} 件",
     },
     releases: [
+      {
+        version: "1.5.5",
+        date: "2026-12-11",
+        title: "読み取り専用 CLI 検索、ローカル MCP サーバー、即時コマンドパレット",
+        summary:
+          "CodeSesh 1.5.5 では、ターミナルや AI エージェントから履歴を直接参照できる読み取り専用コマンド（search / show）とローカル stdio MCP サーバーを追加しました。さらに Cmd/Ctrl+K をライブプレビュー付きのコマンドパレットへ刷新し、ダッシュボードの拡充、セッション上部バーの省スペース化、省略表示の改善、SQLite WAL サイズ抑制とサービス状態の JSON 出力にも対応しています。",
+        direction:
+          "ブラウザでもターミナルでも AI コーディングエージェントの中からでも、元の履歴を一切書き換えずに必要な過去セッションへすぐ辿り着ける体験を広げていきます。",
+        highlights: [
+          {
+            title: "読み取り専用 CLI クエリとローカル stdio MCP サーバー",
+            description:
+              "シェルから codesesh search / codesesh show でローカル履歴を検索・閲覧できるほか、codesesh mcp を通じて AI コーディングエージェントからセッション検索、内容取得、プロジェクト一覧、ファイル変更履歴を安全に参照できます。",
+          },
+          {
+            title: "ライブプレビュー付きのフローティング・コマンドパレット",
+            description:
+              "Web UI のどこからでも Cmd/Ctrl+K で画面を切り替えずにリアルタイム検索できます。入力前は最近のセッション・ブックマーク・クイック移動を表示し、デスクトップでは右側にプレビューを確認でき、Shift+Enter で詳細検索へ進めます。",
+          },
+          {
+            title: "ダッシュボードの充実、コンパクトなセッションヘッダーと表示改善",
+            description:
+              "ダッシュボードに最近のセッション一覧と検索へ絞り込める作業タイプ別の内訳を追加し、料金設定ボタンを独立させました。セッション詳細は統計と Markdown 出力をスリムな上部バーへ統合し、長いパスやモデル名、パンくずの省略表示も読みやすく整えています。",
+          },
+          {
+            title: "SQLite WAL の肥大化抑制、Git 呼び出し削減、JSON ステータス出力",
+            description:
+              "チェックポイント後に SQLite の WAL ファイルを 8 MiB 以内へ切り詰めてディスク消費を抑え、プロジェクト検出時の不要な Git 起動を削減しました。codesesh hub / worker status --json によりスクリプトからの状態監視も確実に行えます。",
+          },
+        ],
+      },
       {
         version: "1.5.4",
         date: "2026-12-04",
