@@ -1,5 +1,36 @@
 # Changelog
 
+## [1.5.5] - 2026-12-11
+
+This release adds read-only CLI query commands (`codesesh search`, `codesesh show`) and a local stdio MCP server (`codesesh mcp`), upgrades Web UI global search into a floating Instant Command Palette, adds Recent sessions and Work types panels to the Dashboard, compacts the Session Detail header into a Meta Ribbon with structured overflow handling, bounds SQLite WAL retention, adds `--json` output for Hub and Worker status, and trims redundant Git forks during project probing. (#983, #985–#992, #994–#1003)
+
+### Features
+
+- Add local read-only CLI query subcommands (`codesesh search`, `codesesh show`) and a stdio MCP server (`codesesh mcp` exposing `search_sessions`, `get_session`, `list_projects`, and `file_history`), opening SQLite caches and `state.db` pricing overrides read-only with safe incremental refreshes on idle standalone machines while leaving Hub/Worker homes and Agent histories untouched. (#1001)
+- Upgrade `⌘K` / `Ctrl+K` and the sidebar Search button into a floating Instant Command Palette (`CommandPalette`) with debounced live `/api/search`, recent sessions, bookmarks, quick navigation, stable keyboard selection across async updates, a desktop live preview pane, and one-step escalation to full-page search. (#1000)
+- Add `smartTagDistribution` (`DashboardSmartTagStat`) to `DashboardAggregate` and surface **Recent sessions** and **Work types** drill-down panels on the global Dashboard, while decoupling the **Pricing** trigger button in `SidebarFooter` and `MobileUtilityMenu` into a standalone control. (#1002)
+- Merge the Session Detail KPI cards and Markdown copy/download row into a single compact top Meta Ribbon with aligned loading skeletons and touch-friendly press-to-toggle metric tooltips (`openOnPress`). (#999)
+- Refine text and component overflow handling across the Web UI with shared `SmartMiddleText` path/model truncation, conditional `OverflowTooltip` / `OverflowTooltipGroup` tooltips, `ScrollFadeStrip` horizontally scrollable chip bars, collapsible `AppPageHeader` breadcrumbs (`···`), compact KPI numbers with exact tooltips, and `+N` project agent popovers. (#987)
+
+### Bug Fixes
+
+- Support machine-readable `--json` output for `codesesh hub status --json` and `codesesh worker status --json` (preserving valid `not-responding` JSON even if service manager probes fail) and reject invalid `--json` / `--watch --json` flag combinations. (#998)
+- Configure `PRAGMA journal_size_limit = 8388608` (8 MiB) on all read-write SQLite WAL connections (`codesesh.db`, `worker.db`, `state.db`, and index-memory connections) while keeping passive checkpoints on shutdown so oversized `-wal` files truncate after checkpoints without blocking active readers. (#997)
+
+### Performance
+
+- Avoid redundant `git` subprocess forks during project identity probing when `.git/config` parses cleanly without `remote.origin.url` or when `extensions.worktreeConfig` is set without a `config.worktree` file, and cache Git root probes by `.git` ancestor root. (#996)
+
+### Build
+
+- Refresh Rust, npm, and GitHub Actions dependencies: switch `codesesh-cli` from deprecated `rustls::crypto::ring` to `aws_lc_rs` with `rustls` 0.23.48, update `icu_collator` to 2.4.1, `sha2` to 0.11.3, `windows-sys` to 0.101.0, `@tanstack/react-query` to 5.108.6, `tailwind-merge` to 3.7.3, `astro` to 7.4.14, `vite` to 8.4.1, and workspace dev/CI tooling (`oxlint`, `oxfmt`, `playwright`, `turbo`, `prettier`, `mbx`, `actions/setup-node`, `softprops/action-gh-release`). (#983, #988–#992, #994, #995)
+
+### Documentation
+
+- Align `README.md`, `README_CN.md`, `crates/codesesh-cli/README.md`, `docs/architecture.md`, and `docs/product.md` with the Instant Command Palette, Dashboard Recent sessions and Work types panels, CLI `search`/`show` queries, and `codesesh mcp` server. (#1003)
+- Improve product site guide internal linking (`GuideLayout.astro`, `Footer.astro`, `llms.txt`, `llms-full.txt`, `index.md`) and tighten English, Chinese, and Japanese SEO metadata and archive guidance for Claude Code, Codex, Cursor, and OpenCode. (#986)
+- Audit and prune agent/engineering documentation and enforce automated docs index and generated contract checks in CI. (#985)
+
 ## [1.5.4] - 2026-12-04
 
 This release adapts the Web UI for mobile with a floating bottom navigation dock and installable PWA shell, adds multi-host binding, Tailscale remote access support, and an explicit `--no-auth` option, cuts backend query latency, wire bytes, and frontend bundle size, and eliminates layout shifts across the web console and product site. (#972–#981)
