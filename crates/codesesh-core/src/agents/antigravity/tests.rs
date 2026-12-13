@@ -965,12 +965,14 @@ fn unconfirmed_statuses_with_output_stay_unknown_and_interrupted_running_settles
         5,
         bytes(4, [bytes(1, "r-3"), bytes(2, "edit_file")].concat()),
     );
+    let notify = bytes(114, bytes(1, "[board] update"));
     for (idx, kind, status, payload) in [
         (4_i64, 14_i64, 3_i64, user_1),
         (5, 132, 2, run_1),
         (6, 14, 3, user_2),
         (7, 132, 2, run_2),
         (8, 132, 1, run_3),
+        (9, 101, 3, notify),
     ] {
         db.execute(
             "INSERT INTO steps (idx,step_type,status,step_payload) VALUES (?1,?2,?3,?4)",
@@ -1187,6 +1189,20 @@ fn notifications_and_error_notices_parse_without_partial_warnings() {
             bytes(24, bytes(3, bytes(1, "Individual quota reached."))),
         ),
         (5, 17, 3, bytes(24, Vec::new())),
+        (
+            6,
+            17,
+            4,
+            [
+                bytes(
+                    5,
+                    bytes(4, [bytes(1, "cmd-err"), bytes(2, "run_command")].concat()),
+                ),
+                bytes(24, bytes(3, bytes(2, "command failed"))),
+                bytes(31, bytes(2, "command failed")),
+            ]
+            .concat(),
+        ),
     ];
     for (idx, kind, status, payload) in steps {
         db.execute(
@@ -1209,7 +1225,7 @@ fn notifications_and_error_notices_parse_without_partial_warnings() {
     assert!(session.head.summary_files.is_none());
     assert_eq!(session.head.title, "Investigate flaky test");
     let messages = &session.detail.messages;
-    assert_eq!(messages.len(), 4);
+    assert_eq!(messages.len(), 5);
     assert_eq!(messages[0].role, Role::User);
     assert_eq!(messages[0].automated, Some(true));
     assert_eq!(
@@ -1236,6 +1252,14 @@ fn notifications_and_error_notices_parse_without_partial_warnings() {
         messages[3].parts,
         [common::text("Individual quota reached.", None)]
     );
+    assert!(matches!(
+        &messages[4].parts[0],
+        MessagePart::Tool { tool, call_id, state, .. }
+            if tool == "run_command"
+                && call_id.as_deref() == Some("cmd-err")
+                && state.status == ToolPartStatus::Error
+                && state.error == Some(json!("command failed"))
+    ));
 
     let summaries = Connection::open(temp.path().join("conversation_summaries.db")).unwrap();
     summaries
@@ -1253,7 +1277,7 @@ fn notifications_and_error_notices_parse_without_partial_warnings() {
         )
         .unwrap();
     db.execute(
-        "INSERT INTO steps (idx,step_type,status,step_payload) VALUES (6,14,3,?1)",
+        "INSERT INTO steps (idx,step_type,status,step_payload) VALUES (7,14,3,?1)",
         [bytes(19, bytes(2, "Manual follow-up prompt"))],
     )
     .unwrap();

@@ -518,7 +518,7 @@ fn parse(
                 }
                 Some((Role::Assistant, parts, false))
             }
-            17 => {
+            17 if !has_tool_call(&metadata.call) => {
                 let Some(text) = step.notice.and_then(error_notice_text) else {
                     continue;
                 };
@@ -651,17 +651,9 @@ fn parse(
         (!summary.parent.is_empty() && summary.parent != id).then_some(summary.agent_name.as_str());
     let title = common::title(&[Some(&title), agent_name, prompt, automated_prompt]);
     stats.message_count = messages.len();
-    let (created, updated) = messages
-        .iter()
-        .map(|message| message.time_created)
-        .filter(|&t| t > 0.0)
-        .fold(None, |acc: Option<(f64, f64)>, t| {
-            Some(match acc {
-                Some((min, max)) => (min.min(t), max.max(t)),
-                None => (t, t),
-            })
-        })
-        .map_or((time, time), |(min, max)| (min, max.max(time)));
+    let times = messages.iter().map(|message| message.time_created);
+    let created = times.clone().fold(time, f64::min);
+    let updated = times.fold(time, f64::max);
     let mut session = common::finish(
         path,
         ctx.agent,
@@ -681,6 +673,16 @@ fn parse(
         session.detail.head = session.head.clone();
     }
     Ok(Some(session))
+}
+
+fn has_tool_call(call: &Option<proto::ToolCall>) -> bool {
+    call.as_ref().is_some_and(|call| {
+        call.name.as_deref().is_some_and(|name| !name.is_empty())
+            || call
+                .secondary_name
+                .as_deref()
+                .is_some_and(|name| !name.is_empty())
+    })
 }
 
 fn tool_status(status: i64, has_error: bool) -> ToolPartStatus {
@@ -1185,7 +1187,7 @@ fn resolve_uncached_directory(
         };
         let step = proto::Step::decode(payload)
             .with_context(|| format!("invalid Antigravity step {index} in {}", path.display()))?;
-        if matches!(kind, 15 | 17 | 23 | 101) {
+        if matches!(kind, 15 | 23 | 101) {
             continue;
         }
         let has_text = if kind == 14

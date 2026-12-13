@@ -35,6 +35,7 @@ pub(crate) fn pending<'a>(
 pub(crate) fn settle_interrupted(messages: &mut [Message]) {
     let Some(turn) = messages.iter().rposition(|message| {
         message.role == Role::User
+            && message.automated != Some(true)
             && message
                 .parts
                 .iter()
