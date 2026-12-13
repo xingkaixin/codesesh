@@ -158,6 +158,10 @@ fn content(value: &Value) -> String {
     }
 }
 
+fn text_parts(value: &Value, time: f64) -> Vec<MessagePart> {
+    text_part(&content(value), time).into_iter().collect()
+}
+
 fn image_part(item: &Value, time: f64) -> Option<MessagePart> {
     let data = item["data"]
         .as_str()
@@ -288,7 +292,7 @@ fn nested_tool_part(
     parent_call_id: &str,
     index: usize,
     ts: f64,
-) -> Result<Option<MessagePart>> {
+) -> Option<MessagePart> {
     let field = |key: &str| {
         nested
             .and_then(|v| v.get(key))
@@ -297,7 +301,7 @@ fn nested_tool_part(
     };
     let tool = field("name").and_then(Value::as_str).unwrap_or("").trim();
     if tool.is_empty() {
-        return Ok(None);
+        return None;
     }
     let call_id = field("id")
         .and_then(Value::as_str)
@@ -329,33 +333,13 @@ fn nested_tool_part(
         _ if error.is_some() => ToolPartStatus::Error,
         _ => ToolPartStatus::Completed,
     };
-    let output = match field("output")
-        .or_else(|| field("result"))
-        .or_else(|| field("content"))
-    {
-        Some(v)
-            if v.is_string()
-                || v.as_array().is_some_and(|items| {
-                    items
-                        .iter()
-                        .all(|item| item.is_object() && item.get("type").is_some())
-                }) =>
-        {
-            let parts = content_parts(v, ts);
-            (!parts.is_empty())
-                .then(|| serde_json::to_value(parts))
-                .transpose()?
-        }
-        Some(v) => Some(v.clone()),
-        None => None,
-    };
     let mut metadata = serde_json::Map::new();
     for key in ["durationMs", "cost", "argumentsBytes"] {
         if let Some(value) = field(key) {
             metadata.insert(key.into(), value.clone());
         }
     }
-    Ok(Some(MessagePart::Tool {
+    Some(MessagePart::Tool {
         title: Some(format!("Tool: {tool}")),
         tool: tool.to_owned(),
         call_id,
@@ -363,11 +347,11 @@ fn nested_tool_part(
         state: Box::new(ToolState {
             status,
             input: Some(input),
-            output,
+            output: None,
             error,
             metadata: (!metadata.is_empty()).then_some(Value::Object(metadata)),
         }),
-    }))
+    })
 }
 
 fn nested_tool_parts(
@@ -375,7 +359,7 @@ fn nested_tool_parts(
     parent_tool: &str,
     parent_call_id: &str,
     ts: f64,
-) -> Result<Vec<MessagePart>> {
+) -> Vec<MessagePart> {
     let nested_calls = raw["nestedCalls"]["calls"].as_array();
     let is_codemode = parent_tool.eq_ignore_ascii_case("codemode")
         || raw["toolName"]
@@ -385,7 +369,7 @@ fn nested_tool_parts(
         .then(|| raw["details"]["calls"].as_array())
         .flatten();
     if nested_calls.is_none_or(Vec::is_empty) && detail_calls.is_none_or(Vec::is_empty) {
-        return Ok(Vec::new());
+        return Vec::new();
     }
     let nested_slice = nested_calls.map(Vec::as_slice).unwrap_or(&[]);
     let mut nested_by_id = HashMap::<&str, usize>::new();
@@ -414,7 +398,7 @@ fn nested_tool_parts(
                 &nested_slice[n]
             });
             if let Some(part) =
-                nested_tool_part(nested, Some(detail), parent_call_id, parts.len(), ts)?
+                nested_tool_part(nested, Some(detail), parent_call_id, parts.len(), ts)
             {
                 parts.push(part);
             }
@@ -424,15 +408,15 @@ fn nested_tool_parts(
         if consumed[idx] {
             continue;
         }
-        if let Some(part) = nested_tool_part(Some(nested), None, parent_call_id, parts.len(), ts)? {
+        if let Some(part) = nested_tool_part(Some(nested), None, parent_call_id, parts.len(), ts) {
             parts.push(part);
         }
     }
-    Ok(parts)
+    parts
 }
 
-fn assistant_parts(value: &Value, time: f64) -> Vec<MessagePart> {
-    if let Some(s) = value.as_str() {
+fn assistant_parts(value: &Value, time: f64, is_pi: bool) -> Vec<MessagePart> {
+    if is_pi && let Some(s) = value.as_str() {
         return text_part(s, time).into_iter().collect();
     }
     let mut parts = Vec::new();
@@ -471,11 +455,138 @@ fn assistant_parts(value: &Value, time: f64) -> Vec<MessagePart> {
                     }),
                 });
             }
-            Some("image") => parts.extend(image_part(item, time)),
+            Some("image") if is_pi => parts.extend(image_part(item, time)),
             _ => {}
         }
     }
     parts
+}
+
+struct AssistantUsage {
+    tokens: Option<MessageTokens>,
+    cost: Option<f64>,
+    cost_source: Option<CostSource>,
+    cost_inputs: Vec<crate::pricing::CostInput>,
+    model_tokens: f64,
+}
+
+#[derive(Default)]
+struct PrunedUsage {
+    input: f64,
+    output: f64,
+    cache_read: f64,
+    cache_create: f64,
+    cost: f64,
+    estimated: bool,
+    cost_inputs: Vec<crate::pricing::CostInput>,
+}
+
+impl PrunedUsage {
+    fn record(&mut self, usage: AssistantUsage) {
+        if let Some(tokens) = usage.tokens {
+            self.input += tokens.input.unwrap_or(0.0);
+            self.output += tokens.output.unwrap_or(0.0) + tokens.reasoning.unwrap_or(0.0);
+            self.cache_read += tokens.cache_read.unwrap_or(0.0);
+            self.cache_create += tokens.cache_create.unwrap_or(0.0);
+        }
+        self.cost += usage.cost.unwrap_or(0.0);
+        self.estimated |= usage.cost_source == Some(CostSource::Estimated);
+        self.cost_inputs.extend(usage.cost_inputs);
+    }
+
+    fn record_assistant(
+        &mut self,
+        raw: &Value,
+        pricing: &Pricing,
+        models: &mut BTreeMap<String, f64>,
+    ) {
+        let model = raw["model"].as_str().map(|s| s.trim().to_owned());
+        let usage = assistant_usage(raw, model.as_deref(), pricing, true);
+        if usage.model_tokens > 0.0
+            && let Some(model) = model.filter(|s| !s.is_empty())
+        {
+            *models.entry(model).or_default() += usage.model_tokens;
+        }
+        self.record(usage);
+    }
+}
+
+fn assistant_usage(
+    raw: &Value,
+    model: Option<&str>,
+    pricing: &Pricing,
+    is_pi: bool,
+) -> AssistantUsage {
+    let u = &raw["usage"];
+    let number = |key: &str| {
+        if is_pi {
+            u[key]
+                .as_f64()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(0.0)
+        } else {
+            u[key].as_f64().unwrap_or(0.0)
+        }
+    };
+    let (input, output, read, write) = (
+        number("input"),
+        number("output"),
+        number("cacheRead"),
+        number("cacheWrite"),
+    );
+    let reasoning = if is_pi { number("reasoning") } else { 0.0 };
+    // Pi's usage.output already includes usage.reasoning; split them so pricing
+    // and receipt totals (which sum output + reasoning) do not double-count.
+    let visible_output = if is_pi {
+        (output - reasoning).max(0.0)
+    } else {
+        output
+    };
+    let tokens = MessageTokens {
+        input: Some(input + read + write),
+        output: Some(visible_output),
+        reasoning: (reasoning > 0.0).then_some(reasoning),
+        cache_read: (read != 0.0).then_some(read),
+        cache_create: (write != 0.0).then_some(write),
+        cache_create_1h: None,
+    };
+    let recorded = coerced_number(&u["cost"]["total"]).filter(|v| v.is_finite() && *v != 0.0);
+    let has_usage = if is_pi {
+        input > 0.0 || visible_output > 0.0 || reasoning > 0.0 || read > 0.0 || write > 0.0
+    } else {
+        ["input", "output", "cacheRead", "cacheWrite"]
+            .iter()
+            .any(|key| u[key].as_f64().is_some())
+    };
+    let mut cost_inputs = Vec::new();
+    let cost = recorded.or_else(|| {
+        if !has_usage {
+            return None;
+        }
+        pricing.estimate_tracked(model, &tokens, 0.0, &mut cost_inputs)
+    });
+    let cost_source = if recorded.is_some() {
+        recorded.filter(|v| *v > 0.0).map(|_| CostSource::Recorded)
+    } else {
+        cost.map(|_| CostSource::Estimated)
+    };
+    let model_tokens = if is_pi {
+        u["totalTokens"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(input + visible_output + reasoning + read + write)
+    } else {
+        u["totalTokens"]
+            .as_f64()
+            .unwrap_or(input + output + read + write)
+    };
+    AssistantUsage {
+        tokens: has_usage.then_some(tokens),
+        cost,
+        cost_source,
+        cost_inputs,
+        model_tokens,
+    }
 }
 
 fn subagent_parent_stem(path: &Path) -> Option<&Path> {
@@ -561,6 +672,7 @@ fn parse_as(
     pricing: &Pricing,
     root: &Path,
 ) -> Result<Option<SessionDetail>> {
+    let is_pi = agent == "pi";
     let file = File::open(path).with_context(|| format!("reading {}", path.display()))?;
     let mut header = None;
     let mut slot_title = None;
@@ -599,7 +711,7 @@ fn parse_as(
         } else if record["type"] == "title" {
             slot_title = title(&text(&record["title"]));
         } else {
-            let context_edit = (record["type"] == "context_edit")
+            let context_edit = (is_pi && record["type"] == "context_edit")
                 .then(|| {
                     let target = record["targetId"].as_str()?.trim();
                     let replacement = record.get("replacement")?.clone();
@@ -665,7 +777,15 @@ fn parse_as(
     let mut prompt_title = None;
     let mut messages = Vec::<Message>::new();
     let mut models = BTreeMap::<String, f64>::new();
+    let mut pruned = PrunedUsage::default();
     let mut tools = tool_calls::ToolCalls::new();
+    let parts_for = |value: &Value, ts: f64| {
+        if is_pi {
+            content_parts(value, ts)
+        } else {
+            text_parts(value, ts)
+        }
+    };
     let mut reader = BufReader::with_capacity(64 * 1024, File::open(path)?);
     let mut line = String::new();
     let mut position = 0;
@@ -689,8 +809,13 @@ fn parse_as(
         let ts = time(&entry);
         updated = updated.max(ts);
         let id = entry["id"].as_str().unwrap_or("").to_owned();
+        let kind = entry["type"].as_str().unwrap_or("");
+        let raw = &entry["message"];
         let replacement = context_edits.get(id.as_str()).copied();
         if replacement.is_some_and(Value::is_null) {
+            if kind == "message" && raw["role"] == "assistant" {
+                pruned.record_assistant(raw, pricing, &mut models);
+            }
             continue;
         }
         if entry["type"] == "session_info"
@@ -698,8 +823,6 @@ fn parse_as(
         {
             explicit_title = Some(value);
         }
-        let kind = entry["type"].as_str().unwrap_or("");
-        let raw = &entry["message"];
         if prompt_title.is_none() && kind == "message" && raw["role"] == "user" {
             prompt_title = title(&content(effective_content(&raw["content"], replacement)));
         }
@@ -709,88 +832,43 @@ fn parse_as(
                     id,
                     Role::User,
                     ts,
-                    content_parts(effective_content(&raw["content"], replacement), ts),
+                    parts_for(effective_content(&raw["content"], replacement), ts),
                 ),
                 "custom" if raw["display"] == true => {
                     let mut m = message(
                         id,
                         Role::User,
                         ts,
-                        content_parts(effective_content(&raw["content"], replacement), ts),
+                        parts_for(effective_content(&raw["content"], replacement), ts),
                     );
                     m.automated = Some(true);
                     m
                 }
                 "assistant" => {
                     let mut parts =
-                        assistant_parts(effective_content(&raw["content"], replacement), ts);
-                    if parts.is_empty() && replacement.is_none() && raw["stopReason"] == "error" {
+                        assistant_parts(effective_content(&raw["content"], replacement), ts, is_pi);
+                    if is_pi && replacement.is_none() && raw["stopReason"] == "error" {
                         parts.extend(text_part(&text(&raw["errorMessage"]), ts));
                     }
                     if parts.is_empty() {
+                        if is_pi {
+                            pruned.record_assistant(raw, pricing, &mut models);
+                        }
                         continue;
                     }
                     let mut m = message(id, Role::Assistant, ts, parts);
                     m.agent = Some(agent.into());
                     m.model = raw["model"].as_str().map(|s| s.trim().into());
                     m.provider = raw["provider"].as_str().map(str::to_owned);
-                    let u = &raw["usage"];
-                    let number = |key: &str| {
-                        u[key]
-                            .as_f64()
-                            .filter(|v| v.is_finite() && *v >= 0.0)
-                            .unwrap_or(0.0)
-                    };
-                    let (input, output, read, write, reasoning) = (
-                        number("input"),
-                        number("output"),
-                        number("cacheRead"),
-                        number("cacheWrite"),
-                        number("reasoning"),
-                    );
-                    // Pi's usage.output already includes usage.reasoning; split them so pricing
-                    // and receipt totals (which sum output + reasoning) do not double-count.
-                    let visible_output = (output - reasoning).max(0.0);
-                    let tokens = MessageTokens {
-                        input: Some(input + read + write),
-                        output: Some(visible_output),
-                        reasoning: (reasoning > 0.0).then_some(reasoning),
-                        cache_read: (read != 0.0).then_some(read),
-                        cache_create: (write != 0.0).then_some(write),
-                        cache_create_1h: None,
-                    };
-                    let recorded =
-                        coerced_number(&u["cost"]["total"]).filter(|v| v.is_finite() && *v != 0.0);
-                    let has_usage = input > 0.0
-                        || visible_output > 0.0
-                        || reasoning > 0.0
-                        || read > 0.0
-                        || write > 0.0;
-                    m.cost = recorded.or_else(|| {
-                        if !has_usage {
-                            return None;
-                        }
-                        pricing.estimate_tracked(
-                            m.model.as_deref(),
-                            &tokens,
-                            0.0,
-                            &mut m.cost_inputs,
-                        )
-                    });
-                    m.cost_source = if recorded.is_some() {
-                        recorded.filter(|v| *v > 0.0).map(|_| CostSource::Recorded)
-                    } else {
-                        m.cost.map(|_| CostSource::Estimated)
-                    };
-                    m.tokens = has_usage.then_some(tokens);
-                    let total = u["totalTokens"]
-                        .as_f64()
-                        .filter(|v| v.is_finite() && *v >= 0.0)
-                        .unwrap_or(input + visible_output + reasoning + read + write);
-                    if total > 0.0
+                    let usage = assistant_usage(raw, m.model.as_deref(), pricing, is_pi);
+                    m.tokens = usage.tokens;
+                    m.cost = usage.cost;
+                    m.cost_source = usage.cost_source;
+                    m.cost_inputs = usage.cost_inputs;
+                    if usage.model_tokens > 0.0
                         && let Some(model) = m.model.as_ref().filter(|s| !s.is_empty())
                     {
-                        *models.entry(model.clone()).or_default() += total;
+                        *models.entry(model.clone()).or_default() += usage.model_tokens;
                     }
                     m
                 }
@@ -810,10 +888,10 @@ fn parse_as(
                                 ToolPartStatus::Completed
                             };
                             let result_content = effective_content(&raw["content"], replacement);
-                            let output_parts = content_parts(result_content, ts);
+                            let output_parts = parts_for(result_content, ts);
                             let output_empty = output_parts.is_empty();
                             state.output = Some(serde_json::to_value(output_parts)?);
-                            if is_error {
+                            if is_pi && is_error {
                                 state.error = raw
                                     .get("error")
                                     .or_else(|| raw.get("errorMessage"))
@@ -828,10 +906,10 @@ fn parse_as(
                             }
                             state.status = status;
                             state.metadata = raw.get("details").cloned();
-                            parent_tool = Some(tool.clone());
+                            parent_tool = is_pi.then(|| tool.clone());
                         }
                         if let Some(parent_tool) = parent_tool {
-                            let expanded = nested_tool_parts(raw, &parent_tool, &call_id, ts)?;
+                            let expanded = nested_tool_parts(raw, &parent_tool, &call_id, ts);
                             if !expanded.is_empty() {
                                 let added = expanded.len();
                                 messages[msg_idx]
@@ -904,7 +982,7 @@ fn parse_as(
             }
             let custom = kind == "custom_message";
             let parts = if custom {
-                content_parts(effective_content(&entry["content"], replacement), ts)
+                parts_for(effective_content(&entry["content"], replacement), ts)
             } else {
                 text_part(&text(&entry["summary"]), ts)
                     .into_iter()
@@ -970,14 +1048,30 @@ fn parse_as(
         messages,
         models,
     );
-    // common::stats sums only MessageTokens.output; add reasoning back so session
-    // total_output_tokens matches Pi's total output and analytics attribution reconciles.
-    let reasoning_tokens: f64 = detail
-        .messages
-        .iter()
-        .filter_map(|message| message.tokens.as_ref()?.reasoning)
-        .sum();
-    detail.head.stats.total_output_tokens += reasoning_tokens;
+    if is_pi {
+        // common::stats sums only MessageTokens.output; add reasoning back so session
+        // total_output_tokens matches Pi's total output and analytics attribution reconciles.
+        let reasoning_tokens: f64 = detail
+            .messages
+            .iter()
+            .filter_map(|message| message.tokens.as_ref()?.reasoning)
+            .sum();
+        detail.head.stats.total_input_tokens += pruned.input;
+        detail.head.stats.total_output_tokens += reasoning_tokens + pruned.output;
+        let cache_read =
+            detail.head.stats.total_cache_read_tokens.unwrap_or(0.0) + pruned.cache_read;
+        detail.head.stats.total_cache_read_tokens = (cache_read != 0.0).then_some(cache_read);
+        let cache_create =
+            detail.head.stats.total_cache_create_tokens.unwrap_or(0.0) + pruned.cache_create;
+        detail.head.stats.total_cache_create_tokens = (cache_create != 0.0).then_some(cache_create);
+        detail.head.stats.total_cost += pruned.cost;
+        detail.head.stats.cost_inputs.extend(pruned.cost_inputs);
+        if pruned.estimated {
+            detail.head.stats.cost_source = Some(CostSource::Estimated);
+        } else if detail.head.stats.cost_source.is_none() && detail.head.stats.total_cost > 0.0 {
+            detail.head.stats.cost_source = Some(CostSource::Recorded);
+        }
+    }
     if agent == "omp" {
         detail.head.parent_reference = super::omp::parent(path);
     } else if agent == "pi" {
@@ -1318,7 +1412,19 @@ mod tests {
             }),
             json!({"type":"context_edit","id":"prune","parentId":"partial","timestamp":1004,"targetId":"partial","replacement":null}),
             json!({
-                "type":"message","id":"a1","parentId":"prune","timestamp":1005,
+                "type":"message","id":"pruned-billed","parentId":"prune","timestamp":1004.5,
+                "message":{
+                    "role":"assistant","model":"gemini-3.8-flash","stopReason":"error",
+                    "usage":{
+                        "input":1000,"output":200,"cacheRead":300,"cacheWrite":0,
+                        "reasoning":200,"totalTokens":1500,"cost":{"total":0.012}
+                    },
+                    "content":[{"type":"thinking","thinking":"abandoned thought"}]
+                }
+            }),
+            json!({"type":"context_edit","id":"prune-billed","parentId":"pruned-billed","timestamp":1004.6,"targetId":"pruned-billed","replacement":null}),
+            json!({
+                "type":"message","id":"a1","parentId":"prune-billed","timestamp":1005,
                 "message":{
                     "role":"assistant","model":"gpt-5.4",
                     "content":[{"type":"toolCall","id":"c1","name":"read","arguments":{"path":"a.rs"}}]
@@ -1346,6 +1452,23 @@ mod tests {
         let detail = &sessions[0].detail;
         assert_eq!(detail.head.title, "Edited prompt");
         assert!(detail.head.stats.cost_inputs.is_empty());
+        assert_eq!(detail.head.stats.total_input_tokens, 1300.0);
+        assert_eq!(detail.head.stats.total_output_tokens, 200.0);
+        assert_eq!(detail.head.stats.total_cache_read_tokens, Some(300.0));
+        assert_eq!(detail.head.stats.total_cost, 0.012);
+        assert_eq!(detail.head.stats.cost_source, Some(CostSource::Recorded));
+        assert_eq!(
+            detail.head.model_usage.as_ref().unwrap()["gemini-3.8-flash"],
+            1500.0
+        );
+        assert!(
+            !detail
+                .head
+                .model_usage
+                .as_ref()
+                .unwrap()
+                .contains_key("gemini-4-neon")
+        );
         let ids: Vec<&str> = detail.messages.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["u1", "a1", "a2", "cm1"]);
         assert!(matches!(
@@ -1526,7 +1649,7 @@ mod tests {
                     "nestedCalls":{
                         "complete":true,
                         "calls":[
-                            {"id":"cm1/1","name":"read","status":"ok","arguments":{"path":"AGENTS.md"},"durationMs":4,"output":"hello"},
+                            {"id":"cm1/1","name":"read","status":"ok","arguments":{"path":"AGENTS.md"},"durationMs":4},
                             {"id":"cm1/2","name":"write","status":"ok","argumentsBytes":32000,"durationMs":2},
                             {"id":"cm1/3","name":"edit","status":"error","arguments":{"path":"src/lib.rs","edits":[{"oldText":"a","newText":"b"}]},"durationMs":1,"error":"oldText not found"}
                         ]
@@ -1563,7 +1686,7 @@ mod tests {
         };
         assert_eq!(tool, "read");
         assert_eq!(state.input, Some(json!({"path": "AGENTS.md"})));
-        assert_eq!(state.output.as_ref().unwrap()[0]["text"], "hello");
+        assert_eq!(state.output, None);
 
         let MessagePart::Tool { tool, state, .. } = &parts[2] else {
             panic!("expected write child part");
@@ -1629,13 +1752,25 @@ mod tests {
                     "content":[]
                 }
             }),
+            json!({
+                "type":"message","id":"partial-err","parentId":"terminal-err","timestamp":1005,
+                "message":{
+                    "role":"assistant","model":"gpt-5.4","stopReason":"error",
+                    "errorMessage":"Provider stopped with: MALFORMED_FUNCTION_CALL",
+                    "usage":{"input":100,"output":50,"cacheRead":0,"cacheWrite":0,"reasoning":20,"totalTokens":150,"cost":{"total":0}},
+                    "content":[
+                        {"type":"thinking","thinking":"Checking command"},
+                        {"type":"text","text":"Partial reply before failure"}
+                    ]
+                }
+            }),
         ];
         write_jsonl(&root.path().join("session.jsonl"), &records);
 
         let sessions = scan(root.path(), &Pricing::bundled()).unwrap();
         let detail = &sessions[0].detail;
         let ids: Vec<&str> = detail.messages.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, vec!["u", "terminal-err"]);
+        assert_eq!(ids, vec!["u", "terminal-err", "partial-err"]);
         assert!(matches!(
             &detail.messages[1].parts[0],
             MessagePart::Text { text, .. } if text == "429 Rate limit exceeded"
@@ -1644,6 +1779,23 @@ mod tests {
         assert_eq!(detail.messages[1].cost, None);
         assert_eq!(detail.messages[1].cost_source, None);
         assert!(detail.messages[1].cost_inputs.is_empty());
-        assert!(detail.head.stats.cost_inputs.is_empty());
+        assert_eq!(detail.messages[2].parts.len(), 3);
+        assert!(matches!(
+            &detail.messages[2].parts[0],
+            MessagePart::Reasoning { text, .. } if text == "Checking command"
+        ));
+        assert!(matches!(
+            &detail.messages[2].parts[1],
+            MessagePart::Text { text, .. } if text == "Partial reply before failure"
+        ));
+        assert!(matches!(
+            &detail.messages[2].parts[2],
+            MessagePart::Text { text, .. } if text == "Provider stopped with: MALFORMED_FUNCTION_CALL"
+        ));
+        assert_eq!(detail.head.stats.cost_inputs.len(), 1);
+        assert_eq!(
+            detail.head.stats.cost_inputs[0].model.as_deref(),
+            Some("gpt-5.4")
+        );
     }
 }
