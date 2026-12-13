@@ -83,13 +83,13 @@ fn assistant_part(value: &Value) -> Option<MessagePart> {
         _ => text(format!("[Unknown content] {}", describe(value)), None),
     }
 }
-pub(super) fn message(row: &Value) -> Result<Option<Message>> {
+pub(super) fn message(row: &Value, parts: &[Value]) -> Result<Option<Message>> {
     let raw: Value = serde_json::from_str(row["data"].as_str().unwrap_or(""))?;
     if !raw.is_object() {
         bail!("Invalid OpenCode V2 message: {}", string(&row["id"]));
     }
     let kind = string(&row["type"]);
-    if kind == "idle" {
+    if matches!(kind.as_str(), "idle" | "model-switched") {
         return Ok(None);
     }
     let mut m = empty_message(row);
@@ -152,7 +152,11 @@ pub(super) fn message(row: &Value) -> Result<Option<Message>> {
             }
         }
         "assistant" => {
-            let Some(contents) = raw["content"].as_array() else {
+            let contents = if !parts.is_empty() {
+                parts
+            } else if let Some(contents) = raw["content"].as_array() {
+                contents.as_slice()
+            } else {
                 bail!("Invalid OpenCode V2 content: {}", m.id);
             };
             m.parts = contents.iter().filter_map(assistant_part).collect();

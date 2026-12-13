@@ -336,19 +336,6 @@ fn fingerprints(
     }
     Ok(hashes)
 }
-fn value_as_cow(value: ValueRef<'_>) -> std::borrow::Cow<'_, str> {
-    match value {
-        ValueRef::Null => std::borrow::Cow::Borrowed(""),
-        ValueRef::Text(bytes) => String::from_utf8_lossy(bytes),
-        ValueRef::Integer(n) => std::borrow::Cow::Owned(n.to_string()),
-        ValueRef::Real(n) => std::borrow::Cow::Owned(n.to_string()),
-        ValueRef::Blob(bytes) => {
-            let value = Value::Array(bytes.iter().copied().map(Value::from).collect());
-            std::borrow::Cow::Owned(value.to_string())
-        }
-    }
-}
-
 fn value_as_opt_string(value: ValueRef<'_>) -> Option<String> {
     match value {
         ValueRef::Text(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
@@ -515,6 +502,26 @@ fn table_fingerprints(
                     if let Some(id) = message_sessions.get(message_id.as_ref())
                         && let Some(hash) = hashes.get_mut(id)
                     {
+                        hash_row(hash, 2, names, row)?;
+                    }
+                    Ok(())
+                },
+            )?;
+        } else if table(db, "session_part")? {
+            let mut part_column: Option<Option<usize>> = None;
+            paging::scoped_query(
+                db,
+                "SELECT * FROM session_part ORDER BY session_id,message_id,ordinal",
+                "session_id",
+                scope,
+                |names, row| {
+                    let session_index = *part_column
+                        .get_or_insert_with(|| names.iter().rposition(|name| name == "session_id"));
+                    let session_id = match session_index {
+                        Some(index) => value_as_cow(row.get_ref(index)?),
+                        None => std::borrow::Cow::Borrowed(""),
+                    };
+                    if let Some(hash) = hashes.get_mut(session_id.as_ref()) {
                         hash_row(hash, 2, names, row)?;
                     }
                     Ok(())

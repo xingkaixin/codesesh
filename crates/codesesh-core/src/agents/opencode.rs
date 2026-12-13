@@ -103,6 +103,9 @@ fn layout(db: &Connection, supports_v2: bool) -> Result<Layout> {
         bail!("OpenCode V2 session_message table is missing");
     }
     db.prepare("SELECT id, session_id, type, seq, time_created, time_updated, data FROM session_message LIMIT 0")?;
+    if table(db, "session_part")? {
+        db.prepare("SELECT message_id, session_id, ordinal, data FROM session_part LIMIT 0")?;
+    }
     if !table(db, "session")? {
         return Ok(Layout::V2);
     }
@@ -134,6 +137,18 @@ fn layout(db: &Connection, supports_v2: bool) -> Result<Layout> {
     } else {
         Layout::Migrating(legacy)
     })
+}
+fn value_as_cow(value: ValueRef<'_>) -> std::borrow::Cow<'_, str> {
+    match value {
+        ValueRef::Null => std::borrow::Cow::Borrowed(""),
+        ValueRef::Text(bytes) => String::from_utf8_lossy(bytes),
+        ValueRef::Integer(n) => std::borrow::Cow::Owned(n.to_string()),
+        ValueRef::Real(n) => std::borrow::Cow::Owned(n.to_string()),
+        ValueRef::Blob(bytes) => {
+            let value = Value::Array(bytes.iter().copied().map(Value::from).collect());
+            std::borrow::Cow::Owned(value.to_string())
+        }
+    }
 }
 fn string(value: &Value) -> String {
     match value {
@@ -392,6 +407,37 @@ fn read_v2(
         scope,
     )?;
     let selected = selected_ids(&sessions, true, true);
+    let mut parts_by_message: HashMap<String, Vec<Value>> = HashMap::new();
+    if !changed.is_empty() && table(db, "session_part")? {
+        paging::scoped_query(
+            db,
+            "SELECT message_id,session_id,data FROM session_part ORDER BY session_id,message_id,ordinal",
+            "session_id",
+            Some(changed),
+            |_, row| {
+                let session_id = value_as_cow(row.get_ref(1)?);
+                if !selected.contains(session_id.as_ref()) || !changed.contains(session_id.as_ref())
+                {
+                    return Ok(());
+                }
+                let message_id = value_as_cow(row.get_ref(0)?);
+                let raw_data = match row.get_ref(2)? {
+                    ValueRef::Text(bytes) => String::from_utf8_lossy(bytes),
+                    ValueRef::Null => std::borrow::Cow::Borrowed(""),
+                    _ => bail!("Invalid OpenCode V2 part: {message_id}"),
+                };
+                let raw: Value = serde_json::from_str(&raw_data)?;
+                if !raw.is_object() {
+                    bail!("Invalid OpenCode V2 part: {message_id}");
+                }
+                parts_by_message
+                    .entry(message_id.into_owned())
+                    .or_default()
+                    .push(raw);
+                Ok(())
+            },
+        )?;
+    }
     let mut by_session: HashMap<String, Vec<Message>> = HashMap::new();
     for row in paging::scoped_rows(
         db,
@@ -400,12 +446,12 @@ fn read_v2(
         Some(changed),
     )? {
         let id = string(&row["session_id"]);
-        if selected.contains(&id)
-            && changed.contains(&id)
-            && let Some(mut message) = content::v2_message(&row)?
-        {
-            pricing.apply_message_cost(&mut message);
-            by_session.entry(id).or_default().push(message);
+        if selected.contains(&id) && changed.contains(&id) {
+            let parts = parts_by_message.remove(&string(&row["id"]));
+            if let Some(mut message) = content::v2_message(&row, parts.as_deref().unwrap_or(&[]))? {
+                pricing.apply_message_cost(&mut message);
+                by_session.entry(id).or_default().push(message);
+            }
         }
     }
     let mut result = Vec::new();
