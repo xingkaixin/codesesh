@@ -288,7 +288,7 @@
       "usage": "full",
       "recordedCost": false,
       "toolResults": true,
-      "reasoning": false,
+      "reasoning": true,
       "sessionTree": true
     }
   },
@@ -305,7 +305,7 @@
       "usage": "full",
       "recordedCost": false,
       "toolResults": true,
-      "reasoning": false,
+      "reasoning": true,
       "sessionTree": true
     }
   },

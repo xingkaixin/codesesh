@@ -73,8 +73,8 @@ Run `codesesh hub` for a query-only Web UI and pair an independent `codesesh wor
 | DSH             | Supported       | ✓     | —             | ✓            | ✓         | ✓            | —      |
 | DeepChat        | Supported       | ✓     | —             | ✓            | ✓         | ✓            | —      |
 | Cherry Studio   | Supported       | ✓     | ✓             | ✓            | ✓         | —            | —      |
-| Antigravity Desktop | Partial support | ✓     | —             | ✓            | —         | ✓            | —      |
-| Antigravity CLI | Partial support | ✓     | —             | ✓            | —         | ✓            | —      |
+| Antigravity Desktop | Partial support | ✓     | —             | ✓            | ✓         | ✓            | —      |
+| Antigravity CLI | Partial support | ✓     | —             | ✓            | ✓         | ✓            | —      |
 | Gemini CLI      | Supported       | ✓     | —             | ✓            | ✓         | ✓            | ✓      |
 
 <!-- repo-fact:agents:end -->
