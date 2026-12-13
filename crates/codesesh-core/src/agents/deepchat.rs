@@ -490,7 +490,6 @@ fn scan_connection(
                 if let Some(children) = message_subagents.get(&mid)
                     && children.len() == 1
                     && let Some(child_id) = children.iter().next()
-                    && selected.contains(child_id)
                 {
                     m.subagent_id = Some(child_id.clone());
                 }

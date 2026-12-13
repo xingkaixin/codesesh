@@ -89,14 +89,16 @@ fn resolves_imgcache_images_safely_and_links_single_child_subagent_delegations()
         parent_session_id TEXT NOT NULL,
         child_session_id TEXT
       );
-      INSERT INTO new_sessions (id,agent_id,title,project_dir,parent_session_id) VALUES
-        ('parent','deepchat','Parent','/work',NULL),
-        ('child-1','deepchat','Child 1','/work',NULL),
-        ('child-2','deepchat','Child 2','/work','parent');
+      INSERT INTO new_sessions (id,agent_id,title,project_dir,parent_session_id,is_draft) VALUES
+        ('parent','deepchat','Parent','/work',NULL,0),
+        ('child-1','deepchat','Child 1','/work',NULL,0),
+        ('child-2','deepchat','Child 2','/work','parent',0),
+        ('child-draft','deepchat','Child Draft','/work','parent',1);
       INSERT INTO deepchat_messages (id,session_id,order_seq,role,content,metadata,created_at,updated_at) VALUES
         ('u1','parent',1,'user','{"text":"Inspect"}','{}',1000,1000),
         ('a1','parent',2,'assistant','[]','{}',2000,2000),
         ('a2','parent',3,'assistant','[]','{}',3000,3000),
+        ('a3','parent',4,'assistant','[]','{}',4000,4000),
         ('cu1','child-1',1,'user','{"text":"Sub 1"}','{}',2100,2100),
         ('cu2','child-2',1,'user','{"text":"Sub 2"}','{}',3100,3100);
       INSERT INTO deepchat_user_messages VALUES ('u1','Inspect'),('cu1','Sub 1'),('cu2','Sub 2');
@@ -108,8 +110,9 @@ fn resolves_imgcache_images_safely_and_links_single_child_subagent_delegations()
         ('a1',3,'tool_call','success','tc1','deepchat_subagents','{"operation":"spawn"}','{"payload":{"value":{"delegation":{"id":"del-1","childSessionId":null}}}}',2000),
         ('a1',4,'tool_call','success','tc1b','deepchat_subagents','{"operation":"inspect"}','{"payload":{"value":{"delegation":{"id":"del-2","childSessionId":"child-2"}}}}',2000),
         ('a2',0,'tool_call','success','tc2','deepchat_subagents','{"operation":"spawn"}','{"payload":{"value":{"delegation":{"id":"del-1","childSessionId":null}}}}',3000),
-        ('a2',1,'tool_call','success','tc3','deepchat_subagents','{"operation":"spawn"}','{"payload":{"value":{"delegation":{"id":"del-2","childSessionId":null}}}}',3000);
-      INSERT INTO live_delegations VALUES ('del-1','parent','child-1'),('del-2','parent','child-2');
+        ('a2',1,'tool_call','success','tc3','deepchat_subagents','{"operation":"spawn"}','{"payload":{"value":{"delegation":{"id":"del-2","childSessionId":null}}}}',3000),
+        ('a3',0,'tool_call','success','tc4','deepchat_subagents','{"operation":"spawn"}','{"payload":{"value":{"delegation":{"id":"del-draft","childSessionId":null}}}}',4000);
+      INSERT INTO live_delegations VALUES ('del-1','parent','child-1'),('del-2','parent','child-2'),('del-draft','parent','child-draft');
     "#).unwrap();
     drop(db);
 
@@ -124,6 +127,7 @@ fn resolves_imgcache_images_safely_and_links_single_child_subagent_delegations()
         .unwrap();
     let a1 = &parent.detail.messages[1];
     let a2 = &parent.detail.messages[2];
+    let a3 = &parent.detail.messages[3];
     // Only the valid imgcache file resolves; missing and path-traversal images are omitted.
     assert_eq!(a1.parts.len(), 3);
     assert_eq!(
@@ -135,9 +139,11 @@ fn resolves_imgcache_images_safely_and_links_single_child_subagent_delegations()
             time_created: Some(2000.0),
         }
     );
-    // Non-spawn operations (inspect) do not affect single-spawn subagent linking.
+    // Non-spawn operations (inspect) do not affect single-spawn subagent linking,
+    // and unique spawn IDs are preserved even while the child session is still a draft.
     assert_eq!(a1.subagent_id.as_deref(), Some("child-1"));
     assert_eq!(a2.subagent_id, None);
+    assert_eq!(a3.subagent_id.as_deref(), Some("child-draft"));
     // Missing new_sessions.parent_session_id falls back to live_delegations in full and selected scans.
     assert_eq!(
         child1
