@@ -32,10 +32,10 @@ pub(crate) fn pending<'a>(
 
 // A live session may still be running its last calls; once the user has
 // started another turn, calls before it will never report a result.
-pub(crate) fn settle_interrupted(messages: &mut [Message]) {
+pub(crate) fn settle_interrupted(messages: &mut [Message], ignore_automated: bool) {
     let Some(turn) = messages.iter().rposition(|message| {
         message.role == Role::User
-            && message.automated != Some(true)
+            && (!ignore_automated || message.automated != Some(true))
             && message
                 .parts
                 .iter()
@@ -117,7 +117,7 @@ mod tests {
         pending(&calls, &mut messages, "reused").unwrap().status = ToolPartStatus::Completed;
         assert!(pending(&calls, &mut messages, "reused").is_none());
 
-        settle_interrupted(&mut messages);
+        settle_interrupted(&mut messages, false);
         assert_eq!(status(&messages, 0, 2), ToolPartStatus::Unknown);
         assert_eq!(status(&messages, 1, 1), ToolPartStatus::Completed);
         assert_eq!(status(&messages, 3, 1), ToolPartStatus::Running);

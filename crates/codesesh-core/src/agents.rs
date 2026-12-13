@@ -232,7 +232,11 @@ pub(crate) fn complete_projections_with_previous(
     previous: Option<(&crate::model::ProjectIdentity, Option<&str>)>,
 ) {
     let source_updated_at = session.head.time_updated;
-    tool_calls::settle_interrupted(&mut session.detail.messages);
+    let ignore_automated = matches!(
+        session.head.reference.agent_name.as_str(),
+        "antigravity" | "antigravity-cli"
+    );
+    tool_calls::settle_interrupted(&mut session.detail.messages, ignore_automated);
     let smart_tags = smart_tags::classify(&session.detail.messages);
     let remotes = crate::projects::normalize_git_remotes(&session.head.recorded_git_remotes);
     let projection = crate::projects::compute_identity_projection_with_context(
