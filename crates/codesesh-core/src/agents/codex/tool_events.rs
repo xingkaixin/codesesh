@@ -225,6 +225,7 @@ impl ToolEvents {
         status: ToolPartStatus,
         output: &Value,
         messages: &mut [Message],
+        tools: &tool_calls::ToolCalls,
     ) {
         let Some(scope) = self.running_cells.remove(cell_id) else {
             return;
@@ -232,6 +233,7 @@ impl ToolEvents {
         self.pending
             .retain(|entry| !scope.decoded.contains(&entry.position));
         let error = (status == ToolPartStatus::Error).then(|| output.clone());
+        let has_output = output.as_array().is_some_and(|items| !items.is_empty());
         if let Some(part_idx) = scope.placeholder
             && let Some(MessagePart::Tool { state, .. }) = messages
                 .get_mut(scope.message)
@@ -241,23 +243,47 @@ impl ToolEvents {
             state.status = status;
             state.output = Some(output.clone());
             state.error = error.clone();
-        }
-        for (msg_idx, part_idx) in scope.decoded {
-            if let Some(MessagePart::Tool { state, .. }) = messages
+        } else if scope.placeholder.is_none()
+            && has_output
+            && let Some(&(msg_idx, part_idx)) = tools.get(&scope.call_id)
+            && let Some(MessagePart::Tool { tool, state, .. }) = messages
                 .get_mut(msg_idx)
                 .and_then(|m| m.parts.get_mut(part_idx))
-                && state.status == ToolPartStatus::Running
+            && tool == "view_image"
+            && state.output.as_ref().is_none_or(Value::is_null)
+        {
+            state.output = Some(output.clone());
+            if status == ToolPartStatus::Error {
+                state.status = ToolPartStatus::Error;
+                state.error = error.clone();
+            }
+        }
+        for (msg_idx, part_idx) in scope.decoded {
+            if let Some(MessagePart::Tool { tool, state, .. }) = messages
+                .get_mut(msg_idx)
+                .and_then(|m| m.parts.get_mut(part_idx))
             {
-                state.status = status;
-                let has_running_placeholder = state
-                    .output
-                    .as_ref()
-                    .is_none_or(|v| v.is_null() || output_is_running_cell(v));
-                if has_running_placeholder {
+                if state.status == ToolPartStatus::Running {
+                    state.status = status;
+                    let has_running_placeholder = state
+                        .output
+                        .as_ref()
+                        .is_none_or(|v| v.is_null() || output_is_running_cell(v));
+                    if has_running_placeholder {
+                        state.output = Some(output.clone());
+                    }
+                    if status == ToolPartStatus::Error && state.error.is_none() {
+                        state.error = error.clone();
+                    }
+                } else if tool == "view_image"
+                    && has_output
+                    && state.output.as_ref().is_none_or(Value::is_null)
+                {
                     state.output = Some(output.clone());
-                }
-                if status == ToolPartStatus::Error && state.error.is_none() {
-                    state.error = error.clone();
+                    if status == ToolPartStatus::Error {
+                        state.status = ToolPartStatus::Error;
+                        state.error = error.clone();
+                    }
                 }
             }
         }
@@ -1773,20 +1799,43 @@ mod tests {
                 "type":"custom_tool_call_output","call_id":"exec-img-opaque",
                 "output":[{"type":"input_image","image_url":"data:image/png;base64,AAABBB=="}]
             }}),
+            // Opaque helper exec running asynchronously: ImageView replaces placeholder while cell is running,
+            // then `wait` delivers the image output.
+            json!({"type":"response_item","timestamp":2200,"payload":{
+                "type":"custom_tool_call","name":"exec","call_id":"exec-img-async",
+                "input":"await eval(load('inspect'))('/work/shot3.png');"
+            }}),
+            json!({"type":"response_item","timestamp":2201,"payload":{
+                "type":"custom_tool_call_output","call_id":"exec-img-async",
+                "output":"Script running with cell ID 42\nWall time 0.1 seconds\nOutput:\n"
+            }}),
+            json!({"type":"event_msg","timestamp":2202,"payload":{"type":"item_completed","item":{
+                "type":"ImageView","id":"exec-iv-3","path":"file:///work/shot3.png"
+            }}}),
+            json!({"type":"response_item","timestamp":2203,"payload":{
+                "type":"function_call","name":"wait","call_id":"wait-img","arguments":"{\"cell_id\":\"42\"}"
+            }}),
+            json!({"type":"response_item","timestamp":2204,"payload":{
+                "type":"function_call_output","call_id":"wait-img",
+                "output":[{"type":"input_image","image_url":"data:image/png;base64,CCCDDD=="}]
+            }}),
         ]);
 
         let tools: Vec<(&str, &ToolState)> = messages
             .iter()
             .flat_map(|m| &m.parts)
             .filter_map(|p| match p {
-                MessagePart::Tool { tool, state, .. } => Some((tool.as_str(), state.as_ref())),
+                MessagePart::Tool { tool, state, .. } if tool == "view_image" => {
+                    Some((tool.as_str(), state.as_ref()))
+                }
                 _ => None,
             })
             .collect();
-        assert_eq!(tools.len(), 2);
+        assert_eq!(tools.len(), 3);
         for (index, (expected_path, expected_data)) in [
             ("/work/shot.png", "iVBORw0KGgo="),
             ("/work/shot2.png", "AAABBB=="),
+            ("/work/shot3.png", "CCCDDD=="),
         ]
         .into_iter()
         .enumerate()

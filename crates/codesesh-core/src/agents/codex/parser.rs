@@ -597,7 +597,7 @@ impl Parser {
                         state.status = wait_status;
                     }
                     if script_status != ToolPartStatus::Running {
-                        tool_events.settle_cell(&cell_id, script_status, &output, messages);
+                        tool_events.settle_cell(&cell_id, script_status, &output, messages, tools);
                     }
                     return;
                 }
