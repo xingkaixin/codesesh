@@ -113,7 +113,7 @@ fn native_tool_results_and_numeric_statuses_map_accurately() {
             "edit_file",
             Vec::new(),
             None,
-            ToolPartStatus::Unknown,
+            ToolPartStatus::Running,
         ),
         (
             132,
@@ -129,7 +129,7 @@ fn native_tool_results_and_numeric_statuses_map_accurately() {
             "run_command",
             Vec::new(),
             None,
-            ToolPartStatus::Unknown,
+            ToolPartStatus::Error,
         ),
         (
             132,
@@ -961,11 +961,16 @@ fn unconfirmed_statuses_with_output_stay_unknown_and_interrupted_running_settles
         5,
         bytes(4, [bytes(1, "r-2"), bytes(2, "run_command")].concat()),
     );
+    let run_3 = bytes(
+        5,
+        bytes(4, [bytes(1, "r-3"), bytes(2, "edit_file")].concat()),
+    );
     for (idx, kind, status, payload) in [
         (4_i64, 14_i64, 3_i64, user_1),
         (5, 132, 2, run_1),
         (6, 14, 3, user_2),
         (7, 132, 2, run_2),
+        (8, 132, 1, run_3),
     ] {
         db.execute(
             "INSERT INTO steps (idx,step_type,status,step_payload) VALUES (?1,?2,?3,?4)",
@@ -991,10 +996,316 @@ fn unconfirmed_statuses_with_output_stay_unknown_and_interrupted_running_settles
         vec![
             ToolPartStatus::Unknown,
             ToolPartStatus::Unknown,
-            ToolPartStatus::Unknown,
+            ToolPartStatus::Error,
             ToolPartStatus::Unknown,
             ToolPartStatus::Unknown,
             ToolPartStatus::Running,
+            ToolPartStatus::Running,
         ]
     );
+}
+
+#[test]
+fn planner_response_extracts_reasoning_text_and_skips_pure_tool_dispatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = fixture(temp.path());
+    let db = Connection::open(&path).unwrap();
+    db.execute("DELETE FROM steps", []).unwrap();
+    db.execute(
+        "INSERT INTO gen_metadata VALUES (0, ?1)",
+        [bytes(
+            1,
+            [varint(3, 7), bytes(19, "gemini-2.5-flash")].concat(),
+        )],
+    )
+    .unwrap();
+    let usage = |response: &str, input, visible, reasoning| {
+        bytes(
+            5,
+            bytes(
+                9,
+                [
+                    varint(1, 7),
+                    varint(2, input),
+                    varint(3, visible + reasoning),
+                    varint(9, reasoning),
+                    varint(10, visible),
+                    bytes(11, response),
+                ]
+                .concat(),
+            ),
+        )
+    };
+    let tool = |id: &str, name: &str| bytes(5, bytes(4, [bytes(1, id), bytes(2, name)].concat()));
+    let steps = [
+        (0_i64, 14_i64, bytes(19, bytes(2, "Inspect code"))),
+        (
+            1,
+            15,
+            [
+                usage("r1", 100, 0, 40),
+                bytes(
+                    20,
+                    [
+                        bytes(3, "Need to read Cargo.toml first."),
+                        bytes(7, bytes(2, "read_file")),
+                    ]
+                    .concat(),
+                ),
+            ]
+            .concat(),
+        ),
+        (2, 132, tool("call-1", "read_file")),
+        (
+            3,
+            15,
+            [
+                usage("r2", 120, 0, 0),
+                bytes(20, bytes(7, bytes(2, "edit_file"))),
+            ]
+            .concat(),
+        ),
+        (4, 132, tool("call-2", "edit_file")),
+        (
+            5,
+            15,
+            [
+                usage("r3", 150, 30, 20),
+                bytes(
+                    20,
+                    [bytes(1, "All done."), bytes(3, "Everything looks clean.")].concat(),
+                ),
+            ]
+            .concat(),
+        ),
+        (6, 15, bytes(20, bytes(3, "\n\n"))),
+    ];
+    for (idx, kind, payload) in steps {
+        db.execute(
+            "INSERT INTO steps (idx,step_type,status,step_payload) VALUES (?1,?2,3,?3)",
+            rusqlite::params![idx, kind, payload],
+        )
+        .unwrap();
+    }
+
+    let sessions = scan_paths(&Pricing::bundled(), &[path], "antigravity-cli").unwrap();
+    let session = &sessions[0];
+    assert!(session.head.summary_files.is_none());
+    let messages = &session.detail.messages;
+    assert_eq!(
+        messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        [
+            "session:0",
+            "session:1",
+            "session:2",
+            "session:4",
+            "session:5"
+        ]
+    );
+    assert_eq!(
+        messages[1].parts,
+        [MessagePart::Reasoning {
+            text: "Need to read Cargo.toml first.".into(),
+            time_created: None,
+        }]
+    );
+    assert_eq!(messages[1].model.as_deref(), Some("gemini-2.5-flash"));
+    assert_eq!(messages[1].tokens.as_ref().unwrap().input, Some(100.0));
+    assert_eq!(messages[1].tokens.as_ref().unwrap().reasoning, Some(40.0));
+
+    assert!(messages[2].tokens.is_none());
+
+    assert_eq!(messages[3].model.as_deref(), Some("gemini-2.5-flash"));
+    assert_eq!(messages[3].tokens.as_ref().unwrap().input, Some(120.0));
+
+    assert_eq!(
+        messages[4].parts,
+        [
+            MessagePart::Reasoning {
+                text: "Everything looks clean.".into(),
+                time_created: None,
+            },
+            common::text("All done.", None),
+        ]
+    );
+    assert_eq!(messages[4].tokens.as_ref().unwrap().input, Some(150.0));
+    assert_eq!(messages[4].tokens.as_ref().unwrap().output, Some(30.0));
+    assert_eq!(messages[4].tokens.as_ref().unwrap().reasoning, Some(20.0));
+
+    assert_eq!(session.head.stats.total_input_tokens, 370.0);
+    assert_eq!(session.head.stats.total_output_tokens, 90.0);
+    assert_eq!(session.head.stats.total_tokens, Some(460.0));
+}
+
+#[test]
+fn notifications_and_error_notices_parse_without_partial_warnings() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = fixture(temp.path());
+    let db = Connection::open(&path).unwrap();
+    db.execute("DELETE FROM steps", []).unwrap();
+    let steps = [
+        (
+            0_i64,
+            101_i64,
+            3_i64,
+            bytes(
+                114,
+                [
+                    bytes(
+                        1,
+                        "[Message] timestamp=2026-11-19T11:38:25Z sender=parent content=Investigate flaky test",
+                    ),
+                    bytes(3, "agent_message"),
+                    bytes(4, bytes(4, "Investigate flaky test")),
+                ]
+                .concat(),
+            ),
+        ),
+        (
+            1,
+            101,
+            3,
+            bytes(114, bytes(1, "[board] the latest message is #5")),
+        ),
+        (2, 101, 5, Vec::new()),
+        (
+            3,
+            17,
+            3,
+            bytes(
+                24,
+                bytes(
+                    3,
+                    bytes(2, "API error (attempt 1): stream idle timeout"),
+                ),
+            ),
+        ),
+        (
+            4,
+            17,
+            3,
+            bytes(24, bytes(3, bytes(1, "Individual quota reached."))),
+        ),
+        (5, 17, 3, bytes(24, Vec::new())),
+    ];
+    for (idx, kind, status, payload) in steps {
+        db.execute(
+            "INSERT INTO steps (idx,step_type,status,step_payload) VALUES (?1,?2,?3,?4)",
+            rusqlite::params![idx, kind, status, payload],
+        )
+        .unwrap();
+    }
+
+    let load = || {
+        scan_paths(
+            &Pricing::bundled(),
+            std::slice::from_ref(&path),
+            "antigravity-cli",
+        )
+        .unwrap()
+        .remove(0)
+    };
+    let session = load();
+    assert!(session.head.summary_files.is_none());
+    assert_eq!(session.head.title, "Investigate flaky test");
+    let messages = &session.detail.messages;
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[0].role, Role::User);
+    assert_eq!(messages[0].automated, Some(true));
+    assert_eq!(
+        messages[0].parts,
+        [common::text("Investigate flaky test", None)]
+    );
+    assert_eq!(messages[1].role, Role::User);
+    assert_eq!(messages[1].automated, Some(true));
+    assert_eq!(
+        messages[1].parts,
+        [common::text("[board] the latest message is #5", None)]
+    );
+    assert_eq!(messages[2].role, Role::Assistant);
+    assert_eq!(messages[2].automated, None);
+    assert_eq!(
+        messages[2].parts,
+        [common::text(
+            "API error (attempt 1): stream idle timeout",
+            None
+        )]
+    );
+    assert_eq!(messages[3].role, Role::Assistant);
+    assert_eq!(
+        messages[3].parts,
+        [common::text("Individual quota reached.", None)]
+    );
+
+    let summaries = Connection::open(temp.path().join("conversation_summaries.db")).unwrap();
+    summaries
+        .execute(
+            "UPDATE conversation_summaries SET parent_conversation_id='parent-id', agent_name='monitor'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(load().head.title, "monitor");
+
+    summaries
+        .execute(
+            "UPDATE conversation_summaries SET parent_conversation_id='', agent_name=''",
+            [],
+        )
+        .unwrap();
+    db.execute(
+        "INSERT INTO steps (idx,step_type,status,step_payload) VALUES (6,14,3,?1)",
+        [bytes(19, bytes(2, "Manual follow-up prompt"))],
+    )
+    .unwrap();
+    assert_eq!(load().head.title, "Manual follow-up prompt");
+}
+
+#[test]
+fn zero_summary_timestamp_falls_back_to_positive_time() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = fixture(temp.path());
+    let summaries = Connection::open(temp.path().join("conversation_summaries.db")).unwrap();
+    summaries
+        .execute(
+            "UPDATE conversation_summaries SET last_modified_time='0001-01-01 00:00:00+00:00'",
+            [],
+        )
+        .unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute("DELETE FROM steps", []).unwrap();
+    db.execute(
+        "INSERT INTO steps (idx,step_type,status,step_payload) VALUES (0,14,3,?1)",
+        [bytes(19, bytes(2, "Hello"))],
+    )
+    .unwrap();
+
+    let without_step_time = scan_paths(
+        &Pricing::bundled(),
+        std::slice::from_ref(&path),
+        "antigravity-cli",
+    )
+    .unwrap()
+    .remove(0);
+    assert!(without_step_time.head.time_created > 0.0);
+    assert!(without_step_time.head.time_updated > 0.0);
+    assert!(without_step_time.detail.messages[0].time_created > 0.0);
+
+    let created_ms = |seconds: u64| bytes(5, bytes(1, [varint(1, seconds), varint(2, 0)].concat()));
+    db.execute("DELETE FROM steps", []).unwrap();
+    db.execute(
+        "INSERT INTO steps (idx,step_type,status,step_payload) VALUES (0,14,3,?1)",
+        [[created_ms(1_790_000_000), bytes(19, bytes(2, "First"))].concat()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO steps (idx,step_type,status,step_payload) VALUES (1,15,3,?1)",
+        [[created_ms(1_790_000_010), bytes(20, bytes(1, "Reply"))].concat()],
+    )
+    .unwrap();
+
+    let with_step_time = scan_paths(&Pricing::bundled(), &[path], "antigravity-cli")
+        .unwrap()
+        .remove(0);
+    assert_eq!(with_step_time.head.time_created, 1_790_000_000_000.0);
+    assert!(with_step_time.head.time_updated >= 1_790_000_010_000.0);
 }

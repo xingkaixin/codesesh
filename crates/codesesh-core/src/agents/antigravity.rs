@@ -405,11 +405,12 @@ fn parse(
         .ok()
         .map(|uris| workspace_paths(uris, path))
         .unwrap_or_default();
-    let time = match chrono::DateTime::parse_from_str(&summary.modified, "%Y-%m-%d %H:%M:%S%.f%:z")
-    {
-        Ok(time) => time.timestamp_millis() as f64,
-        Err(_) => crate::time::file_mtime_ms(path)?,
-    };
+    // Go's zero time ("0001-01-01 ...") parses to a negative Unix timestamp.
+    let time = chrono::DateTime::parse_from_str(&summary.modified, "%Y-%m-%d %H:%M:%S%.f%:z")
+        .ok()
+        .map(|time| time.timestamp_millis() as f64)
+        .filter(|&millis| millis > 0.0)
+        .map_or_else(|| crate::time::file_mtime_ms(path), Ok)?;
     let db = open_readonly_sqlite(path)?;
     db.execute_batch("BEGIN")?;
     if candidates.is_empty() {
@@ -502,18 +503,27 @@ fn parse(
             };
             pending.push((index, created, model, tokens));
         }
-        let part = match kind {
+        let emitted = match kind {
             14 => step.user.and_then(|user| {
                 if candidates.len() > 1 {
                     record_user_context(&user, &normalized_candidates, &mut direct_hits);
                 }
-                user_prompt_text(user).map(|text| (Role::User, common::text(text, None)))
+                user_prompt_text(user)
+                    .map(|text| (Role::User, vec![common::text(text, None)], false))
             }),
-            15 => step
-                .assistant
-                .and_then(|value| value.text)
-                .filter(|text| !text.is_empty())
-                .map(|text| (Role::Assistant, common::text(text, None))),
+            15 => {
+                let parts = planner_parts(step.assistant);
+                if parts.is_empty() {
+                    continue;
+                }
+                Some((Role::Assistant, parts, false))
+            }
+            17 => {
+                let Some(text) = step.notice.and_then(error_notice_text) else {
+                    continue;
+                };
+                Some((Role::Assistant, vec![common::text(text, None)], false))
+            }
             23 => {
                 if let Some(value) = step
                     .title
@@ -524,10 +534,16 @@ fn parse(
                 }
                 continue;
             }
+            101 => {
+                let Some(text) = step.notification.and_then(notification_text) else {
+                    continue;
+                };
+                Some((Role::User, vec![common::text(text, None)], true))
+            }
             _ => None,
         };
         let mut subagent_id = None;
-        let part = part.or_else(|| {
+        let emitted = emitted.or_else(|| {
             let call = metadata.call?;
             let name = call
                 .name
@@ -553,7 +569,7 @@ fn parse(
             }
             Some((
                 Role::Assistant,
-                MessagePart::Tool {
+                vec![MessagePart::Tool {
                     tool: name,
                     call_id: call.id,
                     title: None,
@@ -567,12 +583,14 @@ fn parse(
                             json!({"antigravity_step_type":kind,"antigravity_status":status}),
                         ),
                     }),
-                },
+                }],
+                false,
             ))
         });
-        if let Some((role, part)) = part {
-            let mut message = common::message(format!("{id}:{index}"), role, created, vec![part]);
+        if let Some((role, parts, automated)) = emitted {
+            let mut message = common::message(format!("{id}:{index}"), role, created, parts);
             message.subagent_id = subagent_id;
+            message.automated = automated.then_some(true);
             if message.role == Role::Assistant {
                 message.agent = Some(ctx.agent.into());
                 attach(
@@ -623,19 +641,27 @@ fn parse(
     ctx.resolved.insert(id.clone(), directory.clone());
     let prompt = messages
         .iter()
-        .find(|message| message.role == Role::User)
-        .and_then(|message| message.parts.first())
-        .and_then(|part| match part {
-            MessagePart::Text { text, .. } => Some(text.as_str()),
-            _ => None,
-        });
+        .find(|message| message.role == Role::User && message.automated != Some(true))
+        .and_then(first_text);
+    let automated_prompt = messages
+        .iter()
+        .find(|message| message.role == Role::User && message.automated == Some(true))
+        .and_then(first_text);
     let agent_name =
         (!summary.parent.is_empty() && summary.parent != id).then_some(summary.agent_name.as_str());
-    let title = common::title(&[Some(&title), agent_name, prompt]);
+    let title = common::title(&[Some(&title), agent_name, prompt, automated_prompt]);
     stats.message_count = messages.len();
-    let times = messages.iter().map(|message| message.time_created);
-    let created = times.clone().fold(time, f64::min);
-    let updated = times.fold(time, f64::max);
+    let (created, updated) = messages
+        .iter()
+        .map(|message| message.time_created)
+        .filter(|&t| t > 0.0)
+        .fold(None, |acc: Option<(f64, f64)>, t| {
+            Some(match acc {
+                Some((min, max)) => (min.min(t), max.max(t)),
+                None => (t, t),
+            })
+        })
+        .map_or((time, time), |(min, max)| (min, max.max(time)));
     let mut session = common::finish(
         path,
         ctx.agent,
@@ -662,11 +688,51 @@ fn tool_status(status: i64, has_error: bool) -> ToolPartStatus {
         return ToolPartStatus::Error;
     }
     match status {
-        2 => ToolPartStatus::Running,
+        1 | 2 => ToolPartStatus::Running,
         3 => ToolPartStatus::Completed,
-        4 | 7 => ToolPartStatus::Error,
+        4 | 6 | 7 => ToolPartStatus::Error,
         _ => ToolPartStatus::Unknown,
     }
+}
+
+fn first_text(message: &Message) -> Option<&str> {
+    message.parts.iter().find_map(|part| match part {
+        MessagePart::Text { text, .. } => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+fn planner_parts(response: Option<proto::PlannerResponse>) -> Vec<MessagePart> {
+    let Some(response) = response else {
+        return Vec::new();
+    };
+    let mut parts = Vec::new();
+    if let Some(text) = response.reasoning.filter(|text| !text.trim().is_empty()) {
+        parts.push(MessagePart::Reasoning {
+            text,
+            time_created: None,
+        });
+    }
+    if let Some(text) = response.text.filter(|text| !text.trim().is_empty()) {
+        parts.push(common::text(text, None));
+    }
+    parts
+}
+
+fn error_notice_text(notice: proto::ErrorNotice) -> Option<String> {
+    let error = notice.error?;
+    error
+        .message
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| error.summary.filter(|text| !text.trim().is_empty()))
+}
+
+fn notification_text(notification: proto::Notification) -> Option<String> {
+    notification
+        .detail
+        .and_then(|detail| detail.content)
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| notification.text.filter(|text| !text.trim().is_empty()))
 }
 
 fn tool_output(step: &proto::Step, kind: i64) -> Option<String> {
@@ -1119,23 +1185,16 @@ fn resolve_uncached_directory(
         };
         let step = proto::Step::decode(payload)
             .with_context(|| format!("invalid Antigravity step {index} in {}", path.display()))?;
-        if kind == 23 {
+        if matches!(kind, 15 | 17 | 23 | 101) {
             continue;
         }
-        let has_text = match kind {
-            14 => {
-                if let Some(user) = step.user {
-                    record_user_context(&user, &normalized_candidates, &mut direct_hits);
-                    user_prompt_text(user).is_some()
-                } else {
-                    false
-                }
-            }
-            15 => step
-                .assistant
-                .and_then(|value| value.text)
-                .is_some_and(|text| !text.is_empty()),
-            _ => false,
+        let has_text = if kind == 14
+            && let Some(user) = step.user
+        {
+            record_user_context(&user, &normalized_candidates, &mut direct_hits);
+            user_prompt_text(user).is_some()
+        } else {
+            false
         };
         if !has_text
             && let Some(call) = step.metadata.and_then(|metadata| metadata.call)
