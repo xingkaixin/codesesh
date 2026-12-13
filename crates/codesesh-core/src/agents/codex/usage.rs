@@ -68,6 +68,10 @@ impl Usage {
         }
     }
 
+    pub fn is_replaying(&self) -> bool {
+        self.replaying.is_some()
+    }
+
     pub fn consume(
         &mut self,
         payload: &Value,
@@ -178,7 +182,7 @@ impl Usage {
                 break;
             }
             let message = &mut messages[index];
-            if message.role != Role::Assistant {
+            if message.role != Role::Assistant || message.automated == Some(true) {
                 continue;
             }
             if message.tokens.is_none() {

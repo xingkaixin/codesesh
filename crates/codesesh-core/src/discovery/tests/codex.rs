@@ -261,7 +261,7 @@ fn codex_compression_during_backfill_does_not_remove_prior_batches() {
 
 #[test]
 fn parser_version_upgrade_restarts_nonzero_checkpoint_and_recovers_deleted_worktree_sessions() {
-    assert_eq!(crate::agents::parser_version("codex"), "rust-parser-v11");
+    assert_eq!(crate::agents::parser_version("codex"), "rust-parser-v12");
     assert_eq!(crate::agents::parser_version("grok"), "rust-parser-v13");
     assert_eq!(
         crate::agents::parser_version("antigravity-cli"),
