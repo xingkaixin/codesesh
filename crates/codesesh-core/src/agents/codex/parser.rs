@@ -596,7 +596,9 @@ impl Parser {
                         state.output = Some(output.clone());
                         state.status = wait_status;
                     }
-                    if script_status != ToolPartStatus::Running {
+                    if script_status == ToolPartStatus::Running {
+                        tool_events.note_wait_yield(&cell_id, &output);
+                    } else {
                         tool_events.settle_cell(&cell_id, script_status, &output, messages, tools);
                     }
                     return;

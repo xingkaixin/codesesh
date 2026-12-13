@@ -36,12 +36,27 @@ struct ExecScope {
     message: usize,
     placeholder: Option<usize>,
     decoded: Vec<Position>,
+    yielded_session_ids: Vec<String>,
+    yielded_mentions_session: bool,
+}
+
+impl ExecScope {
+    fn note_yield_output(&mut self, output: &Value) {
+        for id in extract_session_ids(output) {
+            if !self.yielded_session_ids.contains(&id) {
+                self.yielded_session_ids.push(id);
+            }
+        }
+        if !self.yielded_session_ids.is_empty() || output_mentions_session(output) {
+            self.yielded_mentions_session = true;
+        }
+    }
 }
 
 #[derive(Clone)]
 struct BackgroundBash {
     process_id: Option<String>,
-    cmd: String,
+    cmd: Option<String>,
     position: Position,
 }
 
@@ -79,6 +94,8 @@ impl ToolEvents {
             message,
             placeholder,
             decoded,
+            yielded_session_ids: Vec::new(),
+            yielded_mentions_session: false,
         });
     }
 
@@ -90,6 +107,12 @@ impl ToolEvents {
 
     pub fn take_wait_cell(&mut self, call_id: &str) -> Option<String> {
         self.wait_cells.remove(call_id)
+    }
+
+    pub fn note_wait_yield(&mut self, cell_id: &str, output: &Value) {
+        if let Some(scope) = self.running_cells.get_mut(cell_id) {
+            scope.note_yield_output(output);
+        }
     }
 
     pub fn register(&mut self, namespace: &str, name: &str, position: Position) {
@@ -167,11 +190,12 @@ impl ToolEvents {
         } else {
             None
         };
-        let Some(scope) = scope else {
+        let Some(mut scope) = scope else {
             return;
         };
         if status == ToolPartStatus::Running {
             if let Some(cell_id) = cell_id {
+                scope.note_yield_output(output);
                 self.running_cells.insert(cell_id, scope);
             }
             return;
@@ -191,9 +215,16 @@ impl ToolEvents {
         if status != ToolPartStatus::Completed {
             return;
         }
-        let mut session_ids = extract_session_ids(output);
-        let mut mentions_session = !session_ids.is_empty() || output_mentions_session(output);
-        let running_bash: Vec<(String, Position)> = scope
+        let mut session_ids = scope.yielded_session_ids.clone();
+        for id in extract_session_ids(output) {
+            if !session_ids.contains(&id) {
+                session_ids.push(id);
+            }
+        }
+        let mut mentions_session = scope.yielded_mentions_session
+            || !session_ids.is_empty()
+            || output_mentions_session(output);
+        let running_bash: Vec<(Option<String>, Position)> = scope
             .decoded
             .iter()
             .filter_map(|&pos| {
@@ -218,8 +249,9 @@ impl ToolEvents {
                     .input
                     .as_ref()
                     .and_then(|input| input["cmd"].as_str())
-                    .filter(|cmd| !cmd.trim().is_empty())?;
-                Some((cmd.to_owned(), pos))
+                    .filter(|cmd| !cmd.trim().is_empty())
+                    .map(str::to_owned);
+                Some((cmd, pos))
             })
             .collect();
         if !mentions_session {
@@ -233,11 +265,13 @@ impl ToolEvents {
             } else {
                 None
             };
-            self.pending_background_bash.push(BackgroundBash {
-                process_id,
-                cmd: cmd.clone(),
-                position: *pos,
-            });
+            if process_id.is_some() || cmd.is_some() {
+                self.pending_background_bash.push(BackgroundBash {
+                    process_id,
+                    cmd: cmd.clone(),
+                    position: *pos,
+                });
+            }
         }
     }
 
@@ -540,7 +574,8 @@ impl ToolEvents {
                 .and_then(|input| input["cmd"].as_str())
                 .filter(|cmd| !cmd.trim().is_empty())
             && let Some(index) = self.pending_background_bash.iter().position(|entry| {
-                entry.cmd == cmd && (entry.process_id.is_none() || incoming_pid.is_none())
+                entry.cmd.as_deref() == Some(cmd)
+                    && (entry.process_id.is_none() || incoming_pid.is_none())
             })
         {
             let (msg_idx, part_idx) = self.pending_background_bash.remove(index).position;
@@ -1821,6 +1856,15 @@ mod tests {
             json!({"type":"response_item","timestamp":2302,"payload":{"type":"function_call","name":"wait","call_id":"wait-async-bg","arguments":"{\"cell_id\":\"55\"}"}}),
             json!({"type":"response_item","timestamp":2303,"payload":{"type":"function_call_output","call_id":"wait-async-bg","output":"Script completed\nWall time 0.2 seconds\nOutput:\n{\"session_id\":55123}"}}),
             json!({"type":"event_msg","timestamp":2304,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-async-bg-finished","process_id":"55123","command":["/bin/zsh","-lc","sleep 1 && echo async-bg"],"cwd":"file:///work","status":"completed","aggregated_output":"async-bg","exit_code":0}}}),
+            // Dynamic cmd (not statically extractable) with unique session_id emitted during an intermediate
+            // running `wait`, followed by a final empty `wait` and later CommandExecution.
+            json!({"type":"response_item","timestamp":2400,"payload":{"type":"custom_tool_call","name":"exec","call_id":"exec-dyn-bg","input":"const cmd = load('cmd'); await tools.exec_command({ cmd });"}}),
+            json!({"type":"response_item","timestamp":2401,"payload":{"type":"custom_tool_call_output","call_id":"exec-dyn-bg","output":"Script running with cell ID 56\nWall time 0.1 seconds\nOutput:\n"}}),
+            json!({"type":"response_item","timestamp":2402,"payload":{"type":"function_call","name":"wait","call_id":"wait-dyn-1","arguments":"{\"cell_id\":\"56\"}"}}),
+            json!({"type":"response_item","timestamp":2403,"payload":{"type":"function_call_output","call_id":"wait-dyn-1","output":[{"type":"input_text","text":"Script running with cell ID 56\nWall time 0.2 seconds\nOutput:\n"},{"type":"input_text","text":"{\"session_id\":66123}"}]}}),
+            json!({"type":"response_item","timestamp":2404,"payload":{"type":"function_call","name":"wait","call_id":"wait-dyn-2","arguments":"{\"cell_id\":\"56\"}"}}),
+            json!({"type":"response_item","timestamp":2405,"payload":{"type":"function_call_output","call_id":"wait-dyn-2","output":"Script completed\nWall time 0.3 seconds\nOutput:\n"}}),
+            json!({"type":"event_msg","timestamp":2406,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-dyn-bg-finished","process_id":"66123","command":["/bin/zsh","-lc","dynamic-cmd"],"cwd":"file:///work","status":"completed","aggregated_output":"dyn-done","exit_code":0}}}),
         ]);
 
         let tools: Vec<(&str, Option<&str>, &ToolState)> = messages
@@ -1836,7 +1880,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 9);
         assert_eq!(tools[0].0, "bash");
         assert_eq!(tools[0].1, Some("call-direct"));
         assert_eq!(tools[0].2.output.as_ref().unwrap()[0]["text"], "all passed");
@@ -1853,6 +1897,14 @@ mod tests {
         assert_eq!(tools[4].2.output.as_ref().unwrap()[0]["text"], "async-bg");
         assert_eq!(tools[5].0, "wait");
         assert_eq!(tools[5].1, Some("wait-async-bg"));
+        assert_eq!(tools[6].0, "bash");
+        assert_eq!(tools[6].1, Some("exec-dyn-bg"));
+        assert_eq!(tools[6].2.input.as_ref().unwrap()["cmd"], "dynamic-cmd");
+        assert_eq!(tools[6].2.output.as_ref().unwrap()[0]["text"], "dyn-done");
+        assert_eq!(tools[7].0, "wait");
+        assert_eq!(tools[7].1, Some("wait-dyn-1"));
+        assert_eq!(tools[8].0, "wait");
+        assert_eq!(tools[8].1, Some("wait-dyn-2"));
     }
 
     #[test]
