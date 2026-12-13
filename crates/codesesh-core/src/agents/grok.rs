@@ -19,7 +19,6 @@ struct ParsedGrokSession {
     session: ParsedSession,
     spawned_children: Vec<(String, String)>,
     is_subagent: bool,
-    has_explicit_parent: bool,
 }
 
 fn grok_reference(session_id: String) -> SessionReference {
@@ -361,6 +360,10 @@ pub fn scan_changed(
             parsed.push(item);
         }
     }
+    let removed_ids: HashSet<&str> = removed
+        .iter()
+        .map(|reference| reference.session_id.as_str())
+        .collect();
     let mut pending_sources = Vec::new();
     for (child_id, parent_id) in &child_to_parent {
         if !parsed_ids.contains(child_id)
@@ -377,8 +380,10 @@ pub fn scan_changed(
     }
     for prev_child in previous {
         if let Some(prev_parent) = &prev_child.head.parent_reference
-            && parsed_ids.contains(&prev_parent.session_id)
+            && (parsed_ids.contains(&prev_parent.session_id)
+                || removed_ids.contains(prev_parent.session_id.as_str()))
             && !parsed_ids.contains(&prev_child.head.reference.session_id)
+            && !removed_ids.contains(prev_child.head.reference.session_id.as_str())
             && child_to_parent.get(&prev_child.head.reference.session_id)
                 != Some(&prev_parent.session_id)
         {
@@ -419,13 +424,8 @@ pub fn scan_changed(
         }
     }
     apply_spawned_links(&mut parsed, &child_to_parent);
-    let removed_ids: HashSet<&str> = removed
-        .iter()
-        .map(|reference| reference.session_id.as_str())
-        .collect();
     for item in &mut parsed {
-        if !item.has_explicit_parent
-            && item.session.head.parent_reference.is_none()
+        if item.session.head.parent_reference.is_none()
             && let Some(prev) = previous_by_id.get(item.session.head.reference.session_id.as_str())
             && let Some(prev_parent) = &prev.head.parent_reference
             && !parsed_ids.contains(&prev_parent.session_id)
@@ -584,7 +584,6 @@ fn parse_source(
     let parent = string(&summary["parent_session_id"])
         .filter(|p| p != &id)
         .map(grok_reference);
-    let has_explicit_parent = parent.is_some();
     let head = SessionHead {
         version: None,
         summary_files: None,
@@ -623,7 +622,6 @@ fn parse_source(
         },
         spawned_children,
         is_subagent,
-        has_explicit_parent,
     }))
 }
 

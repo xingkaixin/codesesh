@@ -660,3 +660,185 @@ fn unix_file_stamp_ignores_permission_changes_and_tracks_content_mtime_and_inode
         .1;
     assert_ne!(after_inode, after_mtime);
 }
+
+#[test]
+fn grok_parent_deletion_clears_inferred_child_link_and_keeps_explicit_parent() {
+    let update = |ts: f64, sid: &str, method: &str, kind: &str, mut body: serde_json::Value| {
+        body["sessionUpdate"] = serde_json::json!(kind);
+        serde_json::json!({
+            "timestamp": ts,
+            "method": method,
+            "params": {"sessionId": sid, "update": body},
+        })
+    };
+    for (restart, targeted) in [(false, false), (true, false), (false, true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let source = environment(temp.path()).source("grok").unwrap();
+        let project = source.scan_path.join("%2Ftmp%2Fproject");
+        let write_session = |id: &str, extra: serde_json::Value, lines: &[serde_json::Value]| {
+            let dir = project.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut summary = serde_json::json!({
+                "info": {"id": id, "title": id, "cwd": "/tmp/project"},
+                "created_at": "2026-04-20T00:00:00Z",
+                "updated_at": "2026-04-20T00:01:00Z",
+                "last_active_at": "2026-04-20T00:01:00Z",
+            });
+            if let Some(obj) = extra.as_object() {
+                for (k, v) in obj {
+                    summary[k] = v.clone();
+                }
+            }
+            std::fs::write(dir.join("summary.json"), summary.to_string()).unwrap();
+            std::fs::write(
+                dir.join("updates.jsonl"),
+                lines
+                    .iter()
+                    .map(serde_json::Value::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+            .unwrap();
+            dir
+        };
+
+        let parent_dir = write_session(
+            "parent",
+            serde_json::json!({}),
+            &[
+                update(
+                    1.0,
+                    "parent",
+                    "session/update",
+                    "user_message_chunk",
+                    serde_json::json!({"content":{"type":"text","text":"Spawn children"}}),
+                ),
+                update(
+                    2.0,
+                    "parent",
+                    "_x.ai/session/update",
+                    "subagent_spawned",
+                    serde_json::json!({"parent_session_id":"parent","child_session_id":"child-inferred"}),
+                ),
+                update(
+                    3.0,
+                    "parent",
+                    "_x.ai/session/update",
+                    "subagent_spawned",
+                    serde_json::json!({"parent_session_id":"parent","child_session_id":"child-explicit"}),
+                ),
+            ],
+        );
+        write_session(
+            "child-inferred",
+            serde_json::json!({"session_kind": "subagent"}),
+            &[update(
+                4.0,
+                "child-inferred",
+                "session/update",
+                "user_message_chunk",
+                serde_json::json!({"content":{"type":"text","text":"Inferred child"}}),
+            )],
+        );
+        write_session(
+            "child-explicit",
+            serde_json::json!({"session_kind": "subagent", "parent_session_id": "parent"}),
+            &[update(
+                5.0,
+                "child-explicit",
+                "session/update",
+                "user_message_chunk",
+                serde_json::json!({"content":{"type":"text","text":"Explicit child"}}),
+            )],
+        );
+
+        let db = temp.path().join("cache.db");
+        let pricing = std::sync::Arc::new(Pricing::bundled());
+        let mut cache = crate::storage::Cache::open(Some(&db)).unwrap();
+        let mut scanner = AgentScanner::new(source.clone(), db.clone(), pricing.clone());
+        let mut initial = scanner.refresh(None).unwrap();
+        assert_eq!(initial.sessions.len(), 3);
+        cache
+            .apply_checkpoint(
+                &mut initial.sessions,
+                &initial.removed,
+                "grok",
+                &initial.checkpoint,
+                initial.complete,
+            )
+            .unwrap();
+        initial.on_reject.take();
+
+        let cached_parent = |cache: &crate::storage::Cache, id: &str| {
+            cache
+                .head(&crate::model::SessionReference {
+                    source_node_id: crate::model::local_source_node_id(),
+                    agent_name: "grok".into(),
+                    session_id: id.into(),
+                })
+                .unwrap()
+                .unwrap()
+                .parent_reference
+                .map(|r| r.session_id)
+        };
+        assert_eq!(
+            cached_parent(&cache, "child-inferred").as_deref(),
+            Some("parent")
+        );
+        assert_eq!(
+            cached_parent(&cache, "child-explicit").as_deref(),
+            Some("parent")
+        );
+
+        // Confirm deletion of the parent directory while child files remain unchanged.
+        std::fs::remove_dir_all(&parent_dir).unwrap();
+        if restart {
+            scanner = AgentScanner::new(source.clone(), db.clone(), pricing.clone());
+        }
+        let changed = [parent_dir.join("summary.json")];
+        let mut after = scanner
+            .refresh(targeted.then_some(changed.as_slice()))
+            .unwrap();
+        cache
+            .apply_checkpoint(
+                &mut after.sessions,
+                &after.removed,
+                "grok",
+                &after.checkpoint,
+                after.complete,
+            )
+            .unwrap();
+        after.on_reject.take();
+
+        assert!(
+            cache
+                .head(&crate::model::SessionReference {
+                    source_node_id: crate::model::local_source_node_id(),
+                    agent_name: "grok".into(),
+                    session_id: "parent".into(),
+                })
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(cached_parent(&cache, "child-inferred"), None);
+        assert_eq!(
+            cached_parent(&cache, "child-explicit").as_deref(),
+            Some("parent")
+        );
+
+        // Cached results match a fresh full scan.
+        let fresh = crate::agents::grok::scan(&source.scan_path, &pricing).unwrap();
+        let fresh_parent = |id: &str| {
+            fresh
+                .iter()
+                .find(|s| s.head.reference.session_id == id)
+                .unwrap()
+                .head
+                .parent_reference
+                .as_ref()
+                .map(|r| r.session_id.as_str())
+        };
+        assert_eq!(fresh_parent("child-inferred"), None);
+        assert_eq!(fresh_parent("child-explicit"), Some("parent"));
+    }
+}

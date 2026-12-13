@@ -15,7 +15,7 @@ use crate::{
 use anyhow::Result;
 use rusqlite::OptionalExtension;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -534,6 +534,75 @@ impl AgentScanner {
                 continue;
             }
             removed.insert(reference);
+        }
+        if self.source.agent == "grok" && !removed.is_empty() {
+            let upserted_parents: HashMap<_, _> = delta
+                .upserts
+                .iter()
+                .map(|session| {
+                    (
+                        session.head.reference.clone(),
+                        session.head.parent_reference.clone(),
+                    )
+                })
+                .collect();
+            let mut affected_paths = BTreeSet::new();
+            for (reference, (baseline_parent, source)) in &self.baseline {
+                if removed.contains(reference) {
+                    continue;
+                }
+                let current_parent = upserted_parents.get(reference).unwrap_or(baseline_parent);
+                if let Some(parent) = current_parent
+                    && removed.contains(parent)
+                    && let Some(source) = source
+                {
+                    affected_paths.insert(source.clone());
+                }
+            }
+            if !affected_paths.is_empty() {
+                for reference in &removed {
+                    if let Some((_, Some(source))) = self.baseline.get(reference) {
+                        affected_paths.insert(source.clone());
+                    }
+                }
+                let paths: Vec<_> = affected_paths.into_iter().collect();
+                let (reparsed, extra_dependencies) = capture_dependencies(|| {
+                    agents::grok::scan_changed(
+                        &self.source.scan_path,
+                        &self.pricing,
+                        &paths,
+                        &self.previous,
+                    )
+                });
+                let reparsed = reparsed?;
+                if let Some(previous) = &mut self.price_dependencies {
+                    for (model, price) in extra_dependencies {
+                        if previous.get(&model) != Some(&price) {
+                            previous.insert(model, price);
+                            self.source_state_dirty = true;
+                        }
+                    }
+                }
+                let mut by_ref: HashMap<_, _> = delta
+                    .upserts
+                    .iter()
+                    .enumerate()
+                    .map(|(index, session)| (session.head.reference.clone(), index))
+                    .collect();
+                for mut session in reparsed.upserts {
+                    let previous = self
+                        .previous_identities
+                        .get(&session.head.reference)
+                        .map(|(identity, signature)| (identity, signature.as_deref()));
+                    agents::complete_projections_with_previous(&mut session, previous);
+                    if let Some(&index) = by_ref.get(&session.head.reference) {
+                        delta.upserts[index] = session;
+                    } else {
+                        by_ref.insert(session.head.reference.clone(), delta.upserts.len());
+                        delta.upserts.push(session);
+                    }
+                }
+            }
         }
         let changed: HashSet<_> = delta
             .upserts
