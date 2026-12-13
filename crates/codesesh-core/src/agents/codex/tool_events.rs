@@ -176,47 +176,69 @@ impl ToolEvents {
             }
             return;
         }
-        let session_ids = extract_session_ids(output);
-        if status == ToolPartStatus::Completed
-            && (!session_ids.is_empty() || output_mentions_session(output))
-        {
-            let running_bash: Vec<(String, Position)> = scope
-                .decoded
-                .iter()
-                .filter_map(|&pos| {
-                    let Some(MessagePart::Tool { tool, state, .. }) =
-                        messages.get(pos.0).and_then(|m| m.parts.get(pos.1))
-                    else {
-                        return None;
-                    };
-                    if tool != "bash" || state.status != ToolPartStatus::Running {
-                        return None;
-                    }
-                    let cmd = state
-                        .input
-                        .as_ref()
-                        .and_then(|input| input["cmd"].as_str())
-                        .filter(|cmd| !cmd.trim().is_empty())?;
-                    Some((cmd.to_owned(), pos))
-                })
-                .collect();
-            for (index, (cmd, pos)) in running_bash.iter().enumerate() {
-                let process_id = if running_bash.len() == session_ids.len() {
-                    Some(session_ids[index].clone())
-                } else if running_bash.len() == 1 {
-                    session_ids.first().cloned()
-                } else {
-                    None
-                };
-                self.pending_background_bash.push(BackgroundBash {
-                    process_id,
-                    cmd: cmd.clone(),
-                    position: *pos,
-                });
-            }
-        }
+        self.record_background_bash(&scope, output, status, messages);
         self.pending
             .retain(|entry| !scope.decoded.contains(&entry.position));
+    }
+
+    fn record_background_bash(
+        &mut self,
+        scope: &ExecScope,
+        output: &Value,
+        status: ToolPartStatus,
+        messages: &[Message],
+    ) {
+        if status != ToolPartStatus::Completed {
+            return;
+        }
+        let mut session_ids = extract_session_ids(output);
+        let mut mentions_session = !session_ids.is_empty() || output_mentions_session(output);
+        let running_bash: Vec<(String, Position)> = scope
+            .decoded
+            .iter()
+            .filter_map(|&pos| {
+                let Some(MessagePart::Tool { tool, state, .. }) =
+                    messages.get(pos.0).and_then(|m| m.parts.get(pos.1))
+                else {
+                    return None;
+                };
+                if tool != "bash" || state.status != ToolPartStatus::Running {
+                    return None;
+                }
+                if let Some(existing) = state.output.as_ref() {
+                    for id in extract_session_ids(existing) {
+                        if !session_ids.contains(&id) {
+                            session_ids.push(id);
+                        }
+                    }
+                    mentions_session |=
+                        !session_ids.is_empty() || output_mentions_session(existing);
+                }
+                let cmd = state
+                    .input
+                    .as_ref()
+                    .and_then(|input| input["cmd"].as_str())
+                    .filter(|cmd| !cmd.trim().is_empty())?;
+                Some((cmd.to_owned(), pos))
+            })
+            .collect();
+        if !mentions_session {
+            return;
+        }
+        for (index, (cmd, pos)) in running_bash.iter().enumerate() {
+            let process_id = if running_bash.len() == session_ids.len() {
+                Some(session_ids[index].clone())
+            } else if running_bash.len() == 1 {
+                session_ids.first().cloned()
+            } else {
+                None
+            };
+            self.pending_background_bash.push(BackgroundBash {
+                process_id,
+                cmd: cmd.clone(),
+                position: *pos,
+            });
+        }
     }
 
     pub fn settle_cell(
@@ -230,6 +252,7 @@ impl ToolEvents {
         let Some(scope) = self.running_cells.remove(cell_id) else {
             return;
         };
+        self.record_background_bash(&scope, output, status, messages);
         self.pending
             .retain(|entry| !scope.decoded.contains(&entry.position));
         let error = (status == ToolPartStatus::Error).then(|| output.clone());
@@ -1792,6 +1815,12 @@ mod tests {
             json!({"type":"event_msg","timestamp":2201,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-bg-finished","process_id":"37956","command":["/bin/zsh","-lc","sleep 1 && echo done"],"cwd":"file:///work","status":"completed","aggregated_output":"done","exit_code":0}}}),
             json!({"type":"event_msg","timestamp":2202,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-pwd","process_id":"37999","command":["/bin/zsh","-lc","pwd"],"cwd":"file:///work","status":"completed","aggregated_output":"/work","exit_code":0}}}),
             json!({"type":"response_item","timestamp":2203,"payload":{"type":"custom_tool_call_output","call_id":"exec-stdin","output":"Script completed\nWall time 0.1 seconds\nOutput:\ndone"}}),
+            // Async exec yields first, then `wait` returns a PTY session_id before the later CommandExecution arrives.
+            json!({"type":"response_item","timestamp":2300,"payload":{"type":"custom_tool_call","name":"exec","call_id":"exec-async-bg","input":"await tools.exec_command({ cmd: \"sleep 1 && echo async-bg\" });"}}),
+            json!({"type":"response_item","timestamp":2301,"payload":{"type":"custom_tool_call_output","call_id":"exec-async-bg","output":"Script running with cell ID 55\nWall time 0.1 seconds\nOutput:\n"}}),
+            json!({"type":"response_item","timestamp":2302,"payload":{"type":"function_call","name":"wait","call_id":"wait-async-bg","arguments":"{\"cell_id\":\"55\"}"}}),
+            json!({"type":"response_item","timestamp":2303,"payload":{"type":"function_call_output","call_id":"wait-async-bg","output":"Script completed\nWall time 0.2 seconds\nOutput:\n{\"session_id\":55123}"}}),
+            json!({"type":"event_msg","timestamp":2304,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-async-bg-finished","process_id":"55123","command":["/bin/zsh","-lc","sleep 1 && echo async-bg"],"cwd":"file:///work","status":"completed","aggregated_output":"async-bg","exit_code":0}}}),
         ]);
 
         let tools: Vec<(&str, Option<&str>, &ToolState)> = messages
@@ -1807,7 +1836,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 6);
         assert_eq!(tools[0].0, "bash");
         assert_eq!(tools[0].1, Some("call-direct"));
         assert_eq!(tools[0].2.output.as_ref().unwrap()[0]["text"], "all passed");
@@ -1819,6 +1848,11 @@ mod tests {
         assert_eq!(tools[2].2.output.as_ref().unwrap()[0]["text"], "/work");
         assert_eq!(tools[3].0, "write_stdin");
         assert_eq!(tools[3].1, Some("exec-stdin"));
+        assert_eq!(tools[4].0, "bash");
+        assert_eq!(tools[4].1, Some("exec-async-bg"));
+        assert_eq!(tools[4].2.output.as_ref().unwrap()[0]["text"], "async-bg");
+        assert_eq!(tools[5].0, "wait");
+        assert_eq!(tools[5].1, Some("wait-async-bg"));
     }
 
     #[test]
