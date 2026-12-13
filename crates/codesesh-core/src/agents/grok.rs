@@ -56,6 +56,13 @@ fn scan_updates_for_spawns(
     remaining: &mut HashSet<String>,
     found: &mut BTreeMap<String, String>,
 ) {
+    let summary_path = updates_path.with_file_name("summary.json");
+    let Ok(summary_meta) = fs::metadata(&summary_path) else {
+        return;
+    };
+    if !summary_meta.is_file() {
+        return;
+    }
     let Ok(metadata) = fs::metadata(updates_path) else {
         return;
     };
@@ -80,7 +87,7 @@ fn scan_updates_for_spawns(
         return;
     }
     let summary_id = || -> Option<String> {
-        let bytes = fs::read(updates_path.with_file_name("summary.json")).ok()?;
+        let bytes = fs::read(&summary_path).ok()?;
         let summary: Value = serde_json::from_str(&String::from_utf8_lossy(&bytes)).ok()?;
         string(&summary["info"]["id"])
     };

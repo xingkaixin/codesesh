@@ -671,7 +671,11 @@ fn grok_parent_deletion_clears_inferred_child_link_and_keeps_explicit_parent() {
             "params": {"sessionId": sid, "update": body},
         })
     };
-    for (restart, targeted) in [(false, false), (true, false), (false, true)] {
+    for (restart, targeted, summary_only) in [
+        (false, false, false),
+        (true, false, true),
+        (false, true, true),
+    ] {
         let temp = tempfile::tempdir().unwrap();
         let source = environment(temp.path()).source("grok").unwrap();
         let project = source.scan_path.join("%2Ftmp%2Fproject");
@@ -790,8 +794,12 @@ fn grok_parent_deletion_clears_inferred_child_link_and_keeps_explicit_parent() {
             Some("parent")
         );
 
-        // Confirm deletion of the parent directory while child files remain unchanged.
-        std::fs::remove_dir_all(&parent_dir).unwrap();
+        // Confirm deletion of the parent session while child files remain unchanged.
+        if summary_only {
+            std::fs::remove_file(parent_dir.join("summary.json")).unwrap();
+        } else {
+            std::fs::remove_dir_all(&parent_dir).unwrap();
+        }
         if restart {
             scanner = AgentScanner::new(source.clone(), db.clone(), pricing.clone());
         }
