@@ -79,6 +79,12 @@ pub(super) fn unpack(v: &Value, fallback: f64) -> Option<Update<'_>> {
         .as_f64()
         .filter(|n| *n >= 0.0 && *n <= SAFE && n.fract() == 0.0)
         .or_else(|| {
+            v["timestamp_us"]
+                .as_f64()
+                .filter(|n| *n >= 0.0 && *n <= SAFE && n.fract() == 0.0)
+                .map(|n| ((n as u64) / 1000) as f64)
+        })
+        .or_else(|| {
             v["timestamp"]
                 .as_f64()
                 .filter(|n| *n >= 0.0 && *n <= SAFE / 1000.0 && n.fract() == 0.0)
@@ -328,8 +334,63 @@ pub(super) fn tool_title(name: &str) -> &str {
         "search_replace" => "edit",
         "todo_write" => "todo",
         "web_fetch" => "web fetch",
+        "web_search" => "web search",
+        "x_search" => "x search",
         _ => name,
     }
+}
+pub(super) fn normalize_tool_name(raw: &str) -> Option<String> {
+    let head = raw.split_once(": ").map_or(raw, |(prefix, _)| prefix);
+    let stripped = head.trim().trim_end_matches(':').trim();
+    if stripped.is_empty() {
+        return None;
+    }
+    Some(
+        stripped
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join("_")
+            .to_lowercase(),
+    )
+}
+pub(super) fn tool_name(u: &Value) -> String {
+    if let Some(name) = string(&u["_meta"]["x.ai/tool"]["name"]) {
+        return name;
+    }
+    if let Some(variant) = string(&u["rawInput"]["variant"]) {
+        match variant.as_str() {
+            "XSearch" => return "x_search".into(),
+            "WebSearch" => return "web_search".into(),
+            _ => {}
+        }
+    }
+    string(&u["title"])
+        .and_then(|raw| normalize_tool_name(&raw))
+        .unwrap_or_else(|| "tool".into())
+}
+pub(super) fn informative_tool_title(raw: &str, tool: &str) -> Option<String> {
+    let stripped = if raw.contains(": ") {
+        raw.trim()
+    } else {
+        raw.trim().trim_end_matches(':').trim()
+    };
+    if stripped.is_empty() {
+        return None;
+    }
+    let normalized = stripped
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("_")
+        .to_lowercase();
+    let base = tool_title(tool)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("_")
+        .to_lowercase();
+    if normalized == tool.to_lowercase() || normalized == base {
+        return None;
+    }
+    Some(stripped.to_owned())
 }
 pub(super) fn output(u: &Value) -> Option<Value> {
     if let Some(v) = u.get("rawOutput").filter(|v| !v.is_null()) {
@@ -367,12 +428,12 @@ pub(super) fn merge_tokens(a: &mut MessageTokens, b: &MessageTokens) {
     }
 }
 
-pub(super) fn head_message_count(records: &[Value], fallback: f64) -> usize {
+pub(super) fn head_message_count(records: &[Value], surviving: &[usize], fallback: f64) -> usize {
     let mut count = 0;
     let mut role = None;
     let mut user_prompt = None;
     let mut assistant_prompt: Option<String> = None;
-    for index in canonical(records, fallback) {
+    for &index in surviving {
         let Some(e) = unpack(&records[index], fallback) else {
             continue;
         };
