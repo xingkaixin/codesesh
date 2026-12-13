@@ -80,6 +80,24 @@ pub fn usage_tokens(usage: &Value) -> MessageTokens {
     }
 }
 
+pub fn is_synthetic_model(model: Option<&str>) -> bool {
+    model == Some("<synthetic>")
+}
+
+pub fn has_usage_tokens(tokens: &MessageTokens) -> bool {
+    [
+        tokens.input,
+        tokens.output,
+        tokens.cache_read,
+        tokens.cache_create,
+        tokens.cache_create_1h,
+        tokens.reasoning,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| value > 0.0)
+}
+
 pub fn text_part(value: &str, time: f64) -> Option<MessagePart> {
     let text = clean(value);
     (!text.is_empty()).then_some(MessagePart::Text {

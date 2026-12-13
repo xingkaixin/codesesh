@@ -236,13 +236,17 @@ impl Transcript {
                     let m = &mut self.messages[i];
                     m.model = model.map(str::to_owned);
                     m.cost_inputs.clear();
-                    let priced = priced_model(model, raw["usage"]["speed"].as_str());
-                    let estimate = pricing.estimate_tracked(
-                        priced.as_deref(),
-                        &tokens,
-                        0.0,
-                        &mut m.cost_inputs,
-                    );
+                    let estimate = if !is_synthetic_model(model) && has_usage_tokens(&tokens) {
+                        let priced = priced_model(model, raw["usage"]["speed"].as_str());
+                        pricing.estimate_tracked(
+                            priced.as_deref(),
+                            &tokens,
+                            0.0,
+                            &mut m.cost_inputs,
+                        )
+                    } else {
+                        None
+                    };
                     m.cost = Some(estimate.unwrap_or(0.0));
                     m.cost_source = estimate.map(|_| CostSource::Estimated);
                     m.tokens = Some(tokens);
