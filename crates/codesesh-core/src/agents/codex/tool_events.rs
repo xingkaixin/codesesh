@@ -56,6 +56,7 @@ impl ExecScope {
 #[derive(Clone)]
 struct BackgroundBash {
     process_ids: Vec<String>,
+    exact_pool: bool,
     cmd: Option<String>,
     position: Position,
 }
@@ -234,25 +235,12 @@ impl ToolEvents {
                 completed_pids.insert(pid.to_owned());
             }
         }
-        let mut registered_positions = HashSet::new();
-        let mut registered_pids = HashSet::new();
-        for entry in &self.pending_background_bash {
-            if scope.decoded.contains(&entry.position) {
-                registered_positions.insert(entry.position);
-                for pid in &entry.process_ids {
-                    registered_pids.insert(pid.clone());
-                }
-            }
-        }
 
         let mut session_ids = Vec::new();
         let mut mentions_session =
             scope.yielded_mentions_session || extra_output.is_some_and(output_mentions_session);
         let mut push_id = |id: String| {
-            if !completed_pids.contains(&id)
-                && !registered_pids.contains(&id)
-                && !session_ids.contains(&id)
-            {
+            if !completed_pids.contains(&id) && !session_ids.contains(&id) {
                 session_ids.push(id);
             }
         };
@@ -268,9 +256,6 @@ impl ToolEvents {
             .decoded
             .iter()
             .filter_map(|&pos| {
-                if registered_positions.contains(&pos) {
-                    return None;
-                }
                 let Some(MessagePart::Tool { tool, state, .. }) =
                     messages.get(pos.0).and_then(|m| m.parts.get(pos.1))
                 else {
@@ -300,22 +285,20 @@ impl ToolEvents {
         if !session_ids.is_empty() {
             mentions_session = true;
         }
-        let exact_count = running_bash.len() == session_ids.len();
-        if !finalize && !exact_count {
+        if !finalize && session_ids.is_empty() {
             return;
         }
         if !mentions_session {
             return;
         }
-        let pool = if exact_count || (finalize && !session_ids.is_empty()) {
-            session_ids
-        } else {
-            Vec::new()
-        };
+        self.pending_background_bash
+            .retain(|entry| !scope.decoded.contains(&entry.position));
+        let exact_pool = running_bash.len() == session_ids.len();
         for (cmd, pos) in running_bash {
-            if !pool.is_empty() || (finalize && cmd.is_some()) {
+            if !session_ids.is_empty() || (finalize && cmd.is_some()) {
                 self.pending_background_bash.push(BackgroundBash {
-                    process_ids: pool.clone(),
+                    process_ids: session_ids.clone(),
+                    exact_pool,
                     cmd,
                     position: pos,
                 });
@@ -571,42 +554,51 @@ impl ToolEvents {
         } else {
             (None, None)
         };
-        if let Some(pid) = incoming_pid.as_deref()
-            && let Some(index) = self
+        if let Some(pid) = incoming_pid.as_deref() {
+            let owner_count = self
                 .pending_background_bash
                 .iter()
-                .position(|entry| entry.process_ids.len() == 1 && entry.process_ids[0] == pid)
-                .or_else(|| {
-                    incoming_cmd.as_deref().and_then(|cmd| {
-                        self.pending_background_bash.iter().position(|entry| {
-                            entry.process_ids.iter().any(|p| p == pid)
-                                && entry.cmd.as_deref() == Some(cmd)
-                        })
+                .filter(|entry| entry.process_ids.iter().any(|p| p == pid))
+                .count();
+            let matched = incoming_cmd
+                .as_deref()
+                .and_then(|cmd| {
+                    self.pending_background_bash.iter().position(|entry| {
+                        entry.process_ids.iter().any(|p| p == pid)
+                            && entry.cmd.as_deref() == Some(cmd)
                     })
+                })
+                .or_else(|| {
+                    (owner_count == 1).then(|| {
+                        self.pending_background_bash
+                            .iter()
+                            .position(|entry| entry.process_ids.iter().any(|p| p == pid))
+                    })?
                 })
                 .or_else(|| {
                     self.pending_background_bash.iter().position(|entry| {
                         entry.process_ids.iter().any(|p| p == pid) && entry.cmd.is_none()
                     })
-                })
-        {
-            let (msg_idx, part_idx) = self.pending_background_bash.remove(index).position;
-            for entry in &mut self.pending_background_bash {
-                entry.process_ids.retain(|p| p != pid);
-            }
-            self.pending
-                .retain(|entry| entry.position != (msg_idx, part_idx));
-            if let Some(MessagePart::Tool {
-                tool: prev_tool,
-                title: prev_title,
-                state: prev_state,
-                ..
-            }) = messages
-                .get_mut(msg_idx)
-                .and_then(|m| m.parts.get_mut(part_idx))
-            {
-                apply_completed_part(&kind, prev_tool, prev_title, prev_state, part);
-                return None;
+                });
+            if let Some(index) = matched {
+                let (msg_idx, part_idx) = self.pending_background_bash.remove(index).position;
+                for entry in &mut self.pending_background_bash {
+                    entry.process_ids.retain(|p| p != pid);
+                }
+                self.pending
+                    .retain(|entry| entry.position != (msg_idx, part_idx));
+                if let Some(MessagePart::Tool {
+                    tool: prev_tool,
+                    title: prev_title,
+                    state: prev_state,
+                    ..
+                }) = messages
+                    .get_mut(msg_idx)
+                    .and_then(|m| m.parts.get_mut(part_idx))
+                {
+                    apply_completed_part(&kind, prev_tool, prev_title, prev_state, part);
+                    return None;
+                }
             }
         }
 
@@ -652,7 +644,7 @@ impl ToolEvents {
             && let Some(cmd) = incoming_cmd.as_deref()
             && let Some(index) = self.pending_background_bash.iter().position(|entry| {
                 entry.cmd.as_deref() == Some(cmd)
-                    && (entry.process_ids.is_empty() || incoming_pid.is_none())
+                    && (!entry.exact_pool || entry.process_ids.is_empty() || incoming_pid.is_none())
             })
         {
             let (msg_idx, part_idx) = self.pending_background_bash.remove(index).position;
@@ -725,6 +717,7 @@ fn find_pending_match(
         incoming_pid.is_some_and(|pid| {
             pending_background_bash.iter().any(|bg| {
                 bg.position == pos
+                    && bg.exact_pool
                     && !bg.process_ids.is_empty()
                     && !bg.process_ids.iter().any(|bound| bound == pid)
             })
@@ -1960,11 +1953,15 @@ mod tests {
             json!({"type":"response_item","timestamp":2404,"payload":{"type":"function_call","name":"wait","call_id":"wait-dyn-2","arguments":"{\"cell_id\":\"56\"}"}}),
             json!({"type":"response_item","timestamp":2405,"payload":{"type":"function_call_output","call_id":"wait-dyn-2","output":"Script completed\nWall time 0.3 seconds\nOutput:\n"}}),
             json!({"type":"event_msg","timestamp":2406,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-dyn-bg-finished","process_id":"66123","command":["/bin/zsh","-lc","dynamic-cmd"],"cwd":"file:///work","status":"completed","aggregated_output":"dyn-done","exit_code":0}}}),
-            // S12: Cell spawns two PTYs (A then B); A finishes before final `wait`, so remaining B
-            // must receive B's PID (77002), never A's already-completed PID (77001).
+            // S12 + S19: Cell spawns two PTYs (A then B) and first yields only A's PID (77001).
+            // A finishes while a concurrent exec runs `pwd` (must match A, not `pwd`), then final
+            // `wait` yields B's PID (77002) and B finishes without duplicating.
             json!({"type":"response_item","timestamp":2500,"payload":{"type":"custom_tool_call","name":"exec","call_id":"exec-two-bg","input":"await tools.exec_command({ cmd: \"cmd-a\" }); await tools.exec_command({ cmd: \"cmd-b\" });"}}),
             json!({"type":"response_item","timestamp":2501,"payload":{"type":"custom_tool_call_output","call_id":"exec-two-bg","output":[{"type":"input_text","text":"Script running with cell ID 57\nWall time 0.1 seconds\nOutput:\n"},{"type":"input_text","text":"{\"session_id\":77001}"}]}}),
+            json!({"type":"response_item","timestamp":2501,"payload":{"type":"custom_tool_call","name":"exec","call_id":"exec-two-pwd","input":"await tools.exec_command({ cmd: \"pwd\" });"}}),
             json!({"type":"event_msg","timestamp":2502,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-two-a-done","process_id":"77001","command":["/bin/zsh","-lc","cmd-a"],"cwd":"file:///work","status":"completed","aggregated_output":"res-a","exit_code":0}}}),
+            json!({"type":"event_msg","timestamp":2502,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-two-pwd-done","process_id":"77999","command":["/bin/zsh","-lc","pwd"],"cwd":"file:///work","status":"completed","aggregated_output":"/work-two","exit_code":0}}}),
+            json!({"type":"response_item","timestamp":2502,"payload":{"type":"custom_tool_call_output","call_id":"exec-two-pwd","output":"Script completed\nWall time 0.1 seconds\nOutput:\n/work-two"}}),
             json!({"type":"response_item","timestamp":2503,"payload":{"type":"function_call","name":"wait","call_id":"wait-two-1","arguments":"{\"cell_id\":\"57\"}"}}),
             json!({"type":"response_item","timestamp":2504,"payload":{"type":"function_call_output","call_id":"wait-two-1","output":[{"type":"input_text","text":"Script completed\nWall time 0.2 seconds\nOutput:\n"},{"type":"input_text","text":"{\"session_id\":77002}"}]}}),
             json!({"type":"event_msg","timestamp":2505,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-two-b-done","process_id":"77002","command":["/bin/zsh","-lc","cmd-b"],"cwd":"file:///work","status":"completed","aggregated_output":"res-b","exit_code":0}}}),
@@ -1998,6 +1995,12 @@ mod tests {
             json!({"type":"event_msg","timestamp":2812,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-rev-pwd-done","process_id":"92999","command":["/bin/zsh","-lc","pwd"],"cwd":"file:///work","status":"completed","aggregated_output":"/work-rev","exit_code":0}}}),
             json!({"type":"response_item","timestamp":2813,"payload":{"type":"custom_tool_call_output","call_id":"exec-rev-pwd","output":"Script completed\nWall time 0.1 seconds\nOutput:\n/work-rev"}}),
             json!({"type":"event_msg","timestamp":2814,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-rev-b-done","process_id":"92002","command":["/bin/zsh","-lc","rev-b"],"cwd":"file:///work","status":"completed","aggregated_output":"out-rev-b","exit_code":0}}}),
+            // S18: Two commands A, B where only B's PID (93002) is printed; B's completion must
+            // match B by PID + cmd, never steal A.
+            json!({"type":"response_item","timestamp":2900,"payload":{"type":"custom_tool_call","name":"exec","call_id":"exec-one-pid","input":"await tools.exec_command({ cmd: \"only-a\" }); await tools.exec_command({ cmd: \"only-b\" });"}}),
+            json!({"type":"response_item","timestamp":2901,"payload":{"type":"custom_tool_call_output","call_id":"exec-one-pid","output":"Script completed\nWall time 0.1 seconds\nOutput:\n{\"session_id\":93002}"}}),
+            json!({"type":"event_msg","timestamp":2902,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-only-b-done","process_id":"93002","command":["/bin/zsh","-lc","only-b"],"cwd":"file:///work","status":"completed","aggregated_output":"out-only-b","exit_code":0}}}),
+            json!({"type":"event_msg","timestamp":2903,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-only-a-done","process_id":"93001","command":["/bin/zsh","-lc","only-a"],"cwd":"file:///work","status":"completed","aggregated_output":"out-only-a","exit_code":0}}}),
         ]);
 
         let tools: Vec<(&str, Option<&str>, &ToolState)> = messages
@@ -2013,7 +2016,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 24);
         assert_eq!(tools[0].0, "bash");
         assert_eq!(tools[0].1, Some("call-direct"));
         assert_eq!(tools[0].2.output.as_ref().unwrap()[0]["text"], "all passed");
@@ -2044,47 +2047,64 @@ mod tests {
         assert_eq!(tools[10].0, "bash");
         assert_eq!(tools[10].1, Some("exec-two-bg"));
         assert_eq!(tools[10].2.output.as_ref().unwrap()[0]["text"], "res-b");
-        assert_eq!(tools[11].0, "wait");
-        assert_eq!(tools[11].1, Some("wait-two-1"));
-        assert_eq!(tools[12].0, "bash");
-        assert_eq!(tools[12].1, Some("exec-running-pid"));
+        assert_eq!(tools[11].0, "bash");
+        assert_eq!(tools[11].1, Some("exec-two-pwd"));
+        assert_eq!(tools[11].2.output.as_ref().unwrap()[0]["text"], "/work-two");
+        assert_eq!(tools[12].0, "wait");
+        assert_eq!(tools[12].1, Some("wait-two-1"));
+        assert_eq!(tools[13].0, "bash");
+        assert_eq!(tools[13].1, Some("exec-running-pid"));
         assert_eq!(
-            tools[12].2.output.as_ref().unwrap()[0]["text"],
+            tools[13].2.output.as_ref().unwrap()[0]["text"],
             "watch-done"
         );
-        assert_eq!(tools[13].0, "bash");
-        assert_eq!(tools[13].1, Some("exec-concurrent-pwd"));
-        assert_eq!(tools[13].2.output.as_ref().unwrap()[0]["text"], "/work2");
-        assert_eq!(tools[14].0, "wait");
-        assert_eq!(tools[14].1, Some("wait-running-pid"));
-        assert_eq!(tools[15].0, "bash");
-        assert_eq!(tools[15].1, Some("exec-bound-dyn"));
-        assert_eq!(tools[15].2.input.as_ref().unwrap()["cmd"], "dyn-a");
-        assert_eq!(
-            tools[15].2.output.as_ref().unwrap()[0]["text"],
-            "dyn-a-done"
-        );
+        assert_eq!(tools[14].0, "bash");
+        assert_eq!(tools[14].1, Some("exec-concurrent-pwd"));
+        assert_eq!(tools[14].2.output.as_ref().unwrap()[0]["text"], "/work2");
+        assert_eq!(tools[15].0, "wait");
+        assert_eq!(tools[15].1, Some("wait-running-pid"));
         assert_eq!(tools[16].0, "bash");
-        assert_eq!(tools[16].1, Some("exec-opaque-pwd-done"));
-        assert_eq!(tools[16].2.input.as_ref().unwrap()["cmd"], "pwd");
+        assert_eq!(tools[16].1, Some("exec-bound-dyn"));
+        assert_eq!(tools[16].2.input.as_ref().unwrap()["cmd"], "dyn-a");
         assert_eq!(
             tools[16].2.output.as_ref().unwrap()[0]["text"],
+            "dyn-a-done"
+        );
+        assert_eq!(tools[17].0, "bash");
+        assert_eq!(tools[17].1, Some("exec-opaque-pwd-done"));
+        assert_eq!(tools[17].2.input.as_ref().unwrap()["cmd"], "pwd");
+        assert_eq!(
+            tools[17].2.output.as_ref().unwrap()[0]["text"],
             "/opaque-work"
         );
-        assert_eq!(tools[17].0, "wait");
-        assert_eq!(tools[17].1, Some("wait-bound-dyn"));
-        assert_eq!(tools[18].0, "bash");
-        assert_eq!(tools[18].1, Some("exec-rev-two#0"));
-        assert_eq!(tools[18].2.input.as_ref().unwrap()["cmd"], "rev-a");
-        assert_eq!(tools[18].2.output.as_ref().unwrap()[0]["text"], "out-rev-a");
+        assert_eq!(tools[18].0, "wait");
+        assert_eq!(tools[18].1, Some("wait-bound-dyn"));
         assert_eq!(tools[19].0, "bash");
-        assert_eq!(tools[19].1, Some("exec-rev-two"));
-        assert_eq!(tools[19].2.input.as_ref().unwrap()["cmd"], "rev-b");
-        assert_eq!(tools[19].2.output.as_ref().unwrap()[0]["text"], "out-rev-b");
+        assert_eq!(tools[19].1, Some("exec-rev-two#0"));
+        assert_eq!(tools[19].2.input.as_ref().unwrap()["cmd"], "rev-a");
+        assert_eq!(tools[19].2.output.as_ref().unwrap()[0]["text"], "out-rev-a");
         assert_eq!(tools[20].0, "bash");
-        assert_eq!(tools[20].1, Some("exec-rev-pwd"));
-        assert_eq!(tools[20].2.input.as_ref().unwrap()["cmd"], "pwd");
-        assert_eq!(tools[20].2.output.as_ref().unwrap()[0]["text"], "/work-rev");
+        assert_eq!(tools[20].1, Some("exec-rev-two"));
+        assert_eq!(tools[20].2.input.as_ref().unwrap()["cmd"], "rev-b");
+        assert_eq!(tools[20].2.output.as_ref().unwrap()[0]["text"], "out-rev-b");
+        assert_eq!(tools[21].0, "bash");
+        assert_eq!(tools[21].1, Some("exec-rev-pwd"));
+        assert_eq!(tools[21].2.input.as_ref().unwrap()["cmd"], "pwd");
+        assert_eq!(tools[21].2.output.as_ref().unwrap()[0]["text"], "/work-rev");
+        assert_eq!(tools[22].0, "bash");
+        assert_eq!(tools[22].1, Some("exec-one-pid#0"));
+        assert_eq!(tools[22].2.input.as_ref().unwrap()["cmd"], "only-a");
+        assert_eq!(
+            tools[22].2.output.as_ref().unwrap()[0]["text"],
+            "out-only-a"
+        );
+        assert_eq!(tools[23].0, "bash");
+        assert_eq!(tools[23].1, Some("exec-one-pid"));
+        assert_eq!(tools[23].2.input.as_ref().unwrap()["cmd"], "only-b");
+        assert_eq!(
+            tools[23].2.output.as_ref().unwrap()[0]["text"],
+            "out-only-b"
+        );
     }
 
     #[test]
