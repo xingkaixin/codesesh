@@ -122,8 +122,34 @@ pub fn database_stamp(source: &AgentSource) -> Result<Option<String>> {
     }
     if source.agent == "cursor" {
         append_cursor_workspace_stamps(&source.scan_path, &mut database_stamp)?;
+    } else if source.agent == "deepchat" {
+        append_deepchat_image_stamps(&source.scan_path, &mut database_stamp)?;
     }
     Ok(Some(database_stamp))
+}
+fn append_deepchat_image_stamps(root: &Path, out: &mut String) -> Result<()> {
+    let images = root.join("images");
+    if !images.is_dir() {
+        return Ok(());
+    }
+    let mut entries: Vec<_> = std::fs::read_dir(images)?.collect::<std::io::Result<_>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let Ok(meta) = std::fs::metadata(entry.path()) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok((_, entry_stamp)) = file_stamp(&meta) else {
+            continue;
+        };
+        out.push_str("|images/");
+        out.push_str(&entry.file_name().to_string_lossy());
+        out.push(':');
+        out.push_str(&entry_stamp);
+    }
+    Ok(())
 }
 fn append_cursor_workspace_stamps(root: &Path, out: &mut String) -> Result<()> {
     let storage = root.join("workspaceStorage");

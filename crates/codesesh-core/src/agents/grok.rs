@@ -551,21 +551,22 @@ fn parse_source(
         } else {
             CostSource::Recorded
         });
-    let first = surviving
+    let first = messages
         .iter()
-        .filter_map(|&index| unpack(&records[index], created))
-        .filter(|e| {
-            e.method != XAI
-                && e.update["sessionUpdate"] == "user_message_chunk"
-                && e.update["_meta"]["hostTurn"] != true
-        })
-        .find_map(|e| match part(&e.update["content"], e.time) {
-            Some(MessagePart::Text { text, .. }) => title(&text),
+        .filter(|m| m.role == Role::User)
+        .flat_map(|m| &m.parts)
+        .find_map(|p| match p {
+            MessagePart::Text { text, .. } => title(text),
             _ => None,
         });
     let title = string(&summary["generated_title"])
-        .or_else(|| string(&summary["session_summary"]))
+        .and_then(|s| super::message_text::strip_t3_title(&s))
         .and_then(|s| title(&s))
+        .or_else(|| {
+            string(&summary["session_summary"])
+                .and_then(|s| super::message_text::strip_t3_title(&s))
+                .and_then(|s| title(&s))
+        })
         .or(first)
         .or_else(|| {
             Path::new(&directory)
@@ -1457,5 +1458,61 @@ mod tests {
             }
         });
         assert_eq!(unpack(&with_sec_only, 0.0).unwrap().time, 1795862669000.0);
+    }
+
+    #[test]
+    fn strips_t3_wrappers_from_user_prompts_and_leaked_summary_title() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sessions/g-t3");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("summary.json"),
+            json!({
+                "info": {"id": "g-t3", "cwd": "/tmp/project"},
+                "generated_title": "<t3_code_instructions> ## T3 Code interaction mode: Default",
+                "session_summary": "<t3_code_instructions> ## T3 Code interaction mode: Default",
+                "created_at": "2026-09-01T00:00:00Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let assistant_reply =
+            "Keep <t3_code_instructions>example</t3_code_instructions> in replies";
+        let records = [
+            update(
+                1,
+                "p",
+                "user_message_chunk",
+                json!({"content":{"type":"text","text":"<t3_code_instructions>\nMode\n</t3_code_instructions>\n\n<user_request>\nCheck release status\n</user_request>"},"_meta":{"promptIndex":0}}),
+            ),
+            update(
+                2,
+                "p",
+                "user_message_chunk",
+                json!({"content":{"type":"text","text":"<runtime_info>Running in T3 Code</runtime_info>"},"_meta":{"promptIndex":0}}),
+            ),
+            update(
+                3,
+                "p",
+                "agent_message_chunk",
+                json!({"content":{"type":"text","text":assistant_reply}}),
+            ),
+        ];
+        fs::write(
+            dir.join("updates.jsonl"),
+            records.map(|r| r.to_string()).join("\n"),
+        )
+        .unwrap();
+        let sessions = scan(root.path(), &Pricing::bundled()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].head.title, "Check release status");
+        assert!(matches!(
+            &sessions[0].detail.messages[0].parts[0],
+            MessagePart::Text { text, .. } if text == "Check release status"
+        ));
+        assert!(matches!(
+            &sessions[0].detail.messages[1].parts[0],
+            MessagePart::Text { text, .. } if text == assistant_reply
+        ));
     }
 }

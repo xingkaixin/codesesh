@@ -186,16 +186,19 @@ fn internal(record: &Value) -> bool {
 
 fn user_parts(value: &Value, ts: f64) -> Vec<MessagePart> {
     match value {
-        Value::String(s) => text_part(s, ts).into_iter().collect(),
+        Value::String(s) => text_part(&super::message_text::strip_t3_wrappers(s), ts)
+            .into_iter()
+            .collect(),
         Value::Array(a) => a
             .iter()
             .filter(|v| v["type"] != "tool_result")
             .filter_map(|v| {
-                if v.is_string() {
-                    text_part(&text(v), ts)
+                let raw = if v.is_string() {
+                    text(v)
                 } else {
-                    text_part(&text(&v["text"]), ts)
-                }
+                    text(&v["text"])
+                };
+                text_part(&super::message_text::strip_t3_wrappers(&raw), ts)
             })
             .collect(),
         _ => Vec::new(),
@@ -349,16 +352,16 @@ impl Parser {
         let user_title = if raw["role"] == "user" {
             let value = &raw["content"];
             if let Some(items) = value.as_array() {
-                title(
+                title(&super::message_text::strip_t3_wrappers(
                     &items
                         .iter()
                         .filter(|v| v.is_object() && v.get("text").is_some())
                         .map(|v| text(&v["text"]))
                         .collect::<Vec<_>>()
                         .join(" "),
-                )
+                ))
             } else if value.is_string() {
-                title(&text(value))
+                title(&super::message_text::strip_t3_wrappers(&text(value)))
             } else {
                 None
             }
@@ -481,19 +484,21 @@ impl Parser {
                 tokens.cache_read.unwrap_or(0.0);
             *head_stats.total_cache_create_tokens.as_mut().unwrap() +=
                 tokens.cache_create.unwrap_or(0.0);
-            let speed = self.fast_requests.contains(&key).then_some("fast");
-            if let Some(cost) = pricing.estimate_tracked(
-                priced_model(model.as_deref(), speed).as_deref(),
-                tokens,
-                0.0,
-                &mut head_stats.cost_inputs,
-            ) {
-                head_stats.total_cost += cost;
-                head_estimated = true;
-            }
-            if let Some(model) = model {
-                *models.entry(model.clone()).or_default() +=
-                    tokens.input.unwrap_or(0.0) + tokens.output.unwrap_or(0.0);
+            if !is_synthetic_model(model.as_deref()) && has_usage_tokens(tokens) {
+                let speed = self.fast_requests.contains(&key).then_some("fast");
+                if let Some(cost) = pricing.estimate_tracked(
+                    priced_model(model.as_deref(), speed).as_deref(),
+                    tokens,
+                    0.0,
+                    &mut head_stats.cost_inputs,
+                ) {
+                    head_stats.total_cost += cost;
+                    head_estimated = true;
+                }
+                if let Some(model) = model {
+                    *models.entry(model.clone()).or_default() +=
+                        tokens.input.unwrap_or(0.0) + tokens.output.unwrap_or(0.0);
+                }
             }
         }
         let mut messages = self.transcript.messages;
@@ -969,5 +974,81 @@ mod tests {
             "nested"
         );
         assert_eq!(child.detail.head.title, "Worker title");
+    }
+
+    #[test]
+    fn strips_t3_wrappers_from_user_prompts_and_preserves_assistant_text() {
+        let root = tempfile::tempdir().unwrap();
+        let reply = "Preserve `<t3_code_instructions>...</t3_code_instructions>` in replies";
+        write(
+            &root.path().join("project/session.jsonl"),
+            &[
+                json!({"type":"user","uuid":"u","cwd":"/tmp/project","message":{"role":"user","content":"<t3_code_instructions>\nMode\n</t3_code_instructions>\n\n<user_request>\nCheck Claude prompt\n</user_request><runtime_info>info</runtime_info>"}}),
+                json!({"type":"assistant","uuid":"a","requestId":"r","message":{"role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":reply}]}}),
+            ],
+        );
+        let sessions = scan(root.path(), &Pricing::bundled()).unwrap();
+        assert_eq!(sessions[0].head.title, "Check Claude prompt");
+        assert!(matches!(
+            &sessions[0].detail.messages[0].parts[0],
+            MessagePart::Text { text, .. } if text == "Check Claude prompt"
+        ));
+        assert!(matches!(
+            &sessions[0].detail.messages[1].parts[0],
+            MessagePart::Text { text, .. } if text == reply
+        ));
+    }
+
+    #[test]
+    fn skips_pricing_and_model_usage_for_synthetic_and_zero_token_records() {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            &root.path().join("project/mixed.jsonl"),
+            &[
+                json!({"type":"user","uuid":"u1","cwd":"/tmp/project","timestamp":"2026-04-20T10:00:00Z","message":{"role":"user","content":"Run check"}}),
+                json!({"type":"assistant","uuid":"a1","requestId":"r1","timestamp":"2026-04-20T10:00:01Z","message":{"role":"assistant","model":"claude-sonnet-4-5","usage":{"input_tokens":100,"output_tokens":20},"content":[{"type":"text","text":"Done"}]}}),
+                json!({"type":"assistant","uuid":"a2","requestId":"r2","timestamp":"2026-04-20T10:00:02Z","message":{"role":"assistant","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"content":[{"type":"text","text":"No response requested."}]}}),
+                json!({"type":"assistant","uuid":"a3","requestId":"r3","timestamp":"2026-04-20T10:00:03Z","message":{"role":"assistant","model":"unknown-zero-model","usage":{"input_tokens":0,"output_tokens":0},"content":[{"type":"text","text":"Empty usage"}]}}),
+            ],
+        );
+        write(
+            &root.path().join("project/only-synthetic.jsonl"),
+            &[
+                json!({"type":"user","uuid":"u1","cwd":"/tmp/project","timestamp":"2026-04-20T10:00:00Z","message":{"role":"user","content":"Cancel"}}),
+                json!({"type":"assistant","uuid":"a1","requestId":"r1","timestamp":"2026-04-20T10:00:01Z","message":{"role":"assistant","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0},"content":[{"type":"text","text":"Interrupted"}]}}),
+            ],
+        );
+        let pricing = Pricing::bundled();
+        let sessions = scan(root.path(), &pricing).unwrap();
+        let mixed = sessions
+            .iter()
+            .find(|s| s.head.reference.session_id == "mixed")
+            .unwrap();
+        assert_eq!(mixed.head.stats.cost_inputs.len(), 1);
+        assert!(mixed.head.stats.cost_inputs[0].cost.is_some());
+        assert_eq!(mixed.detail.head.stats.cost_inputs.len(), 1);
+        assert!(mixed.detail.messages[2].cost_inputs.is_empty());
+        assert_eq!(mixed.detail.messages[2].cost_source, None);
+        assert!(mixed.detail.messages[3].cost_inputs.is_empty());
+        assert_eq!(
+            mixed
+                .head
+                .model_usage
+                .as_ref()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["claude-sonnet-4-5"]
+        );
+
+        let only = sessions
+            .iter()
+            .find(|s| s.head.reference.session_id == "only-synthetic")
+            .unwrap();
+        assert!(only.head.stats.cost_inputs.is_empty());
+        assert_eq!(only.head.stats.cost_source, None);
+        assert_eq!(only.head.model_usage, None);
+
+        crate::pricing::assert_cached_repricing(|pricing| scan(root.path(), pricing).unwrap());
     }
 }

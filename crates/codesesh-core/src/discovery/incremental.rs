@@ -71,7 +71,10 @@ impl AgentSource {
                 runtime::WatchRoot::recursive(root.clone()),
                 runtime::WatchRoot::recursive(self.data_root.join("settings.json")),
             ],
-            "deepchat" => vec![runtime::WatchRoot::recursive(root.join("app_db/agent.db"))],
+            "deepchat" => vec![
+                runtime::WatchRoot::recursive(root.join("app_db/agent.db")),
+                runtime::WatchRoot::recursive(root.join("images")),
+            ],
             "cherrystudio" => vec![runtime::WatchRoot::recursive(
                 root.join("Data/cherrystudio.sqlite"),
             )],
@@ -944,6 +947,9 @@ impl AgentScanner {
                 .and_then(|(_, source)| source.as_ref())
                 .is_some_and(|source| scope.paths.contains(source));
         }
+        if self.source.agent == "deepchat" {
+            return scope.keys.contains(reference.session_id.as_str());
+        }
         let mut current = Some(reference);
         let mut seen = HashSet::new();
         while let Some(reference) = current {
@@ -1342,15 +1348,17 @@ impl AgentScanner {
         if selected.iter().any(|item| item.path.is_none()) {
             for record in &self.previous {
                 let mut reference = &record.head.reference;
-                let mut seen = HashSet::new();
-                while seen.insert(reference) {
-                    let Some((Some(parent), _)) = self.baseline.get(reference) else {
-                        break;
-                    };
-                    if !self.baseline.contains_key(parent) {
-                        break;
+                if self.source.agent != "deepchat" {
+                    let mut seen = HashSet::new();
+                    while seen.insert(reference) {
+                        let Some((Some(parent), _)) = self.baseline.get(reference) else {
+                            break;
+                        };
+                        if !self.baseline.contains_key(parent) {
+                            break;
+                        }
+                        reference = parent;
                     }
-                    reference = parent;
                 }
                 by_key
                     .entry(&reference.session_id)
