@@ -1,5 +1,12 @@
 use super::*;
+use std::collections::BTreeSet;
 
+pub(super) struct Transcript {
+    pub(super) messages: Vec<Message>,
+    pub(super) spawned_children: Vec<(String, String)>,
+}
+
+#[cfg(test)]
 pub(super) fn transcript(
     records: &[Value],
     id: &str,
@@ -7,7 +14,21 @@ pub(super) fn transcript(
     initial_model: Option<String>,
     pricing: &Pricing,
 ) -> Vec<Message> {
+    let surviving = canonical(records, fallback);
+    parse_transcript(records, &surviving, id, fallback, initial_model, pricing).messages
+}
+
+pub(super) fn parse_transcript(
+    records: &[Value],
+    surviving: &[usize],
+    id: &str,
+    fallback: f64,
+    initial_model: Option<String>,
+    pricing: &Pricing,
+) -> Transcript {
     let mut messages: Vec<Message> = Vec::new();
+    let mut message_children: Vec<BTreeSet<String>> = Vec::new();
+    let mut spawned_children: Vec<(String, String)> = Vec::new();
     let mut active: Option<usize> = None;
     let mut user_prompt: Option<i64> = None;
     let mut assistant_prompt: Option<String> = None;
@@ -15,7 +36,7 @@ pub(super) fn transcript(
     let mut model = initial_model;
     let mut latest_plan: Option<(usize, usize)> = None;
     let mut tools = tool_calls::ToolCalls::new();
-    for index in canonical(records, fallback) {
+    for &index in surviving {
         let Some(e) = unpack(&records[index], fallback) else {
             continue;
         };
@@ -26,10 +47,16 @@ pub(super) fn transcript(
                 "model_changed" => model = string(&u["model_id"]).or(model),
                 "model_auto_switched" => model = string(&u["new_model_id"]).or(model),
                 "subagent_spawned" => {
-                    if let Some(i) = active.filter(|i| messages[*i].role == Role::Assistant)
-                        && messages[i].subagent_id.is_none()
-                    {
-                        messages[i].subagent_id = string(&u["child_session_id"])
+                    if let Some(child_id) = string(&u["child_session_id"]) {
+                        let parent_id = string(&u["parent_session_id"])
+                            .filter(|parent| parent != &child_id)
+                            .unwrap_or_else(|| id.to_owned());
+                        if parent_id != child_id {
+                            spawned_children.push((child_id.clone(), parent_id));
+                        }
+                        if let Some(i) = active.filter(|i| messages[*i].role == Role::Assistant) {
+                            message_children[i].insert(child_id);
+                        }
                     }
                 }
                 "turn_completed" => {
@@ -78,8 +105,20 @@ pub(super) fn transcript(
         }
         if kind == "tool_call_update" {
             if let Some(id) = string(&u["toolCallId"])
-                && let Some(state) = tool_calls::pending(&tools, &mut messages, &id)
+                && let Some(&(mi, pi)) = tools.get(&id)
+                && let Some(MessagePart::Tool {
+                    tool, title, state, ..
+                }) = messages.get_mut(mi).and_then(|m| m.parts.get_mut(pi))
+                && state.status == ToolPartStatus::Running
             {
+                let backend_tool = matches!(tool.as_str(), "x_search" | "web_search")
+                    || state.input.as_ref().is_some_and(|v| v["backend"] == true);
+                if backend_tool
+                    && let Some(raw_title) = string(&u["title"])
+                    && let Some(updated_title) = informative_tool_title(&raw_title, tool)
+                {
+                    *title = Some(updated_title);
+                }
                 let s = status(&u["status"]);
                 if let Some(s) = s {
                     state.status = s
@@ -121,6 +160,7 @@ pub(super) fn transcript(
                 let id = string(&e.params["_meta"]["eventId"])
                     .unwrap_or_else(|| format!("{id}-user-{}", e.time));
                 messages.push(message(Role::User, id, e.time, None, None));
+                message_children.push(BTreeSet::new());
                 messages.len() - 1
             });
             match (messages[i].parts.last_mut(), p) {
@@ -162,9 +202,15 @@ pub(super) fn transcript(
                     continue;
                 };
                 let native = &u["_meta"]["x.ai/tool"];
-                let name = string(&native["name"])
-                    .or_else(|| string(&u["title"]))
-                    .unwrap_or("tool".into());
+                let has_native_name = string(&native["name"]).is_some();
+                let name = tool_name(u);
+                let display_title = if has_native_name {
+                    tool_title(&name).into()
+                } else {
+                    string(&u["title"])
+                        .and_then(|raw| informative_tool_title(&raw, &name))
+                        .unwrap_or_else(|| tool_title(&name).into())
+                };
                 let mut meta = json!({});
                 if let Some(kind) = native
                     .get("kind")
@@ -177,7 +223,7 @@ pub(super) fn transcript(
                     meta["locations"] = v.clone()
                 }
                 MessagePart::Tool {
-                    title: Some(tool_title(&name).into()),
+                    title: Some(display_title),
                     tool: name,
                     call_id: Some(call_id),
                     state: Box::new(ToolState {
@@ -209,6 +255,7 @@ pub(super) fn transcript(
                 model.clone(),
                 mode.clone(),
             ));
+            message_children.push(BTreeSet::new());
             messages.len() - 1
         });
         assistant_prompt = prompt.or_else(|| {
@@ -256,7 +303,10 @@ pub(super) fn transcript(
         }
         messages[i].parts.push(p);
     }
-    for m in &mut messages {
+    for (m, children) in messages.iter_mut().zip(message_children) {
+        if children.len() == 1 {
+            m.subagent_id = children.into_iter().next();
+        }
         m.parts.retain_mut(|p| match p {
             MessagePart::Text { text, .. }
             | MessagePart::Reasoning { text, .. }
@@ -292,5 +342,8 @@ pub(super) fn transcript(
                     .any(|n| n > 0.0)
             })
     });
-    messages
+    Transcript {
+        messages,
+        spawned_children,
+    }
 }

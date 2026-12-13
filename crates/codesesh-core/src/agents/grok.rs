@@ -3,7 +3,7 @@ use super::{ParsedSession, claudecode::common::InvalidSession, tool_calls};
 use crate::{model::*, pricing::Pricing, projects::path_identity};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -11,7 +11,184 @@ use std::{
 mod helpers;
 mod transcript;
 use helpers::*;
+#[cfg(test)]
 use transcript::transcript;
+use transcript::{Transcript, parse_transcript};
+
+struct ParsedGrokSession {
+    session: ParsedSession,
+    spawned_children: Vec<(String, String)>,
+    is_subagent: bool,
+}
+
+fn grok_reference(session_id: String) -> SessionReference {
+    SessionReference {
+        source_node_id: crate::model::local_source_node_id(),
+        agent_name: "grok".into(),
+        session_id,
+    }
+}
+
+fn set_parent_reference(session: &mut ParsedSession, parent_id: String) {
+    if session.head.reference.session_id == parent_id {
+        return;
+    }
+    let parent = grok_reference(parent_id);
+    session.head.parent_reference = Some(parent.clone());
+    session.detail.head.parent_reference = Some(parent);
+}
+
+fn apply_spawned_links(
+    parsed: &mut [ParsedGrokSession],
+    child_to_parent: &BTreeMap<String, String>,
+) {
+    for item in parsed {
+        if item.session.head.parent_reference.is_none()
+            && let Some(parent_id) = child_to_parent.get(&item.session.head.reference.session_id)
+        {
+            set_parent_reference(&mut item.session, parent_id.clone());
+        }
+    }
+}
+
+fn scan_updates_for_spawns(
+    updates_path: &Path,
+    remaining: &mut HashSet<String>,
+    found: &mut BTreeMap<String, String>,
+) {
+    let summary_path = updates_path.with_file_name("summary.json");
+    let Ok(summary_meta) = fs::metadata(&summary_path) else {
+        return;
+    };
+    if !summary_meta.is_file() {
+        return;
+    }
+    let Ok(metadata) = fs::metadata(updates_path) else {
+        return;
+    };
+    if !metadata.is_file() {
+        return;
+    }
+    let Ok(file) = fs::File::open(updates_path) else {
+        return;
+    };
+    let mut lines = super::jsonl::JsonLines::new(file);
+    let mut spawn_lines = Vec::new();
+    let mut has_rewind = false;
+    while let Ok(Some(line)) = lines.next_line() {
+        if line.contains("subagent_spawned") {
+            spawn_lines.push(line.to_owned());
+        }
+        if line.contains("rewind_marker") {
+            has_rewind = true;
+        }
+    }
+    if spawn_lines.is_empty() {
+        return;
+    }
+    let summary_id = || -> Option<String> {
+        let bytes = fs::read(&summary_path).ok()?;
+        let summary: Value = serde_json::from_str(&String::from_utf8_lossy(&bytes)).ok()?;
+        string(&summary["info"]["id"])
+    };
+    let mut fallback_parent: Option<Option<String>> = None;
+    let mut record_spawn = |value: &Value| -> bool {
+        let Some(e) = unpack(value, 0.0) else {
+            return false;
+        };
+        if e.method != XAI || e.update["sessionUpdate"] != "subagent_spawned" {
+            return false;
+        }
+        let Some(child_id) = string(&e.update["child_session_id"]) else {
+            return false;
+        };
+        if !remaining.contains(&child_id) {
+            return false;
+        }
+        let parent_id = string(&e.update["parent_session_id"])
+            .filter(|parent| parent != &child_id)
+            .or_else(|| {
+                fallback_parent
+                    .get_or_insert_with(summary_id)
+                    .clone()
+                    .filter(|parent| parent != &child_id)
+            });
+        if let Some(parent_id) = parent_id {
+            remaining.remove(&child_id);
+            found.insert(child_id, parent_id);
+        }
+        remaining.is_empty()
+    };
+    if has_rewind {
+        let Ok(iter) = super::jsonl::records(updates_path, || false) else {
+            return;
+        };
+        let records: Vec<Value> = iter
+            .filter_map(Result::ok)
+            .filter(Value::is_object)
+            .collect();
+        for index in canonical(&records, 0.0) {
+            if record_spawn(&records[index]) {
+                return;
+            }
+        }
+    } else {
+        for line in &spawn_lines {
+            if let Ok(value) = serde_json::from_str::<Value>(line)
+                && value.is_object()
+                && record_spawn(&value)
+            {
+                return;
+            }
+        }
+    }
+}
+
+fn find_spawn_parents(
+    base: &Path,
+    preferred_dirs: &BTreeSet<PathBuf>,
+    unresolved: &HashSet<String>,
+    skip_summaries: &HashSet<PathBuf>,
+) -> BTreeMap<String, String> {
+    let mut remaining = unresolved.clone();
+    let mut found = BTreeMap::new();
+    let mut checked = HashSet::new();
+    for dir in preferred_dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let updates = entry.path().join("updates.jsonl");
+            if !checked.insert(updates.clone())
+                || skip_summaries.contains(&updates.with_file_name("summary.json"))
+            {
+                continue;
+            }
+            scan_updates_for_spawns(&updates, &mut remaining, &mut found);
+            if remaining.is_empty() {
+                return found;
+            }
+        }
+    }
+    if base.is_dir() {
+        for entry in walkdir::WalkDir::new(base).into_iter().flatten() {
+            if !entry.file_type().is_file() || entry.file_name() != "updates.jsonl" {
+                continue;
+            }
+            let updates = entry.into_path();
+            if !checked.insert(updates.clone())
+                || skip_summaries.contains(&updates.with_file_name("summary.json"))
+            {
+                continue;
+            }
+            scan_updates_for_spawns(&updates, &mut remaining, &mut found);
+            if remaining.is_empty() {
+                break;
+            }
+        }
+    }
+    found
+}
 
 #[cfg(test)]
 pub fn scan(root: &Path, pricing: &Pricing) -> anyhow::Result<Vec<ParsedSession>> {
@@ -29,9 +206,9 @@ pub(super) fn scan_cached(
     } else {
         root
     };
-    let mut results = Vec::new();
+    let mut parsed = Vec::new();
     if !base.exists() {
-        return Ok(results);
+        return Ok(Vec::new());
     }
     for entry in walkdir::WalkDir::new(base) {
         let entry = entry?;
@@ -43,27 +220,38 @@ pub(super) fn scan_cached(
         match parse_source(path, pricing, |id| {
             cached_sources.reject_invalid(id, cached)
         }) {
-            Ok(Some(session)) => results.push(session),
+            Ok(Some(item)) => parsed.push(item),
             Ok(None) if cached => return Err(InvalidSession("incomplete Grok session").into()),
             Ok(None) => {}
             Err(error) if !cached && error.is::<InvalidSession>() => {}
             Err(error) => return Err(error),
         }
     }
-    results.sort_by(|a, b| {
-        b.detail
+    parsed.sort_by(|a, b| {
+        b.session
+            .detail
             .head
             .time_updated
-            .total_cmp(&a.detail.head.time_updated)
+            .total_cmp(&a.session.detail.head.time_updated)
             .then_with(|| {
-                a.detail
+                a.session
+                    .detail
                     .head
                     .reference
                     .session_id
-                    .cmp(&b.detail.head.reference.session_id)
+                    .cmp(&b.session.detail.head.reference.session_id)
             })
     });
-    Ok(results)
+    let mut child_to_parent = BTreeMap::new();
+    for item in &parsed {
+        for (child_id, parent_id) in &item.spawned_children {
+            child_to_parent
+                .entry(child_id.clone())
+                .or_insert_with(|| parent_id.clone());
+        }
+    }
+    apply_spawned_links(&mut parsed, &child_to_parent);
+    Ok(parsed.into_iter().map(|item| item.session).collect())
 }
 
 #[cfg(test)]
@@ -72,16 +260,25 @@ pub fn scan_paths(
     pricing: &Pricing,
     sources: &[PathBuf],
 ) -> anyhow::Result<Vec<ParsedSession>> {
-    let mut results = Vec::new();
-    for source in sources.iter().collect::<std::collections::BTreeSet<_>>() {
+    let mut parsed = Vec::new();
+    for source in sources.iter().collect::<BTreeSet<_>>() {
         match parse_source(source, pricing, |_| false) {
-            Ok(Some(session)) => results.push(session),
+            Ok(Some(item)) => parsed.push(item),
             Ok(None) => {}
             Err(error) if error.is::<InvalidSession>() => {}
             Err(error) => return Err(error),
         }
     }
-    Ok(results)
+    let mut child_to_parent = BTreeMap::new();
+    for item in &parsed {
+        for (child_id, parent_id) in &item.spawned_children {
+            child_to_parent
+                .entry(child_id.clone())
+                .or_insert_with(|| parent_id.clone());
+        }
+    }
+    apply_spawned_links(&mut parsed, &child_to_parent);
+    Ok(parsed.into_iter().map(|item| item.session).collect())
 }
 
 pub fn scan_changed(
@@ -96,7 +293,7 @@ pub fn scan_changed(
     } else {
         root
     };
-    let mut sources = std::collections::BTreeSet::new();
+    let mut sources = BTreeSet::new();
     for path in changed_paths {
         for session in previous {
             if path.starts_with(session.source.parent().unwrap_or(&session.source))
@@ -126,15 +323,22 @@ pub fn scan_changed(
             }
         }
     }
-    let mut upserts = Vec::new();
+    let previous_by_id: HashMap<&str, &crate::agents::SessionRecord> = previous
+        .iter()
+        .map(|session| (session.head.reference.session_id.as_str(), session))
+        .collect();
+    let mut parsed = Vec::new();
     let mut removed = Vec::new();
+    let mut parsed_ids = HashSet::new();
+    let mut parsed_sources = HashSet::new();
+    let mut child_to_parent = BTreeMap::new();
     for source in sources {
         let old: Vec<_> = previous
             .iter()
             .filter(|session| session.source == source)
             .collect();
-        let parsed = match parse_source(&source, pricing, |_| !old.is_empty()) {
-            Ok(Some(session)) => Some(session),
+        let item = match parse_source(&source, pricing, |_| !old.is_empty()) {
+            Ok(Some(item)) => Some(item),
             Ok(None) => {
                 if !old.is_empty() && source.try_exists()? {
                     return Err(InvalidSession("incomplete Grok session").into());
@@ -145,19 +349,116 @@ pub fn scan_changed(
             Err(error) => return Err(error),
         };
         for old in old {
-            if parsed
+            if item
                 .as_ref()
-                .is_none_or(|session| session.head.reference != old.head.reference)
+                .is_none_or(|item| item.session.head.reference != old.head.reference)
             {
                 removed.push(old.head.reference.clone());
             }
         }
-        if let Some(session) = parsed {
-            upserts.push(session);
+        if let Some(item) = item {
+            for (child_id, parent_id) in &item.spawned_children {
+                child_to_parent
+                    .entry(child_id.clone())
+                    .or_insert_with(|| parent_id.clone());
+            }
+            parsed_ids.insert(item.session.head.reference.session_id.clone());
+            parsed_sources.insert(source);
+            parsed.push(item);
         }
     }
+    let removed_ids: HashSet<&str> = removed
+        .iter()
+        .map(|reference| reference.session_id.as_str())
+        .collect();
+    let mut pending_sources = Vec::new();
+    for (child_id, parent_id) in &child_to_parent {
+        if !parsed_ids.contains(child_id)
+            && let Some(prev_child) = previous_by_id.get(child_id.as_str())
+            && prev_child
+                .head
+                .parent_reference
+                .as_ref()
+                .map(|r| r.session_id.as_str())
+                != Some(parent_id.as_str())
+        {
+            pending_sources.push(prev_child.source.clone());
+        }
+    }
+    for prev_child in previous {
+        if let Some(prev_parent) = &prev_child.head.parent_reference
+            && (parsed_ids.contains(&prev_parent.session_id)
+                || removed_ids.contains(prev_parent.session_id.as_str()))
+            && !parsed_ids.contains(&prev_child.head.reference.session_id)
+            && !removed_ids.contains(prev_child.head.reference.session_id.as_str())
+            && child_to_parent.get(&prev_child.head.reference.session_id)
+                != Some(&prev_parent.session_id)
+        {
+            pending_sources.push(prev_child.source.clone());
+        }
+    }
+    while let Some(extra_source) = pending_sources.pop() {
+        if !parsed_sources.insert(extra_source.clone()) {
+            continue;
+        }
+        match parse_source(&extra_source, pricing, |_| true) {
+            Ok(Some(item)) => {
+                for (child_id, parent_id) in &item.spawned_children {
+                    child_to_parent
+                        .entry(child_id.clone())
+                        .or_insert_with(|| parent_id.clone());
+                    if !parsed_ids.contains(child_id)
+                        && let Some(prev_child) = previous_by_id.get(child_id.as_str())
+                        && prev_child
+                            .head
+                            .parent_reference
+                            .as_ref()
+                            .map(|r| r.session_id.as_str())
+                            != Some(parent_id.as_str())
+                    {
+                        pending_sources.push(prev_child.source.clone());
+                    }
+                }
+                parsed_ids.insert(item.session.head.reference.session_id.clone());
+                parsed.push(item);
+            }
+            Ok(None) => {
+                if extra_source.try_exists()? {
+                    return Err(InvalidSession("incomplete Grok session").into());
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    apply_spawned_links(&mut parsed, &child_to_parent);
+    for item in &mut parsed {
+        if item.session.head.parent_reference.is_none()
+            && let Some(prev) = previous_by_id.get(item.session.head.reference.session_id.as_str())
+            && let Some(prev_parent) = &prev.head.parent_reference
+            && !parsed_ids.contains(&prev_parent.session_id)
+            && !removed_ids.contains(prev_parent.session_id.as_str())
+        {
+            set_parent_reference(&mut item.session, prev_parent.session_id.clone());
+        }
+    }
+    let unresolved: HashSet<String> = parsed
+        .iter()
+        .filter(|item| item.is_subagent && item.session.head.parent_reference.is_none())
+        .map(|item| item.session.head.reference.session_id.clone())
+        .collect();
+    if !unresolved.is_empty() {
+        let preferred_dirs: BTreeSet<PathBuf> = parsed
+            .iter()
+            .filter(|item| item.is_subagent && item.session.head.parent_reference.is_none())
+            .filter_map(|item| item.session.source.parent().and_then(Path::parent))
+            .filter(|dir| dir.starts_with(base))
+            .map(Path::to_path_buf)
+            .collect();
+        let found = find_spawn_parents(base, &preferred_dirs, &unresolved, &parsed_sources);
+        apply_spawned_links(&mut parsed, &found);
+    }
     Ok(super::ScanDelta {
-        upserts,
+        upserts: parsed.into_iter().map(|item| item.session).collect(),
         removed,
         complete: false,
     })
@@ -167,7 +468,7 @@ fn parse_source(
     path: &Path,
     pricing: &Pricing,
     reject_invalid: impl Fn(&str) -> bool,
-) -> anyhow::Result<Option<ParsedSession>> {
+) -> anyhow::Result<Option<ParsedGrokSession>> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -192,17 +493,22 @@ fn parse_source(
     let records = super::jsonl::records(&updates, || reject_invalid(&id))?
         .filter(|record| record.as_ref().map_or(true, Value::is_object))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let messages = transcript(
+    let surviving = canonical(&records, created);
+    let message_count = head_message_count(&records, &surviving, created);
+    if message_count == 0 {
+        return Ok(None);
+    }
+    let Transcript {
+        messages,
+        spawned_children,
+    } = parse_transcript(
         &records,
+        &surviving,
         &id,
         created,
         string(&summary["current_model_id"]),
         pricing,
     );
-    let message_count = head_message_count(&records, created);
-    if message_count == 0 {
-        return Ok(None);
-    }
     let mut stats = SessionStats {
         message_count,
         total_tokens: Some(0.0),
@@ -213,8 +519,8 @@ fn parse_source(
     let mut estimated = false;
     let mut cache_read = 0.0;
     let mut cache_create = 0.0;
-    for v in &records {
-        let Some(e) = unpack(v, created) else {
+    for &index in &surviving {
+        let Some(e) = unpack(&records[index], created) else {
             continue;
         };
         if e.method != XAI || e.update["sessionUpdate"] != "turn_completed" {
@@ -245,9 +551,9 @@ fn parse_source(
         } else {
             CostSource::Recorded
         });
-    let first = canonical(&records, created)
-        .into_iter()
-        .filter_map(|index| unpack(&records[index], created))
+    let first = surviving
+        .iter()
+        .filter_map(|&index| unpack(&records[index], created))
         .filter(|e| {
             e.method != XAI
                 && e.update["sessionUpdate"] == "user_message_chunk"
@@ -281,21 +587,14 @@ fn parse_source(
         })
         .unwrap_or_default();
     let (project_identity, signature) = path_identity(&directory);
+    let is_subagent = string(&summary["session_kind"]).as_deref() == Some("subagent");
     let parent = string(&summary["parent_session_id"])
         .filter(|p| p != &id)
-        .map(|session_id| SessionReference {
-            source_node_id: crate::model::local_source_node_id(),
-            agent_name: "grok".into(),
-            session_id,
-        });
+        .map(grok_reference);
     let head = SessionHead {
         version: None,
         summary_files: None,
-        reference: SessionReference {
-            source_node_id: crate::model::local_source_node_id(),
-            agent_name: "grok".into(),
-            session_id: id,
-        },
+        reference: grok_reference(id),
         title,
         directory,
         display_title: None,
@@ -315,17 +614,21 @@ fn parse_source(
     let file_activity = super::file_activity::summarize(&head, &messages);
     let mut detail_head = head.clone();
     detail_head.stats.message_count = messages.len();
-    Ok(Some(ParsedSession {
-        head: head.clone(),
-        source: path.into(),
-        detail: SessionDetail {
-            head: detail_head,
-            messages,
-            detail_freshness: crate::model::DetailFreshness::Fresh,
-            message_cursor: None,
-            message_update: None,
-            file_activity,
+    Ok(Some(ParsedGrokSession {
+        session: ParsedSession {
+            head,
+            source: path.into(),
+            detail: SessionDetail {
+                head: detail_head,
+                messages,
+                detail_freshness: crate::model::DetailFreshness::Fresh,
+                message_cursor: None,
+                message_update: None,
+                file_activity,
+            },
         },
+        spawned_children,
+        is_subagent,
     }))
 }
 
@@ -451,7 +754,7 @@ mod tests {
     fn update(time: i64, prompt: &str, kind: &str, fields: Value) -> Value {
         let mut u = fields;
         u["sessionUpdate"] = kind.into();
-        json!({"method":if matches!(kind,"rewind_marker"|"turn_completed"){XAI}else{"session/update"},"params":{"update":u,"_meta":{"agentTimestampMs":time,"promptId":prompt,"eventId":format!("event-{time}")}}})
+        json!({"method":if matches!(kind,"rewind_marker"|"turn_completed"|"subagent_spawned"){XAI}else{"session/update"},"params":{"update":u,"_meta":{"agentTimestampMs":time,"promptId":prompt,"eventId":format!("event-{time}")}}})
     }
     #[test]
     fn rewinds_remove_discarded_messages() {
@@ -654,5 +957,505 @@ mod tests {
         let deleted = scan_changed(root.path(), &pricing, &[summary_path], &previous).unwrap();
         assert!(deleted.upserts.is_empty());
         assert_eq!(deleted.removed, vec![previous[0].head.reference.clone()]);
+    }
+
+    #[test]
+    fn links_parallel_subagents_in_full_and_incremental_scans() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("sessions/project-a");
+        let write_session = |id: &str, extra_summary: Value, lines: &[Value]| {
+            let dir = project.join(id);
+            fs::create_dir_all(&dir).unwrap();
+            let mut summary = json!({
+                "info": {"id": id, "cwd": "/tmp/project"},
+                "created_at": "2026-11-28T10:41:22.953809Z"
+            });
+            if let Some(obj) = extra_summary.as_object() {
+                for (k, v) in obj {
+                    summary[k] = v.clone();
+                }
+            }
+            fs::write(dir.join("summary.json"), summary.to_string()).unwrap();
+            fs::write(
+                dir.join("updates.jsonl"),
+                lines
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+            .unwrap();
+            dir.join("summary.json")
+        };
+
+        let parent_lines = vec![
+            update(
+                1,
+                "p1",
+                "user_message_chunk",
+                json!({"content":{"type":"text","text":"Research repo"}}),
+            ),
+            update(
+                2,
+                "p1",
+                "agent_message_chunk",
+                json!({"content":{"type":"text","text":"Spawning helpers"}}),
+            ),
+            update(
+                3,
+                "p1",
+                "subagent_spawned",
+                json!({"parent_session_id":"parent","child_session_id":"child-1","subagent_type":"general-purpose"}),
+            ),
+            update(
+                4,
+                "p1",
+                "subagent_spawned",
+                json!({"parent_session_id":"parent","child_session_id":"child-2","subagent_type":"general-purpose"}),
+            ),
+            update(
+                5,
+                "p2",
+                "user_message_chunk",
+                json!({"content":{"type":"text","text":"Follow up"}}),
+            ),
+            update(
+                6,
+                "p2",
+                "agent_message_chunk",
+                json!({"content":{"type":"text","text":"Single helper"}}),
+            ),
+            update(
+                7,
+                "p2",
+                "subagent_spawned",
+                json!({"parent_session_id":"parent","child_session_id":"child-solo","subagent_type":"general-purpose"}),
+            ),
+        ];
+        let parent_summary = write_session("parent", json!({}), &parent_lines);
+        let child_1_summary = write_session(
+            "child-1",
+            json!({"session_kind": "subagent"}),
+            &[update(
+                10,
+                "c1",
+                "user_message_chunk",
+                json!({"content":{"type":"text","text":"Task 1"}}),
+            )],
+        );
+        let child_2_summary = write_session(
+            "child-2",
+            json!({"session_kind": "subagent"}),
+            &[update(
+                11,
+                "c2",
+                "user_message_chunk",
+                json!({"content":{"type":"text","text":"Task 2"}}),
+            )],
+        );
+        write_session(
+            "child-solo",
+            json!({"session_kind": "subagent"}),
+            &[update(
+                12,
+                "cs",
+                "user_message_chunk",
+                json!({"content":{"type":"text","text":"Solo task"}}),
+            )],
+        );
+
+        let pricing = Pricing::bundled();
+        let all = scan(root.path(), &pricing).unwrap();
+        assert_eq!(all.len(), 4);
+        let by_id: HashMap<&str, &ParsedSession> = all
+            .iter()
+            .map(|s| (s.head.reference.session_id.as_str(), s))
+            .collect();
+        let parent = by_id["parent"];
+        assert!(parent.head.parent_reference.is_none());
+        // Parallel spawn turn leaves message.subagent_id unset; single spawn turn links directly.
+        assert_eq!(parent.detail.messages[1].subagent_id, None);
+        assert_eq!(
+            parent.detail.messages[3].subagent_id.as_deref(),
+            Some("child-solo")
+        );
+        for cid in ["child-1", "child-2", "child-solo"] {
+            assert_eq!(
+                by_id[cid]
+                    .head
+                    .parent_reference
+                    .as_ref()
+                    .map(|r| r.session_id.as_str()),
+                Some("parent")
+            );
+            assert_eq!(
+                by_id[cid]
+                    .detail
+                    .head
+                    .parent_reference
+                    .as_ref()
+                    .map(|r| r.session_id.as_str()),
+                Some("parent")
+            );
+        }
+
+        // Incremental Case 1: parent already in `previous`, child appears alone in `scan_changed`.
+        let prev_parent = vec![crate::agents::SessionRecord::from(parent)];
+        let child_only = scan_changed(
+            root.path(),
+            &pricing,
+            &[child_1_summary.clone(), child_2_summary.clone()],
+            &prev_parent,
+        )
+        .unwrap();
+        assert_eq!(child_only.upserts.len(), 2);
+        for child in &child_only.upserts {
+            assert_eq!(
+                child
+                    .head
+                    .parent_reference
+                    .as_ref()
+                    .map(|r| r.session_id.as_str()),
+                Some("parent")
+            );
+            assert_eq!(
+                child
+                    .detail
+                    .head
+                    .parent_reference
+                    .as_ref()
+                    .map(|r| r.session_id.as_str()),
+                Some("parent")
+            );
+        }
+
+        // Incremental Case 2: child already in `previous` without parent, then parent spawns it.
+        let child_3_summary = write_session(
+            "child-3",
+            json!({"session_kind": "subagent"}),
+            &[update(
+                13,
+                "c3",
+                "user_message_chunk",
+                json!({"content":{"type":"text","text":"Late linked task"}}),
+            )],
+        );
+        let initial_child_3 = scan_changed(
+            root.path(),
+            &pricing,
+            std::slice::from_ref(&child_3_summary),
+            &prev_parent,
+        )
+        .unwrap();
+        assert_eq!(initial_child_3.upserts.len(), 1);
+        assert!(initial_child_3.upserts[0].head.parent_reference.is_none());
+
+        let mut previous: Vec<_> = all
+            .iter()
+            .map(crate::agents::SessionRecord::from)
+            .chain(
+                initial_child_3
+                    .upserts
+                    .iter()
+                    .map(crate::agents::SessionRecord::from),
+            )
+            .collect();
+        let mut updated_parent_lines = parent_lines;
+        updated_parent_lines.push(update(
+            14,
+            "p2",
+            "subagent_spawned",
+            json!({"parent_session_id":"parent","child_session_id":"child-3","subagent_type":"general-purpose"}),
+        ));
+        write_session("parent", json!({}), &updated_parent_lines);
+        let parent_update = scan_changed(
+            root.path(),
+            &pricing,
+            &[parent_summary.with_file_name("updates.jsonl")],
+            &previous,
+        )
+        .unwrap();
+        let child_3 = parent_update
+            .upserts
+            .iter()
+            .find(|s| s.head.reference.session_id == "child-3")
+            .expect("child-3 should be re-upserted with parent_reference");
+        assert_eq!(
+            child_3
+                .head
+                .parent_reference
+                .as_ref()
+                .map(|r| r.session_id.as_str()),
+            Some("parent")
+        );
+
+        // Incremental Case 3: linked child updates its own log and keeps `parent_reference`.
+        previous.retain(|s| s.head.reference.session_id != "child-3");
+        previous.push(crate::agents::SessionRecord::from(child_3));
+        fs::write(
+            child_3_summary.with_file_name("updates.jsonl"),
+            [
+                update(
+                    13,
+                    "c3",
+                    "user_message_chunk",
+                    json!({"content":{"type":"text","text":"Late linked task"}}),
+                ),
+                update(
+                    15,
+                    "c3",
+                    "agent_message_chunk",
+                    json!({"content":{"type":"text","text":"Done"}}),
+                ),
+            ]
+            .map(|r| r.to_string())
+            .join("\n"),
+        )
+        .unwrap();
+        let child_append = scan_changed(
+            root.path(),
+            &pricing,
+            &[child_3_summary.with_file_name("updates.jsonl")],
+            &previous,
+        )
+        .unwrap();
+        assert_eq!(child_append.upserts.len(), 1);
+        assert_eq!(
+            child_append.upserts[0]
+                .head
+                .parent_reference
+                .as_ref()
+                .map(|r| r.session_id.as_str()),
+            Some("parent")
+        );
+    }
+
+    #[test]
+    fn normalizes_backend_search_tools_and_updates_title() {
+        let records = vec![
+            update(
+                1,
+                "p",
+                "tool_call",
+                json!({
+                    "toolCallId": "x1",
+                    "title": "X search:",
+                    "kind": "search",
+                    "status": "in_progress",
+                    "rawInput": {"variant": "XSearch", "backend": true},
+                    "_meta": {"backend": true}
+                }),
+            ),
+            update(
+                2,
+                "p",
+                "tool_call_update",
+                json!({
+                    "toolCallId": "x1",
+                    "title": "X search:",
+                    "status": "completed",
+                    "rawOutput": {"name": "x_keyword_search", "input": "{\"query\":\"codesesh\"}"}
+                }),
+            ),
+            update(
+                3,
+                "p",
+                "tool_call",
+                json!({
+                    "toolCallId": "w1",
+                    "title": "Web search:",
+                    "kind": "search",
+                    "status": "in_progress",
+                    "rawInput": {"variant": "WebSearch", "backend": true},
+                    "_meta": {"backend": true}
+                }),
+            ),
+            update(
+                4,
+                "p",
+                "tool_call_update",
+                json!({
+                    "toolCallId": "w1",
+                    "title": "Web search: rust async",
+                    "status": "completed",
+                    "rawOutput": {"action": {"type": "search", "query": "rust async"}}
+                }),
+            ),
+            update(
+                5,
+                "p",
+                "tool_call",
+                json!({
+                    "toolCallId": "c1",
+                    "title": "Code search:",
+                    "status": "in_progress",
+                    "rawInput": {"backend": true}
+                }),
+            ),
+            update(
+                6,
+                "p",
+                "tool_call",
+                json!({
+                    "toolCallId": "r1",
+                    "title": "read_file",
+                    "rawInput": {"target_file": "/repo/README.md"},
+                    "_meta": {"x.ai/tool": {"name": "read_file", "kind": "read"}}
+                }),
+            ),
+            update(
+                7,
+                "p",
+                "tool_call_update",
+                json!({
+                    "toolCallId": "r1",
+                    "title": "Read `/repo/README.md`",
+                    "status": "completed"
+                }),
+            ),
+        ];
+
+        let messages = transcript(&records, "s", 0.0, None, &Pricing::bundled());
+        assert_eq!(messages.len(), 1);
+        let tools: Vec<(&str, Option<&str>)> = messages[0]
+            .parts
+            .iter()
+            .map(|part| match part {
+                MessagePart::Tool { tool, title, .. } => (tool.as_str(), title.as_deref()),
+                _ => panic!("expected tool part"),
+            })
+            .collect();
+        assert_eq!(
+            tools,
+            vec![
+                ("x_search", Some("x search")),
+                ("web_search", Some("Web search: rust async")),
+                ("code_search", Some("code_search")),
+                ("read_file", Some("read")),
+            ]
+        );
+    }
+
+    #[test]
+    fn rewinds_exclude_discarded_turns_from_head_stats() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sessions/project/rewound");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("summary.json"),
+            json!({
+                "info": {"id": "rewound", "cwd": "/tmp/project"},
+                "created_at": "2026-09-01T00:00:00Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let records = [
+            update(
+                1,
+                "p0",
+                "user_message_chunk",
+                json!({"content":{"type":"text","text":"Keep"},"_meta":{"promptIndex":0}}),
+            ),
+            update(
+                2,
+                "p0",
+                "agent_message_chunk",
+                json!({"content":{"type":"text","text":"Answer 0"}}),
+            ),
+            update(
+                3,
+                "p0",
+                "turn_completed",
+                json!({"usage":{"inputTokens":100,"outputTokens":20,"totalTokens":120,"costUsdTicks":10000000,"modelUsage":{"grok-keep":{"totalTokens":120}}}}),
+            ),
+            update(
+                4,
+                "p1",
+                "user_message_chunk",
+                json!({"content":{"type":"text","text":"Discard"},"_meta":{"promptIndex":1}}),
+            ),
+            update(
+                5,
+                "p1",
+                "agent_message_chunk",
+                json!({"content":{"type":"text","text":"Discard answer"}}),
+            ),
+            update(
+                6,
+                "p1",
+                "turn_completed",
+                json!({"usage":{"inputTokens":5000,"outputTokens":500,"totalTokens":5500,"costUsdTicks":5000000000_i64,"modelUsage":{"grok-discarded":{"totalTokens":5500}}}}),
+            ),
+            update(7, "p1", "rewind_marker", json!({"target_prompt_index":1})),
+            update(
+                8,
+                "p2",
+                "user_message_chunk",
+                json!({"content":{"type":"text","text":"Replace"},"_meta":{"promptIndex":1}}),
+            ),
+            update(
+                9,
+                "p2",
+                "agent_message_chunk",
+                json!({"content":{"type":"text","text":"Answer 2"}}),
+            ),
+            update(
+                10,
+                "p2",
+                "turn_completed",
+                json!({"usage":{"inputTokens":200,"outputTokens":30,"totalTokens":230,"costUsdTicks":20000000,"modelUsage":{"grok-keep":{"totalTokens":230}}}}),
+            ),
+        ];
+        fs::write(
+            dir.join("updates.jsonl"),
+            records.map(|r| r.to_string()).join("\n"),
+        )
+        .unwrap();
+
+        let session = &scan(root.path(), &Pricing::bundled()).unwrap()[0];
+        assert_eq!(session.head.stats.total_input_tokens, 300.0);
+        assert_eq!(session.head.stats.total_output_tokens, 50.0);
+        assert_eq!(session.head.stats.total_tokens, Some(350.0));
+        assert!((session.head.stats.total_cost - 0.003).abs() < 1e-12);
+        assert_eq!(
+            session.head.model_usage,
+            Some(BTreeMap::from([("grok-keep".into(), 350.0)]))
+        );
+        let msg_cost: f64 = session.detail.messages.iter().filter_map(|m| m.cost).sum();
+        assert!((msg_cost - session.head.stats.total_cost).abs() < 1e-12);
+    }
+
+    #[test]
+    fn uses_timestamp_us_when_agent_timestamp_ms_is_absent() {
+        let with_agent_ms = json!({
+            "method": "session/update",
+            "timestamp": 1795862669,
+            "timestamp_us": 1795862669999999_i64,
+            "params": {
+                "update": {"sessionUpdate": "user_message_chunk"},
+                "_meta": {"agentTimestampMs": 1795862669123_i64}
+            }
+        });
+        assert_eq!(unpack(&with_agent_ms, 0.0).unwrap().time, 1795862669123.0);
+
+        let with_us_only = json!({
+            "method": "session/update",
+            "timestamp": 1795862669,
+            "timestamp_us": 1795862669416517_i64,
+            "params": {
+                "update": {"sessionUpdate": "user_message_chunk"}
+            }
+        });
+        assert_eq!(unpack(&with_us_only, 0.0).unwrap().time, 1795862669416.0);
+
+        let with_sec_only = json!({
+            "method": "session/update",
+            "timestamp": 1795862669,
+            "params": {
+                "update": {"sessionUpdate": "user_message_chunk"}
+            }
+        });
+        assert_eq!(unpack(&with_sec_only, 0.0).unwrap().time, 1795862669000.0);
     }
 }
