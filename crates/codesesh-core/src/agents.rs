@@ -4,7 +4,7 @@ pub(crate) fn parser_version(agent: &str) -> &'static str {
     } else if matches!(agent, "codex" | "grok") {
         "rust-parser-v11"
     } else if agent == "pi" {
-        "rust-parser-v9"
+        "rust-parser-v10"
     } else if agent == "opencode" {
         "rust-parser-v8"
     } else if matches!(agent, "kimi" | "kimi-code" | "omp" | "cursor") {

@@ -158,11 +158,283 @@ fn content(value: &Value) -> String {
     }
 }
 
-fn text_parts(value: &Value, time: f64) -> Vec<MessagePart> {
-    text_part(&content(value), time).into_iter().collect()
+fn image_part(item: &Value, time: f64) -> Option<MessagePart> {
+    let data = item["data"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mime = item["mimeType"]
+        .as_str()
+        .or_else(|| item["mime_type"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let url = item["url"]
+        .as_str()
+        .or_else(|| item["uri"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (data, mime, url) {
+        (Some(data), Some(mime), url) => Some(MessagePart::Image {
+            url: url.map(str::to_owned),
+            data: Some(data.to_owned()),
+            mime_type: Some(mime.to_owned()),
+            time_created: Some(time),
+        }),
+        (_, mime, Some(url)) => Some(MessagePart::Image {
+            url: Some(url.to_owned()),
+            data: None,
+            mime_type: mime.map(str::to_owned),
+            time_created: Some(time),
+        }),
+        _ => None,
+    }
+}
+
+fn content_parts(value: &Value, time: f64) -> Vec<MessagePart> {
+    match value {
+        Value::String(s) => text_part(s, time).into_iter().collect(),
+        Value::Array(items) => {
+            let mut parts = Vec::new();
+            let mut buffered = Vec::<String>::new();
+            let flush = |buffered: &mut Vec<String>, parts: &mut Vec<MessagePart>| {
+                if !buffered.is_empty() {
+                    let joined = buffered.join("\n");
+                    buffered.clear();
+                    parts.extend(text_part(&joined, time));
+                }
+            };
+            for item in items {
+                match item["type"].as_str() {
+                    Some("text") => {
+                        let value = text(&item["text"]);
+                        if !value.is_empty() {
+                            buffered.push(value);
+                        }
+                    }
+                    Some("image") => {
+                        flush(&mut buffered, &mut parts);
+                        parts.extend(image_part(item, time));
+                    }
+                    _ => {}
+                }
+            }
+            flush(&mut buffered, &mut parts);
+            parts
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn effective_content<'a>(original: &'a Value, replacement: Option<&'a Value>) -> &'a Value {
+    match replacement {
+        Some(value) if !value.is_null() => value.get("content").unwrap_or(value),
+        _ => original,
+    }
+}
+
+fn parse_codemode_args(raw: &str) -> Value {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return json!({});
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        return value;
+    }
+    if let Some(partial) = parse_truncated_json_object(trimmed) {
+        return Value::Object(partial);
+    }
+    Value::String(raw.to_owned())
+}
+
+// details.calls truncates long JSON args strings; recover complete leading fields (such as path)
+// when nestedCalls omitted arguments over its byte cap.
+fn parse_truncated_json_object(raw: &str) -> Option<serde_json::Map<String, Value>> {
+    let mut rest = raw.strip_prefix('{')?.trim_start();
+    let mut map = serde_json::Map::new();
+    while !rest.is_empty() && !rest.starts_with('}') {
+        let mut key_de = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+        let Ok(key) = key_de.next()? else {
+            break;
+        };
+        rest = rest[key_de.byte_offset()..].trim_start();
+        let Some(after_colon) = rest.strip_prefix(':') else {
+            break;
+        };
+        rest = after_colon.trim_start();
+        let mut val_de = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+        let Ok(val) = val_de.next()? else {
+            break;
+        };
+        let tail = rest[val_de.byte_offset()..].trim_start();
+        let complete = matches!(val, Value::String(_) | Value::Array(_) | Value::Object(_))
+            || tail.starts_with(',')
+            || tail.starts_with('}');
+        if !complete {
+            break;
+        }
+        map.insert(key, val);
+        if let Some(after_comma) = tail.strip_prefix(',') {
+            rest = after_comma.trim_start();
+        } else {
+            break;
+        }
+    }
+    (!map.is_empty()).then_some(map)
+}
+
+fn nested_tool_part(
+    nested: Option<&Value>,
+    detail: Option<&Value>,
+    parent_call_id: &str,
+    index: usize,
+    ts: f64,
+) -> Result<Option<MessagePart>> {
+    let field = |key: &str| {
+        nested
+            .and_then(|v| v.get(key))
+            .filter(|v| !v.is_null())
+            .or_else(|| detail.and_then(|v| v.get(key)).filter(|v| !v.is_null()))
+    };
+    let tool = field("name").and_then(Value::as_str).unwrap_or("").trim();
+    if tool.is_empty() {
+        return Ok(None);
+    }
+    let call_id = field("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            (!parent_call_id.is_empty()).then(|| format!("{parent_call_id}/{}", index + 1))
+        });
+    let input = if let Some(args) = field("arguments") {
+        args.clone()
+    } else if let Some(args) = field("args") {
+        match args {
+            Value::String(s) => parse_codemode_args(s),
+            other => other.clone(),
+        }
+    } else {
+        json!({})
+    };
+    let error = field("error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| Value::String(s.to_owned()));
+    let status = match field("status").and_then(Value::as_str) {
+        Some("ok" | "completed") => ToolPartStatus::Completed,
+        Some("error" | "failed") => ToolPartStatus::Error,
+        Some("unfinished" | "cancelled" | "unknown") => ToolPartStatus::Unknown,
+        _ if error.is_some() => ToolPartStatus::Error,
+        _ => ToolPartStatus::Completed,
+    };
+    let output = match field("output")
+        .or_else(|| field("result"))
+        .or_else(|| field("content"))
+    {
+        Some(v)
+            if v.is_string()
+                || v.as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .all(|item| item.is_object() && item.get("type").is_some())
+                }) =>
+        {
+            let parts = content_parts(v, ts);
+            (!parts.is_empty())
+                .then(|| serde_json::to_value(parts))
+                .transpose()?
+        }
+        Some(v) => Some(v.clone()),
+        None => None,
+    };
+    let mut metadata = serde_json::Map::new();
+    for key in ["durationMs", "cost", "argumentsBytes"] {
+        if let Some(value) = field(key) {
+            metadata.insert(key.into(), value.clone());
+        }
+    }
+    Ok(Some(MessagePart::Tool {
+        title: Some(format!("Tool: {tool}")),
+        tool: tool.to_owned(),
+        call_id,
+        time_created: Some(ts),
+        state: Box::new(ToolState {
+            status,
+            input: Some(input),
+            output,
+            error,
+            metadata: (!metadata.is_empty()).then_some(Value::Object(metadata)),
+        }),
+    }))
+}
+
+fn nested_tool_parts(
+    raw: &Value,
+    parent_tool: &str,
+    parent_call_id: &str,
+    ts: f64,
+) -> Result<Vec<MessagePart>> {
+    let nested_calls = raw["nestedCalls"]["calls"].as_array();
+    let is_codemode = parent_tool.eq_ignore_ascii_case("codemode")
+        || raw["toolName"]
+            .as_str()
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case("codemode"));
+    let detail_calls = is_codemode
+        .then(|| raw["details"]["calls"].as_array())
+        .flatten();
+    if nested_calls.is_none_or(Vec::is_empty) && detail_calls.is_none_or(Vec::is_empty) {
+        return Ok(Vec::new());
+    }
+    let nested_slice = nested_calls.map(Vec::as_slice).unwrap_or(&[]);
+    let mut nested_by_id = HashMap::<&str, usize>::new();
+    for (idx, item) in nested_slice.iter().enumerate() {
+        if let Some(id) = item["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            nested_by_id.entry(id).or_insert(idx);
+        }
+    }
+    let mut consumed = vec![false; nested_slice.len()];
+    let mut parts = Vec::new();
+    if let Some(details) = detail_calls {
+        for (idx, detail) in details.iter().enumerate() {
+            let detail_id = detail["id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let nested_idx = match detail_id {
+                Some(id) => nested_by_id.get(id).copied().filter(|&n| !consumed[n]),
+                None => (idx < nested_slice.len()
+                    && !consumed[idx]
+                    && nested_slice[idx]["name"].as_str() == detail["name"].as_str())
+                .then_some(idx),
+            };
+            let nested = nested_idx.map(|n| {
+                consumed[n] = true;
+                &nested_slice[n]
+            });
+            if let Some(part) =
+                nested_tool_part(nested, Some(detail), parent_call_id, parts.len(), ts)?
+            {
+                parts.push(part);
+            }
+        }
+    }
+    for (idx, nested) in nested_slice.iter().enumerate() {
+        if consumed[idx] {
+            continue;
+        }
+        if let Some(part) = nested_tool_part(Some(nested), None, parent_call_id, parts.len(), ts)? {
+            parts.push(part);
+        }
+    }
+    Ok(parts)
 }
 
 fn assistant_parts(value: &Value, time: f64) -> Vec<MessagePart> {
+    if let Some(s) = value.as_str() {
+        return text_part(s, time).into_iter().collect();
+    }
     let mut parts = Vec::new();
     for item in value.as_array().into_iter().flatten() {
         match item["type"].as_str() {
@@ -199,6 +471,7 @@ fn assistant_parts(value: &Value, time: f64) -> Vec<MessagePart> {
                     }),
                 });
             }
+            Some("image") => parts.extend(image_part(item, time)),
             _ => {}
         }
     }
@@ -295,6 +568,7 @@ fn parse_as(
         id: Option<String>,
         parent: Option<String>,
         offset: u64,
+        context_edit: Option<(String, Value)>,
     }
     let mut entries = Vec::<Entry>::new();
     let mut offset = 0;
@@ -325,10 +599,18 @@ fn parse_as(
         } else if record["type"] == "title" {
             slot_title = title(&text(&record["title"]));
         } else {
+            let context_edit = (record["type"] == "context_edit")
+                .then(|| {
+                    let target = record["targetId"].as_str()?.trim();
+                    let replacement = record.get("replacement")?.clone();
+                    (!target.is_empty()).then(|| (target.to_owned(), replacement))
+                })
+                .flatten();
             entries.push(Entry {
                 id: record["id"].as_str().map(str::to_owned),
                 parent: record["parentId"].as_str().map(str::to_owned),
                 offset: start,
+                context_edit,
             });
         }
     }
@@ -360,6 +642,12 @@ fn parse_as(
         return Err(InvalidSession("empty Pi session tree").into());
     }
     branch.reverse();
+    let mut context_edits = HashMap::<&str, &Value>::new();
+    for &index in &branch {
+        if let Some((target, replacement)) = &entries[index].context_edit {
+            context_edits.insert(target.as_str(), replacement);
+        }
+    }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let id = session_id(path, &header, agent);
     let cwd = text(&header["cwd"]).trim().to_owned();
@@ -400,30 +688,45 @@ fn parse_as(
         }
         let ts = time(&entry);
         updated = updated.max(ts);
+        let id = entry["id"].as_str().unwrap_or("").to_owned();
+        let replacement = context_edits.get(id.as_str()).copied();
+        if replacement.is_some_and(Value::is_null) {
+            continue;
+        }
         if entry["type"] == "session_info"
             && let Some(value) = title(&text(&entry["name"]))
         {
             explicit_title = Some(value);
         }
-        if prompt_title.is_none()
-            && entry["type"] == "message"
-            && entry["message"]["role"] == "user"
-        {
-            prompt_title = title(&content(&entry["message"]["content"]));
-        }
-        let id = entry["id"].as_str().unwrap_or("").to_owned();
         let kind = entry["type"].as_str().unwrap_or("");
         let raw = &entry["message"];
+        if prompt_title.is_none() && kind == "message" && raw["role"] == "user" {
+            prompt_title = title(&content(effective_content(&raw["content"], replacement)));
+        }
         let mut msg = if kind == "message" {
             match raw["role"].as_str().unwrap_or("") {
-                "user" => message(id, Role::User, ts, text_parts(&raw["content"], ts)),
+                "user" => message(
+                    id,
+                    Role::User,
+                    ts,
+                    content_parts(effective_content(&raw["content"], replacement), ts),
+                ),
                 "custom" if raw["display"] == true => {
-                    let mut m = message(id, Role::User, ts, text_parts(&raw["content"], ts));
+                    let mut m = message(
+                        id,
+                        Role::User,
+                        ts,
+                        content_parts(effective_content(&raw["content"], replacement), ts),
+                    );
                     m.automated = Some(true);
                     m
                 }
                 "assistant" => {
-                    let parts = assistant_parts(&raw["content"], ts);
+                    let mut parts =
+                        assistant_parts(effective_content(&raw["content"], replacement), ts);
+                    if parts.is_empty() && replacement.is_none() && raw["stopReason"] == "error" {
+                        parts.extend(text_part(&text(&raw["errorMessage"]), ts));
+                    }
                     if parts.is_empty() {
                         continue;
                     }
@@ -432,26 +735,37 @@ fn parse_as(
                     m.model = raw["model"].as_str().map(|s| s.trim().into());
                     m.provider = raw["provider"].as_str().map(str::to_owned);
                     let u = &raw["usage"];
-                    let number = |key: &str| u[key].as_f64().unwrap_or(0.0);
-                    let (input, output, read, write) = (
+                    let number = |key: &str| {
+                        u[key]
+                            .as_f64()
+                            .filter(|v| v.is_finite() && *v >= 0.0)
+                            .unwrap_or(0.0)
+                    };
+                    let (input, output, read, write, reasoning) = (
                         number("input"),
                         number("output"),
                         number("cacheRead"),
                         number("cacheWrite"),
+                        number("reasoning"),
                     );
+                    // Pi's usage.output already includes usage.reasoning; split them so pricing
+                    // and receipt totals (which sum output + reasoning) do not double-count.
+                    let visible_output = (output - reasoning).max(0.0);
                     let tokens = MessageTokens {
                         input: Some(input + read + write),
-                        output: Some(output),
-                        reasoning: None,
+                        output: Some(visible_output),
+                        reasoning: (reasoning > 0.0).then_some(reasoning),
                         cache_read: (read != 0.0).then_some(read),
                         cache_create: (write != 0.0).then_some(write),
                         cache_create_1h: None,
                     };
                     let recorded =
                         coerced_number(&u["cost"]["total"]).filter(|v| v.is_finite() && *v != 0.0);
-                    let has_usage = ["input", "output", "cacheRead", "cacheWrite"]
-                        .iter()
-                        .any(|key| u[key].as_f64().is_some());
+                    let has_usage = input > 0.0
+                        || visible_output > 0.0
+                        || reasoning > 0.0
+                        || read > 0.0
+                        || write > 0.0;
                     m.cost = recorded.or_else(|| {
                         if !has_usage {
                             return None;
@@ -471,7 +785,8 @@ fn parse_as(
                     m.tokens = has_usage.then_some(tokens);
                     let total = u["totalTokens"]
                         .as_f64()
-                        .unwrap_or(input + output + read + write);
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                        .unwrap_or(input + visible_output + reasoning + read + write);
                     if total > 0.0
                         && let Some(model) = m.model.as_ref().filter(|s| !s.is_empty())
                     {
@@ -481,16 +796,55 @@ fn parse_as(
                 }
                 "toolResult" => {
                     let call_id = text(&raw["toolCallId"]).trim().to_owned();
-                    if let Some(state) = tool_calls::pending(&tools, &mut messages, &call_id) {
-                        let status = if raw["isError"] == true {
-                            ToolPartStatus::Error
-                        } else {
-                            ToolPartStatus::Completed
-                        };
-                        let output = serde_json::to_value(text_parts(&raw["content"], ts))?;
-                        state.output = Some(output);
-                        state.status = status;
-                        state.metadata = raw.get("details").cloned();
+                    if let Some((msg_idx, part_idx)) = tools.get(&call_id).copied() {
+                        let mut parent_tool = None;
+                        if let Some(MessagePart::Tool { tool, state, .. }) = messages
+                            .get_mut(msg_idx)
+                            .and_then(|message| message.parts.get_mut(part_idx))
+                            && state.status == ToolPartStatus::Running
+                        {
+                            let is_error = raw["isError"] == true;
+                            let status = if is_error {
+                                ToolPartStatus::Error
+                            } else {
+                                ToolPartStatus::Completed
+                            };
+                            let result_content = effective_content(&raw["content"], replacement);
+                            let output_parts = content_parts(result_content, ts);
+                            let output_empty = output_parts.is_empty();
+                            state.output = Some(serde_json::to_value(output_parts)?);
+                            if is_error {
+                                state.error = raw
+                                    .get("error")
+                                    .or_else(|| raw.get("errorMessage"))
+                                    .or_else(|| {
+                                        output_empty.then(|| raw["details"].get("error")).flatten()
+                                    })
+                                    .filter(|v| {
+                                        !v.is_null()
+                                            && v.as_str().is_none_or(|s| !s.trim().is_empty())
+                                    })
+                                    .cloned();
+                            }
+                            state.status = status;
+                            state.metadata = raw.get("details").cloned();
+                            parent_tool = Some(tool.clone());
+                        }
+                        if let Some(parent_tool) = parent_tool {
+                            let expanded = nested_tool_parts(raw, &parent_tool, &call_id, ts)?;
+                            if !expanded.is_empty() {
+                                let added = expanded.len();
+                                messages[msg_idx]
+                                    .parts
+                                    .splice((part_idx + 1)..(part_idx + 1), expanded);
+                                // Keep later call_id indices in this message aligned after splicing.
+                                for (m, p) in tools.values_mut() {
+                                    if *m == msg_idx && *p > part_idx {
+                                        *p += added;
+                                    }
+                                }
+                            }
+                        }
                     }
                     continue;
                 }
@@ -549,16 +903,18 @@ fn parse_as(
                 continue;
             }
             let custom = kind == "custom_message";
-            let value = if custom {
-                content(&entry["content"])
+            let parts = if custom {
+                content_parts(effective_content(&entry["content"], replacement), ts)
             } else {
-                text(&entry["summary"])
+                text_part(&text(&entry["summary"]), ts)
+                    .into_iter()
+                    .collect()
             };
             let mut m = message(
                 id,
                 if custom { Role::User } else { Role::Assistant },
                 ts,
-                text_part(&value, ts).into_iter().collect(),
+                parts,
             );
             m.agent = (!custom).then(|| agent.into());
             m.automated = custom.then_some(true);
@@ -614,6 +970,14 @@ fn parse_as(
         messages,
         models,
     );
+    // common::stats sums only MessageTokens.output; add reasoning back so session
+    // total_output_tokens matches Pi's total output and analytics attribution reconciles.
+    let reasoning_tokens: f64 = detail
+        .messages
+        .iter()
+        .filter_map(|message| message.tokens.as_ref()?.reasoning)
+        .sum();
+    detail.head.stats.total_output_tokens += reasoning_tokens;
     if agent == "omp" {
         detail.head.parent_reference = super::omp::parent(path);
     } else if agent == "pi" {
@@ -921,5 +1285,365 @@ mod tests {
             &sessions[0].detail,
             include_str!("pi/fixtures/expected.json"),
         );
+    }
+
+    fn write_jsonl(path: &Path, records: &[Value]) {
+        std::fs::write(
+            path,
+            records
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn applies_context_edit_deletions_and_replacements_on_active_branch() {
+        let root = tempfile::tempdir().unwrap();
+        let records = [
+            json!({"type":"session","id":"ce","cwd":"/tmp/project","timestamp":1000}),
+            json!({"type":"message","id":"u1","parentId":null,"timestamp":1001,"message":{"role":"user","content":"Original prompt"}}),
+            // Abandoned branch edit should not affect active branch.
+            json!({"type":"context_edit","id":"abandoned-edit","parentId":"u1","timestamp":1002,"targetId":"u1","replacement":null}),
+            // Aborted partial assistant turn with hanging tool and zero usage.
+            json!({
+                "type":"message","id":"partial","parentId":"u1","timestamp":1003,
+                "message":{
+                    "role":"assistant","model":"gemini-4-neon","stopReason":"error",
+                    "usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"total":0}},
+                    "content":[{"type":"toolCall","id":"hanging","name":"edit","arguments":{"path":"a.rs"}}]
+                }
+            }),
+            json!({"type":"context_edit","id":"prune","parentId":"partial","timestamp":1004,"targetId":"partial","replacement":null}),
+            json!({
+                "type":"message","id":"a1","parentId":"prune","timestamp":1005,
+                "message":{
+                    "role":"assistant","model":"gpt-5.4",
+                    "content":[{"type":"toolCall","id":"c1","name":"read","arguments":{"path":"a.rs"}}]
+                }
+            }),
+            json!({
+                "type":"message","id":"r1","parentId":"a1","timestamp":1006,
+                "message":{"role":"toolResult","toolCallId":"c1","toolName":"read","content":[{"type":"text","text":"secret output"}],"isError":false}
+            }),
+            json!({
+                "type":"message","id":"a2","parentId":"r1","timestamp":1007,
+                "message":{"role":"assistant","model":"gpt-5.4","content":[{"type":"text","text":"draft"}]}
+            }),
+            json!({"type":"custom_message","id":"cm1","parentId":"a2","timestamp":1008,"display":true,"content":"raw notice"}),
+            // Multiple edits to the same target: latest on the active branch wins.
+            json!({"type":"context_edit","id":"e-u1","parentId":"cm1","timestamp":1009,"targetId":"u1","replacement":"Edited prompt"}),
+            json!({"type":"context_edit","id":"e-r1","parentId":"e-u1","timestamp":1010,"targetId":"r1","replacement":"[redacted]"}),
+            json!({"type":"context_edit","id":"e-a2-1","parentId":"e-r1","timestamp":1011,"targetId":"a2","replacement":"first rewrite"}),
+            json!({"type":"context_edit","id":"e-a2-2","parentId":"e-a2-1","timestamp":1012,"targetId":"a2","replacement":"final rewrite"}),
+            json!({"type":"context_edit","id":"e-cm1","parentId":"e-a2-2","timestamp":1013,"targetId":"cm1","replacement":{"content":"edited notice"}}),
+        ];
+        write_jsonl(&root.path().join("session.jsonl"), &records);
+
+        let sessions = scan(root.path(), &Pricing::bundled()).unwrap();
+        let detail = &sessions[0].detail;
+        assert_eq!(detail.head.title, "Edited prompt");
+        assert!(detail.head.stats.cost_inputs.is_empty());
+        let ids: Vec<&str> = detail.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["u1", "a1", "a2", "cm1"]);
+        assert!(matches!(
+            &detail.messages[0].parts[0],
+            MessagePart::Text { text, .. } if text == "Edited prompt"
+        ));
+        let MessagePart::Tool { state, .. } = &detail.messages[1].parts[0] else {
+            panic!("expected read tool part");
+        };
+        assert_eq!(state.status, ToolPartStatus::Completed);
+        assert_eq!(state.output.as_ref().unwrap()[0]["text"], "[redacted]");
+        assert!(matches!(
+            &detail.messages[2].parts[0],
+            MessagePart::Text { text, .. } if text == "final rewrite"
+        ));
+        assert!(matches!(
+            &detail.messages[3].parts[0],
+            MessagePart::Text { text, .. } if text == "edited notice"
+        ));
+    }
+
+    #[test]
+    fn splits_reasoning_from_output_without_double_counting_tokens_or_cost() {
+        let root = tempfile::tempdir().unwrap();
+        let records = [
+            json!({"type":"session","id":"reasoning","cwd":"/tmp/project","timestamp":1000}),
+            json!({"type":"message","id":"u","parentId":null,"timestamp":1001,"message":{"role":"user","content":"Explain"}}),
+            json!({
+                "type":"message","id":"a","parentId":"u","timestamp":1002,
+                "message":{
+                    "role":"assistant","provider":"openai","model":"gpt-5.4",
+                    "usage":{
+                        "input":17546,"output":226,"cacheRead":0,"cacheWrite":0,
+                        "reasoning":78,"totalTokens":17772,
+                        "cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}
+                    },
+                    "content":[{"type":"text","text":"Done"}]
+                }
+            }),
+        ];
+        write_jsonl(&root.path().join("session.jsonl"), &records);
+
+        let pricing = Pricing::bundled();
+        let sessions = scan(root.path(), &pricing).unwrap();
+        crate::pricing::assert_cached_repricing(|p| scan(root.path(), p).unwrap());
+
+        let detail = &sessions[0].detail;
+        let tokens = detail.messages[1].tokens.as_ref().unwrap();
+        assert_eq!(tokens.input, Some(17546.0));
+        assert_eq!(tokens.output, Some(148.0));
+        assert_eq!(tokens.reasoning, Some(78.0));
+        assert_eq!(detail.head.stats.total_input_tokens, 17546.0);
+        assert_eq!(detail.head.stats.total_output_tokens, 226.0);
+        assert_eq!(
+            detail.head.model_usage.as_ref().unwrap()["gpt-5.4"],
+            17772.0
+        );
+
+        let unsplit = MessageTokens {
+            input: Some(17546.0),
+            output: Some(226.0),
+            reasoning: None,
+            cache_read: None,
+            cache_create: None,
+            cache_create_1h: None,
+        };
+        assert_eq!(
+            detail.messages[1].cost,
+            pricing.estimate(Some("gpt-5.4"), &unsplit, 0.0)
+        );
+        assert_eq!(detail.messages[1].cost_source, Some(CostSource::Estimated));
+    }
+
+    #[test]
+    fn preserves_image_blocks_in_user_and_tool_result_messages() {
+        let root = tempfile::tempdir().unwrap();
+        let records = [
+            json!({"type":"session","id":"images","cwd":"/tmp/project","timestamp":1000}),
+            json!({
+                "type":"message","id":"u1","parentId":null,"timestamp":1001,
+                "message":{
+                    "role":"user",
+                    "content":[
+                        {"type":"text","text":"Inspect screenshot"},
+                        {"type":"image","data":"iVBORw0KGgo=","mimeType":"image/png"},
+                        {"type":"image","data":"","mimeType":"image/png"},
+                        {"type":"image","url":"file:///tmp/ref.webp","mime_type":"image/webp"}
+                    ]
+                }
+            }),
+            json!({
+                "type":"message","id":"a1","parentId":"u1","timestamp":1002,
+                "message":{
+                    "role":"assistant","model":"gpt-5.4",
+                    "content":[{"type":"toolCall","id":"shot","name":"screenshot","arguments":{}}]
+                }
+            }),
+            json!({
+                "type":"message","id":"r1","parentId":"a1","timestamp":1003,
+                "message":{
+                    "role":"toolResult","toolCallId":"shot","toolName":"screenshot","isError":false,
+                    "content":[
+                        {"type":"text","text":"Captured viewport"},
+                        {"type":"image","data":"AAABBB==","mimeType":"image/png"}
+                    ]
+                }
+            }),
+        ];
+        write_jsonl(&root.path().join("session.jsonl"), &records);
+
+        let sessions = scan(root.path(), &Pricing::bundled()).unwrap();
+        let detail = &sessions[0].detail;
+        assert_eq!(detail.head.title, "Inspect screenshot");
+        assert_eq!(detail.messages[0].parts.len(), 3);
+        assert_eq!(
+            detail.messages[0].parts[1],
+            MessagePart::Image {
+                url: None,
+                data: Some("iVBORw0KGgo=".into()),
+                mime_type: Some("image/png".into()),
+                time_created: Some(1001.0),
+            }
+        );
+        assert_eq!(
+            detail.messages[0].parts[2],
+            MessagePart::Image {
+                url: Some("file:///tmp/ref.webp".into()),
+                data: None,
+                mime_type: Some("image/webp".into()),
+                time_created: Some(1001.0),
+            }
+        );
+
+        let MessagePart::Tool { state, .. } = &detail.messages[1].parts[0] else {
+            panic!("expected tool part");
+        };
+        let output = state.output.as_ref().unwrap().as_array().unwrap();
+        assert_eq!(output.len(), 2);
+        assert_eq!(output[0]["type"], "text");
+        assert_eq!(output[0]["text"], "Captured viewport");
+        assert_eq!(output[1]["type"], "image");
+        assert_eq!(output[1]["data"], "AAABBB==");
+        assert_eq!(output[1]["mime_type"], "image/png");
+    }
+
+    #[test]
+    fn expands_codemode_nested_calls_and_tracks_file_activity() {
+        let root = tempfile::tempdir().unwrap();
+        let records = [
+            json!({"type":"session","id":"cm","cwd":"/tmp/project","timestamp":1000}),
+            json!({"type":"message","id":"u","parentId":null,"timestamp":1001,"message":{"role":"user","content":"Update docs"}}),
+            json!({
+                "type":"message","id":"a","parentId":"u","timestamp":1002,
+                "message":{
+                    "role":"assistant","model":"gpt-5.4",
+                    "content":[
+                        {"type":"toolCall","id":"cm1","name":"codemode","arguments":{"code":"await tools.read({ path: 'AGENTS.md' })"}},
+                        {"type":"toolCall","id":"sib1","name":"read","arguments":{"path":"Cargo.toml"}}
+                    ]
+                }
+            }),
+            json!({
+                "type":"message","id":"r-cm","parentId":"a","timestamp":1003,
+                "message":{
+                    "role":"toolResult","toolCallId":"cm1","toolName":"codemode","isError":false,
+                    "content":[
+                        {"type":"text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"},
+                        {"type":"text","text":"{\"ok\":true}"}
+                    ],
+                    "details":{
+                        "calls":[
+                            {"id":"cm1/1","name":"read","args":"{\"path\":\"AGENTS.md\"}","status":"ok","durationMs":4.2},
+                            {"id":"cm1/2","name":"write","args":"{\"path\":\"docs/report.md\",\"content\":\"very long truncated...","status":"ok","durationMs":2.1},
+                            {"id":"cm1/3","name":"edit","args":"{\"path\":\"src/lib.rs\"}","status":"error","durationMs":1.0,"error":"oldText not found"},
+                            {"id":"cm1/models.classify/1","name":"models.classify","args":"typesafe/jev-latest","status":"ok","durationMs":20.0,"cost":0.0001}
+                        ]
+                    },
+                    "nestedCalls":{
+                        "complete":true,
+                        "calls":[
+                            {"id":"cm1/1","name":"read","status":"ok","arguments":{"path":"AGENTS.md"},"durationMs":4,"output":"hello"},
+                            {"id":"cm1/2","name":"write","status":"ok","argumentsBytes":32000,"durationMs":2},
+                            {"id":"cm1/3","name":"edit","status":"error","arguments":{"path":"src/lib.rs","edits":[{"oldText":"a","newText":"b"}]},"durationMs":1,"error":"oldText not found"}
+                        ]
+                    }
+                }
+            }),
+            json!({
+                "type":"message","id":"r-sib","parentId":"r-cm","timestamp":1004,
+                "message":{
+                    "role":"toolResult","toolCallId":"sib1","toolName":"read","isError":false,
+                    "content":[{"type":"text","text":"[workspace]"}]
+                }
+            }),
+        ];
+        write_jsonl(&root.path().join("session.jsonl"), &records);
+
+        let sessions = scan(root.path(), &Pricing::bundled()).unwrap();
+        let detail = &sessions[0].detail;
+        let parts = &detail.messages[1].parts;
+        assert_eq!(parts.len(), 6);
+
+        let MessagePart::Tool { tool, state, .. } = &parts[0] else {
+            panic!("expected codemode part");
+        };
+        assert_eq!(tool, "codemode");
+        assert_eq!(state.status, ToolPartStatus::Completed);
+        assert_eq!(
+            state.output.as_ref().unwrap()[0]["text"],
+            "Script completed\nWall time 0.1 seconds\nOutput:\n\n{\"ok\":true}"
+        );
+
+        let MessagePart::Tool { tool, state, .. } = &parts[1] else {
+            panic!("expected read child part");
+        };
+        assert_eq!(tool, "read");
+        assert_eq!(state.input, Some(json!({"path": "AGENTS.md"})));
+        assert_eq!(state.output.as_ref().unwrap()[0]["text"], "hello");
+
+        let MessagePart::Tool { tool, state, .. } = &parts[2] else {
+            panic!("expected write child part");
+        };
+        assert_eq!(tool, "write");
+        assert_eq!(state.input, Some(json!({"path": "docs/report.md"})));
+        assert_eq!(state.metadata.as_ref().unwrap()["argumentsBytes"], 32000);
+
+        let MessagePart::Tool { tool, state, .. } = &parts[3] else {
+            panic!("expected edit child part");
+        };
+        assert_eq!(tool, "edit");
+        assert_eq!(state.status, ToolPartStatus::Error);
+        assert_eq!(state.error, Some(json!("oldText not found")));
+
+        let MessagePart::Tool { tool, state, .. } = &parts[4] else {
+            panic!("expected models.classify child part");
+        };
+        assert_eq!(tool, "models.classify");
+        assert_eq!(state.input, Some(json!("typesafe/jev-latest")));
+
+        // Sibling call after spliced codemode children must still settle with its own result.
+        let MessagePart::Tool { tool, state, .. } = &parts[5] else {
+            panic!("expected sibling read part");
+        };
+        assert_eq!(tool, "read");
+        assert_eq!(state.status, ToolPartStatus::Completed);
+        assert_eq!(state.output.as_ref().unwrap()[0]["text"], "[workspace]");
+
+        let activities: Vec<(&str, &str)> = detail
+            .file_activity
+            .iter()
+            .map(|a| (a.kind.as_str(), a.path.as_str()))
+            .collect();
+        assert!(activities.contains(&("read", "AGENTS.md")));
+        assert!(activities.contains(&("write", "docs/report.md")));
+        assert!(activities.contains(&("edit", "src/lib.rs")));
+        assert!(activities.contains(&("read", "Cargo.toml")));
+    }
+
+    #[test]
+    fn emits_unpruned_error_assistant_messages_without_unmatched_zero_usage() {
+        let root = tempfile::tempdir().unwrap();
+        let records = [
+            json!({"type":"session","id":"err","cwd":"/tmp/project","timestamp":1000}),
+            json!({"type":"message","id":"u","parentId":null,"timestamp":1001,"message":{"role":"user","content":"Run task"}}),
+            json!({
+                "type":"message","id":"pruned-err","parentId":"u","timestamp":1002,
+                "message":{
+                    "role":"assistant","model":"gemini-4-neon","stopReason":"error",
+                    "errorMessage":"transient error",
+                    "usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"total":0}},
+                    "content":[]
+                }
+            }),
+            json!({"type":"context_edit","id":"ce","parentId":"pruned-err","timestamp":1003,"targetId":"pruned-err","replacement":null}),
+            json!({
+                "type":"message","id":"terminal-err","parentId":"ce","timestamp":1004,
+                "message":{
+                    "role":"assistant","model":"gemini-4-neon","stopReason":"error",
+                    "errorMessage":"429 Rate limit exceeded",
+                    "usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"total":0}},
+                    "content":[]
+                }
+            }),
+        ];
+        write_jsonl(&root.path().join("session.jsonl"), &records);
+
+        let sessions = scan(root.path(), &Pricing::bundled()).unwrap();
+        let detail = &sessions[0].detail;
+        let ids: Vec<&str> = detail.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["u", "terminal-err"]);
+        assert!(matches!(
+            &detail.messages[1].parts[0],
+            MessagePart::Text { text, .. } if text == "429 Rate limit exceeded"
+        ));
+        assert_eq!(detail.messages[1].tokens, None);
+        assert_eq!(detail.messages[1].cost, None);
+        assert_eq!(detail.messages[1].cost_source, None);
+        assert!(detail.messages[1].cost_inputs.is_empty());
+        assert!(detail.head.stats.cost_inputs.is_empty());
     }
 }
