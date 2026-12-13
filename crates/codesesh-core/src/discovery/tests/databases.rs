@@ -784,6 +784,131 @@ fn deepchat_image_recovery_invalidates_stamp_across_warm_restart_and_live_refres
     live.on_reject.take();
 }
 
+#[test]
+fn deepchat_paged_backfill_preserves_cross_page_parent_child_sessions() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("deepchat");
+    let app_db = root.join("app_db");
+    std::fs::create_dir_all(&app_db).unwrap();
+    let db = rusqlite::Connection::open(app_db.join("agent.db")).unwrap();
+    db.execute_batch(include_str!("../../agents/deepchat/fixture.sql"))
+        .unwrap();
+    db.execute_batch(
+        r#"
+        CREATE TABLE live_delegations (
+          delegation_id TEXT PRIMARY KEY,
+          parent_session_id TEXT NOT NULL,
+          child_session_id TEXT
+        );
+        INSERT INTO new_sessions (id,agent_id,title,project_dir,parent_session_id,created_at,updated_at) VALUES
+          ('parent','deepchat','Parent','/work',NULL,1000,1000),
+          ('child-1','deepchat','Child 1','/work',NULL,9000,9000);
+        INSERT INTO deepchat_messages (id,session_id,order_seq,role,content,metadata,created_at,updated_at) VALUES
+          ('pu','parent',1,'user','{"text":"Parent"}','{}',1000,1000),
+          ('cu','child-1',1,'user','{"text":"Child"}','{}',9000,9000);
+        INSERT INTO deepchat_user_messages VALUES ('pu','Parent'),('cu','Child');
+        INSERT INTO live_delegations VALUES ('del-1','parent','child-1');
+        "#,
+    )
+    .unwrap();
+    for i in 0..31 {
+        let sid = format!("filler-{i:02}");
+        let mid = format!("fu-{i:02}");
+        let ts = 5000 + i * 10;
+        db.execute(
+            "INSERT INTO new_sessions (id,agent_id,title,project_dir,created_at,updated_at) VALUES (?1,'deepchat',?1,'/work',?2,?2)",
+            rusqlite::params![sid, ts],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO deepchat_messages (id,session_id,order_seq,role,content,metadata,created_at,updated_at) VALUES (?1,?2,1,'user','{\"text\":\"Hi\"}','{}',?3,?3)",
+            rusqlite::params![mid, sid, ts],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO deepchat_user_messages VALUES (?1,'Hi')",
+            rusqlite::params![mid],
+        )
+        .unwrap();
+    }
+    drop(db);
+
+    let source = AgentSource {
+        antigravity_profiles: None,
+        agent: "deepchat".into(),
+        data_root: root.clone(),
+        scan_path: root.clone(),
+    };
+    let cache_path = temporary.path().join("cache.db");
+    let pricing = std::sync::Arc::new(Pricing::bundled());
+    let mut cache = crate::storage::Cache::open(Some(&cache_path)).unwrap();
+    let mut scanner = AgentScanner::new(source.clone(), cache_path.clone(), pricing.clone());
+
+    let mut page1 = scanner.refresh(None).unwrap();
+    assert!(!page1.complete);
+    assert_eq!(page1.sessions.len(), 32);
+    assert!(page1.sessions.iter().any(|s| {
+        s.head.reference.session_id == "child-1"
+            && s.head
+                .parent_reference
+                .as_ref()
+                .map(|p| p.session_id.as_str())
+                == Some("parent")
+    }));
+    cache
+        .apply_checkpoint(
+            &mut page1.sessions,
+            &page1.removed,
+            "deepchat",
+            &page1.checkpoint,
+            page1.complete,
+        )
+        .unwrap();
+    page1.on_reject.take();
+
+    let mut page2 = scanner.refresh(None).unwrap();
+    assert!(page2.complete);
+    assert_eq!(page2.sessions.len(), 1);
+    assert_eq!(page2.sessions[0].head.reference.session_id, "parent");
+    assert!(
+        page2.removed.is_empty(),
+        "child-1 from page 1 must not be removed when parent is scanned on page 2: {:?}",
+        page2.removed
+    );
+    cache
+        .apply_checkpoint(
+            &mut page2.sessions,
+            &page2.removed,
+            "deepchat",
+            &page2.checkpoint,
+            page2.complete,
+        )
+        .unwrap();
+    page2.on_reject.take();
+
+    let stored = cache.snapshot().unwrap();
+    assert_eq!(stored.len(), 33);
+
+    // Mutate only parent and force a cold paged restart; child-1 on page 1 must reuse cache cleanly.
+    let db = rusqlite::Connection::open(app_db.join("agent.db")).unwrap();
+    db.execute(
+        "UPDATE new_sessions SET title='Parent Updated', updated_at=1001 WHERE id='parent'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let mut restarted = AgentScanner::new(source, cache_path, pricing);
+    let mut restart_page1 = restarted.refresh(None).unwrap();
+    assert!(restart_page1.complete);
+    assert_eq!(restart_page1.sessions.len(), 1);
+    assert_eq!(
+        restart_page1.sessions[0].head.reference.session_id,
+        "parent"
+    );
+    assert!(restart_page1.removed.is_empty());
+    restart_page1.on_reject.take();
+}
+
 fn database_scanner(
     directory: &Path,
     source: AgentSource,
