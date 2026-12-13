@@ -250,7 +250,10 @@ impl ToolEvents {
                 .get_mut(msg_idx)
                 .and_then(|m| m.parts.get_mut(part_idx))
             && tool == "view_image"
-            && state.output.as_ref().is_none_or(Value::is_null)
+            && state
+                .output
+                .as_ref()
+                .is_none_or(|v| v.is_null() || output_is_running_cell(v))
         {
             state.output = Some(output.clone());
             if status == ToolPartStatus::Error {
@@ -277,7 +280,10 @@ impl ToolEvents {
                     }
                 } else if tool == "view_image"
                     && has_output
-                    && state.output.as_ref().is_none_or(Value::is_null)
+                    && state
+                        .output
+                        .as_ref()
+                        .is_none_or(|v| v.is_null() || output_is_running_cell(v))
                 {
                     state.output = Some(output.clone());
                     if status == ToolPartStatus::Error {
@@ -1819,6 +1825,26 @@ mod tests {
                 "type":"function_call_output","call_id":"wait-img",
                 "output":[{"type":"input_image","image_url":"data:image/png;base64,CCCDDD=="}]
             }}),
+            // Decoded async tools.view_image: running cell output is stored before ImageView arrives,
+            // then `wait` delivers the image output.
+            json!({"type":"response_item","timestamp":2300,"payload":{
+                "type":"custom_tool_call","name":"exec","call_id":"exec-img-async-decoded",
+                "input":"image((await tools.view_image({ path: \"/work/shot4.png\" })));"
+            }}),
+            json!({"type":"response_item","timestamp":2301,"payload":{
+                "type":"custom_tool_call_output","call_id":"exec-img-async-decoded",
+                "output":"Script running with cell ID 43\nWall time 0.1 seconds\nOutput:\n"
+            }}),
+            json!({"type":"event_msg","timestamp":2302,"payload":{"type":"item_completed","item":{
+                "type":"ImageView","id":"exec-iv-4","path":"file:///work/shot4.png"
+            }}}),
+            json!({"type":"response_item","timestamp":2303,"payload":{
+                "type":"function_call","name":"wait","call_id":"wait-img-decoded","arguments":"{\"cell_id\":\"43\"}"
+            }}),
+            json!({"type":"response_item","timestamp":2304,"payload":{
+                "type":"function_call_output","call_id":"wait-img-decoded",
+                "output":[{"type":"input_image","image_url":"data:image/png;base64,EEEFFF=="}]
+            }}),
         ]);
 
         let tools: Vec<(&str, &ToolState)> = messages
@@ -1831,11 +1857,12 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(tools.len(), 3);
+        assert_eq!(tools.len(), 4);
         for (index, (expected_path, expected_data)) in [
             ("/work/shot.png", "iVBORw0KGgo="),
             ("/work/shot2.png", "AAABBB=="),
             ("/work/shot3.png", "CCCDDD=="),
+            ("/work/shot4.png", "EEEFFF=="),
         ]
         .into_iter()
         .enumerate()
