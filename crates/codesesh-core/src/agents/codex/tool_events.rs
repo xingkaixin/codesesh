@@ -1267,14 +1267,30 @@ fn extract_session_ids(output: &Value) -> Vec<String> {
     ids
 }
 
+fn text_is_running_cell_placeholder(text: &str) -> bool {
+    let Some(rest) = text.trim().strip_prefix("Script running with cell ID ") else {
+        return false;
+    };
+    let mut lines = rest.lines();
+    let _ = lines.next();
+    lines.all(|line| {
+        let trimmed = line.trim();
+        trimmed.is_empty() || trimmed.starts_with("Wall time ") || trimmed == "Output:"
+    })
+}
+
 fn output_is_running_cell(output: &Value) -> bool {
     match output {
-        Value::String(text) => text.starts_with("Script running with cell ID "),
-        Value::Array(items) => items.iter().any(|item| {
-            item["text"]
-                .as_str()
-                .is_some_and(|text| text.starts_with("Script running with cell ID "))
-        }),
+        Value::String(text) => text_is_running_cell_placeholder(text),
+        Value::Array(items) => {
+            !items.is_empty()
+                && items.iter().all(|item| {
+                    item["type"].as_str().is_none_or(|kind| kind == "text")
+                        && item["text"]
+                            .as_str()
+                            .is_some_and(text_is_running_cell_placeholder)
+                })
+        }
         _ => false,
     }
 }
@@ -1845,6 +1861,51 @@ mod tests {
                 "type":"function_call_output","call_id":"wait-img-decoded",
                 "output":[{"type":"input_image","image_url":"data:image/png;base64,EEEFFF=="}]
             }}),
+            // Decoded async tools.view_image that already emitted an image before yielding;
+            // later `wait` text output must not overwrite the image.
+            json!({"type":"response_item","timestamp":2400,"payload":{
+                "type":"custom_tool_call","name":"exec","call_id":"exec-img-yield-decoded",
+                "input":"image(await tools.view_image({ path: \"/work/shot5.png\" })); await yield_control(); text(\"done\");"
+            }}),
+            json!({"type":"event_msg","timestamp":2401,"payload":{"type":"item_completed","item":{
+                "type":"ImageView","id":"exec-iv-5","path":"file:///work/shot5.png"
+            }}}),
+            json!({"type":"response_item","timestamp":2402,"payload":{
+                "type":"custom_tool_call_output","call_id":"exec-img-yield-decoded",
+                "output":[
+                    {"type":"input_text","text":"Script running with cell ID 44\nWall time 0.1 seconds\nOutput:\n"},
+                    {"type":"input_image","image_url":"data:image/png;base64,GGGHHH=="}
+                ]
+            }}),
+            json!({"type":"response_item","timestamp":2403,"payload":{
+                "type":"function_call","name":"wait","call_id":"wait-img-yield-decoded","arguments":"{\"cell_id\":\"44\"}"
+            }}),
+            json!({"type":"response_item","timestamp":2404,"payload":{
+                "type":"function_call_output","call_id":"wait-img-yield-decoded",
+                "output":"Script completed\nWall time 0.1 seconds\nOutput:\ndone"
+            }}),
+            // Opaque async exec that emits an image before yielding; later `wait` text must not overwrite it.
+            json!({"type":"response_item","timestamp":2500,"payload":{
+                "type":"custom_tool_call","name":"exec","call_id":"exec-img-yield-opaque",
+                "input":"await eval(load('view_and_yield'))('/work/shot6.png');"
+            }}),
+            json!({"type":"event_msg","timestamp":2501,"payload":{"type":"item_completed","item":{
+                "type":"ImageView","id":"exec-iv-6","path":"file:///work/shot6.png"
+            }}}),
+            json!({"type":"response_item","timestamp":2502,"payload":{
+                "type":"custom_tool_call_output","call_id":"exec-img-yield-opaque",
+                "output":[
+                    {"type":"input_text","text":"Script running with cell ID 45\nWall time 0.1 seconds\nOutput:\n"},
+                    {"type":"input_image","image_url":"data:image/png;base64,IIIJJJ=="}
+                ]
+            }}),
+            json!({"type":"response_item","timestamp":2503,"payload":{
+                "type":"function_call","name":"wait","call_id":"wait-img-yield-opaque","arguments":"{\"cell_id\":\"45\"}"
+            }}),
+            json!({"type":"response_item","timestamp":2504,"payload":{
+                "type":"function_call_output","call_id":"wait-img-yield-opaque",
+                "output":"Script completed\nWall time 0.1 seconds\nOutput:\ndone"
+            }}),
         ]);
 
         let tools: Vec<(&str, &ToolState)> = messages
@@ -1857,12 +1918,14 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 6);
         for (index, (expected_path, expected_data)) in [
             ("/work/shot.png", "iVBORw0KGgo="),
             ("/work/shot2.png", "AAABBB=="),
             ("/work/shot3.png", "CCCDDD=="),
             ("/work/shot4.png", "EEEFFF=="),
+            ("/work/shot5.png", "GGGHHH=="),
+            ("/work/shot6.png", "IIIJJJ=="),
         ]
         .into_iter()
         .enumerate()
@@ -1871,10 +1934,13 @@ mod tests {
             assert_eq!(tools[index].1.status, ToolPartStatus::Completed);
             assert_eq!(tools[index].1.input, Some(json!({"path": expected_path})));
             let output = tools[index].1.output.as_ref().unwrap().as_array().unwrap();
-            assert_eq!(output.len(), 1);
-            assert_eq!(output[0]["type"], "image");
-            assert_eq!(output[0]["mime_type"], "image/png");
-            assert_eq!(output[0]["data"], expected_data);
+            let images: Vec<&Value> = output
+                .iter()
+                .filter(|item| item["type"] == "image")
+                .collect();
+            assert_eq!(images.len(), 1);
+            assert_eq!(images[0]["mime_type"], "image/png");
+            assert_eq!(images[0]["data"], expected_data);
         }
     }
 
