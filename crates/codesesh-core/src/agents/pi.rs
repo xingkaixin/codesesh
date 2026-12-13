@@ -518,6 +518,7 @@ fn assistant_usage(
     is_pi: bool,
 ) -> AssistantUsage {
     let u = &raw["usage"];
+    let finite = |key: &str| u[key].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0);
     let number = |key: &str| {
         if is_pi {
             u[key]
@@ -529,7 +530,11 @@ fn assistant_usage(
         }
     };
     let (input, output, read, write) = (
-        number("input"),
+        if is_pi {
+            finite("input")
+        } else {
+            number("input")
+        },
         number("output"),
         number("cacheRead"),
         number("cacheWrite"),
@@ -542,8 +547,15 @@ fn assistant_usage(
     } else {
         output
     };
+    // Pi can record negative uncached input when cached tokens exceed prompt tokens;
+    // combine before clamping so total input matches source totalTokens.
+    let total_input = if is_pi {
+        (input + read + write).max(0.0)
+    } else {
+        input + read + write
+    };
     let tokens = MessageTokens {
-        input: Some(input + read + write),
+        input: Some(total_input),
         output: Some(visible_output),
         reasoning: (reasoning > 0.0).then_some(reasoning),
         cache_read: (read != 0.0).then_some(read),
@@ -552,7 +564,7 @@ fn assistant_usage(
     };
     let recorded = coerced_number(&u["cost"]["total"]).filter(|v| v.is_finite() && *v != 0.0);
     let has_usage = if is_pi {
-        input > 0.0 || visible_output > 0.0 || reasoning > 0.0 || read > 0.0 || write > 0.0
+        total_input > 0.0 || visible_output > 0.0 || reasoning > 0.0 || read > 0.0 || write > 0.0
     } else {
         ["input", "output", "cacheRead", "cacheWrite"]
             .iter()
@@ -574,11 +586,9 @@ fn assistant_usage(
         u["totalTokens"]
             .as_f64()
             .filter(|v| v.is_finite() && *v >= 0.0)
-            .unwrap_or(input + visible_output + reasoning + read + write)
+            .unwrap_or(total_input + visible_output + reasoning)
     } else {
-        u["totalTokens"]
-            .as_f64()
-            .unwrap_or(input + output + read + write)
+        u["totalTokens"].as_f64().unwrap_or(total_input + output)
     };
     AssistantUsage {
         tokens: has_usage.then_some(tokens),
@@ -1416,7 +1426,7 @@ mod tests {
                 "message":{
                     "role":"assistant","model":"gemini-3.8-flash","stopReason":"error",
                     "usage":{
-                        "input":1000,"output":200,"cacheRead":300,"cacheWrite":0,
+                        "input":-100,"output":200,"cacheRead":1400,"cacheWrite":0,
                         "reasoning":200,"totalTokens":1500,"cost":{"total":0.012}
                     },
                     "content":[{"type":"thinking","thinking":"abandoned thought"}]
@@ -1454,7 +1464,7 @@ mod tests {
         assert!(detail.head.stats.cost_inputs.is_empty());
         assert_eq!(detail.head.stats.total_input_tokens, 1300.0);
         assert_eq!(detail.head.stats.total_output_tokens, 200.0);
-        assert_eq!(detail.head.stats.total_cache_read_tokens, Some(300.0));
+        assert_eq!(detail.head.stats.total_cache_read_tokens, Some(1400.0));
         assert_eq!(detail.head.stats.total_cost, 0.012);
         assert_eq!(detail.head.stats.cost_source, Some(CostSource::Recorded));
         assert_eq!(
