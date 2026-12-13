@@ -272,6 +272,7 @@ fn parser_version_upgrade_restarts_nonzero_checkpoint_and_recovers_deleted_workt
         crate::agents::parser_version("claudecode"),
         "rust-parser-v7"
     );
+    assert_eq!(crate::agents::parser_version("deepchat"), "rust-parser-v7");
     assert_eq!(
         crate::agents::parser_version("gemini-cli"),
         "rust-parser-v6"

@@ -2,13 +2,77 @@ pub(super) mod common;
 use super::{ParsedSession, open_readonly_sqlite};
 use crate::{model::*, pricing::Pricing};
 use anyhow::Result;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use common::*;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
-    path::Path,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    fs,
+    path::{Component, Path},
 };
+
+const MAX_INLINE_IMAGE_BYTES: u64 = 9 * 1024 * 1024;
+
+fn has_table(db: &Connection, name: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [name],
+        |row| row.get::<_, i64>(0),
+    )? != 0)
+}
+
+fn resolve_image_data(root: &Path, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(name) = trimmed.strip_prefix("imgcache://") {
+        let mut components = Path::new(name).components();
+        let Some(Component::Normal(file_name)) = components.next() else {
+            return None;
+        };
+        if components.next().is_some() {
+            return None;
+        }
+        let images_dir = fs::canonicalize(root.join("images")).ok()?;
+        let candidate = fs::canonicalize(images_dir.join(file_name)).ok()?;
+        if !candidate.starts_with(&images_dir) {
+            return None;
+        }
+        let meta = fs::metadata(&candidate).ok()?;
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_INLINE_IMAGE_BYTES {
+            return None;
+        }
+        let bytes = fs::read(&candidate).ok()?;
+        return Some(STANDARD.encode(bytes));
+    }
+    if let Some((_, b64)) = trimmed
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split_once(";base64,"))
+    {
+        let b64 = b64.trim();
+        return (!b64.is_empty()).then(|| b64.to_owned());
+    }
+    Some(trimmed.to_owned())
+}
+
+fn delegation_child_id(response: &Value, delegations: &HashMap<String, String>) -> Option<String> {
+    let parsed = parse(response);
+    let delegation = &parsed["payload"]["value"]["delegation"];
+    if let Some(child_id) = delegation["childSessionId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(child_id.to_owned());
+    }
+    let delegation_id = delegation["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    delegations.get(delegation_id).cloned()
+}
 
 fn tokens(row: &Value) -> Option<MessageTokens> {
     if !row["inputTokens"].is_number() && !row["outputTokens"].is_number() {
@@ -26,7 +90,7 @@ fn tokens(row: &Value) -> Option<MessageTokens> {
         reasoning: None,
     })
 }
-fn assistant_part(block: &Value) -> Option<MessagePart> {
+fn assistant_part(block: &Value, root: &Path) -> Option<MessagePart> {
     let time = block["timestamp"].as_f64();
     let content = s(&block["content"]);
     let kind = block["type"].as_str().unwrap_or("");
@@ -62,7 +126,7 @@ fn assistant_part(block: &Value) -> Option<MessagePart> {
         });
     }
     if kind == "image" {
-        let data = s(&block["image_data"]["data"]).filter(|s| !s.is_empty());
+        let data = s(&block["image_data"]["data"]).and_then(|raw| resolve_image_data(root, &raw));
         let mime = s(&block["image_data"]["mimeType"]).filter(|s| !s.is_empty());
         if data.is_some() && mime.is_some() {
             return Some(MessagePart::Image {
@@ -72,6 +136,7 @@ fn assistant_part(block: &Value) -> Option<MessagePart> {
                 time_created: time,
             });
         }
+        return None;
     }
     let content = content.filter(|s| !s.is_empty())?;
     Some(if kind == "reasoning_content" {
@@ -115,13 +180,16 @@ fn user_parts(value: &Value) -> Vec<MessagePart> {
     }
     parts
 }
-fn raw_parts(role: &str, value: &Value) -> Vec<MessagePart> {
+fn raw_parts(role: &str, value: &Value, root: &Path) -> Vec<MessagePart> {
     let value = parse(value);
     if role == "user" && value.is_object() {
         return user_parts(&value);
     }
     if let Some(values) = value.as_array() {
-        return values.iter().filter_map(assistant_part).collect();
+        return values
+            .iter()
+            .filter_map(|block| assistant_part(block, root))
+            .collect();
     }
     value
         .as_str()
@@ -222,7 +290,7 @@ fn scan_impl(
     scan_connection(root, &path, &db, pricing, selected)
 }
 fn scan_connection(
-    _root: &Path,
+    root: &Path,
     path: &Path,
     db: &Connection,
     pricing: &Pricing,
@@ -286,19 +354,41 @@ fn scan_connection(
             message_rows.entry(session).or_default().push(row);
         }
     }
+    let mut delegations = HashMap::<String, String>::new();
+    if has_table(db, "live_delegations")? {
+        for row in read(
+            "SELECT d.delegation_id,d.child_session_id FROM live_delegations d JOIN new_sessions s ON s.id=d.parent_session_id WHERE s.is_draft=0 AND d.child_session_id IS NOT NULL AND d.child_session_id<>'' ORDER BY d.parent_session_id,d.delegation_id",
+        )? {
+            if let (Some(did), Some(cid)) = (
+                s(&row["delegation_id"]).filter(|v| !v.is_empty()),
+                s(&row["child_session_id"]).filter(|v| !v.is_empty()),
+            ) {
+                delegations.insert(did, cid);
+            }
+        }
+    }
     let mut parts: HashMap<String, Vec<MessagePart>> = HashMap::new();
+    let mut message_subagents: HashMap<String, BTreeSet<String>> = HashMap::new();
     for row in read(
         "SELECT b.*,m.session_id FROM deepchat_assistant_blocks b JOIN deepchat_messages m ON m.id=b.message_id JOIN new_sessions s ON s.id=m.session_id WHERE s.is_draft=0 ORDER BY b.message_id,b.block_index",
     )? {
         if let Some(p) = projections.get_mut(row["session_id"].as_str().unwrap_or("")) {
             p.updated = p.updated.max(n(&row["updated_at"]));
         }
+        let message_id = s(&row["message_id"]).unwrap_or_default();
+        if row["block_type"] == "tool_call"
+            && row["tool_name"] == "deepchat_subagents"
+            && let Some(child_id) = delegation_child_id(&row["tool_response"], &delegations)
+        {
+            message_subagents
+                .entry(message_id.clone())
+                .or_default()
+                .insert(child_id);
+        }
         let extra = parse(&row["extra_json"]);
         let block = json!({"type":row["block_type"],"content":row["text_content"],"status":row["status"],"timestamp":extra.get("timestamp").filter(|v|!v.is_null()).unwrap_or(&row["updated_at"]),"extra":extra["extra"],"tool_call":{"id":row["tool_call_id"],"name":row["tool_name"],"params":row["tool_params"],"response":row["tool_response"]},"image_data":{"data":extra["imageData"],"mimeType":row["image_mime_type"]}});
-        let entry = parts
-            .entry(s(&row["message_id"]).unwrap_or_default())
-            .or_default();
-        if let Some(part) = assistant_part(&block) {
+        let entry = parts.entry(message_id).or_default();
+        if let Some(part) = assistant_part(&block, root) {
             entry.push(part);
         }
     }
@@ -353,11 +443,18 @@ fn scan_connection(
                 role,
                 n(&row["created_at"]),
                 parts.remove(&mid).unwrap_or_else(|| {
-                    raw_parts(row["role"].as_str().unwrap_or(""), &row["content"])
+                    raw_parts(row["role"].as_str().unwrap_or(""), &row["content"], root)
                 }),
             );
             if m.role == Role::Assistant {
                 m.agent = s(&projection.header["agent_id"]);
+                if let Some(children) = message_subagents.get(&mid)
+                    && children.len() == 1
+                    && let Some(child_id) = children.iter().next()
+                    && selected.contains(child_id)
+                {
+                    m.subagent_id = Some(child_id.clone());
+                }
             }
             if row["status"] != "pending" {
                 m.time_completed = Some(n(&row["updated_at"]));
@@ -415,41 +512,43 @@ fn fingerprint_connection(
     db: &Connection,
     selected: Option<&std::collections::HashSet<String>>,
 ) -> Result<HashMap<String, String>> {
-    common::selected_fingerprints(
-        db,
-        &[
-            (
-                "SELECT s.*,d.model_id,d.provider_id FROM new_sessions s LEFT JOIN deepchat_sessions d ON d.id=s.id WHERE s.is_draft=0 ORDER BY s.id",
-                "id",
-            ),
-            (
-                "SELECT u.* FROM deepchat_usage_stats u JOIN new_sessions s ON s.id=u.session_id WHERE s.is_draft=0 ORDER BY u.session_id,u.usage_id",
-                "session_id",
-            ),
-            (
-                "SELECT m.* FROM deepchat_messages m JOIN new_sessions s ON s.id=m.session_id WHERE s.is_draft=0 ORDER BY m.session_id,m.order_seq,m.id",
-                "session_id",
-            ),
-            (
-                "SELECT b.*,m.session_id FROM deepchat_assistant_blocks b JOIN deepchat_messages m ON m.id=b.message_id JOIN new_sessions s ON s.id=m.session_id WHERE s.is_draft=0 ORDER BY m.session_id,b.message_id,b.block_index",
-                "session_id",
-            ),
-            (
-                "SELECT u.*,m.session_id FROM deepchat_user_messages u JOIN deepchat_messages m ON m.id=u.message_id JOIN new_sessions s ON s.id=m.session_id WHERE s.is_draft=0 ORDER BY m.session_id,u.message_id",
-                "session_id",
-            ),
-            (
-                "SELECT f.*,m.session_id FROM deepchat_user_message_files f JOIN deepchat_messages m ON m.id=f.message_id JOIN new_sessions s ON s.id=m.session_id WHERE s.is_draft=0 ORDER BY m.session_id,f.message_id,f.ordinal",
-                "session_id",
-            ),
-            (
-                "SELECT l.*,m.session_id FROM deepchat_user_message_links l JOIN deepchat_messages m ON m.id=l.message_id JOIN new_sessions s ON s.id=m.session_id WHERE s.is_draft=0 ORDER BY m.session_id,l.message_id,l.ordinal",
-                "session_id",
-            ),
-        ],
-        "s.id",
-        selected,
-    )
+    let mut queries = vec![
+        (
+            "SELECT s.*,d.model_id,d.provider_id FROM new_sessions s LEFT JOIN deepchat_sessions d ON d.id=s.id WHERE s.is_draft=0 ORDER BY s.id",
+            "id",
+        ),
+        (
+            "SELECT u.* FROM deepchat_usage_stats u JOIN new_sessions s ON s.id=u.session_id WHERE s.is_draft=0 ORDER BY u.session_id,u.usage_id",
+            "session_id",
+        ),
+        (
+            "SELECT m.* FROM deepchat_messages m JOIN new_sessions s ON s.id=m.session_id WHERE s.is_draft=0 ORDER BY m.session_id,m.order_seq,m.id",
+            "session_id",
+        ),
+        (
+            "SELECT b.*,m.session_id FROM deepchat_assistant_blocks b JOIN deepchat_messages m ON m.id=b.message_id JOIN new_sessions s ON s.id=m.session_id WHERE s.is_draft=0 ORDER BY m.session_id,b.message_id,b.block_index",
+            "session_id",
+        ),
+        (
+            "SELECT u.*,m.session_id FROM deepchat_user_messages u JOIN deepchat_messages m ON m.id=u.message_id JOIN new_sessions s ON s.id=m.session_id WHERE s.is_draft=0 ORDER BY m.session_id,u.message_id",
+            "session_id",
+        ),
+        (
+            "SELECT f.*,m.session_id FROM deepchat_user_message_files f JOIN deepchat_messages m ON m.id=f.message_id JOIN new_sessions s ON s.id=m.session_id WHERE s.is_draft=0 ORDER BY m.session_id,f.message_id,f.ordinal",
+            "session_id",
+        ),
+        (
+            "SELECT l.*,m.session_id FROM deepchat_user_message_links l JOIN deepchat_messages m ON m.id=l.message_id JOIN new_sessions s ON s.id=m.session_id WHERE s.is_draft=0 ORDER BY m.session_id,l.message_id,l.ordinal",
+            "session_id",
+        ),
+    ];
+    if has_table(db, "live_delegations")? {
+        queries.push((
+            "SELECT d.* FROM live_delegations d JOIN new_sessions s ON s.id=d.parent_session_id WHERE s.is_draft=0 ORDER BY d.parent_session_id,d.delegation_id",
+            "parent_session_id",
+        ));
+    }
+    common::selected_fingerprints(db, &queries, "s.id", selected)
 }
 
 pub fn scan_page(
