@@ -1,5 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
+use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use super::{clean, parser::clean_value};
@@ -34,6 +38,13 @@ struct ExecScope {
     decoded: Vec<Position>,
 }
 
+#[derive(Clone)]
+struct BackgroundBash {
+    process_id: Option<String>,
+    cmd: String,
+    position: Position,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct ToolEvents {
     pending: Vec<PendingTool>,
@@ -41,14 +52,15 @@ pub(super) struct ToolEvents {
     active_exec: Option<ExecScope>,
     running_cells: HashMap<String, ExecScope>,
     wait_cells: HashMap<String, String>,
-    pending_background_bash: Vec<(String, Position)>,
+    pending_background_bash: Vec<BackgroundBash>,
     subagents: HashMap<String, String>,
 }
 
 impl ToolEvents {
     pub fn clear_turn(&mut self) {
         self.active_exec = None;
-        self.pending_background_bash.clear();
+        self.pending_background_bash
+            .retain(|entry| entry.process_id.is_some());
     }
 
     pub fn subagent_id(&self, path: &str) -> Option<String> {
@@ -164,20 +176,43 @@ impl ToolEvents {
             }
             return;
         }
-        if status == ToolPartStatus::Completed && output_mentions_session(output) {
-            for &pos in &scope.decoded {
-                if let Some(MessagePart::Tool { tool, state, .. }) =
-                    messages.get(pos.0).and_then(|m| m.parts.get(pos.1))
-                    && tool == "bash"
-                    && state.status == ToolPartStatus::Running
-                    && let Some(cmd) = state
+        let session_ids = extract_session_ids(output);
+        if status == ToolPartStatus::Completed
+            && (!session_ids.is_empty() || output_mentions_session(output))
+        {
+            let running_bash: Vec<(String, Position)> = scope
+                .decoded
+                .iter()
+                .filter_map(|&pos| {
+                    let Some(MessagePart::Tool { tool, state, .. }) =
+                        messages.get(pos.0).and_then(|m| m.parts.get(pos.1))
+                    else {
+                        return None;
+                    };
+                    if tool != "bash" || state.status != ToolPartStatus::Running {
+                        return None;
+                    }
+                    let cmd = state
                         .input
                         .as_ref()
                         .and_then(|input| input["cmd"].as_str())
-                        .filter(|cmd| !cmd.trim().is_empty())
-                {
-                    self.pending_background_bash.push((cmd.to_owned(), pos));
-                }
+                        .filter(|cmd| !cmd.trim().is_empty())?;
+                    Some((cmd.to_owned(), pos))
+                })
+                .collect();
+            for (index, (cmd, pos)) in running_bash.iter().enumerate() {
+                let process_id = if running_bash.len() == session_ids.len() {
+                    Some(session_ids[index].clone())
+                } else if running_bash.len() == 1 {
+                    session_ids.first().cloned()
+                } else {
+                    None
+                };
+                self.pending_background_bash.push(BackgroundBash {
+                    process_id,
+                    cmd: cmd.clone(),
+                    position: *pos,
+                });
             }
         }
         self.pending
@@ -362,7 +397,7 @@ impl ToolEvents {
         messages: &mut [Message],
         tools: &mut tool_calls::ToolCalls,
     ) -> Option<MessagePart> {
-        // 1. Direct call_id match (e.g. direct function_call MCP or tool calls).
+        // 1. Direct call_id match (including late structured completions after an early PTY output).
         if let Some(&(msg_idx, part_idx)) = tools.get(id)
             && let Some(MessagePart::Tool {
                 tool: prev_tool,
@@ -372,10 +407,11 @@ impl ToolEvents {
             }) = messages
                 .get_mut(msg_idx)
                 .and_then(|m| m.parts.get_mut(part_idx))
-            && prev_state.status == ToolPartStatus::Running
         {
             apply_completed_part(&kind, prev_tool, prev_title, prev_state, part);
             self.pending
+                .retain(|entry| entry.position != (msg_idx, part_idx));
+            self.pending_background_bash
                 .retain(|entry| entry.position != (msg_idx, part_idx));
             return None;
         }
@@ -389,6 +425,8 @@ impl ToolEvents {
             find_pending_match(&self.pending, &kind, &part, messages, active_decoded)
         {
             let (msg_idx, part_idx) = self.pending.remove(index).position;
+            self.pending_background_bash
+                .retain(|entry| entry.position != (msg_idx, part_idx));
             if let Some(MessagePart::Tool {
                 tool: prev_tool,
                 title: prev_title,
@@ -403,7 +441,55 @@ impl ToolEvents {
             return None;
         }
 
-        // 3. Replace active_exec's opaque `Tool: exec` placeholder in-place, or append into its message.
+        // 3. Background PTY CommandExecution finishing after its starting exec returned a session ID
+        // (must run before active_exec fallback so a concurrent write_stdin exec does not steal it).
+        if kind == PendingKind::Bash
+            && let MessagePart::Tool {
+                state: new_state, ..
+            } = &part
+        {
+            let incoming_pid = new_state
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta["process_id"].as_str())
+                .filter(|pid| !pid.trim().is_empty());
+            let incoming_cmd = new_state
+                .input
+                .as_ref()
+                .and_then(|input| input["cmd"].as_str())
+                .filter(|cmd| !cmd.trim().is_empty());
+            let matched = incoming_pid
+                .and_then(|pid| {
+                    self.pending_background_bash
+                        .iter()
+                        .position(|entry| entry.process_id.as_deref() == Some(pid))
+                })
+                .or_else(|| {
+                    incoming_cmd.and_then(|cmd| {
+                        self.pending_background_bash.iter().position(|entry| {
+                            entry.cmd == cmd
+                                && (entry.process_id.is_none() || incoming_pid.is_none())
+                        })
+                    })
+                });
+            if let Some(index) = matched {
+                let (msg_idx, part_idx) = self.pending_background_bash.remove(index).position;
+                if let Some(MessagePart::Tool {
+                    tool: prev_tool,
+                    title: prev_title,
+                    state: prev_state,
+                    ..
+                }) = messages
+                    .get_mut(msg_idx)
+                    .and_then(|m| m.parts.get_mut(part_idx))
+                {
+                    apply_completed_part(&kind, prev_tool, prev_title, prev_state, part);
+                    return None;
+                }
+            }
+        }
+
+        // 4. Replace active_exec's opaque `Tool: exec` placeholder in-place, or append into its message.
         if let Some(exec) = self.active_exec.as_mut() {
             if let Some(placeholder) = exec.placeholder.take() {
                 messages[exec.message].parts[placeholder] = part;
@@ -413,36 +499,6 @@ impl ToolEvents {
             messages[exec.message].parts.push(part);
             messages[exec.message].mode = Some("tool".into());
             return None;
-        }
-
-        // 4. Background PTY CommandExecution finishing after its exec call already returned a session_id.
-        if kind == PendingKind::Bash
-            && let MessagePart::Tool {
-                state: new_state, ..
-            } = &part
-            && let Some(cmd) = new_state
-                .input
-                .as_ref()
-                .and_then(|input| input["cmd"].as_str())
-                .filter(|cmd| !cmd.trim().is_empty())
-            && let Some(index) = self
-                .pending_background_bash
-                .iter()
-                .position(|(pending_cmd, _)| pending_cmd == cmd)
-        {
-            let (_, (msg_idx, part_idx)) = self.pending_background_bash.remove(index);
-            if let Some(MessagePart::Tool {
-                tool: prev_tool,
-                title: prev_title,
-                state: prev_state,
-                ..
-            }) = messages
-                .get_mut(msg_idx)
-                .and_then(|m| m.parts.get_mut(part_idx))
-            {
-                apply_completed_part(&kind, prev_tool, prev_title, prev_state, part);
-                return None;
-            }
         }
 
         // 5. Single unambiguous async cell still holding an unreplaced `Tool: exec` placeholder.
@@ -631,6 +687,14 @@ fn apply_completed_part(
             *prev_title = next_title;
         }
         PendingKind::Bash | PendingKind::Patch | PendingKind::ViewImage => {}
+    }
+    if next_state.output.as_ref().is_none_or(Value::is_null)
+        && prev_state
+            .output
+            .as_ref()
+            .is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()))
+    {
+        next_state.output = prev_state.output.clone();
     }
     *prev_state = next_state;
 }
@@ -1103,6 +1167,21 @@ fn output_mentions_session(output: &Value) -> bool {
     text.contains("session_id") || text.contains("session ID")
 }
 
+fn extract_session_ids(output: &Value) -> Vec<String> {
+    static SESSION_ID: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)(?:"session_id"\s*:\s*"?|session\s+id\s*:?\s*#?)(\d+)"#).unwrap()
+    });
+    let text = output.to_string();
+    let mut ids = Vec::new();
+    for captures in SESSION_ID.captures_iter(&text) {
+        let id = captures[1].to_owned();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
 fn output_is_running_cell(output: &Value) -> bool {
     match output {
         Value::String(text) => text.starts_with("Script running with cell ID "),
@@ -1541,6 +1620,10 @@ mod tests {
             json!({"type":"response_item","timestamp":2041,"payload":{"type":"function_call_output","call_id":"c5","output":"Chunk ID: cd34\nWall time: 0.1 seconds\nProcess exited with code 0\nOriginal token count: 5\nOutput:\nError: harmless"}}),
             json!({"type":"response_item","timestamp":2050,"payload":{"type":"function_call","name":"wait_agent","namespace":"agents","call_id":"c6","arguments":"{}"}}),
             json!({"type":"response_item","timestamp":2051,"payload":{"type":"function_call_output","call_id":"c6","output":"{\"error\":null,\"timed_out\":false}"}}),
+            json!({"type":"response_item","timestamp":2060,"payload":{"type":"function_call","name":"exec_command","call_id":"c7","arguments":"{\"cmd\":\"false\"}"}}),
+            json!({"type":"response_item","timestamp":2061,"payload":{"type":"function_call_output","call_id":"c7","output":"Command: /bin/zsh -lc 'false'\nChunk ID: ef56\nWall time: 0.1 seconds\nProcess exited with code 1\nOriginal token count: 5\nOutput:\nfailed"}}),
+            json!({"type":"response_item","timestamp":2070,"payload":{"type":"function_call","name":"exec_command","call_id":"c8","arguments":"{\"cmd\":\"echo\"}"}}),
+            json!({"type":"response_item","timestamp":2071,"payload":{"type":"function_call_output","call_id":"c8","output":"Command: /bin/zsh -lc 'echo'\nChunk ID: ef57\nWall time: 0.1 seconds\nProcess exited with code 0\nOriginal token count: 5\nOutput:\nProcess exited with code 1"}}),
         ]);
 
         let states: Vec<(ToolPartStatus, bool)> = messages
@@ -1560,8 +1643,84 @@ mod tests {
                 (ToolPartStatus::Error, true),
                 (ToolPartStatus::Completed, false),
                 (ToolPartStatus::Completed, false),
+                (ToolPartStatus::Error, true),
+                (ToolPartStatus::Completed, false),
             ]
         );
+    }
+
+    #[test]
+    fn late_command_execution_and_background_pty_during_write_stdin_do_not_duplicate() {
+        let messages = parse(vec![
+            // Direct exec_command yields early PTY output, then late same-id CommandExecution completes it.
+            json!({"type":"response_item","timestamp":2000,"payload":{"type":"function_call","name":"exec_command","call_id":"call-direct","arguments":"{\"cmd\":\"bun test\"}"}}),
+            json!({"type":"response_item","timestamp":2001,"payload":{"type":"function_call_output","call_id":"call-direct","output":"Chunk ID: aa11\nWall time: 0.1 seconds\nProcess running with session ID 25166\nOutput:\nrunning"}}),
+            json!({"type":"event_msg","timestamp":2005,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"call-direct","process_id":"25166","command":["/bin/zsh","-lc","bun test"],"cwd":"file:///work","status":"completed","aggregated_output":"all passed","exit_code":0}}}),
+            // Exec starts a background PTY (session 37956), which later completes while a write_stdin exec is active.
+            json!({"type":"response_item","timestamp":2100,"payload":{"type":"custom_tool_call","name":"exec","call_id":"exec-bg","input":"await tools.exec_command({ cmd: \"sleep 1 && echo done\" });"}}),
+            json!({"type":"response_item","timestamp":2101,"payload":{"type":"custom_tool_call_output","call_id":"exec-bg","output":"Script completed\nWall time 0.1 seconds\nOutput:\nProcess running with session ID 37956"}}),
+            json!({"type":"response_item","timestamp":2200,"payload":{"type":"custom_tool_call","name":"exec","call_id":"exec-stdin","input":"await tools.write_stdin({ session_id: 37956, chars: \"\" });"}}),
+            json!({"type":"event_msg","timestamp":2201,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-bg-finished","process_id":"37956","command":["/bin/zsh","-lc","sleep 1 && echo done"],"cwd":"file:///work","status":"completed","aggregated_output":"done","exit_code":0}}}),
+            json!({"type":"response_item","timestamp":2202,"payload":{"type":"custom_tool_call_output","call_id":"exec-stdin","output":"Script completed\nWall time 0.1 seconds\nOutput:\ndone"}}),
+        ]);
+
+        let tools: Vec<(&str, Option<&str>, &ToolState)> = messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .filter_map(|p| match p {
+                MessagePart::Tool {
+                    tool,
+                    call_id,
+                    state,
+                    ..
+                } => Some((tool.as_str(), call_id.as_deref(), state.as_ref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tools.len(), 3);
+        assert_eq!(tools[0].0, "bash");
+        assert_eq!(tools[0].1, Some("call-direct"));
+        assert_eq!(tools[0].2.output.as_ref().unwrap()[0]["text"], "all passed");
+        assert_eq!(tools[1].0, "bash");
+        assert_eq!(tools[1].1, Some("exec-bg"));
+        assert_eq!(tools[1].2.output.as_ref().unwrap()[0]["text"], "done");
+        assert_eq!(tools[2].0, "write_stdin");
+        assert_eq!(tools[2].1, Some("exec-stdin"));
+    }
+
+    #[test]
+    fn image_view_completion_preserves_path_and_later_image_output() {
+        let messages = parse(vec![
+            json!({"type":"response_item","timestamp":2000,"payload":{
+                "type":"custom_tool_call","name":"exec","call_id":"exec-img",
+                "input":"image((await tools.view_image({ path: \"/work/shot.png\" })));"
+            }}),
+            json!({"type":"event_msg","timestamp":2001,"payload":{"type":"item_completed","item":{
+                "type":"ImageView","id":"exec-iv-1","path":"file:///work/shot.png"
+            }}}),
+            json!({"type":"response_item","timestamp":2002,"payload":{
+                "type":"custom_tool_call_output","call_id":"exec-img",
+                "output":[{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="}]
+            }}),
+        ]);
+
+        let tools: Vec<(&str, &ToolState)> = messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .filter_map(|p| match p {
+                MessagePart::Tool { tool, state, .. } => Some((tool.as_str(), state.as_ref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].0, "view_image");
+        assert_eq!(tools[0].1.status, ToolPartStatus::Completed);
+        assert_eq!(tools[0].1.input, Some(json!({"path": "/work/shot.png"})));
+        let output = tools[0].1.output.as_ref().unwrap().as_array().unwrap();
+        assert_eq!(output.len(), 1);
+        assert_eq!(output[0]["type"], "image");
+        assert_eq!(output[0]["mime_type"], "image/png");
+        assert_eq!(output[0]["data"], "iVBORw0KGgo=");
     }
 
     #[test]

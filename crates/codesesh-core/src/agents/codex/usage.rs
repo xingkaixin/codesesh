@@ -182,7 +182,7 @@ impl Usage {
                 break;
             }
             let message = &mut messages[index];
-            if message.role != Role::Assistant {
+            if message.role != Role::Assistant || message.automated == Some(true) {
                 continue;
             }
             if message.tokens.is_none() {

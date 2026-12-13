@@ -284,12 +284,22 @@ fn merge_children(
                     _ => None,
                 });
                 let exists = session.detail.messages.iter().any(|visible| {
-                    message.subagent_id.is_some() && message.subagent_id == visible.subagent_id
-                        || (visible.automated == Some(true)
-                            || message.nickname.is_some() && message.nickname == visible.nickname)
-                            && visible.parts.iter().any(|part| {
-                                matches!(part, MessagePart::Text { text: existing, .. } if Some(existing) == text)
-                            })
+                    let same_text = text.is_some()
+                        && visible.parts.iter().any(|part| {
+                            matches!(part, MessagePart::Text { text: existing, .. } if Some(existing) == text)
+                        });
+                    let same_id =
+                        message.subagent_id.is_some() && message.subagent_id == visible.subagent_id;
+                    let different_id = message.subagent_id.is_some()
+                        && visible.subagent_id.is_some()
+                        && message.subagent_id != visible.subagent_id;
+                    let same_nickname =
+                        message.nickname.is_some() && message.nickname == visible.nickname;
+                    if visible.automated == Some(true) {
+                        same_text && (same_id || (!different_id && same_nickname))
+                    } else {
+                        same_id || (!different_id && same_nickname && same_text)
+                    }
                 });
                 if !exists {
                     session.detail.messages.push(message.clone());

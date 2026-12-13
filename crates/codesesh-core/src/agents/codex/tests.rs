@@ -657,13 +657,21 @@ fn agent_message_extracts_plaintext_skips_encrypted_and_deduplicates_child_merge
     std::fs::create_dir(&sessions).unwrap();
     let parent = "019e0000-0000-7000-8000-000000000011";
     let child = "019f0000-0000-7000-8000-000000000012";
+    let child_intermediate = "019f0000-0000-7000-8000-000000000013";
+    let child_same_text = "019f0000-0000-7000-8000-000000000014";
 
     let parent_lines = [
         serde_json::json!({"type":"session_meta","timestamp":1000,"payload":{"id":parent,"cwd":"/work"}}),
+        serde_json::json!({"type":"turn_context","timestamp":1100,"payload":{"model":"gpt-5.5"}}),
         serde_json::json!({"type":"response_item","timestamp":1500,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Verify packs"}]}}),
+        serde_json::json!({"type":"response_item","timestamp":1600,"payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Starting verification"}]}}),
         serde_json::json!({"type":"event_msg","timestamp":2000,"payload":{"type":"item_completed","item":{
-            "type":"SubAgentActivity","id":"call-spawn","kind":"started",
+            "type":"SubAgentActivity","id":"call-spawn-1","kind":"started",
             "agent_thread_id":child,"agent_path":"/root/check_packs"
+        }}}),
+        serde_json::json!({"type":"event_msg","timestamp":2010,"payload":{"type":"item_completed","item":{
+            "type":"SubAgentActivity","id":"call-spawn-2","kind":"started",
+            "agent_thread_id":child_intermediate,"agent_path":"/root/intermediate_worker"
         }}}),
         serde_json::json!({"type":"response_item","timestamp":2100,"payload":{
             "type":"agent_message","id":"amsg-enc","author":"/root/check_packs","recipient":"/root",
@@ -678,6 +686,19 @@ fn agent_message_extracts_plaintext_skips_encrypted_and_deduplicates_child_merge
                 {"type":"input_text","text":"Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/check_packs\nPayload:\nVerified all three packs."}
             ]
         }}),
+        serde_json::json!({"type":"response_item","timestamp":2250,"payload":{
+            "type":"agent_message","id":"amsg-progress","author":"/root/intermediate_worker","recipient":"/root",
+            "content":[
+                {"type":"input_text","text":"Message Type: MESSAGE\nTask name: /root\nSender: /root/intermediate_worker\nPayload:\nHalfway through."}
+            ]
+        }}),
+        // Two back-to-back parent token_count events must never stamp model/tokens/cost onto automated peer messages.
+        serde_json::json!({"type":"event_msg","timestamp":2300,"payload":{
+            "type":"token_count","info":{"total_token_usage":{"total_tokens":1100},"last_token_usage":{"input_tokens":1000,"output_tokens":100}}
+        }}),
+        serde_json::json!({"type":"event_msg","timestamp":2350,"payload":{
+            "type":"token_count","info":{"total_token_usage":{"total_tokens":2200},"last_token_usage":{"input_tokens":1000,"output_tokens":100}}
+        }}),
     ];
     std::fs::write(
         sessions.join(format!("rollout-2026-01-01-{parent}.jsonl")),
@@ -688,25 +709,33 @@ fn agent_message_extracts_plaintext_skips_encrypted_and_deduplicates_child_merge
     )
     .unwrap();
 
-    let child_lines = [
-        serde_json::json!({"type":"session_meta","timestamp":2000,"payload":{
-            "id":child,"cwd":"/work","thread_source":"subagent","parent_thread_id":parent,"agent_nickname":"Carson"
-        }}),
-        serde_json::json!({"type":"response_item","timestamp":2200,"payload":{
-            "type":"message","role":"assistant","phase":"final_answer",
-            "content":[{"type":"output_text","text":"Verified all three packs."}]
-        }}),
-    ];
-    std::fs::write(
-        sessions.join(format!("rollout-2026-01-01-{child}.jsonl")),
-        child_lines
-            .iter()
-            .map(|r| format!("{r}\n"))
-            .collect::<String>(),
-    )
-    .unwrap();
+    for (cid, nick, final_text) in [
+        (child, "Carson", "Verified all three packs."),
+        (child_intermediate, "Dana", "Intermediate worker finished."),
+        (child_same_text, "Evan", "Verified all three packs."),
+    ] {
+        let child_lines = [
+            serde_json::json!({"type":"session_meta","timestamp":2000,"payload":{
+                "id":cid,"cwd":"/work","thread_source":"subagent","parent_thread_id":parent,"agent_nickname":nick
+            }}),
+            serde_json::json!({"type":"response_item","timestamp":2280,"payload":{
+                "type":"message","role":"assistant","phase":"final_answer",
+                "content":[{"type":"output_text","text":final_text}]
+            }}),
+        ];
+        std::fs::write(
+            sessions.join(format!("rollout-2026-01-01-{cid}.jsonl")),
+            child_lines
+                .iter()
+                .map(|r| format!("{r}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+    }
 
-    let parsed = scan(root.path(), &Pricing::bundled()).unwrap();
+    let pricing = Pricing::bundled();
+    crate::pricing::assert_cached_repricing(|p| scan(root.path(), p).unwrap());
+    let parsed = scan(root.path(), &pricing).unwrap();
     let parent_session = parsed
         .iter()
         .find(|s| s.head.reference.session_id == parent)
@@ -717,7 +746,7 @@ fn agent_message_extracts_plaintext_skips_encrypted_and_deduplicates_child_merge
         .iter()
         .filter(|m| m.automated == Some(true))
         .collect();
-    assert_eq!(agent_msgs.len(), 1);
+    assert_eq!(agent_msgs.len(), 2);
     assert_eq!(agent_msgs[0].role, Role::Assistant);
     assert_eq!(agent_msgs[0].nickname.as_deref(), Some("check_packs"));
     assert_eq!(agent_msgs[0].subagent_id.as_deref(), Some(child));
@@ -725,17 +754,37 @@ fn agent_message_extracts_plaintext_skips_encrypted_and_deduplicates_child_merge
         &agent_msgs[0].parts[0],
         MessagePart::Text { text, .. } if text == "Verified all three packs."
     ));
-    // Child merge must not duplicate the final answer already present via agent_message.
+    // Automated peer messages never receive parent usage/model/cost; parent assistant absorbs both deltas.
+    for peer in &agent_msgs {
+        assert_eq!(peer.tokens, None);
+        assert_eq!(peer.model, None);
+        assert_eq!(peer.cost, Some(0.0));
+        assert_eq!(peer.cost_source, None);
+        assert!(peer.cost_inputs.is_empty());
+    }
+    assert_eq!(parent_session.head.stats.total_input_tokens, 2000.0);
+    assert_eq!(parent_session.head.stats.total_output_tokens, 200.0);
+    assert_eq!(parent_session.head.stats.cost_inputs.len(), 2);
+
+    // Child 1 is deduplicated (same subagent_id + same text), while child 3 (different subagent_id, same text) is kept.
     let final_occurrences = parent_session
         .detail
         .messages
         .iter()
-        .flat_map(|m| &m.parts)
-        .filter(
-            |p| matches!(p, MessagePart::Text { text, .. } if text == "Verified all three packs."),
-        )
+        .filter(|m| {
+            m.parts.iter().any(
+                |p| matches!(p, MessagePart::Text { text, .. } if text == "Verified all three packs."),
+            )
+        })
         .count();
-    assert_eq!(final_occurrences, 1);
+    assert_eq!(final_occurrences, 2);
+    // Child 2's final summary is merged despite an earlier intermediate automated message with the same subagent_id.
+    assert!(parent_session.detail.messages.iter().any(|m| {
+        m.subagent_id.as_deref() == Some(child_intermediate)
+            && m.parts.iter().any(
+                |p| matches!(p, MessagePart::Text { text, .. } if text == "Intermediate worker finished."),
+            )
+    }));
 }
 
 #[test]

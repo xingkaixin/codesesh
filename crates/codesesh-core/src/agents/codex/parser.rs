@@ -563,6 +563,19 @@ impl Parser {
                         state.error = (status == ToolPartStatus::Error).then(|| output.clone());
                         state.output = Some(output);
                         state.status = status;
+                    } else if let Some(&(msg_idx, part_idx)) = tools.get(call_id)
+                        && let Some(MessagePart::Tool { tool, state, .. }) = messages
+                            .get_mut(msg_idx)
+                            .and_then(|m| m.parts.get_mut(part_idx))
+                        && tool == "view_image"
+                        && state.output.as_ref().is_none_or(Value::is_null)
+                        && output.as_array().is_some_and(|items| !items.is_empty())
+                    {
+                        state.output = Some(output.clone());
+                        if status == ToolPartStatus::Error {
+                            state.status = ToolPartStatus::Error;
+                            state.error = Some(output);
+                        }
                     }
                     if status != ToolPartStatus::Running {
                         settle_exec_calls(tools, messages, call_id, status);
@@ -585,6 +598,28 @@ impl Parser {
                     }
                     if script_status != ToolPartStatus::Running {
                         tool_events.settle_cell(&cell_id, script_status, &output, messages);
+                    }
+                    return;
+                }
+                if payload["output"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item["type"] == "input_image"))
+                {
+                    let (output, status) = exec::output(&payload["output"], time);
+                    let output = clean_value(output);
+                    if let Some(state) = tool_calls::pending(tools, messages, call_id) {
+                        state.error = (status == ToolPartStatus::Error).then(|| output.clone());
+                        state.output = Some(output);
+                        state.status = status;
+                    } else if let Some(&(msg_idx, part_idx)) = tools.get(call_id)
+                        && let Some(MessagePart::Tool { tool, state, .. }) = messages
+                            .get_mut(msg_idx)
+                            .and_then(|m| m.parts.get_mut(part_idx))
+                        && tool == "view_image"
+                        && state.output.as_ref().is_none_or(Value::is_null)
+                        && output.as_array().is_some_and(|items| !items.is_empty())
+                    {
+                        state.output = Some(output);
                     }
                     return;
                 }
@@ -1004,8 +1039,18 @@ fn function_call_output_is_error(raw: &str, cleaned: &str) -> bool {
     if raw_trimmed.starts_with("Script failed\n") || raw_trimmed == "Script failed" {
         return true;
     }
-    if raw_trimmed.starts_with("Chunk ID:") {
-        for line in raw_trimmed.lines().take(5) {
+    let mut header_lines = raw_trimmed.lines();
+    let first = header_lines.next().unwrap_or("");
+    let is_exec_header = first.starts_with("Chunk ID:")
+        || (first.starts_with("Command:")
+            && header_lines
+                .next()
+                .is_some_and(|line| line.starts_with("Chunk ID:")));
+    if is_exec_header {
+        for line in raw_trimmed.lines() {
+            if line == "Output:" || line.starts_with("Output:") {
+                break;
+            }
             if let Some(rest) = line.strip_prefix("Process exited with code ")
                 && let Ok(code) = rest.trim().parse::<i64>()
             {
