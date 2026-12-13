@@ -234,6 +234,9 @@ impl ToolEvents {
             .retain(|entry| !scope.decoded.contains(&entry.position));
         let error = (status == ToolPartStatus::Error).then(|| output.clone());
         let has_output = output.as_array().is_some_and(|items| !items.is_empty());
+        let replaceable = |existing: Option<&Value>| {
+            existing.is_none_or(|v| v.is_null() || output_is_running_cell(v))
+        };
         if let Some(part_idx) = scope.placeholder
             && let Some(MessagePart::Tool { state, .. }) = messages
                 .get_mut(scope.message)
@@ -241,8 +244,12 @@ impl ToolEvents {
             && state.status == ToolPartStatus::Running
         {
             state.status = status;
-            state.output = Some(output.clone());
-            state.error = error.clone();
+            if replaceable(state.output.as_ref()) {
+                state.output = Some(output.clone());
+            }
+            if status == ToolPartStatus::Error && state.error.is_none() {
+                state.error = error.clone();
+            }
         } else if scope.placeholder.is_none()
             && has_output
             && let Some(&(msg_idx, part_idx)) = tools.get(&scope.call_id)
@@ -250,10 +257,7 @@ impl ToolEvents {
                 .get_mut(msg_idx)
                 .and_then(|m| m.parts.get_mut(part_idx))
             && tool == "view_image"
-            && state
-                .output
-                .as_ref()
-                .is_none_or(|v| v.is_null() || output_is_running_cell(v))
+            && replaceable(state.output.as_ref())
         {
             state.output = Some(output.clone());
             if status == ToolPartStatus::Error {
@@ -268,23 +272,13 @@ impl ToolEvents {
             {
                 if state.status == ToolPartStatus::Running {
                     state.status = status;
-                    let has_running_placeholder = state
-                        .output
-                        .as_ref()
-                        .is_none_or(|v| v.is_null() || output_is_running_cell(v));
-                    if has_running_placeholder {
+                    if replaceable(state.output.as_ref()) {
                         state.output = Some(output.clone());
                     }
                     if status == ToolPartStatus::Error && state.error.is_none() {
                         state.error = error.clone();
                     }
-                } else if tool == "view_image"
-                    && has_output
-                    && state
-                        .output
-                        .as_ref()
-                        .is_none_or(|v| v.is_null() || output_is_running_cell(v))
-                {
+                } else if tool == "view_image" && has_output && replaceable(state.output.as_ref()) {
                     state.output = Some(output.clone());
                     if status == ToolPartStatus::Error {
                         state.status = ToolPartStatus::Error;
@@ -1684,26 +1678,58 @@ mod tests {
                 "type":"function_call_output","call_id":"wait-3",
                 "output":[{"type":"input_text","text":"Script failed\nWall time 0.0 seconds\nOutput:\n"},{"type":"input_text","text":"Script error:\nTypeError: boom"}]
             }}),
+            // Async cell 3: pure JS cell that emits partial output before yielding; wait must not overwrite it.
+            json!({"type":"response_item","timestamp":4000,"payload":{
+                "type":"custom_tool_call","name":"exec","call_id":"exec-c",
+                "input":"text('partial'); await yield_control(); text('done');"
+            }}),
+            json!({"type":"response_item","timestamp":4100,"payload":{
+                "type":"custom_tool_call_output","call_id":"exec-c",
+                "output":[{"type":"input_text","text":"Script running with cell ID 10\nWall time 0.1 seconds\nOutput:\n"},{"type":"input_text","text":"partial"}]
+            }}),
+            json!({"type":"response_item","timestamp":4200,"payload":{
+                "type":"function_call","name":"wait","call_id":"wait-4",
+                "arguments":"{\"cell_id\":\"10\",\"yield_time_ms\":1000}"
+            }}),
+            json!({"type":"response_item","timestamp":4300,"payload":{
+                "type":"function_call_output","call_id":"wait-4",
+                "output":[{"type":"input_text","text":"Script completed\nWall time 0.0 seconds\nOutput:\n"},{"type":"input_text","text":"done"}]
+            }}),
         ]);
 
-        let tools: Vec<(&str, ToolPartStatus)> = messages
+        let tools: Vec<(&str, &ToolState)> = messages
             .iter()
             .flat_map(|m| &m.parts)
             .filter_map(|p| match p {
-                MessagePart::Tool { tool, state, .. } => Some((tool.as_str(), state.status)),
+                MessagePart::Tool { tool, state, .. } => Some((tool.as_str(), state.as_ref())),
                 _ => None,
             })
             .collect();
+        let statuses: Vec<(&str, ToolPartStatus)> = tools
+            .iter()
+            .map(|(tool, state)| (*tool, state.status))
+            .collect();
         assert_eq!(
-            tools,
+            statuses,
             vec![
                 ("bash", ToolPartStatus::Completed),
                 ("wait", ToolPartStatus::Completed),
                 ("wait", ToolPartStatus::Completed),
                 ("exec", ToolPartStatus::Error),
                 ("wait", ToolPartStatus::Error),
+                ("exec", ToolPartStatus::Completed),
+                ("wait", ToolPartStatus::Completed),
             ]
         );
+        let partial_out = tools[5].1.output.as_ref().unwrap().as_array().unwrap();
+        assert!(
+            partial_out
+                .iter()
+                .any(|item| item["text"].as_str() == Some("partial")),
+            "expected partial output before yield to be preserved: {partial_out:?}"
+        );
+        let done_out = tools[6].1.output.as_ref().unwrap().as_array().unwrap();
+        assert_eq!(done_out[0]["text"], "done");
     }
 
     #[test]
