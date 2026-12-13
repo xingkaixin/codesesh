@@ -71,7 +71,10 @@ impl AgentSource {
                 runtime::WatchRoot::recursive(root.clone()),
                 runtime::WatchRoot::recursive(self.data_root.join("settings.json")),
             ],
-            "deepchat" => vec![runtime::WatchRoot::recursive(root.join("app_db/agent.db"))],
+            "deepchat" => vec![
+                runtime::WatchRoot::recursive(root.join("app_db/agent.db")),
+                runtime::WatchRoot::recursive(root.join("images")),
+            ],
             "cherrystudio" => vec![runtime::WatchRoot::recursive(
                 root.join("Data/cherrystudio.sqlite"),
             )],

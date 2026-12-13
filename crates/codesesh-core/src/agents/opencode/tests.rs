@@ -937,13 +937,25 @@ fn v2_skips_instruction_notices_and_strips_t3_user_wrappers() {
             "text": "The context under \"t3-code\" changed:\n<context key=\"t3-code\">\n<runtime_info>info</runtime_info>\n</context>"
         }),
     );
+    message(
+        &db,
+        "sys-other",
+        "root",
+        "system",
+        3,
+        json!({
+            "metadata": {"notice": "instructions", "instructionSources": ["AGENTS.md"]},
+            "description": "Instructions updated: AGENTS.md",
+            "text": "Project instructions updated"
+        }),
+    );
     let reply = "Keep <runtime_info>literal</runtime_info> in assistant output";
     message(
         &db,
         "a1",
         "root",
         "assistant",
-        3,
+        4,
         json!({"content":[{"type":"text","text":reply}]}),
     );
     let sessions = scan(temp.path(), &Pricing::bundled()).unwrap();
@@ -956,7 +968,7 @@ fn v2_skips_instruction_notices_and_strips_t3_user_wrappers() {
             .iter()
             .map(|m| m.id.as_str())
             .collect::<Vec<_>>(),
-        ["u1", "a1"]
+        ["u1", "sys-other", "a1"]
     );
     assert!(matches!(
         &sessions[0].detail.messages[0].parts[0],
@@ -964,6 +976,14 @@ fn v2_skips_instruction_notices_and_strips_t3_user_wrappers() {
     ));
     assert!(matches!(
         &sessions[0].detail.messages[1].parts[0],
+        MessagePart::Text { text, .. } if text == "[system] Instructions updated: AGENTS.md"
+    ));
+    assert!(matches!(
+        &sessions[0].detail.messages[1].parts[1],
+        MessagePart::Text { text, .. } if text == "Project instructions updated"
+    ));
+    assert!(matches!(
+        &sessions[0].detail.messages[2].parts[0],
         MessagePart::Text { text, .. } if text == reply
     ));
 }

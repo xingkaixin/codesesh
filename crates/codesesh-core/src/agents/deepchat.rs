@@ -6,10 +6,11 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use common::*;
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 const MAX_INLINE_IMAGE_BYTES: u64 = 9 * 1024 * 1024;
@@ -22,28 +23,33 @@ fn has_table(db: &Connection, name: &str) -> Result<bool> {
     )? != 0)
 }
 
+fn resolve_imgcache_path(root: &Path, name: &str) -> Option<(PathBuf, fs::Metadata)> {
+    let mut components = Path::new(name).components();
+    let Some(Component::Normal(file_name)) = components.next() else {
+        return None;
+    };
+    if components.next().is_some() {
+        return None;
+    }
+    let images_dir = fs::canonicalize(root.join("images")).ok()?;
+    let candidate = fs::canonicalize(images_dir.join(file_name)).ok()?;
+    if !candidate.starts_with(&images_dir) {
+        return None;
+    }
+    let meta = fs::metadata(&candidate).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_INLINE_IMAGE_BYTES {
+        return None;
+    }
+    Some((candidate, meta))
+}
+
 fn resolve_image_data(root: &Path, raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
     if let Some(name) = trimmed.strip_prefix("imgcache://") {
-        let mut components = Path::new(name).components();
-        let Some(Component::Normal(file_name)) = components.next() else {
-            return None;
-        };
-        if components.next().is_some() {
-            return None;
-        }
-        let images_dir = fs::canonicalize(root.join("images")).ok()?;
-        let candidate = fs::canonicalize(images_dir.join(file_name)).ok()?;
-        if !candidate.starts_with(&images_dir) {
-            return None;
-        }
-        let meta = fs::metadata(&candidate).ok()?;
-        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_INLINE_IMAGE_BYTES {
-            return None;
-        }
+        let (candidate, _) = resolve_imgcache_path(root, name)?;
         let bytes = fs::read(&candidate).ok()?;
         return Some(STANDARD.encode(bytes));
     }
@@ -55,6 +61,52 @@ fn resolve_image_data(root: &Path, raw: &str) -> Option<String> {
         return (!b64.is_empty()).then(|| b64.to_owned());
     }
     Some(trimmed.to_owned())
+}
+
+fn imgcache_fingerprint_state(root: &Path, raw: &str) -> Option<String> {
+    let name = raw.trim().strip_prefix("imgcache://")?;
+    let Some((_, meta)) = resolve_imgcache_path(root, name) else {
+        return Some("missing".into());
+    };
+    match crate::hash::file_stamp(&meta) {
+        Ok((_, stamp)) => Some(format!("ok:{stamp}")),
+        Err(_) => Some("missing".into()),
+    }
+}
+
+fn load_live_delegations(
+    db: &Connection,
+) -> Result<(HashMap<String, String>, HashMap<String, String>)> {
+    let mut delegations = HashMap::<String, String>::new();
+    let mut parents = HashMap::<String, String>::new();
+    if !has_table(db, "live_delegations")? {
+        return Ok((delegations, parents));
+    }
+    for row in rows(
+        db,
+        "SELECT d.delegation_id,d.parent_session_id,d.child_session_id FROM live_delegations d JOIN new_sessions s ON s.id=d.parent_session_id WHERE s.is_draft=0 AND d.child_session_id IS NOT NULL AND d.child_session_id<>'' ORDER BY d.parent_session_id,d.delegation_id",
+    )? {
+        if let (Some(did), Some(pid), Some(cid)) = (
+            s(&row["delegation_id"]).filter(|v| !v.is_empty()),
+            s(&row["parent_session_id"]).filter(|v| !v.is_empty()),
+            s(&row["child_session_id"]).filter(|v| !v.is_empty()),
+        ) {
+            delegations.insert(did, cid.clone());
+            parents.entry(cid).or_insert(pid);
+        }
+    }
+    Ok((delegations, parents))
+}
+
+fn effective_parent<'a>(
+    header: &'a Value,
+    id: &str,
+    delegation_parents: &'a HashMap<String, String>,
+) -> Option<&'a str> {
+    header["parent_session_id"]
+        .as_str()
+        .filter(|p| !p.is_empty())
+        .or_else(|| delegation_parents.get(id).map(String::as_str))
 }
 
 fn delegation_child_id(response: &Value, delegations: &HashMap<String, String>) -> Option<String> {
@@ -354,19 +406,7 @@ fn scan_connection(
             message_rows.entry(session).or_default().push(row);
         }
     }
-    let mut delegations = HashMap::<String, String>::new();
-    if has_table(db, "live_delegations")? {
-        for row in read(
-            "SELECT d.delegation_id,d.child_session_id FROM live_delegations d JOIN new_sessions s ON s.id=d.parent_session_id WHERE s.is_draft=0 AND d.child_session_id IS NOT NULL AND d.child_session_id<>'' ORDER BY d.parent_session_id,d.delegation_id",
-        )? {
-            if let (Some(did), Some(cid)) = (
-                s(&row["delegation_id"]).filter(|v| !v.is_empty()),
-                s(&row["child_session_id"]).filter(|v| !v.is_empty()),
-            ) {
-                delegations.insert(did, cid);
-            }
-        }
-    }
+    let (delegations, delegation_parents) = load_live_delegations(db)?;
     let mut parts: HashMap<String, Vec<MessagePart>> = HashMap::new();
     let mut message_subagents: HashMap<String, BTreeSet<String>> = HashMap::new();
     for row in read(
@@ -378,6 +418,7 @@ fn scan_connection(
         let message_id = s(&row["message_id"]).unwrap_or_default();
         if row["block_type"] == "tool_call"
             && row["tool_name"] == "deepchat_subagents"
+            && parse(&row["tool_params"])["operation"].as_str() == Some("spawn")
             && let Some(child_id) = delegation_child_id(&row["tool_response"], &delegations)
         {
             message_subagents
@@ -419,9 +460,7 @@ fn scan_connection(
     let selected = reachable_sessions(projections.iter().map(|(id, p)| {
         (
             id.as_str(),
-            p.header["parent_session_id"]
-                .as_str()
-                .filter(|p| !p.is_empty()),
+            effective_parent(&p.header, id, &delegation_parents),
         )
     }));
     for (id, projection) in projections {
@@ -473,6 +512,8 @@ fn scan_connection(
             m.cost_source = usage.and_then(|u| u.cost_source.clone());
             messages.push(m);
         }
+        let parent =
+            effective_parent(&projection.header, &id, &delegation_parents).map(str::to_owned);
         result.push(finish(
             path,
             "deepchat",
@@ -481,7 +522,7 @@ fn scan_connection(
             s(&projection.header["project_dir"]).unwrap_or_default(),
             n(&projection.header["created_at"]),
             projection.updated,
-            s(&projection.header["parent_session_id"]).filter(|s| !s.is_empty()),
+            parent,
             projection.stats,
             (!projection.models.is_empty()).then_some(projection.models),
             messages,
@@ -506,9 +547,10 @@ pub fn fingerprints(root: &Path) -> Result<HashMap<String, String>> {
     }
     let db = open_readonly_sqlite(path)?;
     db.execute_batch("BEGIN")?;
-    fingerprint_connection(&db, None)
+    fingerprint_connection(root, &db, None)
 }
 fn fingerprint_connection(
+    root: &Path,
     db: &Connection,
     selected: Option<&std::collections::HashSet<String>>,
 ) -> Result<HashMap<String, String>> {
@@ -547,8 +589,68 @@ fn fingerprint_connection(
             "SELECT d.* FROM live_delegations d JOIN new_sessions s ON s.id=d.parent_session_id WHERE s.is_draft=0 ORDER BY d.parent_session_id,d.delegation_id",
             "parent_session_id",
         ));
+        queries.push((
+            "SELECT d.* FROM live_delegations d JOIN new_sessions s ON s.id=d.child_session_id JOIN new_sessions p ON p.id=d.parent_session_id WHERE s.is_draft=0 AND p.is_draft=0 ORDER BY d.child_session_id,d.delegation_id",
+            "child_session_id",
+        ));
     }
-    common::selected_fingerprints(db, &queries, "s.id", selected)
+    let mut result = common::selected_fingerprints(db, &queries, "s.id", selected)?;
+    let mut image_states: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for row in rows(
+        db,
+        &selected_query(
+            "SELECT m.session_id,b.extra_json FROM deepchat_assistant_blocks b JOIN deepchat_messages m ON m.id=b.message_id JOIN new_sessions s ON s.id=m.session_id WHERE s.is_draft=0 AND b.block_type='image' ORDER BY m.session_id,b.message_id,b.block_index",
+            "s.id",
+            selected,
+        ),
+    )? {
+        let session_id = s(&row["session_id"]).unwrap_or_default();
+        let extra = parse(&row["extra_json"]);
+        if let Some(raw) = extra["imageData"].as_str()
+            && let Some(state) = imgcache_fingerprint_state(root, raw)
+        {
+            image_states
+                .entry(session_id)
+                .or_default()
+                .push((raw.trim().to_owned(), state));
+        }
+    }
+    for row in rows(
+        db,
+        &selected_query(
+            "SELECT m.session_id,m.content FROM deepchat_messages m JOIN new_sessions s ON s.id=m.session_id WHERE s.is_draft=0 AND m.role='assistant' AND m.content LIKE '%imgcache://%' AND NOT EXISTS (SELECT 1 FROM deepchat_assistant_blocks b WHERE b.message_id=m.id) ORDER BY m.session_id,m.order_seq,m.id",
+            "s.id",
+            selected,
+        ),
+    )? {
+        let session_id = s(&row["session_id"]).unwrap_or_default();
+        let content = parse(&row["content"]);
+        for block in content.as_array().into_iter().flatten() {
+            if block["type"] == "image"
+                && let Some(raw) = block["image_data"]["data"].as_str()
+                && let Some(state) = imgcache_fingerprint_state(root, raw)
+            {
+                image_states
+                    .entry(session_id.clone())
+                    .or_default()
+                    .push((raw.trim().to_owned(), state));
+            }
+        }
+    }
+    for (session_id, states) in image_states {
+        if let Some(base) = result.get_mut(&session_id) {
+            let mut hash = Sha256::new();
+            hash.update(base.as_bytes());
+            for (raw, state) in states {
+                hash.update((raw.len() as u64).to_le_bytes());
+                hash.update(raw.as_bytes());
+                hash.update((state.len() as u64).to_le_bytes());
+                hash.update(state.as_bytes());
+            }
+            *base = crate::hash::hex(&hash.finalize());
+        }
+    }
+    Ok(result)
 }
 
 pub fn scan_page(
@@ -562,7 +664,7 @@ pub fn scan_page(
     }
     let db = open_readonly_sqlite(&path)?;
     db.execute_batch("BEGIN")?;
-    let fingerprints = fingerprint_connection(&db, Some(selected))?;
+    let fingerprints = fingerprint_connection(root, &db, Some(selected))?;
     let sessions = scan_connection(root, &path, &db, pricing, Some(selected))?;
     Ok((sessions, fingerprints))
 }
@@ -574,15 +676,14 @@ pub fn enumerate_session_keys(root: &Path) -> Result<Vec<(String, f64)>> {
     }
     let db = open_readonly_sqlite(path)?;
     db.execute_batch("BEGIN")?;
+    let (_, delegation_parents) = load_live_delegations(&db)?;
     let headers = rows(
         &db,
         "SELECT s.id,s.parent_session_id,COALESCE(m.message_count,0) AS message_count,MAX(COALESCE(s.updated_at,0),COALESCE(m.activity,0),COALESCE(u.activity,0),COALESCE(b.activity,0)) AS activity FROM new_sessions s LEFT JOIN (SELECT session_id,COUNT(*) AS message_count,MAX(updated_at) AS activity FROM deepchat_messages GROUP BY session_id) m ON m.session_id=s.id LEFT JOIN (SELECT session_id,MAX(created_at) AS activity FROM deepchat_usage_stats GROUP BY session_id) u ON u.session_id=s.id LEFT JOIN (SELECT m.session_id,MAX(b.updated_at) AS activity FROM deepchat_assistant_blocks b JOIN deepchat_messages m ON m.id=b.message_id GROUP BY m.session_id) b ON b.session_id=s.id WHERE s.is_draft=0",
     )?;
     let selected = reachable_sessions(headers.iter().map(|h| {
-        (
-            h["id"].as_str().unwrap_or(""),
-            h["parent_session_id"].as_str().filter(|id| !id.is_empty()),
-        )
+        let id = h["id"].as_str().unwrap_or("");
+        (id, effective_parent(h, id, &delegation_parents))
     }));
     let mut keys: Vec<_> = headers
         .into_iter()

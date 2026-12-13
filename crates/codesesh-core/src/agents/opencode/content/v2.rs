@@ -83,6 +83,17 @@ fn assistant_part(value: &Value) -> Option<MessagePart> {
         _ => text(format!("[Unknown content] {}", describe(value)), None),
     }
 }
+fn is_t3_instruction_notice(raw: &Value) -> bool {
+    raw["metadata"]["notice"].as_str() == Some("instructions")
+        && raw["metadata"]["instructionSources"]
+            .as_array()
+            .is_some_and(|sources| {
+                !sources.is_empty()
+                    && sources
+                        .iter()
+                        .all(|source| source.as_str() == Some("api/t3-code"))
+            })
+}
 pub(super) fn message(row: &Value, parts: &[Value]) -> Result<Option<Message>> {
     let raw: Value = serde_json::from_str(row["data"].as_str().unwrap_or(""))?;
     if !raw.is_object() {
@@ -90,7 +101,7 @@ pub(super) fn message(row: &Value, parts: &[Value]) -> Result<Option<Message>> {
     }
     let kind = string(&row["type"]);
     if matches!(kind.as_str(), "idle" | "model-switched")
-        || (kind == "system" && raw["metadata"]["notice"].as_str() == Some("instructions"))
+        || (kind == "system" && is_t3_instruction_notice(&raw))
     {
         return Ok(None);
     }

@@ -91,7 +91,7 @@ fn resolves_imgcache_images_safely_and_links_single_child_subagent_delegations()
       );
       INSERT INTO new_sessions (id,agent_id,title,project_dir,parent_session_id) VALUES
         ('parent','deepchat','Parent','/work',NULL),
-        ('child-1','deepchat','Child 1','/work','parent'),
+        ('child-1','deepchat','Child 1','/work',NULL),
         ('child-2','deepchat','Child 2','/work','parent');
       INSERT INTO deepchat_messages (id,session_id,order_seq,role,content,metadata,created_at,updated_at) VALUES
         ('u1','parent',1,'user','{"text":"Inspect"}','{}',1000,1000),
@@ -106,6 +106,7 @@ fn resolves_imgcache_images_safely_and_links_single_child_subagent_delegations()
         ('a1',2,'image','success','image/png','{"imageData":"imgcache://../secret.png"}',2000);
       INSERT INTO deepchat_assistant_blocks (message_id,block_index,block_type,status,tool_call_id,tool_name,tool_params,tool_response,updated_at) VALUES
         ('a1',3,'tool_call','success','tc1','deepchat_subagents','{"operation":"spawn"}','{"payload":{"value":{"delegation":{"id":"del-1","childSessionId":null}}}}',2000),
+        ('a1',4,'tool_call','success','tc1b','deepchat_subagents','{"operation":"inspect"}','{"payload":{"value":{"delegation":{"id":"del-2","childSessionId":"child-2"}}}}',2000),
         ('a2',0,'tool_call','success','tc2','deepchat_subagents','{"operation":"spawn"}','{"payload":{"value":{"delegation":{"id":"del-1","childSessionId":null}}}}',3000),
         ('a2',1,'tool_call','success','tc3','deepchat_subagents','{"operation":"spawn"}','{"payload":{"value":{"delegation":{"id":"del-2","childSessionId":null}}}}',3000);
       INSERT INTO live_delegations VALUES ('del-1','parent','child-1'),('del-2','parent','child-2');
@@ -117,10 +118,14 @@ fn resolves_imgcache_images_safely_and_links_single_child_subagent_delegations()
         .iter()
         .find(|s| s.head.reference.session_id == "parent")
         .unwrap();
+    let child1 = parsed
+        .iter()
+        .find(|s| s.head.reference.session_id == "child-1")
+        .unwrap();
     let a1 = &parent.detail.messages[1];
     let a2 = &parent.detail.messages[2];
     // Only the valid imgcache file resolves; missing and path-traversal images are omitted.
-    assert_eq!(a1.parts.len(), 2);
+    assert_eq!(a1.parts.len(), 3);
     assert_eq!(
         a1.parts[0],
         MessagePart::Image {
@@ -130,9 +135,51 @@ fn resolves_imgcache_images_safely_and_links_single_child_subagent_delegations()
             time_created: Some(2000.0),
         }
     );
+    // Non-spawn operations (inspect) do not affect single-spawn subagent linking.
     assert_eq!(a1.subagent_id.as_deref(), Some("child-1"));
     assert_eq!(a2.subagent_id, None);
+    // Missing new_sessions.parent_session_id falls back to live_delegations in full and selected scans.
+    assert_eq!(
+        child1
+            .head
+            .parent_reference
+            .as_ref()
+            .map(|r| r.session_id.as_str()),
+        Some("parent")
+    );
+    let selected_child = scan_selected(
+        root.path(),
+        &Pricing::bundled(),
+        &["child-1".into()].into_iter().collect(),
+    )
+    .unwrap();
+    assert_eq!(selected_child.len(), 1);
+    assert_eq!(
+        selected_child[0]
+            .head
+            .parent_reference
+            .as_ref()
+            .map(|r| r.session_id.as_str()),
+        Some("parent")
+    );
 
+    // Restoring a missing image on disk changes only the referencing session's fingerprint.
+    let before_img = fingerprints(root.path()).unwrap();
+    let restored_bytes = b"\x89PNG\r\n\x1a\nrestored";
+    std::fs::write(images.join("missing.png"), restored_bytes).unwrap();
+    let after_img = fingerprints(root.path()).unwrap();
+    assert_ne!(before_img["parent"], after_img["parent"]);
+    assert_eq!(before_img["child-1"], after_img["child-1"]);
+    let (page_sessions, page_fps) = scan_page(
+        root.path(),
+        &Pricing::bundled(),
+        &["parent".into()].into_iter().collect(),
+    )
+    .unwrap();
+    assert_eq!(page_fps["parent"], after_img["parent"]);
+    assert_eq!(page_sessions[0].detail.messages[1].parts.len(), 4);
+
+    // Updating live_delegations invalidates both parent and child session fingerprints.
     let before = fingerprints(root.path()).unwrap();
     let db = Connection::open(&path).unwrap();
     db.execute(
@@ -143,4 +190,6 @@ fn resolves_imgcache_images_safely_and_links_single_child_subagent_delegations()
     drop(db);
     let after = fingerprints(root.path()).unwrap();
     assert_ne!(before["parent"], after["parent"]);
+    assert_ne!(before["child-1"], after["child-1"]);
+    assert_ne!(before["child-2"], after["child-2"]);
 }

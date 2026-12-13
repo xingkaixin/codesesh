@@ -697,6 +697,93 @@ fn mid_backfill_database_write_does_not_persist_new_stamp_and_partial_warm_snaps
     assert_eq!(p2.source_presence, Some(SourcePresence::Missing));
 }
 
+#[test]
+fn deepchat_image_recovery_invalidates_stamp_across_warm_restart_and_live_refresh() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("deepchat");
+    let app_db = root.join("app_db");
+    let images = root.join("images");
+    std::fs::create_dir_all(&app_db).unwrap();
+    std::fs::create_dir_all(&images).unwrap();
+    let db = rusqlite::Connection::open(app_db.join("agent.db")).unwrap();
+    db.execute_batch(include_str!("../../agents/deepchat/fixture.sql"))
+        .unwrap();
+    db.execute_batch(
+        r#"
+        INSERT INTO new_sessions (id,agent_id,title,project_dir) VALUES ('s1','deepchat','Session','/work');
+        INSERT INTO deepchat_messages (id,session_id,order_seq,role,content,metadata,created_at,updated_at) VALUES
+          ('u1','s1',1,'user','{"text":"Hi"}','{}',1000,1000),
+          ('a1','s1',2,'assistant','[]','{}',2000,2000);
+        INSERT INTO deepchat_user_messages VALUES ('u1','Hi');
+        INSERT INTO deepchat_assistant_blocks (message_id,block_index,block_type,status,image_mime_type,extra_json,updated_at) VALUES
+          ('a1',0,'image','success','image/png','{"imageData":"imgcache://late.png"}',2000);
+        "#,
+    )
+    .unwrap();
+    drop(db);
+
+    let source = AgentSource {
+        antigravity_profiles: None,
+        agent: "deepchat".into(),
+        data_root: root.clone(),
+        scan_path: root.clone(),
+    };
+    assert!(
+        source
+            .watch_roots()
+            .iter()
+            .any(|watch| watch.path == images)
+    );
+    let cache_path = temporary.path().join("cache.db");
+    let pricing = std::sync::Arc::new(Pricing::bundled());
+    let mut cache = crate::storage::Cache::open(Some(&cache_path)).unwrap();
+    let mut scanner = AgentScanner::new(source.clone(), cache_path.clone(), pricing.clone());
+    let mut initial = scanner.refresh(None).unwrap();
+    assert_eq!(initial.sessions.len(), 1);
+    assert!(initial.sessions[0].detail.messages[1].parts.is_empty());
+    cache
+        .apply_checkpoint(
+            &mut initial.sessions,
+            &initial.removed,
+            "deepchat",
+            &initial.checkpoint,
+            initial.complete,
+        )
+        .unwrap();
+    initial.on_reject.take();
+
+    // Image appears on disk while agent.db stays untouched: warm restart must re-parse s1.
+    let img_path = images.join("late.png");
+    std::fs::write(&img_path, b"\x89PNG\r\n\x1a\nv1").unwrap();
+    scanner = AgentScanner::new(source.clone(), cache_path.clone(), pricing.clone());
+    let mut warm = scanner.refresh(None).unwrap();
+    assert_eq!(warm.sessions.len(), 1);
+    assert_eq!(warm.sessions[0].detail.messages[1].parts.len(), 1);
+    cache
+        .apply_checkpoint(
+            &mut warm.sessions,
+            &warm.removed,
+            "deepchat",
+            &warm.checkpoint,
+            warm.complete,
+        )
+        .unwrap();
+    warm.on_reject.take();
+
+    // Updating the image again without touching agent.db must refresh on live watch event.
+    std::fs::write(&img_path, b"\x89PNG\r\n\x1a\nv2-longer").unwrap();
+    let mut live = scanner
+        .refresh(Some(std::slice::from_ref(&img_path)))
+        .unwrap();
+    assert_eq!(live.sessions.len(), 1);
+    assert!(matches!(
+        &live.sessions[0].detail.messages[1].parts[0],
+        crate::model::MessagePart::Image { data: Some(data), .. }
+            if data == &base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"\x89PNG\r\n\x1a\nv2-longer")
+    ));
+    live.on_reject.take();
+}
+
 fn database_scanner(
     directory: &Path,
     source: AgentSource,

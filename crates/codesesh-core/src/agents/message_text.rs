@@ -125,12 +125,19 @@ pub(super) fn strip_t3_wrappers(value: &str) -> String {
         }
         match kind {
             T3TagKind::Instructions | T3TagKind::RuntimeInfo => {
-                // Only strip matched open/close pairs so prose mentioning an unclosed tag stays intact.
-                let Some(close_index) = tags[index + 1..]
-                    .iter()
-                    .position(|&(_, _, close, k)| close && k == kind)
-                    .map(|offset| index + 1 + offset)
-                else {
+                // Prefer an inner same-kind open tag so an earlier literal mention like
+                // `Explain <runtime_info> syntax` stays intact when followed by a real wrapper.
+                let mut close_index = None;
+                for (offset, &(_, _, close, k)) in tags[index + 1..].iter().enumerate() {
+                    if k != kind {
+                        continue;
+                    }
+                    if close {
+                        close_index = Some(index + 1 + offset);
+                    }
+                    break;
+                }
+                let Some(close_index) = close_index else {
                     index += 1;
                     continue;
                 };
@@ -238,6 +245,20 @@ mod tests {
 
         let unclosed = "Check <t3_code_instructions> and <runtime_info> and <user_request> parsing";
         assert_eq!(strip_t3_wrappers(unclosed), unclosed);
+
+        let literal_before_wrapper =
+            "Explain <runtime_info> syntax\n<runtime_info>meta</runtime_info>";
+        assert_eq!(
+            strip_t3_wrappers(literal_before_wrapper),
+            "Explain <runtime_info> syntax"
+        );
+
+        let literal_instructions_before_wrapper =
+            "Check <t3_code_instructions> tag\n<t3_code_instructions>inst</t3_code_instructions>";
+        assert_eq!(
+            strip_t3_wrappers(literal_instructions_before_wrapper),
+            "Check <t3_code_instructions> tag"
+        );
 
         let nested = "<t3_code_instructions>inst</t3_code_instructions>\n\n<user_request>\nStrip `<t3_code_instructions>a</t3_code_instructions>` and `<user_request>b</user_request>`\n</user_request><runtime_info>meta</runtime_info>";
         assert_eq!(
