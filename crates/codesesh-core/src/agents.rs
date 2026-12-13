@@ -1,7 +1,9 @@
 pub(crate) fn parser_version(agent: &str) -> &'static str {
     if matches!(agent, "antigravity" | "antigravity-cli") {
         "rust-parser-v14"
-    } else if matches!(agent, "codex" | "grok") {
+    } else if agent == "grok" {
+        "rust-parser-v12"
+    } else if agent == "codex" {
         "rust-parser-v11"
     } else if agent == "pi" {
         "rust-parser-v9"
