@@ -504,13 +504,18 @@ fn parse(
             pending.push((index, created, model, tokens));
         }
         let emitted = match kind {
-            14 => step.user.and_then(|user| {
+            14 => {
+                let Some(user) = step.user else {
+                    continue;
+                };
                 if candidates.len() > 1 {
                     record_user_context(&user, &normalized_candidates, &mut direct_hits);
                 }
-                user_prompt_text(user)
-                    .map(|text| (Role::User, vec![common::text(text, None)], false))
-            }),
+                let Some(text) = user_prompt_text(user) else {
+                    continue;
+                };
+                Some((Role::User, vec![common::text(text, None)], false))
+            }
             15 => {
                 let parts = planner_parts(step.assistant);
                 if parts.is_empty() {
@@ -649,7 +654,13 @@ fn parse(
         .and_then(first_text);
     let agent_name =
         (!summary.parent.is_empty() && summary.parent != id).then_some(summary.agent_name.as_str());
-    let title = common::title(&[Some(&title), agent_name, prompt, automated_prompt]);
+    let summary_title = super::message_text::strip_t3_title(&title);
+    let title = common::title(&[
+        summary_title.as_deref(),
+        agent_name,
+        prompt,
+        automated_prompt,
+    ]);
     stats.message_count = messages.len();
     let times = messages.iter().map(|message| message.time_created);
     let created = times.clone().fold(time, f64::min);
@@ -813,14 +824,16 @@ fn child_session_id(tool: &str, input: Option<&Value>, output: Option<&str>) -> 
 }
 
 fn user_prompt_text(user: proto::UserPrompt) -> Option<String> {
-    user.text.filter(|text| !text.is_empty()).or_else(|| {
+    let raw = user.text.filter(|text| !text.is_empty()).or_else(|| {
         let joined: String = user
             .items
             .into_iter()
             .filter_map(|item| item.text)
             .collect();
         (!joined.is_empty()).then_some(joined)
-    })
+    })?;
+    let cleaned = super::message_text::strip_t3_wrappers(&raw);
+    (!cleaned.trim().is_empty()).then_some(cleaned)
 }
 
 fn record_user_context(

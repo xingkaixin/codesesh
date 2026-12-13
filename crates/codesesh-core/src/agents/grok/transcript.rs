@@ -307,10 +307,17 @@ pub(super) fn parse_transcript(
         if children.len() == 1 {
             m.subagent_id = children.into_iter().next();
         }
+        let strip_t3 = m.role == Role::User;
         m.parts.retain_mut(|p| match p {
-            MessagePart::Text { text, .. }
-            | MessagePart::Reasoning { text, .. }
-            | MessagePart::Plan { text, .. } => {
+            MessagePart::Text { text, .. } => {
+                *text = if strip_t3 {
+                    clean(&super::super::message_text::strip_t3_wrappers(text))
+                } else {
+                    clean(text)
+                };
+                !text.is_empty()
+            }
+            MessagePart::Reasoning { text, .. } | MessagePart::Plan { text, .. } => {
                 *text = clean(text);
                 !text.is_empty()
             }

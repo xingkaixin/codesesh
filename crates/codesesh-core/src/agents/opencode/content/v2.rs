@@ -89,7 +89,9 @@ pub(super) fn message(row: &Value, parts: &[Value]) -> Result<Option<Message>> {
         bail!("Invalid OpenCode V2 message: {}", string(&row["id"]));
     }
     let kind = string(&row["type"]);
-    if matches!(kind.as_str(), "idle" | "model-switched") {
+    if matches!(kind.as_str(), "idle" | "model-switched")
+        || (kind == "system" && raw["metadata"]["notice"].as_str() == Some("instructions"))
+    {
         return Ok(None);
     }
     let mut m = empty_message(row);
@@ -124,8 +126,10 @@ pub(super) fn message(row: &Value, parts: &[Value]) -> Result<Option<Message>> {
     });
     match kind.as_str() {
         "user" => {
-            m.parts
-                .extend(text(raw["text"].as_str().unwrap_or(""), None));
+            m.parts.extend(text(
+                crate::agents::message_text::strip_t3_wrappers(raw["text"].as_str().unwrap_or("")),
+                None,
+            ));
             for file in raw["files"].as_array().into_iter().flatten() {
                 if file["mime"]
                     .as_str()
@@ -254,8 +258,10 @@ pub(super) fn message(row: &Value, parts: &[Value]) -> Result<Option<Message>> {
                 ),
                 None,
             ));
-            m.parts
-                .extend(text(raw["text"].as_str().unwrap_or(""), None));
+            m.parts.extend(text(
+                crate::agents::message_text::strip_t3_wrappers(raw["text"].as_str().unwrap_or("")),
+                None,
+            ));
         }
         _ => m
             .parts

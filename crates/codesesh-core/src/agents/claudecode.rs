@@ -186,16 +186,19 @@ fn internal(record: &Value) -> bool {
 
 fn user_parts(value: &Value, ts: f64) -> Vec<MessagePart> {
     match value {
-        Value::String(s) => text_part(s, ts).into_iter().collect(),
+        Value::String(s) => text_part(&super::message_text::strip_t3_wrappers(s), ts)
+            .into_iter()
+            .collect(),
         Value::Array(a) => a
             .iter()
             .filter(|v| v["type"] != "tool_result")
             .filter_map(|v| {
-                if v.is_string() {
-                    text_part(&text(v), ts)
+                let raw = if v.is_string() {
+                    text(v)
                 } else {
-                    text_part(&text(&v["text"]), ts)
-                }
+                    text(&v["text"])
+                };
+                text_part(&super::message_text::strip_t3_wrappers(&raw), ts)
             })
             .collect(),
         _ => Vec::new(),
@@ -349,16 +352,16 @@ impl Parser {
         let user_title = if raw["role"] == "user" {
             let value = &raw["content"];
             if let Some(items) = value.as_array() {
-                title(
+                title(&super::message_text::strip_t3_wrappers(
                     &items
                         .iter()
                         .filter(|v| v.is_object() && v.get("text").is_some())
                         .map(|v| text(&v["text"]))
                         .collect::<Vec<_>>()
                         .join(" "),
-                )
+                ))
             } else if value.is_string() {
-                title(&text(value))
+                title(&super::message_text::strip_t3_wrappers(&text(value)))
             } else {
                 None
             }
@@ -969,5 +972,28 @@ mod tests {
             "nested"
         );
         assert_eq!(child.detail.head.title, "Worker title");
+    }
+
+    #[test]
+    fn strips_t3_wrappers_from_user_prompts_and_preserves_assistant_text() {
+        let root = tempfile::tempdir().unwrap();
+        let reply = "Preserve `<t3_code_instructions>...</t3_code_instructions>` in replies";
+        write(
+            &root.path().join("project/session.jsonl"),
+            &[
+                json!({"type":"user","uuid":"u","cwd":"/tmp/project","message":{"role":"user","content":"<t3_code_instructions>\nMode\n</t3_code_instructions>\n\n<user_request>\nCheck Claude prompt\n</user_request><runtime_info>info</runtime_info>"}}),
+                json!({"type":"assistant","uuid":"a","requestId":"r","message":{"role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":reply}]}}),
+            ],
+        );
+        let sessions = scan(root.path(), &Pricing::bundled()).unwrap();
+        assert_eq!(sessions[0].head.title, "Check Claude prompt");
+        assert!(matches!(
+            &sessions[0].detail.messages[0].parts[0],
+            MessagePart::Text { text, .. } if text == "Check Claude prompt"
+        ));
+        assert!(matches!(
+            &sessions[0].detail.messages[1].parts[0],
+            MessagePart::Text { text, .. } if text == reply
+        ));
     }
 }

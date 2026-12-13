@@ -1333,3 +1333,36 @@ fn zero_summary_timestamp_falls_back_to_positive_time() {
     assert_eq!(with_step_time.head.time_created, 1_790_000_000_000.0);
     assert!(with_step_time.head.time_updated >= 1_790_000_010_000.0);
 }
+
+#[test]
+fn strips_t3_wrappers_from_user_prompts_and_titles_but_keeps_assistant_mentions() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = fixture(temp.path());
+    let db = Connection::open(&path).unwrap();
+    db.execute("DELETE FROM steps", []).unwrap();
+    let wrapped_prompt = "<t3_code_instructions>\n## Mode\nDefault\n</t3_code_instructions>\n\n<user_request>\nAudit parser hygiene\n</user_request><runtime_info>Running in T3 Code</runtime_info>";
+    let assistant_reply = "Stripping `<t3_code_instructions>...</t3_code_instructions>` and `<runtime_info>...</runtime_info>` in user prompts only.";
+    db.execute(
+        "INSERT INTO steps (idx,step_type,status,step_payload) VALUES (0,14,3,?1)",
+        [bytes(19, bytes(2, wrapped_prompt))],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO steps (idx,step_type,status,step_payload) VALUES (1,15,3,?1)",
+        [bytes(20, bytes(1, assistant_reply))],
+    )
+    .unwrap();
+
+    let session = scan_paths(&Pricing::bundled(), &[path], "antigravity-cli")
+        .unwrap()
+        .remove(0);
+    assert_eq!(session.head.title, "Audit parser hygiene");
+    assert!(matches!(
+        &session.detail.messages[0].parts[0],
+        MessagePart::Text { text, .. } if text == "Audit parser hygiene"
+    ));
+    assert!(matches!(
+        &session.detail.messages[1].parts[0],
+        MessagePart::Text { text, .. } if text == assistant_reply
+    ));
+}

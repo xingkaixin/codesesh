@@ -911,3 +911,59 @@ fn v2_skips_model_switched_messages() {
         ["u1", "a1"]
     );
 }
+
+#[test]
+fn v2_skips_instruction_notices_and_strips_t3_user_wrappers() {
+    let (temp, db) = database(true);
+    db.execute_batch("INSERT INTO session_v2(id) VALUES('root');")
+        .unwrap();
+    message(
+        &db,
+        "u1",
+        "root",
+        "user",
+        1,
+        json!({"text":"<t3_code_instructions>mode</t3_code_instructions>\n\n<user_request>\nClean prompt\n</user_request><runtime_info>info</runtime_info>"}),
+    );
+    message(
+        &db,
+        "sys-inst",
+        "root",
+        "system",
+        2,
+        json!({
+            "metadata": {"notice": "instructions", "instructionSources": ["api/t3-code"]},
+            "description": "Instructions updated: api/t3-code",
+            "text": "The context under \"t3-code\" changed:\n<context key=\"t3-code\">\n<runtime_info>info</runtime_info>\n</context>"
+        }),
+    );
+    let reply = "Keep <runtime_info>literal</runtime_info> in assistant output";
+    message(
+        &db,
+        "a1",
+        "root",
+        "assistant",
+        3,
+        json!({"content":[{"type":"text","text":reply}]}),
+    );
+    let sessions = scan(temp.path(), &Pricing::bundled()).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].head.title, "Clean prompt");
+    assert_eq!(
+        sessions[0]
+            .detail
+            .messages
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["u1", "a1"]
+    );
+    assert!(matches!(
+        &sessions[0].detail.messages[0].parts[0],
+        MessagePart::Text { text, .. } if text == "Clean prompt"
+    ));
+    assert!(matches!(
+        &sessions[0].detail.messages[1].parts[0],
+        MessagePart::Text { text, .. } if text == reply
+    ));
+}
