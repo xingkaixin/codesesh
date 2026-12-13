@@ -73,8 +73,8 @@ CodeSesh 做三件事：
 | DSH             | 已支持   | ✓    | —        | ✓        | ✓    | ✓      | —        |
 | DeepChat        | 已支持   | ✓    | —        | ✓        | ✓    | ✓      | —        |
 | Cherry Studio   | 已支持   | ✓    | ✓        | ✓        | ✓    | —      | —        |
-| Antigravity Desktop | 部分支持 | ✓    | —        | ✓        | —    | ✓      | —        |
-| Antigravity CLI | 部分支持 | ✓    | —        | ✓        | —    | ✓      | —        |
+| Antigravity Desktop | 部分支持 | ✓    | —        | ✓        | ✓    | ✓      | —        |
+| Antigravity CLI | 部分支持 | ✓    | —        | ✓        | ✓    | ✓      | —        |
 | Gemini CLI      | 已支持   | ✓    | —        | ✓        | ✓    | ✓      | ✓        |
 
 <!-- repo-fact:agents:end -->

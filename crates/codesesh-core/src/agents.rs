@@ -1,6 +1,6 @@
 pub(crate) fn parser_version(agent: &str) -> &'static str {
     if matches!(agent, "antigravity" | "antigravity-cli") {
-        "rust-parser-v13"
+        "rust-parser-v14"
     } else if matches!(agent, "codex" | "grok") {
         "rust-parser-v11"
     } else if agent == "pi" {
@@ -232,7 +232,11 @@ pub(crate) fn complete_projections_with_previous(
     previous: Option<(&crate::model::ProjectIdentity, Option<&str>)>,
 ) {
     let source_updated_at = session.head.time_updated;
-    tool_calls::settle_interrupted(&mut session.detail.messages);
+    let ignore_automated = matches!(
+        session.head.reference.agent_name.as_str(),
+        "antigravity" | "antigravity-cli"
+    );
+    tool_calls::settle_interrupted(&mut session.detail.messages, ignore_automated);
     let smart_tags = smart_tags::classify(&session.detail.messages);
     let remotes = crate::projects::normalize_git_remotes(&session.head.recorded_git_remotes);
     let projection = crate::projects::compute_identity_projection_with_context(

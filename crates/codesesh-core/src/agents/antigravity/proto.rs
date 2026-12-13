@@ -7,7 +7,9 @@ pub(super) struct Step {
     #[prost(message, optional, tag = "19")]
     pub user: Option<UserPrompt>,
     #[prost(message, optional, tag = "20")]
-    pub assistant: Option<Text>,
+    pub assistant: Option<PlannerResponse>,
+    #[prost(message, optional, tag = "24")]
+    pub notice: Option<ErrorNotice>,
     #[prost(message, optional, tag = "28")]
     pub run_command: Option<CommandRun>,
     #[prost(message, optional, tag = "30")]
@@ -16,6 +18,8 @@ pub(super) struct Step {
     pub error: Option<ErrorDetails>,
     #[prost(message, optional, tag = "47")]
     pub mcp: Option<McpCall>,
+    #[prost(message, optional, tag = "114")]
+    pub notification: Option<Notification>,
     #[prost(message, optional, tag = "140")]
     pub tool: Option<ToolExecution>,
 }
@@ -94,6 +98,42 @@ pub(super) struct UserContext {
 pub(super) struct ContextTarget {
     #[prost(string, optional, tag = "5")]
     pub uri: Option<String>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub(super) struct PlannerResponse {
+    #[prost(string, optional, tag = "1")]
+    pub text: Option<String>,
+    #[prost(string, optional, tag = "3")]
+    pub reasoning: Option<String>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub(super) struct ErrorNotice {
+    #[prost(message, optional, tag = "3")]
+    pub error: Option<ErrorMessage>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub(super) struct ErrorMessage {
+    #[prost(string, optional, tag = "1")]
+    pub summary: Option<String>,
+    #[prost(string, optional, tag = "2")]
+    pub message: Option<String>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub(super) struct Notification {
+    #[prost(string, optional, tag = "1")]
+    pub text: Option<String>,
+    #[prost(message, optional, tag = "4")]
+    pub detail: Option<NotificationDetail>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub(super) struct NotificationDetail {
+    #[prost(string, optional, tag = "4")]
+    pub content: Option<String>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
