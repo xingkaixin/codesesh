@@ -602,7 +602,7 @@ impl ToolEvents {
             }
         }
 
-        // 3. Match pending decoded/direct tool of the same kind (active exec first, then global pending).
+        // 3. Pass A: exact input match on pending decoded/direct tools (active exec first, then global).
         let active_decoded = self
             .active_exec
             .as_ref()
@@ -615,6 +615,7 @@ impl ToolEvents {
             &part,
             messages,
             active_decoded,
+            true,
         ) {
             let (msg_idx, part_idx) = self.pending.remove(index).position;
             self.pending_background_bash
@@ -638,8 +639,8 @@ impl ToolEvents {
             return None;
         }
 
-        // 4. Command-based fallback for background PTY CommandExecution without an extracted PID
-        // (must run before active_exec fallback so a concurrent write_stdin exec does not steal it).
+        // 4. Command-based fallback for background PTY CommandExecution without a matched PID
+        // (must run before loose pending matching so a concurrent active exec does not steal it).
         if kind == PendingKind::Bash
             && let Some(cmd) = incoming_cmd.as_deref()
             && let Some(index) = self.pending_background_bash.iter().position(|entry| {
@@ -648,6 +649,8 @@ impl ToolEvents {
             })
         {
             let (msg_idx, part_idx) = self.pending_background_bash.remove(index).position;
+            self.pending
+                .retain(|entry| entry.position != (msg_idx, part_idx));
             if let Some(pid) = incoming_pid.as_deref() {
                 for entry in &mut self.pending_background_bash {
                     entry.process_ids.retain(|p| p != pid);
@@ -667,7 +670,40 @@ impl ToolEvents {
             }
         }
 
-        // 5. Replace active_exec's opaque `Tool: exec` placeholder in-place, or append into its message.
+        // 5. Pass B: loose/FIFO match on pending decoded/direct tools (active exec first, then global).
+        if let Some(index) = find_pending_match(
+            &self.pending,
+            &self.pending_background_bash,
+            incoming_pid.as_deref(),
+            &kind,
+            &part,
+            messages,
+            active_decoded,
+            false,
+        ) {
+            let (msg_idx, part_idx) = self.pending.remove(index).position;
+            self.pending_background_bash
+                .retain(|entry| entry.position != (msg_idx, part_idx));
+            if let Some(pid) = incoming_pid.as_deref() {
+                for entry in &mut self.pending_background_bash {
+                    entry.process_ids.retain(|p| p != pid);
+                }
+            }
+            if let Some(MessagePart::Tool {
+                tool: prev_tool,
+                title: prev_title,
+                state: prev_state,
+                ..
+            }) = messages
+                .get_mut(msg_idx)
+                .and_then(|m| m.parts.get_mut(part_idx))
+            {
+                apply_completed_part(&kind, prev_tool, prev_title, prev_state, part);
+            }
+            return None;
+        }
+
+        // 6. Replace active_exec's opaque `Tool: exec` placeholder in-place, or append into its message.
         if let Some(exec) = self.active_exec.as_mut() {
             if let Some(placeholder) = exec.placeholder.take() {
                 messages[exec.message].parts[placeholder] = part;
@@ -697,6 +733,7 @@ impl ToolEvents {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn find_pending_match(
     pending: &[PendingTool],
     pending_background_bash: &[BackgroundBash],
@@ -705,6 +742,7 @@ fn find_pending_match(
     part: &MessagePart,
     messages: &[Message],
     active_decoded: Option<&[Position]>,
+    exact_only: bool,
 ) -> Option<usize> {
     let MessagePart::Tool {
         state: incoming, ..
@@ -735,7 +773,6 @@ fn find_pending_match(
         )
     };
 
-    // Pass A: exact input match (active exec first, then global pending) before any loose match.
     for scope in scopes {
         let candidates = |filter_pos: Position| {
             scope.is_none_or(|positions| positions.contains(&filter_pos))
@@ -745,35 +782,20 @@ fn find_pending_match(
             entry.kind == *kind
                 && candidates(entry.position)
                 && is_running(entry.position)
-                && exact_input_match(
-                    kind,
-                    &messages[entry.position.0].parts[entry.position.1],
-                    incoming_input,
-                )
-        }) {
-            return Some(index);
-        }
-        if scope.is_none() {
-            break;
-        }
-    }
-
-    // Pass B: unresolved/partial JS variable input match (or FIFO within an active exec).
-    for scope in scopes {
-        let candidates = |filter_pos: Position| {
-            scope.is_none_or(|positions| positions.contains(&filter_pos))
-                && !bound_different_pid(filter_pos)
-        };
-        if let Some(index) = pending.iter().position(|entry| {
-            entry.kind == *kind
-                && candidates(entry.position)
-                && is_running(entry.position)
-                && loose_input_match(
-                    kind,
-                    &messages[entry.position.0].parts[entry.position.1],
-                    incoming_input,
-                    scope.is_some(),
-                )
+                && if exact_only {
+                    exact_input_match(
+                        kind,
+                        &messages[entry.position.0].parts[entry.position.1],
+                        incoming_input,
+                    )
+                } else {
+                    loose_input_match(
+                        kind,
+                        &messages[entry.position.0].parts[entry.position.1],
+                        incoming_input,
+                        scope.is_some(),
+                    )
+                }
         }) {
             return Some(index);
         }
@@ -2008,12 +2030,16 @@ mod tests {
             json!({"type":"event_msg","timestamp":2812,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-rev-pwd-done","process_id":"92999","command":["/bin/zsh","-lc","pwd"],"cwd":"file:///work","status":"completed","aggregated_output":"/work-rev","exit_code":0}}}),
             json!({"type":"response_item","timestamp":2813,"payload":{"type":"custom_tool_call_output","call_id":"exec-rev-pwd","output":"Script completed\nWall time 0.1 seconds\nOutput:\n/work-rev"}}),
             json!({"type":"event_msg","timestamp":2814,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-rev-b-done","process_id":"92002","command":["/bin/zsh","-lc","rev-b"],"cwd":"file:///work","status":"completed","aggregated_output":"out-rev-b","exit_code":0}}}),
-            // S18: Two commands A, B where only B's PID (93002) is printed; B's completion must
-            // match B by PID + cmd, never steal A.
+            // S18 + S22: Two commands A, B where only B's PID (93002) is printed; B matches B by
+            // PID + cmd, then a concurrent `pwd` exec starts before A finishes; A must match A by
+            // background exact cmd before loose active-exec matching can steal `pwd`.
             json!({"type":"response_item","timestamp":2900,"payload":{"type":"custom_tool_call","name":"exec","call_id":"exec-one-pid","input":"await tools.exec_command({ cmd: \"only-a\" }); await tools.exec_command({ cmd: \"only-b\" });"}}),
             json!({"type":"response_item","timestamp":2901,"payload":{"type":"custom_tool_call_output","call_id":"exec-one-pid","output":"Script completed\nWall time 0.1 seconds\nOutput:\n{\"session_id\":93002}"}}),
             json!({"type":"event_msg","timestamp":2902,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-only-b-done","process_id":"93002","command":["/bin/zsh","-lc","only-b"],"cwd":"file:///work","status":"completed","aggregated_output":"out-only-b","exit_code":0}}}),
+            json!({"type":"response_item","timestamp":2902,"payload":{"type":"custom_tool_call","name":"exec","call_id":"exec-only-pwd","input":"await tools.exec_command({ cmd: \"pwd\" });"}}),
             json!({"type":"event_msg","timestamp":2903,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-only-a-done","process_id":"93001","command":["/bin/zsh","-lc","only-a"],"cwd":"file:///work","status":"completed","aggregated_output":"out-only-a","exit_code":0}}}),
+            json!({"type":"event_msg","timestamp":2904,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-only-pwd-done","process_id":"93999","command":["/bin/zsh","-lc","pwd"],"cwd":"file:///work","status":"completed","aggregated_output":"/work-only","exit_code":0}}}),
+            json!({"type":"response_item","timestamp":2905,"payload":{"type":"custom_tool_call_output","call_id":"exec-only-pwd","output":"Script completed\nWall time 0.1 seconds\nOutput:\n/work-only"}}),
         ]);
 
         let tools: Vec<(&str, Option<&str>, &ToolState)> = messages
@@ -2029,7 +2055,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(tools.len(), 26);
+        assert_eq!(tools.len(), 27);
         assert_eq!(tools[0].0, "bash");
         assert_eq!(tools[0].1, Some("call-direct"));
         assert_eq!(tools[0].2.output.as_ref().unwrap()[0]["text"], "all passed");
@@ -2124,6 +2150,13 @@ mod tests {
         assert_eq!(
             tools[25].2.output.as_ref().unwrap()[0]["text"],
             "out-only-b"
+        );
+        assert_eq!(tools[26].0, "bash");
+        assert_eq!(tools[26].1, Some("exec-only-pwd"));
+        assert_eq!(tools[26].2.input.as_ref().unwrap()["cmd"], "pwd");
+        assert_eq!(
+            tools[26].2.output.as_ref().unwrap()[0]["text"],
+            "/work-only"
         );
     }
 
