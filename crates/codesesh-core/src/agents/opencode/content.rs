@@ -381,6 +381,6 @@ pub(super) fn token_total(tokens: &MessageTokens) -> f64 {
 
 mod v2;
 
-pub(super) fn v2_message(row: &Value) -> anyhow::Result<Option<Message>> {
-    v2::message(row)
+pub(super) fn v2_message(row: &Value, parts: &[Value]) -> anyhow::Result<Option<Message>> {
+    v2::message(row, parts)
 }

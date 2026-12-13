@@ -134,9 +134,12 @@ fn v2_links_only_unambiguous_task_children() {
         (vec![tool("task", json!({"sessionId":""}))], None),
         (vec![tool("read", json!({"sessionId":"child"}))], None),
     ] {
-        let message = content::v2_message(&json!({
-            "id":"assistant", "type":"assistant", "data":json!({"content":content}).to_string()
-        }))
+        let message = content::v2_message(
+            &json!({
+                "id":"assistant", "type":"assistant", "data":json!({"content":content}).to_string()
+            }),
+            &[],
+        )
         .unwrap()
         .unwrap();
         assert_eq!(message.subagent_id.as_deref(), child);
@@ -146,13 +149,18 @@ fn v2_links_only_unambiguous_task_children() {
 #[test]
 fn v2_invalid_input_error_is_a_failure_without_guessing_other_tool_results() {
     let error = "Invalid input for tool edit: JSON parsing failed";
-    let parsed = content::v2_message(&json!({
-        "id":"assistant", "type":"assistant", "data":json!({"content":[
-            {"type":"tool","name":"invalid","state":{"status":"completed","input":{"tool":"edit","error":error},"content":[{"type":"text","text":"[Old tool result content cleared]"}],"metadata":{"truncated":false}}},
-            {"type":"tool","name":"edit","state":{"status":"completed","input":{"error":error},"content":[{"type":"text","text":"error mentioned in output"}]}},
-            {"type":"tool","name":"invalid","state":{"status":"completed","input":{"tool":"edit"},"content":[]}}
-        ]}).to_string()
-    })).unwrap().unwrap();
+    let parsed = content::v2_message(
+        &json!({
+            "id":"assistant", "type":"assistant", "data":json!({"content":[
+                {"type":"tool","name":"invalid","state":{"status":"completed","input":{"tool":"edit","error":error},"content":[{"type":"text","text":"[Old tool result content cleared]"}],"metadata":{"truncated":false}}},
+                {"type":"tool","name":"edit","state":{"status":"completed","input":{"error":error},"content":[{"type":"text","text":"error mentioned in output"}]}},
+                {"type":"tool","name":"invalid","state":{"status":"completed","input":{"tool":"edit"},"content":[]}}
+            ]}).to_string()
+        }),
+        &[],
+    )
+    .unwrap()
+    .unwrap();
     let MessagePart::Tool { state, .. } = &parsed.parts[0] else {
         panic!("expected tool");
     };
@@ -685,4 +693,221 @@ fn refreshes_eligible_roots_without_touching_pending_cold_history() {
     assert_eq!(removed.removed, [reference("opencode", "hot".into())]);
     assert_eq!(removed.sessions.len(), 1);
     assert_eq!(removed.sessions[0].head.reference.session_id, "new");
+}
+
+fn create_session_part_table(db: &Connection) {
+    db.execute_batch(
+        "CREATE TABLE session_part(message_id TEXT NOT NULL,session_id TEXT NOT NULL,ordinal INTEGER NOT NULL,type TEXT NOT NULL,call_id TEXT,time_created INTEGER NOT NULL DEFAULT 1000,time_updated INTEGER NOT NULL DEFAULT 2000,data TEXT NOT NULL,PRIMARY KEY(message_id,ordinal));",
+    )
+    .unwrap();
+}
+
+fn session_part(
+    db: &Connection,
+    message_id: &str,
+    session_id: &str,
+    ordinal: i64,
+    kind: &str,
+    call_id: Option<&str>,
+    data: Value,
+) {
+    db.execute(
+        "INSERT INTO session_part(message_id,session_id,ordinal,type,call_id,data) VALUES(?1,?2,?3,?4,?5,?6)",
+        rusqlite::params![message_id, session_id, ordinal, kind, call_id, data.to_string()],
+    )
+    .unwrap();
+}
+
+#[test]
+fn v2_reads_session_part_rows_and_tracks_incremental_changes() {
+    let (temp, db) = database(true);
+    let path = temp.path().join("opencode.db");
+    let pricing = Pricing::bundled();
+
+    db.execute_batch("INSERT INTO session_v2(id) VALUES('legacy');")
+        .unwrap();
+    message(
+        &db,
+        "legacy-assistant",
+        "legacy",
+        "assistant",
+        1,
+        json!({"content":[{"type":"text","text":"Inline legacy"}]}),
+    );
+    assert!(
+        root_fingerprints(&path, "opencode", true)
+            .unwrap()
+            .contains_key("legacy")
+    );
+    assert_eq!(scan(temp.path(), &pricing).unwrap().len(), 1);
+
+    create_session_part_table(&db);
+    db.execute_batch(
+        "INSERT INTO session_v2(id,version) VALUES('root','2.4.6');INSERT INTO session_v2(id,parent_id,version) VALUES('child','root','2.4.6');",
+    )
+    .unwrap();
+    message(
+        &db,
+        "root-user",
+        "root",
+        "user",
+        1,
+        json!({"text":"Check file"}),
+    );
+    message(
+        &db,
+        "root-assistant",
+        "root",
+        "assistant",
+        2,
+        json!({"agent":"build","model":{"id":"test-model","providerID":"test"},"content":[]}),
+    );
+    message(
+        &db,
+        "child-user",
+        "child",
+        "user",
+        1,
+        json!({"text":"Child"}),
+    );
+
+    session_part(
+        &db,
+        "root-assistant",
+        "root",
+        3,
+        "text",
+        None,
+        json!({"type":"text","text":"All done"}),
+    );
+    session_part(
+        &db,
+        "root-assistant",
+        "root",
+        0,
+        "reasoning",
+        None,
+        json!({"type":"reasoning","text":"Inspecting source"}),
+    );
+    session_part(
+        &db,
+        "root-assistant",
+        "root",
+        2,
+        "tool",
+        Some("call-sub"),
+        json!({"type":"tool","id":"call-sub","name":"subagent","time":{"created":1600},"state":{"status":"completed","input":{"prompt":"check"},"content":[{"type":"text","text":"ok"}],"metadata":{"sessionID":"child"}}}),
+    );
+    session_part(
+        &db,
+        "root-assistant",
+        "root",
+        1,
+        "tool",
+        Some("call-read"),
+        json!({"type":"tool","id":"call-read","name":"read","time":{"created":1500},"state":{"status":"completed","input":{"path":"src/lib.rs"},"content":[{"type":"text","text":"fn main() {}"}]}}),
+    );
+
+    let mut first = refresh(temp.path(), &pricing, None).unwrap();
+    let root = first
+        .sessions
+        .iter()
+        .find(|s| s.head.reference.session_id == "root")
+        .unwrap();
+    let assistant = &root.detail.messages[1];
+    assert_eq!(assistant.parts.len(), 4);
+    assert!(matches!(
+        &assistant.parts[0],
+        MessagePart::Reasoning { text, .. } if text == "Inspecting source"
+    ));
+    assert!(matches!(
+        &assistant.parts[1],
+        MessagePart::Tool { tool, call_id, .. } if tool == "read" && call_id.as_deref() == Some("call-read")
+    ));
+    assert!(matches!(
+        &assistant.parts[2],
+        MessagePart::Tool { tool, .. } if tool == "subagent"
+    ));
+    assert!(matches!(
+        &assistant.parts[3],
+        MessagePart::Text { text, .. } if text == "All done"
+    ));
+    assert_eq!(assistant.subagent_id.as_deref(), Some("child"));
+    assert_eq!(root.detail.file_activity.len(), 1);
+    assert_eq!(root.detail.file_activity[0].kind, "read");
+    assert_eq!(root.detail.file_activity[0].path, "src/lib.rs");
+    assert_eq!(root.detail.file_activity[0].latest_time, 1500.0);
+
+    let legacy = first
+        .sessions
+        .iter()
+        .find(|s| s.head.reference.session_id == "legacy")
+        .unwrap();
+    assert!(matches!(
+        &legacy.detail.messages[0].parts[0],
+        MessagePart::Text { text, .. } if text == "Inline legacy"
+    ));
+
+    let before_fp = root_fingerprints(&path, "opencode", true).unwrap();
+    first.release_bodies();
+    let mut unchanged = refresh(temp.path(), &pricing, Some(&first)).unwrap();
+    assert!(unchanged.decoded.is_empty());
+    assert!(unchanged.upserts.is_empty());
+
+    db.execute(
+        "UPDATE session_part SET data=?1 WHERE message_id='root-assistant' AND ordinal=3",
+        [json!({"type":"text","text":"Updated done"}).to_string()],
+    )
+    .unwrap();
+    let after_fp = root_fingerprints(&path, "opencode", true).unwrap();
+    assert_ne!(before_fp["root"], after_fp["root"]);
+    assert_eq!(before_fp["legacy"], after_fp["legacy"]);
+
+    unchanged.release_bodies();
+    let changed = refresh(temp.path(), &pricing, Some(&unchanged)).unwrap();
+    assert_eq!(changed.decoded, [reference("opencode", "root".into())]);
+    assert_eq!(changed.upserts.len(), 1);
+    assert!(matches!(
+        &changed.upserts[0].detail.messages[1].parts[3],
+        MessagePart::Text { text, .. } if text == "Updated done"
+    ));
+}
+
+#[test]
+fn v2_skips_model_switched_messages() {
+    let (temp, db) = database(true);
+    db.execute_batch("INSERT INTO session_v2(id) VALUES('root');")
+        .unwrap();
+    message(&db, "u1", "root", "user", 1, json!({"text":"Hello"}));
+    message(
+        &db,
+        "switch",
+        "root",
+        "model-switched",
+        2,
+        json!({
+            "time": {"created": 1500},
+            "model": {"id": "glm-5.2", "providerID": "zhipuai-coding-plan", "variant": "high"},
+            "previous": {"id": "glm-5.2", "providerID": "zai-coding-plan", "variant": "high"}
+        }),
+    );
+    message(
+        &db,
+        "a1",
+        "root",
+        "assistant",
+        3,
+        json!({"content":[{"type":"text","text":"Hi"}]}),
+    );
+    let sessions = scan(temp.path(), &Pricing::bundled()).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(
+        sessions[0]
+            .detail
+            .messages
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["u1", "a1"]
+    );
 }
