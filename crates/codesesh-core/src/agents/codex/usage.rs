@@ -68,6 +68,10 @@ impl Usage {
         }
     }
 
+    pub fn is_replaying(&self) -> bool {
+        self.replaying.is_some()
+    }
+
     pub fn consume(
         &mut self,
         payload: &Value,

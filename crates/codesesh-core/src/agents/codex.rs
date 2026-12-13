@@ -285,7 +285,11 @@ fn merge_children(
                 });
                 let exists = session.detail.messages.iter().any(|visible| {
                     message.subagent_id.is_some() && message.subagent_id == visible.subagent_id
-                        || message.nickname.is_some() && message.nickname == visible.nickname && visible.parts.iter().any(|part| matches!(part, MessagePart::Text {text:existing,..} if Some(existing)==text))
+                        || (visible.automated == Some(true)
+                            || message.nickname.is_some() && message.nickname == visible.nickname)
+                            && visible.parts.iter().any(|part| {
+                                matches!(part, MessagePart::Text { text: existing, .. } if Some(existing) == text)
+                            })
                 });
                 if !exists {
                     session.detail.messages.push(message.clone());
@@ -382,6 +386,12 @@ fn child_summary(
             "event_msg" if payload["type"] == "thread_settings_applied" => {
                 if let Some(tier) = payload["thread_settings"]["service_tier"].as_str() {
                     service_tier = Some(tier.to_owned());
+                }
+                if let Some(value) = payload["thread_settings"]["model"]
+                    .as_str()
+                    .filter(|value| !value.trim().is_empty())
+                {
+                    model = Some(value.trim().to_owned());
                 }
             }
             "event_msg" if payload["type"] == "token_count" => usage.consume(

@@ -1,104 +1,1117 @@
 use std::collections::{HashMap, HashSet};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use crate::model::{Message, MessagePart, ToolPartStatus, ToolState};
+use super::{clean, parser::clean_value};
+use crate::{
+    agents::tool_calls,
+    model::{Message, MessagePart, ToolPartStatus, ToolState},
+};
 
 type Position = (usize, usize);
 
+#[derive(Clone, PartialEq, Eq)]
+enum PendingKind {
+    Bash,
+    Patch,
+    ViewImage,
+    ImageGeneration,
+    WebSearch,
+    Mcp { server: String, tool: String },
+}
+
+#[derive(Clone)]
+struct PendingTool {
+    kind: PendingKind,
+    position: Position,
+}
+
+#[derive(Clone)]
+struct ExecScope {
+    call_id: String,
+    message: usize,
+    placeholder: Option<usize>,
+    decoded: Vec<Position>,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct ToolEvents {
-    pending: HashMap<String, Vec<Position>>,
+    pending: Vec<PendingTool>,
     completed: HashSet<String>,
+    active_exec: Option<ExecScope>,
+    running_cells: HashMap<String, ExecScope>,
+    wait_cells: HashMap<String, String>,
+    pending_background_bash: Vec<(String, Position)>,
+    subagents: HashMap<String, String>,
 }
 
 impl ToolEvents {
-    pub fn register(&mut self, namespace: &str, name: &str, position: Position) {
-        if let Some(server) = namespace.strip_prefix("mcp__") {
-            let server = server.strip_suffix("__").unwrap_or(server);
-            if server != "codex_app" || name != "read_thread" {
-                return;
-            }
-            self.pending
-                .entry(format!("{server}:{name}"))
-                .or_default()
-                .push(position);
+    pub fn clear_turn(&mut self) {
+        self.active_exec = None;
+        self.pending_background_bash.clear();
+    }
+
+    pub fn subagent_id(&self, path: &str) -> Option<String> {
+        self.subagents.get(path).cloned()
+    }
+
+    pub fn start_exec(
+        &mut self,
+        call_id: String,
+        message: usize,
+        placeholder: Option<usize>,
+        decoded: Vec<Position>,
+    ) {
+        self.active_exec = Some(ExecScope {
+            call_id,
+            message,
+            placeholder,
+            decoded,
+        });
+    }
+
+    pub fn register_wait(&mut self, call_id: &str, cell_id: String) {
+        if !call_id.is_empty() && !cell_id.is_empty() {
+            self.wait_cells.insert(call_id.to_owned(), cell_id);
         }
+    }
+
+    pub fn take_wait_cell(&mut self, call_id: &str) -> Option<String> {
+        self.wait_cells.remove(call_id)
+    }
+
+    pub fn register(&mut self, namespace: &str, name: &str, position: Position) {
+        let kind = if let Some(server) = namespace.strip_prefix("mcp__") {
+            let server = server.strip_suffix("__").unwrap_or(server);
+            PendingKind::Mcp {
+                server: normalize_mcp_token(server),
+                tool: normalize_mcp_token(name),
+            }
+        } else {
+            match name {
+                "exec_command" => PendingKind::Bash,
+                "apply_patch" | "patch" => PendingKind::Patch,
+                "view_image" => PendingKind::ViewImage,
+                "image_gen__imagegen" | "image_generation" => PendingKind::ImageGeneration,
+                "web__run" | "web_search" => PendingKind::WebSearch,
+                _ => return,
+            }
+        };
+        self.pending.push(PendingTool { kind, position });
     }
 
     pub fn complete(
         &mut self,
         item: &Value,
         messages: &mut [Message],
+        tools: &mut tool_calls::ToolCalls,
         time: f64,
     ) -> Option<MessagePart> {
-        let server = item["server"].as_str()?;
-        let name = item["tool"].as_str()?;
-        if server != "codex_app" || name != "read_thread" {
-            return None;
-        }
         let id = item["id"].as_str().filter(|id| !id.is_empty())?;
         if !self.completed.insert(id.into()) {
             return None;
         }
-        let arguments = &item["arguments"];
-        let result = &item["result"];
-        let error = item["status"] == "failed" || result["isError"] == true;
-        let mut state = ToolState {
-            status: if error {
+        match item["type"].as_str().unwrap_or("") {
+            "SubAgentActivity" => self.complete_subagent(item, id, messages, tools, time),
+            "CollabAgentToolCall" => self.complete_collab(item, id, messages, tools, time),
+            "CommandExecution" => {
+                let part = build_command_execution(item, id, time);
+                self.reconcile(PendingKind::Bash, part, id, messages, tools)
+            }
+            "FileChange" => {
+                let part = build_file_change(item, id, time)?;
+                self.reconcile(PendingKind::Patch, part, id, messages, tools)
+            }
+            "McpToolCall" => {
+                let (kind, part) = build_mcp_tool_call(item, id, time)?;
+                self.reconcile(kind, part, id, messages, tools)
+            }
+            "ImageView" => {
+                let part = build_image_view(item, id, time)?;
+                self.reconcile(PendingKind::ViewImage, part, id, messages, tools)
+            }
+            "Extension" => {
+                let (kind, part) = build_extension(item, id, time)?;
+                self.reconcile(kind, part, id, messages, tools)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn finish_exec(
+        &mut self,
+        call_id: &str,
+        output: &Value,
+        status: ToolPartStatus,
+        cell_id: Option<String>,
+        messages: &mut [Message],
+    ) {
+        let scope = if self
+            .active_exec
+            .as_ref()
+            .is_some_and(|scope| scope.call_id == call_id)
+        {
+            self.active_exec.take()
+        } else {
+            None
+        };
+        let Some(scope) = scope else {
+            return;
+        };
+        if status == ToolPartStatus::Running {
+            if let Some(cell_id) = cell_id {
+                self.running_cells.insert(cell_id, scope);
+            }
+            return;
+        }
+        if status == ToolPartStatus::Completed && output_mentions_session(output) {
+            for &pos in &scope.decoded {
+                if let Some(MessagePart::Tool { tool, state, .. }) =
+                    messages.get(pos.0).and_then(|m| m.parts.get(pos.1))
+                    && tool == "bash"
+                    && state.status == ToolPartStatus::Running
+                    && let Some(cmd) = state
+                        .input
+                        .as_ref()
+                        .and_then(|input| input["cmd"].as_str())
+                        .filter(|cmd| !cmd.trim().is_empty())
+                {
+                    self.pending_background_bash.push((cmd.to_owned(), pos));
+                }
+            }
+        }
+        self.pending
+            .retain(|entry| !scope.decoded.contains(&entry.position));
+    }
+
+    pub fn settle_cell(
+        &mut self,
+        cell_id: &str,
+        status: ToolPartStatus,
+        output: &Value,
+        messages: &mut [Message],
+    ) {
+        let Some(scope) = self.running_cells.remove(cell_id) else {
+            return;
+        };
+        self.pending
+            .retain(|entry| !scope.decoded.contains(&entry.position));
+        let error = (status == ToolPartStatus::Error).then(|| output.clone());
+        if let Some(part_idx) = scope.placeholder
+            && let Some(MessagePart::Tool { state, .. }) = messages
+                .get_mut(scope.message)
+                .and_then(|m| m.parts.get_mut(part_idx))
+            && state.status == ToolPartStatus::Running
+        {
+            state.status = status;
+            state.output = Some(output.clone());
+            state.error = error.clone();
+        }
+        for (msg_idx, part_idx) in scope.decoded {
+            if let Some(MessagePart::Tool { state, .. }) = messages
+                .get_mut(msg_idx)
+                .and_then(|m| m.parts.get_mut(part_idx))
+                && state.status == ToolPartStatus::Running
+            {
+                state.status = status;
+                let has_running_placeholder = state
+                    .output
+                    .as_ref()
+                    .is_none_or(|v| v.is_null() || output_is_running_cell(v));
+                if has_running_placeholder {
+                    state.output = Some(output.clone());
+                }
+                if status == ToolPartStatus::Error && state.error.is_none() {
+                    state.error = error.clone();
+                }
+            }
+        }
+    }
+
+    fn complete_subagent(
+        &mut self,
+        item: &Value,
+        id: &str,
+        messages: &mut [Message],
+        tools: &tool_calls::ToolCalls,
+        time: f64,
+    ) -> Option<MessagePart> {
+        if let (Some(path), Some(thread_id)) = (
+            item["agent_path"].as_str().filter(|s| !s.is_empty()),
+            item["agent_thread_id"].as_str().filter(|s| !s.is_empty()),
+        ) {
+            self.subagents.insert(path.to_owned(), thread_id.to_owned());
+        }
+        let mut meta = Map::new();
+        for key in [
+            "kind",
+            "agent_thread_id",
+            "agent_path",
+            "model",
+            "reasoning_effort",
+        ] {
+            if !item[key].is_null() {
+                meta.insert(key.into(), item[key].clone());
+            }
+        }
+        if let Some(&(msg_idx, part_idx)) = tools.get(id) {
+            if let Some(MessagePart::Tool { state, .. }) = messages
+                .get_mut(msg_idx)
+                .and_then(|m| m.parts.get_mut(part_idx))
+            {
+                merge_metadata(&mut state.metadata, meta);
+            }
+            return None;
+        }
+        if item["kind"].as_str() == Some("completed") {
+            return None;
+        }
+        let part = MessagePart::Tool {
+            tool: "subagent".into(),
+            title: Some("Tool: subagent".into()),
+            call_id: Some(id.into()),
+            state: Box::new(ToolState {
+                status: ToolPartStatus::Completed,
+                input: Some(Value::Object(meta.clone())),
+                output: Some(Value::Null),
+                error: None,
+                metadata: (!meta.is_empty()).then_some(Value::Object(meta)),
+            }),
+            time_created: Some(time),
+        };
+        if id.starts_with("exec-")
+            && let Some(exec) = self.active_exec.as_mut()
+        {
+            if let Some(placeholder) = exec.placeholder.take() {
+                messages[exec.message].parts[placeholder] = part;
+            } else {
+                messages[exec.message].parts.push(part);
+                messages[exec.message].mode = Some("tool".into());
+            }
+            return None;
+        }
+        Some(part)
+    }
+
+    fn complete_collab(
+        &mut self,
+        item: &Value,
+        id: &str,
+        messages: &mut [Message],
+        tools: &tool_calls::ToolCalls,
+        time: f64,
+    ) -> Option<MessagePart> {
+        let mut meta = Map::new();
+        for key in [
+            "tool",
+            "status",
+            "sender_thread_id",
+            "receiver_thread_ids",
+            "receiver_agents",
+            "agents_states",
+        ] {
+            if !item[key].is_null() {
+                meta.insert(key.into(), item[key].clone());
+            }
+        }
+        if let Some(&(msg_idx, part_idx)) = tools.get(id) {
+            if let Some(MessagePart::Tool { state, .. }) = messages
+                .get_mut(msg_idx)
+                .and_then(|m| m.parts.get_mut(part_idx))
+            {
+                merge_metadata(&mut state.metadata, meta);
+            }
+            return None;
+        }
+        let raw_tool = item["tool"].as_str().unwrap_or("collab");
+        let tool = match raw_tool {
+            "wait" => "agents.wait_agent".to_owned(),
+            other => format!("agents.{other}"),
+        };
+        let is_error = matches!(item["status"].as_str(), Some("failed" | "declined"));
+        let status = if is_error {
+            ToolPartStatus::Error
+        } else {
+            ToolPartStatus::Completed
+        };
+        let output = if item["agents_states"].is_null() {
+            Value::Null
+        } else {
+            clean_value(item["agents_states"].clone())
+        };
+        Some(MessagePart::Tool {
+            title: Some(format!("Tool: {tool}")),
+            tool,
+            call_id: Some(id.into()),
+            state: Box::new(ToolState {
+                status,
+                input: Some(Value::Object(meta.clone())),
+                output: Some(output.clone()),
+                error: is_error.then_some(output),
+                metadata: (!meta.is_empty()).then_some(Value::Object(meta)),
+            }),
+            time_created: Some(time),
+        })
+    }
+
+    fn reconcile(
+        &mut self,
+        kind: PendingKind,
+        part: MessagePart,
+        id: &str,
+        messages: &mut [Message],
+        tools: &mut tool_calls::ToolCalls,
+    ) -> Option<MessagePart> {
+        // 1. Direct call_id match (e.g. direct function_call MCP or tool calls).
+        if let Some(&(msg_idx, part_idx)) = tools.get(id)
+            && let Some(MessagePart::Tool {
+                tool: prev_tool,
+                title: prev_title,
+                state: prev_state,
+                ..
+            }) = messages
+                .get_mut(msg_idx)
+                .and_then(|m| m.parts.get_mut(part_idx))
+            && prev_state.status == ToolPartStatus::Running
+        {
+            apply_completed_part(&kind, prev_tool, prev_title, prev_state, part);
+            self.pending
+                .retain(|entry| entry.position != (msg_idx, part_idx));
+            return None;
+        }
+
+        // 2. Match pending decoded/direct tool of the same kind (active exec first, then global pending).
+        let active_decoded = self
+            .active_exec
+            .as_ref()
+            .map(|scope| scope.decoded.as_slice());
+        if let Some(index) =
+            find_pending_match(&self.pending, &kind, &part, messages, active_decoded)
+        {
+            let (msg_idx, part_idx) = self.pending.remove(index).position;
+            if let Some(MessagePart::Tool {
+                tool: prev_tool,
+                title: prev_title,
+                state: prev_state,
+                ..
+            }) = messages
+                .get_mut(msg_idx)
+                .and_then(|m| m.parts.get_mut(part_idx))
+            {
+                apply_completed_part(&kind, prev_tool, prev_title, prev_state, part);
+            }
+            return None;
+        }
+
+        // 3. Replace active_exec's opaque `Tool: exec` placeholder in-place, or append into its message.
+        if let Some(exec) = self.active_exec.as_mut() {
+            if let Some(placeholder) = exec.placeholder.take() {
+                messages[exec.message].parts[placeholder] = part;
+                tools.remove(&exec.call_id);
+                return None;
+            }
+            messages[exec.message].parts.push(part);
+            messages[exec.message].mode = Some("tool".into());
+            return None;
+        }
+
+        // 4. Background PTY CommandExecution finishing after its exec call already returned a session_id.
+        if kind == PendingKind::Bash
+            && let MessagePart::Tool {
+                state: new_state, ..
+            } = &part
+            && let Some(cmd) = new_state
+                .input
+                .as_ref()
+                .and_then(|input| input["cmd"].as_str())
+                .filter(|cmd| !cmd.trim().is_empty())
+            && let Some(index) = self
+                .pending_background_bash
+                .iter()
+                .position(|(pending_cmd, _)| pending_cmd == cmd)
+        {
+            let (_, (msg_idx, part_idx)) = self.pending_background_bash.remove(index);
+            if let Some(MessagePart::Tool {
+                tool: prev_tool,
+                title: prev_title,
+                state: prev_state,
+                ..
+            }) = messages
+                .get_mut(msg_idx)
+                .and_then(|m| m.parts.get_mut(part_idx))
+            {
+                apply_completed_part(&kind, prev_tool, prev_title, prev_state, part);
+                return None;
+            }
+        }
+
+        // 5. Single unambiguous async cell still holding an unreplaced `Tool: exec` placeholder.
+        if self.running_cells.len() == 1
+            && let Some(cell) = self.running_cells.values_mut().next()
+            && let Some(placeholder) = cell.placeholder.take()
+        {
+            messages[cell.message].parts[placeholder] = part;
+            tools.remove(&cell.call_id);
+            return None;
+        }
+
+        Some(part)
+    }
+}
+
+fn find_pending_match(
+    pending: &[PendingTool],
+    kind: &PendingKind,
+    part: &MessagePart,
+    messages: &[Message],
+    active_decoded: Option<&[Position]>,
+) -> Option<usize> {
+    let MessagePart::Tool {
+        state: incoming, ..
+    } = part
+    else {
+        return None;
+    };
+    let incoming_input = incoming.input.as_ref();
+
+    let scopes: [Option<&[Position]>; 2] = match active_decoded {
+        Some(decoded) if !decoded.is_empty() => [Some(decoded), None],
+        _ => [None, None],
+    };
+
+    for scope in scopes {
+        let candidates =
+            |filter_pos: Position| scope.is_none_or(|positions| positions.contains(&filter_pos));
+        let is_running = |pos: Position| {
+            matches!(
+                messages.get(pos.0).and_then(|m| m.parts.get(pos.1)),
+                Some(MessagePart::Tool { state, .. }) if state.status == ToolPartStatus::Running
+            )
+        };
+
+        // Pass A: exact input match.
+        if let Some(index) = pending.iter().position(|entry| {
+            entry.kind == *kind
+                && candidates(entry.position)
+                && is_running(entry.position)
+                && exact_input_match(
+                    kind,
+                    &messages[entry.position.0].parts[entry.position.1],
+                    incoming_input,
+                )
+        }) {
+            return Some(index);
+        }
+
+        // Pass B: unresolved/partial JS variable input match (or FIFO within an active exec).
+        if let Some(index) = pending.iter().position(|entry| {
+            entry.kind == *kind
+                && candidates(entry.position)
+                && is_running(entry.position)
+                && loose_input_match(
+                    kind,
+                    &messages[entry.position.0].parts[entry.position.1],
+                    incoming_input,
+                    scope.is_some(),
+                )
+        }) {
+            return Some(index);
+        }
+
+        if scope.is_none() {
+            break;
+        }
+    }
+    None
+}
+
+fn exact_input_match(kind: &PendingKind, existing: &MessagePart, incoming: Option<&Value>) -> bool {
+    let MessagePart::Tool { state, .. } = existing else {
+        return false;
+    };
+    let Some(incoming) = incoming else {
+        return false;
+    };
+    match kind {
+        PendingKind::Mcp { .. } => state.input.as_ref() == Some(incoming),
+        PendingKind::Bash => {
+            let prev_cmd = state.input.as_ref().and_then(|v| v["cmd"].as_str());
+            let next_cmd = incoming["cmd"].as_str();
+            prev_cmd.is_some_and(|cmd| !cmd.is_empty() && Some(cmd) == next_cmd)
+        }
+        PendingKind::ViewImage => {
+            let prev_path = state
+                .input
+                .as_ref()
+                .and_then(|v| v["path"].as_str())
+                .map(strip_file_uri);
+            let next_path = incoming["path"].as_str().map(str::to_owned);
+            prev_path.is_some_and(|path| !path.is_empty() && Some(path) == next_path)
+        }
+        PendingKind::Patch | PendingKind::ImageGeneration | PendingKind::WebSearch => false,
+    }
+}
+
+fn loose_input_match(
+    kind: &PendingKind,
+    existing: &MessagePart,
+    incoming: Option<&Value>,
+    in_active_exec: bool,
+) -> bool {
+    let MessagePart::Tool { state, .. } = existing else {
+        return false;
+    };
+    match kind {
+        PendingKind::Mcp { .. } => {
+            let Some(incoming) = incoming else {
+                return false;
+            };
+            match state.input.as_ref() {
+                None | Some(Value::Null) => true,
+                Some(Value::Object(input)) => input.iter().all(|(key, value)| {
+                    value.is_null()
+                        || value.as_str().is_some_and(|s| s.contains("${"))
+                        || incoming.get(key) == Some(value)
+                }),
+                _ => in_active_exec,
+            }
+        }
+        PendingKind::Bash => {
+            let unresolved = match state.input.as_ref() {
+                None | Some(Value::Null) => true,
+                Some(Value::Object(map)) => map
+                    .get("cmd")
+                    .and_then(Value::as_str)
+                    .is_none_or(|cmd| cmd.is_empty() || cmd.contains("${")),
+                _ => false,
+            };
+            unresolved || in_active_exec
+        }
+        PendingKind::ViewImage => {
+            let unresolved = match state.input.as_ref() {
+                None | Some(Value::Null) => true,
+                Some(Value::Object(map)) => map
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .is_none_or(|path| path.is_empty() || path.contains("${")),
+                _ => false,
+            };
+            unresolved || in_active_exec
+        }
+        PendingKind::Patch | PendingKind::ImageGeneration | PendingKind::WebSearch => true,
+    }
+}
+
+fn apply_completed_part(
+    kind: &PendingKind,
+    prev_tool: &mut String,
+    prev_title: &mut Option<String>,
+    prev_state: &mut Box<ToolState>,
+    incoming: MessagePart,
+) {
+    let MessagePart::Tool {
+        tool: next_tool,
+        title: next_title,
+        state: mut next_state,
+        ..
+    } = incoming
+    else {
+        return;
+    };
+    match kind {
+        PendingKind::Mcp { .. } => {
+            if !prev_tool.contains('.') {
+                *prev_tool = next_tool;
+                *prev_title = next_title;
+            }
+            next_state.metadata = prev_state.metadata.clone().or(next_state.metadata);
+        }
+        PendingKind::ImageGeneration | PendingKind::WebSearch => {
+            *prev_tool = next_tool;
+            *prev_title = next_title;
+        }
+        PendingKind::Bash | PendingKind::Patch | PendingKind::ViewImage => {}
+    }
+    *prev_state = next_state;
+}
+
+fn build_command_execution(item: &Value, id: &str, time: f64) -> MessagePart {
+    let cmd = extract_command_text(&item["command"]);
+    let workdir = item["cwd"]
+        .as_str()
+        .map(strip_file_uri)
+        .filter(|dir| !dir.is_empty());
+    let mut input = Map::new();
+    input.insert("cmd".into(), Value::String(clean(&cmd)));
+    if let Some(workdir) = workdir {
+        input.insert("workdir".into(), Value::String(workdir));
+    }
+
+    let raw_output = item["aggregated_output"].as_str().unwrap_or("");
+    let cleaned_output = clean(raw_output);
+    let output = if cleaned_output.trim().is_empty() {
+        Value::Null
+    } else {
+        json!([{"type": "text", "text": cleaned_output, "time_created": time}])
+    };
+    let exit_code = item["exit_code"].as_i64();
+    let is_error = matches!(item["status"].as_str(), Some("failed" | "declined"))
+        || exit_code.is_some_and(|code| code != 0);
+    let error = is_error.then(|| {
+        if !output.is_null() {
+            output.clone()
+        } else if let Some(code) = exit_code {
+            json!(format!("Process exited with code {code}"))
+        } else {
+            json!("Command execution failed")
+        }
+    });
+
+    let mut metadata = Map::new();
+    if let Some(code) = exit_code {
+        metadata.insert("exit_code".into(), json!(code));
+    }
+    if !item["duration"].is_null() {
+        metadata.insert("duration".into(), item["duration"].clone());
+    }
+    if let Some(pid) = item["process_id"].as_str().filter(|s| !s.is_empty()) {
+        metadata.insert("process_id".into(), Value::String(pid.to_owned()));
+    }
+
+    MessagePart::Tool {
+        tool: "bash".into(),
+        title: Some("Tool: bash".into()),
+        call_id: Some(id.into()),
+        state: Box::new(ToolState {
+            status: if is_error {
                 ToolPartStatus::Error
             } else {
                 ToolPartStatus::Completed
             },
-            input: Some(arguments.clone()),
-            output: (!result.is_null()).then(|| result.clone()),
-            error: error.then(|| result.clone()),
-            metadata: Some(json!({"name":name,"namespace":format!("mcp__{server}__")})),
-        };
-        let pending = self.pending.entry(format!("{server}:{name}")).or_default();
-        let matched = pending
-            .iter()
-            .position(|&(message, part)| {
-                let MessagePart::Tool { state, .. } = &messages[message].parts[part] else {
-                    return false;
-                };
-                state.input.as_ref() == Some(arguments)
-            })
-            .or_else(|| {
-                pending.iter().position(|&(message, part)| {
-                    let MessagePart::Tool { state, .. } = &messages[message].parts[part] else {
-                        return false;
-                    };
-                    // JS variables unresolved by exec decoding are represented as null.
-                    state
-                        .input
-                        .as_ref()
-                        .and_then(Value::as_object)
-                        .is_some_and(|input| {
-                            input.iter().all(|(key, value)| {
-                                value.is_null() || arguments.get(key) == Some(value)
-                            })
-                        })
-                })
-            });
-        if let Some(index) = matched {
-            let (message, part) = pending.remove(index);
-            if let MessagePart::Tool {
-                state: previous, ..
-            } = &mut messages[message].parts[part]
-            {
-                state.metadata = previous.metadata.clone().or(state.metadata);
-                *previous = Box::new(state);
-            }
-            return None;
+            input: Some(Value::Object(input)),
+            output: Some(output),
+            error,
+            metadata: (!metadata.is_empty()).then_some(Value::Object(metadata)),
+        }),
+        time_created: Some(time),
+    }
+}
+
+fn build_file_change(item: &Value, id: &str, time: f64) -> Option<MessagePart> {
+    let changes = item["changes"].as_object()?;
+    let mut entries = Vec::with_capacity(changes.len());
+    for (raw_path, change) in changes {
+        let path = strip_file_uri(raw_path);
+        if path.is_empty() {
+            continue;
         }
-        Some(MessagePart::Tool {
-            tool: name.into(),
-            title: Some(format!("Tool: {name}")),
+        let kind = change["type"].as_str().unwrap_or("update");
+        let diff = change["unified_diff"]
+            .as_str()
+            .or_else(|| change["content"].as_str())
+            .unwrap_or("");
+        let move_path = change["move_path"]
+            .as_str()
+            .map(strip_file_uri)
+            .filter(|s| !s.is_empty());
+        let entry = match kind {
+            "add" | "create" => {
+                let content = change["content"]
+                    .as_str()
+                    .or_else(|| change["unified_diff"].as_str())
+                    .unwrap_or("");
+                json!({"type": "write_file", "path": path, "content": clean(content)})
+            }
+            "delete" | "remove" => json!({"type": "delete_file", "path": path}),
+            "move" | "rename" => {
+                let mut obj = json!({"type": "move_file", "path": path, "content": clean(diff)});
+                if let Some(target) = move_path {
+                    obj["targetPath"] = Value::String(target);
+                }
+                obj
+            }
+            _ => {
+                if let Some(target) = move_path {
+                    json!({"type": "move_file", "path": path, "targetPath": target, "content": clean(diff)})
+                } else {
+                    json!({"type": "edit_file", "path": path, "content": clean(diff)})
+                }
+            }
+        };
+        entries.push(entry);
+    }
+
+    let stdout = item["stdout"].as_str().unwrap_or("").trim();
+    let stderr = item["stderr"].as_str().unwrap_or("").trim();
+    let combined = match (stdout.is_empty(), stderr.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => clean(stdout),
+        (true, false) => clean(stderr),
+        (false, false) => clean(&format!("{stdout}\n{stderr}")),
+    };
+    let output = if combined.trim().is_empty() {
+        Value::Null
+    } else {
+        json!([{"type": "text", "text": combined, "time_created": time}])
+    };
+    let is_error = matches!(item["status"].as_str(), Some("failed" | "declined"));
+    let error = is_error.then(|| {
+        if !stderr.is_empty() {
+            json!([{"type": "text", "text": clean(stderr), "time_created": time}])
+        } else if !output.is_null() {
+            output.clone()
+        } else {
+            json!("File change failed")
+        }
+    });
+
+    Some(MessagePart::Tool {
+        tool: "patch".into(),
+        title: Some("Tool: patch".into()),
+        call_id: Some(id.into()),
+        state: Box::new(ToolState {
+            status: if is_error {
+                ToolPartStatus::Error
+            } else {
+                ToolPartStatus::Completed
+            },
+            input: Some(Value::Array(entries)),
+            output: Some(output),
+            error,
+            metadata: None,
+        }),
+        time_created: Some(time),
+    })
+}
+
+fn build_mcp_tool_call(item: &Value, id: &str, time: f64) -> Option<(PendingKind, MessagePart)> {
+    let server = item["server"].as_str().filter(|s| !s.is_empty())?;
+    let name = item["tool"].as_str().filter(|s| !s.is_empty())?;
+    let arguments = clean_value(item["arguments"].clone());
+    let result = &item["result"];
+    let err_field = &item["error"];
+    let has_err_field = !err_field.is_null() && err_field.as_str() != Some("");
+    let is_error = matches!(item["status"].as_str(), Some("failed" | "declined"))
+        || result["isError"] == true
+        || has_err_field;
+    let output = if !result.is_null() {
+        Some(clean_value(result.clone()))
+    } else if has_err_field {
+        Some(clean_value(err_field.clone()))
+    } else {
+        None
+    };
+    let error = is_error.then(|| {
+        if has_err_field {
+            clean_value(err_field.clone())
+        } else {
+            clean_value(result.clone())
+        }
+    });
+    let mut metadata = Map::new();
+    metadata.insert("name".into(), Value::String(name.to_owned()));
+    metadata.insert(
+        "namespace".into(),
+        Value::String(format!("mcp__{server}__")),
+    );
+    if !item["duration"].is_null() {
+        metadata.insert("duration".into(), item["duration"].clone());
+    }
+    let tool = format!("{server}.{name}");
+    let kind = PendingKind::Mcp {
+        server: normalize_mcp_token(server),
+        tool: normalize_mcp_token(name),
+    };
+    Some((
+        kind,
+        MessagePart::Tool {
+            title: Some(format!("Tool: {tool}")),
+            tool,
             call_id: Some(id.into()),
-            state: Box::new(state),
+            state: Box::new(ToolState {
+                status: if is_error {
+                    ToolPartStatus::Error
+                } else {
+                    ToolPartStatus::Completed
+                },
+                input: Some(arguments),
+                output,
+                error,
+                metadata: Some(Value::Object(metadata)),
+            }),
             time_created: Some(time),
-        })
+        },
+    ))
+}
+
+fn build_image_view(item: &Value, id: &str, time: f64) -> Option<MessagePart> {
+    let path = strip_file_uri(item["path"].as_str()?);
+    if path.is_empty() {
+        return None;
+    }
+    Some(MessagePart::Tool {
+        tool: "view_image".into(),
+        title: Some("Tool: view_image".into()),
+        call_id: Some(id.into()),
+        state: Box::new(ToolState {
+            status: ToolPartStatus::Completed,
+            input: Some(json!({"path": path})),
+            output: Some(Value::Null),
+            error: None,
+            metadata: None,
+        }),
+        time_created: Some(time),
+    })
+}
+
+fn build_extension(item: &Value, id: &str, time: f64) -> Option<(PendingKind, MessagePart)> {
+    match item["kind"].as_str().unwrap_or("") {
+        "image_gen.generation" => {
+            let saved_path = item["savedPath"]
+                .as_str()
+                .map(strip_file_uri)
+                .filter(|s| !s.is_empty());
+            let revised_prompt = item["revisedPrompt"]
+                .as_str()
+                .map(clean)
+                .filter(|s| !s.trim().is_empty());
+            let mut input = Map::new();
+            if let Some(prompt) = revised_prompt {
+                input.insert("revised_prompt".into(), Value::String(prompt));
+            }
+            if let Some(path) = &saved_path {
+                input.insert("saved_path".into(), Value::String(path.clone()));
+            }
+
+            let mut blocks = Vec::new();
+            if let Some(raw_result) = item["result"].as_str().filter(|s| !s.is_empty()) {
+                if let Some((mime, data)) = raw_result
+                    .strip_prefix("data:")
+                    .and_then(|rest| rest.split_once(";base64,"))
+                {
+                    blocks.push(json!({"type": "image", "mime_type": mime, "data": data}));
+                } else {
+                    let mime = infer_image_mime(saved_path.as_deref(), raw_result);
+                    blocks.push(json!({"type": "image", "mime_type": mime, "data": raw_result}));
+                }
+            }
+            if let Some(path) = saved_path {
+                blocks.push(json!({"type": "text", "text": path, "time_created": time}));
+            }
+
+            let failure = &item["failure"];
+            let is_error = matches!(item["status"].as_str(), Some("failed" | "declined"))
+                || !failure.is_null();
+            let output = if blocks.is_empty() {
+                Value::Null
+            } else {
+                Value::Array(blocks)
+            };
+            let error = is_error.then(|| {
+                if !failure.is_null() {
+                    clean_value(failure.clone())
+                } else if !output.is_null() {
+                    output.clone()
+                } else {
+                    json!("Image generation failed")
+                }
+            });
+
+            Some((
+                PendingKind::ImageGeneration,
+                MessagePart::Tool {
+                    tool: "image_generation".into(),
+                    title: Some("Tool: image_generation".into()),
+                    call_id: Some(id.into()),
+                    state: Box::new(ToolState {
+                        status: if is_error {
+                            ToolPartStatus::Error
+                        } else {
+                            ToolPartStatus::Completed
+                        },
+                        input: Some(Value::Object(input)),
+                        output: Some(output),
+                        error,
+                        metadata: None,
+                    }),
+                    time_created: Some(time),
+                },
+            ))
+        }
+        "web.search" => {
+            let mut input = match &item["action"] {
+                Value::Object(action) => {
+                    let mut normalized = clean_value(Value::Object(action.clone()));
+                    if let Some(kind) = normalized.get("type").and_then(Value::as_str) {
+                        let mapped = match kind {
+                            "openPage" => Some("open_page"),
+                            "findInPage" => Some("find_in_page"),
+                            _ => None,
+                        };
+                        if let Some(mapped) = mapped {
+                            normalized["type"] = Value::String(mapped.into());
+                        }
+                    }
+                    normalized
+                }
+                _ => json!({"type": "search"}),
+            };
+            if input.get("query").is_none_or(Value::is_null)
+                && let Some(query) = item["query"].as_str().filter(|q| !q.trim().is_empty())
+            {
+                input["query"] = Value::String(clean(query));
+            }
+            let output = item["results"]
+                .as_array()
+                .filter(|results| !results.is_empty())
+                .map(|_| clean_value(item["results"].clone()))
+                .unwrap_or(Value::Null);
+            let is_error = matches!(item["status"].as_str(), Some("failed" | "declined"));
+            Some((
+                PendingKind::WebSearch,
+                MessagePart::Tool {
+                    tool: "web_search".into(),
+                    title: Some("Tool: web_search".into()),
+                    call_id: Some(id.into()),
+                    state: Box::new(ToolState {
+                        status: if is_error {
+                            ToolPartStatus::Error
+                        } else {
+                            ToolPartStatus::Completed
+                        },
+                        input: Some(input),
+                        output: Some(output.clone()),
+                        error: is_error.then_some(output),
+                        metadata: None,
+                    }),
+                    time_created: Some(time),
+                },
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn normalize_mcp_token(value: &str) -> String {
+    value.trim().to_lowercase().replace(['-', '.'], "_")
+}
+
+pub(super) fn strip_file_uri(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix("file://") else {
+        return trimmed.to_owned();
+    };
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    percent_decode(rest)
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn extract_command_text(command: &Value) -> String {
+    if let Some(text) = command.as_str() {
+        return text.to_owned();
+    }
+    let Some(items) = command.as_array() else {
+        return String::new();
+    };
+    let argv: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+    if argv.len() == 3 {
+        let shell = argv[0].rsplit('/').next().unwrap_or(argv[0]);
+        if matches!(shell, "sh" | "zsh" | "bash" | "dash" | "fish")
+            && matches!(argv[1], "-c" | "-lc" | "-ic" | "-cl")
+        {
+            return argv[2].to_owned();
+        }
+    }
+    argv.join(" ")
+}
+
+fn infer_image_mime(saved_path: Option<&str>, base64: &str) -> &'static str {
+    if let Some(path) = saved_path {
+        let lower = path.to_lowercase();
+        if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+            return "image/jpeg";
+        }
+        if lower.ends_with(".webp") {
+            return "image/webp";
+        }
+        if lower.ends_with(".gif") {
+            return "image/gif";
+        }
+        if lower.ends_with(".png") {
+            return "image/png";
+        }
+    }
+    if base64.starts_with("/9j/") {
+        "image/jpeg"
+    } else if base64.starts_with("UklGR") {
+        "image/webp"
+    } else if base64.starts_with("R0lGOD") {
+        "image/gif"
+    } else {
+        "image/png"
+    }
+}
+
+fn merge_metadata(target: &mut Option<Value>, extra: Map<String, Value>) {
+    if extra.is_empty() {
+        return;
+    }
+    let map = match target.get_or_insert_with(|| Value::Object(Map::new())) {
+        Value::Object(map) => map,
+        other => {
+            *other = Value::Object(Map::new());
+            let Value::Object(map) = other else {
+                unreachable!()
+            };
+            map
+        }
+    };
+    for (key, value) in extra {
+        map.entry(key).or_insert(value);
+    }
+}
+
+fn output_mentions_session(output: &Value) -> bool {
+    let text = output.to_string();
+    text.contains("session_id") || text.contains("session ID")
+}
+
+fn output_is_running_cell(output: &Value) -> bool {
+    match output {
+        Value::String(text) => text.starts_with("Script running with cell ID "),
+        Value::Array(items) => items.iter().any(|item| {
+            item["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("Script running with cell ID "))
+        }),
+        _ => false,
     }
 }
 
@@ -158,7 +1171,7 @@ mod tests {
     use crate::{agents::codex, pricing::Pricing};
     use std::io::Write;
 
-    fn parse(records: Vec<Value>) -> Vec<Message> {
+    fn parse_detail(records: Vec<Value>) -> crate::model::SessionDetail {
         let root = tempfile::tempdir().unwrap();
         let path = root
             .path()
@@ -176,7 +1189,10 @@ mod tests {
         codex::parse(&path, &HashMap::new(), &Pricing::bundled())
             .unwrap()
             .unwrap()
-            .messages
+    }
+
+    fn parse(records: Vec<Value>) -> Vec<Message> {
+        parse_detail(records).messages
     }
 
     fn completed(id: &str, arguments: Value, result: Value) -> Value {
@@ -319,6 +1335,297 @@ mod tests {
         assert_eq!(
             state.output.as_ref().unwrap()["content"][0]["text"],
             "thread a"
+        );
+    }
+
+    #[test]
+    fn exec_helper_wrappers_reconcile_structured_items_and_file_activity_without_duplicates() {
+        let detail = parse_detail(vec![
+            // Helper wrapper exec: store("cmd", ...) + eval(load("cmd")) -> CommandExecution + FileChange + ImageView + McpToolCall + Extension
+            json!({"type":"response_item","timestamp":2000,"payload":{
+                "type":"custom_tool_call","name":"exec","call_id":"exec-1",
+                "input":"store(\"cmd\",`async(c)=>tools.exec_command({cmd:c})`); await eval(load(\"cmd\"))(\"cargo check\");"
+            }}),
+            json!({"type":"event_msg","timestamp":2100,"payload":{"type":"item_completed","item":{
+                "type":"CommandExecution","id":"exec-cmd-1","command":["/bin/zsh","-lc","cargo check"],
+                "cwd":"file:///project","status":"completed","aggregated_output":"ok\n","exit_code":0,
+                "duration":{"secs":1,"nanos":0}
+            }}}),
+            json!({"type":"event_msg","timestamp":2200,"payload":{"type":"item_completed","item":{
+                "type":"FileChange","id":"exec-fc-1","status":"completed","stdout":"Success\n","stderr":"",
+                "changes":{
+                    "/project/src/lib.rs":{"type":"update","unified_diff":"@@ -1 +1 @@\n-old\n+new\n","move_path":null},
+                    "/project/src/new.rs":{"type":"add","content":"pub fn hi() {}\n"},
+                    "/project/src/old.rs":{"type":"delete","unified_diff":""}
+                }
+            }}}),
+            json!({"type":"event_msg","timestamp":2300,"payload":{"type":"item_completed","item":{
+                "type":"McpToolCall","id":"exec-mcp-1","server":"t3-code","tool":"preview_open",
+                "arguments":{"url":"https://example.com"},"status":"completed",
+                "result":{"content":[{"type":"text","text":"opened"}],"isError":false}
+            }}}),
+            json!({"type":"event_msg","timestamp":2400,"payload":{"type":"item_completed","item":{
+                "type":"ImageView","id":"exec-img-1","path":"file:///tmp/my%20shot.png"
+            }}}),
+            json!({"type":"event_msg","timestamp":2500,"payload":{"type":"item_completed","item":{
+                "type":"Extension","kind":"image_gen.generation","id":"exec-gen-1","status":"completed",
+                "revisedPrompt":"clean icon","result":"iVBORw0KGgo=","savedPath":"/tmp/gen.png","failure":null
+            }}}),
+            json!({"type":"response_item","timestamp":2600,"payload":{
+                "type":"custom_tool_call_output","call_id":"exec-1",
+                "output":"Script completed\nWall time 1.2 seconds\nOutput:\ndone"
+            }}),
+            // Template-interpolated MCP call must reconcile with McpToolCall without duplicate
+            json!({"type":"response_item","timestamp":3000,"payload":{
+                "type":"custom_tool_call","name":"exec","call_id":"exec-2",
+                "input":"let html=`<p>${x}</p>`; await tools.mcp__t3_code__html_preview({html});"
+            }}),
+            json!({"type":"event_msg","timestamp":3100,"payload":{"type":"item_completed","item":{
+                "type":"McpToolCall","id":"exec-mcp-2","server":"t3-code","tool":"html_preview",
+                "arguments":{"html":"<p>42</p>"},"status":"completed","result":{"ok":true}
+            }}}),
+            json!({"type":"response_item","timestamp":3200,"payload":{
+                "type":"custom_tool_call_output","call_id":"exec-2",
+                "output":"Script completed\nWall time 0.1 seconds\nOutput:\nok"
+            }}),
+            // Pure JS exec with NO item_completed must keep fallback Tool: exec
+            json!({"type":"response_item","timestamp":4000,"payload":{
+                "type":"custom_tool_call","name":"exec","call_id":"exec-3",
+                "input":"text(1 + 2);"
+            }}),
+            json!({"type":"response_item","timestamp":4100,"payload":{
+                "type":"custom_tool_call_output","call_id":"exec-3",
+                "output":"Script completed\nWall time 0.0 seconds\nOutput:\n3"
+            }}),
+        ]);
+
+        let tools: Vec<(&str, &ToolState)> = detail
+            .messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .filter_map(|p| match p {
+                MessagePart::Tool { tool, state, .. } => Some((tool.as_str(), state.as_ref())),
+                _ => None,
+            })
+            .collect();
+        let names: Vec<&str> = tools.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            vec![
+                "bash",
+                "patch",
+                "t3-code.preview_open",
+                "view_image",
+                "image_generation",
+                "t3-code.html_preview",
+                "exec",
+            ]
+        );
+        assert!(
+            tools
+                .iter()
+                .all(|(_, s)| s.status == ToolPartStatus::Completed)
+        );
+        assert_eq!(tools[0].1.input.as_ref().unwrap()["cmd"], "cargo check");
+        assert_eq!(tools[0].1.input.as_ref().unwrap()["workdir"], "/project");
+        assert_eq!(
+            tools[3].1.input.as_ref().unwrap()["path"],
+            "/tmp/my shot.png"
+        );
+        assert_eq!(
+            tools[4].1.input.as_ref().unwrap()["revised_prompt"],
+            "clean icon"
+        );
+        assert_eq!(tools[4].1.output.as_ref().unwrap()[0]["type"], "image");
+        assert_eq!(
+            tools[4].1.output.as_ref().unwrap()[0]["mime_type"],
+            "image/png"
+        );
+        assert_eq!(tools[5].1.input.as_ref().unwrap()["html"], "<p>42</p>");
+        assert_eq!(tools[6].1.output.as_ref().unwrap()[0]["text"], "3");
+
+        let activity: Vec<(&str, &str)> = detail
+            .file_activity
+            .iter()
+            .map(|a| (a.kind.as_str(), a.path.as_str()))
+            .collect();
+        assert!(activity.contains(&("edit", "/project/src/lib.rs")));
+        assert!(activity.contains(&("write", "/project/src/new.rs")));
+        assert!(activity.contains(&("delete", "/project/src/old.rs")));
+        assert!(activity.contains(&("read", "/tmp/my shot.png")));
+    }
+
+    #[test]
+    fn async_exec_cell_id_settles_on_wait_completion_and_failure() {
+        let messages = parse(vec![
+            // Async cell 1: completes via item_completed + wait
+            json!({"type":"response_item","timestamp":2000,"payload":{
+                "type":"custom_tool_call","name":"exec","call_id":"exec-a",
+                "input":"await eval(load('run'))('slow-cmd');"
+            }}),
+            json!({"type":"response_item","timestamp":2100,"payload":{
+                "type":"custom_tool_call_output","call_id":"exec-a",
+                "output":"Script running with cell ID g2:8\nWall time 0.0 seconds\nOutput:\n"
+            }}),
+            json!({"type":"response_item","timestamp":2200,"payload":{
+                "type":"function_call","name":"wait","call_id":"wait-1",
+                "arguments":"{\"cell_id\":\"g2:8\",\"yield_time_ms\":1000}"
+            }}),
+            json!({"type":"response_item","timestamp":2300,"payload":{
+                "type":"function_call_output","call_id":"wait-1",
+                "output":"Script running with cell ID g2:8\nWall time 1.0 seconds\nOutput:\n"
+            }}),
+            json!({"type":"event_msg","timestamp":2400,"payload":{"type":"item_completed","item":{
+                "type":"CommandExecution","id":"exec-cmd-a","command":["/bin/zsh","-lc","slow-cmd"],
+                "cwd":"/project","status":"completed","aggregated_output":"finished\n","exit_code":0
+            }}}),
+            json!({"type":"response_item","timestamp":2500,"payload":{
+                "type":"function_call","name":"wait","call_id":"wait-2",
+                "arguments":"{\"cell_id\":\"g2:8\",\"yield_time_ms\":1000}"
+            }}),
+            json!({"type":"response_item","timestamp":2600,"payload":{
+                "type":"function_call_output","call_id":"wait-2",
+                "output":[{"type":"input_text","text":"Script completed\nWall time 0.0 seconds\nOutput:\n"},{"type":"input_text","text":"finished"}]
+            }}),
+            // Async cell 2: pure JS cell that fails on wait
+            json!({"type":"response_item","timestamp":3000,"payload":{
+                "type":"custom_tool_call","name":"exec","call_id":"exec-b",
+                "input":"await slowJs();"
+            }}),
+            json!({"type":"response_item","timestamp":3100,"payload":{
+                "type":"custom_tool_call_output","call_id":"exec-b",
+                "output":"Script running with cell ID 9\nWall time 1.0 seconds\nOutput:\n"
+            }}),
+            json!({"type":"response_item","timestamp":3200,"payload":{
+                "type":"function_call","name":"wait","call_id":"wait-3",
+                "arguments":"{\"cell_id\":\"9\",\"yield_time_ms\":1000}"
+            }}),
+            json!({"type":"response_item","timestamp":3300,"payload":{
+                "type":"function_call_output","call_id":"wait-3",
+                "output":[{"type":"input_text","text":"Script failed\nWall time 0.0 seconds\nOutput:\n"},{"type":"input_text","text":"Script error:\nTypeError: boom"}]
+            }}),
+        ]);
+
+        let tools: Vec<(&str, ToolPartStatus)> = messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .filter_map(|p| match p {
+                MessagePart::Tool { tool, state, .. } => Some((tool.as_str(), state.status)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tools,
+            vec![
+                ("bash", ToolPartStatus::Completed),
+                ("wait", ToolPartStatus::Completed),
+                ("wait", ToolPartStatus::Completed),
+                ("exec", ToolPartStatus::Error),
+                ("wait", ToolPartStatus::Error),
+            ]
+        );
+    }
+
+    #[test]
+    fn function_call_output_detects_tool_errors_and_preserves_benign_outputs() {
+        let messages = parse(vec![
+            json!({"type":"response_item","timestamp":2000,"payload":{"type":"function_call","name":"delegate_task","namespace":"mcp__t3_code","call_id":"c1","arguments":"{}"}}),
+            json!({"type":"response_item","timestamp":2001,"payload":{"type":"function_call_output","call_id":"c1","output":"Wall time: 0.1s\nOutput:\n{\"isError\":true,\"message\":\"denied\"}"}}),
+            json!({"type":"response_item","timestamp":2010,"payload":{"type":"function_call","name":"spawn_agent","namespace":"agents","call_id":"c2","arguments":"{}"}}),
+            json!({"type":"response_item","timestamp":2011,"payload":{"type":"function_call_output","call_id":"c2","output":"{\"error\":\"quota exceeded\"}"}}),
+            json!({"type":"response_item","timestamp":2020,"payload":{"type":"function_call","name":"send_message","namespace":"agents","call_id":"c3","arguments":"{}"}}),
+            json!({"type":"response_item","timestamp":2021,"payload":{"type":"function_call_output","call_id":"c3","output":"Error: agent not found"}}),
+            json!({"type":"response_item","timestamp":2030,"payload":{"type":"function_call","name":"exec_command","call_id":"c4","arguments":"{\"cmd\":\"false\"}"}}),
+            json!({"type":"response_item","timestamp":2031,"payload":{"type":"function_call_output","call_id":"c4","output":"Chunk ID: ab12\nWall time: 0.1 seconds\nProcess exited with code 1\nOriginal token count: 5\nOutput:\nfailed"}}),
+            json!({"type":"response_item","timestamp":2040,"payload":{"type":"function_call","name":"exec_command","call_id":"c5","arguments":"{\"cmd\":\"echo Error: harmless\"}"}}),
+            json!({"type":"response_item","timestamp":2041,"payload":{"type":"function_call_output","call_id":"c5","output":"Chunk ID: cd34\nWall time: 0.1 seconds\nProcess exited with code 0\nOriginal token count: 5\nOutput:\nError: harmless"}}),
+            json!({"type":"response_item","timestamp":2050,"payload":{"type":"function_call","name":"wait_agent","namespace":"agents","call_id":"c6","arguments":"{}"}}),
+            json!({"type":"response_item","timestamp":2051,"payload":{"type":"function_call_output","call_id":"c6","output":"{\"error\":null,\"timed_out\":false}"}}),
+        ]);
+
+        let states: Vec<(ToolPartStatus, bool)> = messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .filter_map(|p| match p {
+                MessagePart::Tool { state, .. } => Some((state.status, state.error.is_some())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            states,
+            vec![
+                (ToolPartStatus::Error, true),
+                (ToolPartStatus::Error, true),
+                (ToolPartStatus::Error, true),
+                (ToolPartStatus::Error, true),
+                (ToolPartStatus::Completed, false),
+                (ToolPartStatus::Completed, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn subagent_and_collab_items_enrich_function_calls_without_duplicating() {
+        let messages = parse(vec![
+            json!({"type":"response_item","timestamp":2000,"payload":{
+                "type":"function_call","name":"spawn_agent","namespace":"agents","call_id":"call-spawn",
+                "arguments":"{\"task_name\":\"check_packs\"}"
+            }}),
+            json!({"type":"event_msg","timestamp":2001,"payload":{"type":"item_completed","item":{
+                "type":"SubAgentActivity","id":"call-spawn","kind":"started",
+                "agent_thread_id":"01a26a0d-0000-7000-8000-000000000001","agent_path":"/root/check_packs",
+                "model":"gpt-6.3-astra","reasoning_effort":"high"
+            }}}),
+            json!({"type":"response_item","timestamp":2002,"payload":{
+                "type":"function_call_output","call_id":"call-spawn",
+                "output":"{\"task_name\":\"/root/check_packs\",\"nickname\":\"Carson\"}"
+            }}),
+            json!({"type":"response_item","timestamp":2100,"payload":{
+                "type":"function_call","name":"wait_agent","namespace":"agents","call_id":"call-wait",
+                "arguments":"{\"timeout_ms\":18000}"
+            }}),
+            json!({"type":"event_msg","timestamp":2101,"payload":{"type":"item_completed","item":{
+                "type":"CollabAgentToolCall","id":"call-wait","tool":"wait","status":"completed",
+                "sender_thread_id":"parent","receiver_thread_ids":[],"receiver_agents":[],"agents_states":{}
+            }}}),
+            json!({"type":"response_item","timestamp":2102,"payload":{
+                "type":"function_call_output","call_id":"call-wait",
+                "output":"{\"message\":\"Wait completed.\",\"timed_out\":false}"
+            }}),
+            json!({"type":"event_msg","timestamp":2200,"payload":{"type":"item_completed","item":{
+                "type":"SubAgentActivity","id":"subagent-completed-1","kind":"completed",
+                "agent_thread_id":"01a26a0d-0000-7000-8000-000000000001","agent_path":"/root/check_packs"
+            }}}),
+        ]);
+
+        let tools: Vec<(&str, &ToolState)> = messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .filter_map(|p| match p {
+                MessagePart::Tool { tool, state, .. } => Some((tool.as_str(), state.as_ref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].0, "subagent");
+        assert_eq!(tools[0].1.status, ToolPartStatus::Completed);
+        assert_eq!(
+            tools[0].1.metadata.as_ref().unwrap()["agent_thread_id"],
+            "01a26a0d-0000-7000-8000-000000000001"
+        );
+        assert!(
+            tools[0].1.output.as_ref().unwrap()[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Carson")
+        );
+        assert_eq!(tools[1].0, "agents.wait_agent");
+        assert_eq!(tools[1].1.status, ToolPartStatus::Completed);
+        assert!(
+            tools[1].1.output.as_ref().unwrap()[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Wait completed.")
         );
     }
 }

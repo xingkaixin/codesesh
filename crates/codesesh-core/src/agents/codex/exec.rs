@@ -35,6 +35,19 @@ pub fn patch_text(args: &Value) -> &str {
         .unwrap_or("")
 }
 
+pub fn running_cell_id(value: &Value) -> Option<String> {
+    let first_text = match value {
+        Value::String(text) => text.as_str(),
+        Value::Array(items) => items
+            .iter()
+            .find_map(|item| item.as_str().or_else(|| item["text"].as_str()))?,
+        _ => return None,
+    };
+    let rest = first_text.strip_prefix("Script running with cell ID ")?;
+    let id = rest.split_whitespace().next()?.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
 pub fn output(value: &Value, time: f64) -> (Value, ToolPartStatus) {
     static ENVELOPE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^Script (?:completed|failed)\nWall time [^\n]*\nOutput:\n?").unwrap()
@@ -47,7 +60,7 @@ pub fn output(value: &Value, time: f64) -> (Value, ToolPartStatus) {
         .iter()
         .find_map(|item| item.as_str().or_else(|| item["text"].as_str()))
         .unwrap_or("");
-    let status = if first_text.starts_with("Script failed\n") {
+    let status = if first_text.starts_with("Script failed\n") || first_text == "Script failed" {
         ToolPartStatus::Error
     } else if first_text.starts_with("Script running with cell ID ") {
         ToolPartStatus::Running
@@ -93,10 +106,15 @@ pub fn decode(input: &Value) -> Vec<ExecInnerCall> {
     let Some(input) = input.as_str().filter(|input| input.contains("tools.")) else {
         return Vec::new();
     };
+    let code_mask = code_byte_mask(input);
     let mut scope = HashMap::new();
     let mut pos = 0;
     while let Some(capture) = ASSIGN.captures_at(input, pos) {
-        pos = capture.get(0).unwrap().end();
+        let matched = capture.get(0).unwrap();
+        pos = matched.end();
+        if !code_mask[matched.start()] {
+            continue;
+        }
         let mut reader = Reader::new(input, pos, &scope);
         if let Some(value) = reader.value(0) {
             pos = reader.pos;
@@ -108,7 +126,11 @@ pub fn decode(input: &Value) -> Vec<ExecInnerCall> {
     let mut calls = Vec::new();
     pos = 0;
     while let Some(capture) = CALL.captures_at(input, pos) {
-        pos = capture.get(0).unwrap().end();
+        let matched = capture.get(0).unwrap();
+        pos = matched.end();
+        if !code_mask[matched.start()] {
+            continue;
+        }
         let mut reader = Reader::new(input, pos, &scope);
         if let Some(args) = reader.value(0) {
             calls.push(ExecInnerCall {
@@ -119,6 +141,94 @@ pub fn decode(input: &Value) -> Vec<ExecInnerCall> {
         }
     }
     calls
+}
+
+// Marks bytes outside JS comments and string/template literal text so `store("cmd", `...tools.exec_command(...)...`)`
+// helper definitions are not mistaken for executed calls.
+fn code_byte_mask(src: &str) -> Vec<bool> {
+    let bytes = src.as_bytes();
+    let mut mask = vec![false; bytes.len()];
+    let mut i = 0;
+    // Stack of brace depths for active `${ ... }` template interpolations.
+    let mut template_expr_depths: Vec<usize> = Vec::new();
+    let mut brace_depth = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+            quote @ (b'\'' | b'"') => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    let done = bytes[i] == quote;
+                    i += 1;
+                    if done {
+                        break;
+                    }
+                }
+            }
+            b'`' => {
+                i = scan_template_literal(bytes, i + 1, &mut template_expr_depths, brace_depth);
+            }
+            b'{' => {
+                mask[i] = true;
+                brace_depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                mask[i] = true;
+                if template_expr_depths.last().copied() == Some(brace_depth) {
+                    template_expr_depths.pop();
+                    i = scan_template_literal(bytes, i + 1, &mut template_expr_depths, brace_depth);
+                } else {
+                    brace_depth = brace_depth.saturating_sub(1);
+                    i += 1;
+                }
+            }
+            _ => {
+                mask[i] = true;
+                i += 1;
+            }
+        }
+    }
+    mask
+}
+
+fn scan_template_literal(
+    bytes: &[u8],
+    mut i: usize,
+    template_expr_depths: &mut Vec<usize>,
+    brace_depth: usize,
+) -> usize {
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[i] == b'`' {
+            return i + 1;
+        }
+        if bytes[i] == b'$' && bytes.get(i + 1) == Some(&b'{') {
+            template_expr_depths.push(brace_depth);
+            return i + 2;
+        }
+        i += 1;
+    }
+    i
 }
 
 struct Reader<'a> {

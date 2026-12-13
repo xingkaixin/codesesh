@@ -649,3 +649,267 @@ fn checkpoints_resume_lines_containing_invalid_utf8() {
         serde_json::to_value(&full_after_tail).unwrap()
     );
 }
+
+#[test]
+fn agent_message_extracts_plaintext_skips_encrypted_and_deduplicates_child_merge() {
+    let root = tempfile::tempdir().unwrap();
+    let sessions = root.path().join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    let parent = "019e0000-0000-7000-8000-000000000011";
+    let child = "019f0000-0000-7000-8000-000000000012";
+
+    let parent_lines = [
+        serde_json::json!({"type":"session_meta","timestamp":1000,"payload":{"id":parent,"cwd":"/work"}}),
+        serde_json::json!({"type":"response_item","timestamp":1500,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Verify packs"}]}}),
+        serde_json::json!({"type":"event_msg","timestamp":2000,"payload":{"type":"item_completed","item":{
+            "type":"SubAgentActivity","id":"call-spawn","kind":"started",
+            "agent_thread_id":child,"agent_path":"/root/check_packs"
+        }}}),
+        serde_json::json!({"type":"response_item","timestamp":2100,"payload":{
+            "type":"agent_message","id":"amsg-enc","author":"/root/check_packs","recipient":"/root",
+            "content":[
+                {"type":"input_text","text":"Message Type: MESSAGE\nTask name: /root\nSender: /root/check_packs\nPayload:\n"},
+                {"type":"encrypted_content","encrypted_content":"gAAAAABsecret"}
+            ]
+        }}),
+        serde_json::json!({"type":"response_item","timestamp":2200,"payload":{
+            "type":"agent_message","id":"amsg-plain","author":"/root/check_packs","recipient":"/root",
+            "content":[
+                {"type":"input_text","text":"Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/check_packs\nPayload:\nVerified all three packs."}
+            ]
+        }}),
+    ];
+    std::fs::write(
+        sessions.join(format!("rollout-2026-01-01-{parent}.jsonl")),
+        parent_lines
+            .iter()
+            .map(|r| format!("{r}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+
+    let child_lines = [
+        serde_json::json!({"type":"session_meta","timestamp":2000,"payload":{
+            "id":child,"cwd":"/work","thread_source":"subagent","parent_thread_id":parent,"agent_nickname":"Carson"
+        }}),
+        serde_json::json!({"type":"response_item","timestamp":2200,"payload":{
+            "type":"message","role":"assistant","phase":"final_answer",
+            "content":[{"type":"output_text","text":"Verified all three packs."}]
+        }}),
+    ];
+    std::fs::write(
+        sessions.join(format!("rollout-2026-01-01-{child}.jsonl")),
+        child_lines
+            .iter()
+            .map(|r| format!("{r}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+
+    let parsed = scan(root.path(), &Pricing::bundled()).unwrap();
+    let parent_session = parsed
+        .iter()
+        .find(|s| s.head.reference.session_id == parent)
+        .unwrap();
+    let agent_msgs: Vec<&Message> = parent_session
+        .detail
+        .messages
+        .iter()
+        .filter(|m| m.automated == Some(true))
+        .collect();
+    assert_eq!(agent_msgs.len(), 1);
+    assert_eq!(agent_msgs[0].role, Role::Assistant);
+    assert_eq!(agent_msgs[0].nickname.as_deref(), Some("check_packs"));
+    assert_eq!(agent_msgs[0].subagent_id.as_deref(), Some(child));
+    assert!(matches!(
+        &agent_msgs[0].parts[0],
+        MessagePart::Text { text, .. } if text == "Verified all three packs."
+    ));
+    // Child merge must not duplicate the final answer already present via agent_message.
+    let final_occurrences = parent_session
+        .detail
+        .messages
+        .iter()
+        .flat_map(|m| &m.parts)
+        .filter(
+            |p| matches!(p, MessagePart::Text { text, .. } if text == "Verified all three packs."),
+        )
+        .count();
+    assert_eq!(final_occurrences, 1);
+}
+
+#[test]
+fn thread_settings_applied_updates_model_in_parser_and_child_summary() {
+    let root = tempfile::tempdir().unwrap();
+    let sessions = root.path().join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    let parent = "019e0000-0000-7000-8000-000000000021";
+    let child = "019f0000-0000-7000-8000-000000000022";
+
+    let parent_lines = [
+        serde_json::json!({"type":"session_meta","timestamp":1000,"payload":{"id":parent,"cwd":"/work"}}),
+        serde_json::json!({"type":"event_msg","timestamp":1100,"payload":{
+            "type":"thread_settings_applied","thread_settings":{"model":"gpt-5.5","service_tier":"priority"}
+        }}),
+        serde_json::json!({"type":"response_item","timestamp":1200,"payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hi"}]}}),
+        serde_json::json!({"type":"event_msg","timestamp":1300,"payload":{
+            "type":"token_count","info":{"total_token_usage":{"total_tokens":1100},"last_token_usage":{"input_tokens":1000,"output_tokens":100}}
+        }}),
+    ];
+    std::fs::write(
+        sessions.join(format!("rollout-2026-01-01-{parent}.jsonl")),
+        parent_lines
+            .iter()
+            .map(|r| format!("{r}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+
+    let child_lines = [
+        serde_json::json!({"type":"session_meta","timestamp":1500,"payload":{
+            "id":child,"cwd":"/work","thread_source":"subagent","parent_thread_id":parent
+        }}),
+        serde_json::json!({"type":"event_msg","timestamp":1600,"payload":{
+            "type":"thread_settings_applied","thread_settings":{"model":"gpt-5.5"}
+        }}),
+        serde_json::json!({"type":"event_msg","timestamp":1700,"payload":{
+            "type":"token_count","info":{"total_token_usage":{"total_tokens":1100},"last_token_usage":{"input_tokens":1000,"output_tokens":100}}
+        }}),
+    ];
+    std::fs::write(
+        sessions.join(format!("rollout-2026-01-01-{child}.jsonl")),
+        child_lines
+            .iter()
+            .map(|r| format!("{r}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+
+    let pricing = Pricing::bundled();
+    let tokens = serde_json::from_value(serde_json::json!({"input":1000,"output":100})).unwrap();
+    let standard = pricing.estimate(Some("gpt-5.5"), &tokens, 0.0).unwrap();
+    let scanned = scan(root.path(), &pricing).unwrap();
+    let parent_session = scanned
+        .iter()
+        .find(|s| s.head.reference.session_id == parent)
+        .unwrap();
+    let child_session = scanned
+        .iter()
+        .find(|s| s.head.reference.session_id == child)
+        .unwrap();
+    assert_eq!(
+        parent_session.head.model_usage.as_ref().unwrap()["gpt-5.5"],
+        1100.0
+    );
+    assert_eq!(
+        child_session.head.model_usage.as_ref().unwrap()["gpt-5.5"],
+        1100.0
+    );
+    assert!((child_session.head.stats.total_cost - standard).abs() < 1e-8);
+    // Parent priority (2.5x) + child standard (1.0x) merged into parent detail head.
+    assert!((parent_session.detail.head.stats.total_cost - standard * 3.5).abs() < 1e-8);
+}
+
+#[test]
+fn forked_subagent_title_prefers_child_prompt_and_falls_back_gracefully() {
+    let root = tempfile::tempdir().unwrap();
+    let parent = "019e0000-0000-7000-8000-000000000031";
+    let child_with_prompt = "019f0000-0000-7000-8000-000000000032";
+    let child_encrypted_only = "019f0000-0000-7000-8000-000000000033";
+
+    let mut lines_with_prompt = vec![
+        serde_json::json!({"type":"session_meta","timestamp":2000,"payload":{
+            "id":child_with_prompt,"forked_from_id":parent,"cwd":"/work",
+            "thread_source":"subagent","parent_thread_id":parent,"subagent_history_start_ordinal":25
+        }}),
+        serde_json::json!({"type":"turn_context","timestamp":1000,"payload":{"turn_id":"019e0000-0001-7000-8000-000000000031","model":"gpt-5"}}),
+        serde_json::json!({"type":"response_item","timestamp":1001,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Parent prompt"}]}}),
+    ];
+    // Pad past line_index 20 to verify child prompt works beyond the 20-line window.
+    for i in 0..22 {
+        lines_with_prompt.push(serde_json::json!({
+            "type":"response_item","timestamp":1100 + i,"payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Parent turn"}]}
+        }));
+    }
+    lines_with_prompt.extend([
+        serde_json::json!({"type":"turn_context","timestamp":2100,"payload":{"turn_id":"019f0000-0001-7000-8000-000000000032","model":"gpt-5"}}),
+        serde_json::json!({"type":"response_item","timestamp":2101,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Child specific task"}]}}),
+    ]);
+    let p1 = root
+        .path()
+        .join(format!("rollout-2026-01-01-{child_with_prompt}.jsonl"));
+    std::fs::write(
+        &p1,
+        lines_with_prompt
+            .iter()
+            .map(|r| format!("{r}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let d1 = parse(&p1, &HashMap::new(), &Pricing::bundled())
+        .unwrap()
+        .unwrap();
+    assert_eq!(d1.head.title, "Child specific task");
+
+    let lines_encrypted = [
+        serde_json::json!({"type":"session_meta","timestamp":2000,"payload":{
+            "id":child_encrypted_only,"forked_from_id":parent,"cwd":"/work",
+            "thread_source":"subagent","parent_thread_id":parent,"subagent_history_start_ordinal":3
+        }}),
+        serde_json::json!({"type":"turn_context","timestamp":1000,"payload":{"turn_id":"019e0000-0001-7000-8000-000000000031","model":"gpt-5"}}),
+        serde_json::json!({"type":"response_item","timestamp":1001,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Parent prompt fallback"}]}}),
+        serde_json::json!({"type":"turn_context","timestamp":2100,"payload":{"turn_id":"019f0000-0001-7000-8000-000000000033","model":"gpt-5"}}),
+        serde_json::json!({"type":"response_item","timestamp":2101,"payload":{
+            "type":"agent_message","author":"/root","recipient":"/root/sub",
+            "content":[
+                {"type":"input_text","text":"Message Type: NEW_TASK\nTask name: /root/sub\nSender: /root\nPayload:\n"},
+                {"type":"encrypted_content","encrypted_content":"gAAAAAB"}
+            ]
+        }}),
+    ];
+    let p2 = root
+        .path()
+        .join(format!("rollout-2026-01-01-{child_encrypted_only}.jsonl"));
+    std::fs::write(
+        &p2,
+        lines_encrypted
+            .iter()
+            .map(|r| format!("{r}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let d2 = parse(&p2, &HashMap::new(), &Pricing::bundled())
+        .unwrap()
+        .unwrap();
+    assert_eq!(d2.head.title, "Parent prompt fallback");
+}
+
+#[test]
+fn checkpoints_match_full_parse_across_item_completed_and_async_cells() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root
+        .path()
+        .join("rollout-2026-01-01T00-00-00-00000000-0000-0000-0000-000000000044.jsonl");
+    let pricing = Pricing::bundled();
+    let records = [
+        serde_json::json!({"type":"session_meta","timestamp":1000,"payload":{"cwd":"/work"}}),
+        serde_json::json!({"type":"event_msg","timestamp":1100,"payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-5"}}}),
+        serde_json::json!({"type":"response_item","timestamp":2000,"payload":{"type":"custom_tool_call","name":"exec","call_id":"e1","input":"await eval(load('cmd'))('ls');"}}),
+        serde_json::json!({"type":"event_msg","timestamp":2100,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-1","command":["/bin/zsh","-lc","ls"],"cwd":"file:///work","status":"completed","aggregated_output":"a.rs","exit_code":0}}}),
+        serde_json::json!({"type":"response_item","timestamp":2200,"payload":{"type":"custom_tool_call_output","call_id":"e1","output":"Script completed\nWall time 0.1 seconds\nOutput:\na.rs"}}),
+        serde_json::json!({"type":"response_item","timestamp":3000,"payload":{"type":"custom_tool_call","name":"exec","call_id":"e2","input":"await bg();"}}),
+        serde_json::json!({"type":"response_item","timestamp":3100,"payload":{"type":"custom_tool_call_output","call_id":"e2","output":"Script running with cell ID 5\nWall time 1.0 seconds\nOutput:\n"}}),
+        serde_json::json!({"type":"response_item","timestamp":3200,"payload":{"type":"function_call","name":"wait","call_id":"w1","arguments":"{\"cell_id\":\"5\"}"}}),
+        serde_json::json!({"type":"response_item","timestamp":3300,"payload":{"type":"function_call_output","call_id":"w1","output":"Script completed\nWall time 0.0 seconds\nOutput:\ndone"}}),
+    ];
+    let mut checkpoints = Checkpoints::default();
+    let mut file = File::create(&path).unwrap();
+    for record in &records {
+        writeln!(file, "{record}").unwrap();
+        file.flush().unwrap();
+        assert_eq!(
+            checkpoints.parse(&path, &HashMap::new(), &pricing).unwrap(),
+            parse(&path, &HashMap::new(), &pricing).unwrap()
+        );
+    }
+}
