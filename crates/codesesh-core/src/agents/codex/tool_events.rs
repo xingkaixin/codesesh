@@ -300,15 +300,15 @@ impl ToolEvents {
         if !session_ids.is_empty() {
             mentions_session = true;
         }
-        let exact_pair = running_bash.len() == session_ids.len();
-        if !finalize && !exact_pair {
+        let unique_pair = running_bash.len() == 1 && session_ids.len() == 1;
+        if !finalize && !unique_pair {
             return;
         }
         if !mentions_session {
             return;
         }
         for (index, (cmd, pos)) in running_bash.iter().enumerate() {
-            let process_id = exact_pair.then(|| session_ids[index].clone());
+            let process_id = unique_pair.then(|| session_ids[index].clone());
             if process_id.is_some() || (finalize && cmd.is_some()) {
                 self.pending_background_bash.push(BackgroundBash {
                     process_id,
@@ -588,9 +588,15 @@ impl ToolEvents {
             .active_exec
             .as_ref()
             .map(|scope| scope.decoded.as_slice());
-        if let Some(index) =
-            find_pending_match(&self.pending, &kind, &part, messages, active_decoded)
-        {
+        if let Some(index) = find_pending_match(
+            &self.pending,
+            &self.pending_background_bash,
+            incoming_pid.as_deref(),
+            &kind,
+            &part,
+            messages,
+            active_decoded,
+        ) {
             let (msg_idx, part_idx) = self.pending.remove(index).position;
             self.pending_background_bash
                 .retain(|entry| entry.position != (msg_idx, part_idx));
@@ -671,6 +677,8 @@ impl ToolEvents {
 
 fn find_pending_match(
     pending: &[PendingTool],
+    pending_background_bash: &[BackgroundBash],
+    incoming_pid: Option<&str>,
     kind: &PendingKind,
     part: &MessagePart,
     messages: &[Message],
@@ -683,6 +691,13 @@ fn find_pending_match(
         return None;
     };
     let incoming_input = incoming.input.as_ref();
+    let bound_different_pid = |pos: Position| {
+        incoming_pid.is_some_and(|pid| {
+            pending_background_bash.iter().any(|bg| {
+                bg.position == pos && bg.process_id.as_deref().is_some_and(|bound| bound != pid)
+            })
+        })
+    };
 
     let scopes: [Option<&[Position]>; 2] = match active_decoded {
         Some(decoded) if !decoded.is_empty() => [Some(decoded), None],
@@ -690,8 +705,10 @@ fn find_pending_match(
     };
 
     for scope in scopes {
-        let candidates =
-            |filter_pos: Position| scope.is_none_or(|positions| positions.contains(&filter_pos));
+        let candidates = |filter_pos: Position| {
+            scope.is_none_or(|positions| positions.contains(&filter_pos))
+                && !bound_different_pid(filter_pos)
+        };
         let is_running = |pos: Position| {
             matches!(
                 messages.get(pos.0).and_then(|m| m.parts.get(pos.1)),
@@ -1929,6 +1946,21 @@ mod tests {
             json!({"type":"response_item","timestamp":2605,"payload":{"type":"custom_tool_call_output","call_id":"exec-concurrent-pwd","output":"Script completed\nWall time 0.1 seconds\nOutput:\n/work2"}}),
             json!({"type":"response_item","timestamp":2606,"payload":{"type":"function_call","name":"wait","call_id":"wait-running-pid","arguments":"{\"cell_id\":\"58\"}"}}),
             json!({"type":"response_item","timestamp":2607,"payload":{"type":"function_call_output","call_id":"wait-running-pid","output":"Script completed\nWall time 0.2 seconds\nOutput:\n"}}),
+            // S14: Dynamic bash already bound to PID 91001 in a running cell must not be stolen
+            // by an unrelated opaque exec CommandExecution with a different PID (91999).
+            json!({"type":"response_item","timestamp":2700,"payload":{"type":"custom_tool_call","name":"exec","call_id":"exec-bound-dyn","input":"const cmd = load('cmd'); await tools.exec_command({ cmd });"}}),
+            json!({"type":"response_item","timestamp":2701,"payload":{"type":"custom_tool_call_output","call_id":"exec-bound-dyn","output":[{"type":"input_text","text":"Script running with cell ID 59\nWall time 0.1 seconds\nOutput:\n"},{"type":"input_text","text":"{\"session_id\":91001}"}]}}),
+            json!({"type":"response_item","timestamp":2702,"payload":{"type":"custom_tool_call","name":"exec","call_id":"exec-opaque-pwd","input":"await eval(load('run_pwd'))();"}}),
+            json!({"type":"event_msg","timestamp":2703,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-opaque-pwd-done","process_id":"91999","command":["/bin/zsh","-lc","pwd"],"cwd":"file:///work","status":"completed","aggregated_output":"/opaque-work","exit_code":0}}}),
+            json!({"type":"response_item","timestamp":2704,"payload":{"type":"custom_tool_call_output","call_id":"exec-opaque-pwd","output":"Script completed\nWall time 0.1 seconds\nOutput:\n/opaque-work"}}),
+            json!({"type":"event_msg","timestamp":2705,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-bound-dyn-done","process_id":"91001","command":["/bin/zsh","-lc","dyn-a"],"cwd":"file:///work","status":"completed","aggregated_output":"dyn-a-done","exit_code":0}}}),
+            json!({"type":"response_item","timestamp":2706,"payload":{"type":"function_call","name":"wait","call_id":"wait-bound-dyn","arguments":"{\"cell_id\":\"59\"}"}}),
+            json!({"type":"response_item","timestamp":2707,"payload":{"type":"function_call_output","call_id":"wait-bound-dyn","output":"Script completed\nWall time 0.2 seconds\nOutput:\n"}}),
+            // S15: Two commands whose session IDs are printed in reverse order must match by command text, not swapped PIDs.
+            json!({"type":"response_item","timestamp":2800,"payload":{"type":"custom_tool_call","name":"exec","call_id":"exec-rev-two","input":"await tools.exec_command({ cmd: \"rev-a\" }); await tools.exec_command({ cmd: \"rev-b\" });"}}),
+            json!({"type":"response_item","timestamp":2801,"payload":{"type":"custom_tool_call_output","call_id":"exec-rev-two","output":"Script completed\nWall time 0.1 seconds\nOutput:\n{\"session_id\":92002}\n{\"session_id\":92001}"}}),
+            json!({"type":"event_msg","timestamp":2802,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-rev-a-done","process_id":"92001","command":["/bin/zsh","-lc","rev-a"],"cwd":"file:///work","status":"completed","aggregated_output":"out-rev-a","exit_code":0}}}),
+            json!({"type":"event_msg","timestamp":2803,"payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-rev-b-done","process_id":"92002","command":["/bin/zsh","-lc","rev-b"],"cwd":"file:///work","status":"completed","aggregated_output":"out-rev-b","exit_code":0}}}),
         ]);
 
         let tools: Vec<(&str, Option<&str>, &ToolState)> = messages
@@ -1944,7 +1976,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(tools.len(), 15);
+        assert_eq!(tools.len(), 20);
         assert_eq!(tools[0].0, "bash");
         assert_eq!(tools[0].1, Some("call-direct"));
         assert_eq!(tools[0].2.output.as_ref().unwrap()[0]["text"], "all passed");
@@ -1988,6 +2020,30 @@ mod tests {
         assert_eq!(tools[13].2.output.as_ref().unwrap()[0]["text"], "/work2");
         assert_eq!(tools[14].0, "wait");
         assert_eq!(tools[14].1, Some("wait-running-pid"));
+        assert_eq!(tools[15].0, "bash");
+        assert_eq!(tools[15].1, Some("exec-bound-dyn"));
+        assert_eq!(tools[15].2.input.as_ref().unwrap()["cmd"], "dyn-a");
+        assert_eq!(
+            tools[15].2.output.as_ref().unwrap()[0]["text"],
+            "dyn-a-done"
+        );
+        assert_eq!(tools[16].0, "bash");
+        assert_eq!(tools[16].1, Some("exec-opaque-pwd-done"));
+        assert_eq!(tools[16].2.input.as_ref().unwrap()["cmd"], "pwd");
+        assert_eq!(
+            tools[16].2.output.as_ref().unwrap()[0]["text"],
+            "/opaque-work"
+        );
+        assert_eq!(tools[17].0, "wait");
+        assert_eq!(tools[17].1, Some("wait-bound-dyn"));
+        assert_eq!(tools[18].0, "bash");
+        assert_eq!(tools[18].1, Some("exec-rev-two#0"));
+        assert_eq!(tools[18].2.input.as_ref().unwrap()["cmd"], "rev-a");
+        assert_eq!(tools[18].2.output.as_ref().unwrap()[0]["text"], "out-rev-a");
+        assert_eq!(tools[19].0, "bash");
+        assert_eq!(tools[19].1, Some("exec-rev-two"));
+        assert_eq!(tools[19].2.input.as_ref().unwrap()["cmd"], "rev-b");
+        assert_eq!(tools[19].2.output.as_ref().unwrap()[0]["text"], "out-rev-b");
     }
 
     #[test]
