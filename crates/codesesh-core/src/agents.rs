@@ -4,7 +4,7 @@ pub(crate) fn parser_version(agent: &str) -> &'static str {
     } else if agent == "grok" {
         "rust-parser-v13"
     } else if agent == "codex" {
-        "rust-parser-v11"
+        "rust-parser-v12"
     } else if agent == "pi" {
         "rust-parser-v10"
     } else if agent == "opencode" {
