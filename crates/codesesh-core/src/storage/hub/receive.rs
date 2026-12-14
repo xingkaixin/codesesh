@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(test)]
+pub(super) static DELTA_FAST_PATH_HITS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 fn namespace(head: &mut SessionHead, node: &str) -> Result<()> {
     ensure!(
         head.reference.source_node_id == crate::model::LOCAL_SOURCE_NODE_ID,
@@ -199,33 +203,88 @@ fn apply_operation(
             drop(payload);
             let mut session = captured.into_parsed()?;
             namespace(&mut session.head, node)?;
-            if let Some(base) = base
-                && !extend_from_base(tx, &mut session, base)?
-            {
-                // This Hub no longer holds the state the delta extends; the Worker resends the Agent.
-                super::tasks::queue_rescan(
-                    tx,
-                    node,
-                    std::slice::from_ref(&session.head.reference.agent_name),
-                    "Session update did not match the Hub copy",
-                )?;
-                tx.execute("INSERT INTO hub_orphans VALUES(?,?,?,?) ON CONFLICT(node_id,agent,session_id) DO UPDATE SET payload=excluded.payload",params![node,session.head.reference.agent_name,session.head.reference.session_id,serde_json::to_string(operation)?])?;
-                if data.is_none() {
-                    tx.execute(
-                        "DELETE FROM hub_chunks WHERE node_id=? AND stream_id=? AND transfer_id=?",
-                        params![node, stream, transfer_id],
-                    )?;
-                }
-                return Ok(None);
-            }
             session.detail.head = session.head.clone();
             for activity in &mut session.detail.file_activity {
                 activity.project_identity_key = session.head.project_identity.key.clone();
                 activity.reference = session.head.reference.clone();
             }
-            crate::storage::reprice::reprice_session(&mut session, pricing);
             let reference = session.head.reference.clone();
-            Cache::write_sessions(tx, &[session], &[], None, None, reclaim_connection)?;
+            let mut applied_delta = false;
+            if let Some(base) = base {
+                match inspect_delta_base(tx, &reference, base)? {
+                    DeltaCheck::Mismatch => {
+                        // This Hub no longer holds the state the delta extends; the Worker resends the Agent.
+                        super::tasks::queue_rescan(
+                            tx,
+                            node,
+                            std::slice::from_ref(&reference.agent_name),
+                            "Session update did not match the Hub copy",
+                        )?;
+                        tx.execute("INSERT INTO hub_orphans VALUES(?,?,?,?) ON CONFLICT(node_id,agent,session_id) DO UPDATE SET payload=excluded.payload",params![node,reference.agent_name,reference.session_id,serde_json::to_string(operation)?])?;
+                        if data.is_none() {
+                            tx.execute(
+                                "DELETE FROM hub_chunks WHERE node_id=? AND stream_id=? AND transfer_id=?",
+                                params![node, stream, transfer_id],
+                            )?;
+                        }
+                        return Ok(None);
+                    }
+                    DeltaCheck::Fast {
+                        keep,
+                        previous_count,
+                        previous_title,
+                        prefix_digest,
+                        stored_pricing,
+                        existing_has_merged_pricing_models,
+                    } => {
+                        if let Some(delta_pricing) = crate::storage::reprice::reprice_delta_tail(
+                            tx,
+                            &mut session,
+                            keep,
+                            previous_count,
+                            stored_pricing,
+                            existing_has_merged_pricing_models,
+                            pricing,
+                        )? {
+                            Cache::write_delta_session(
+                                tx,
+                                &session,
+                                keep,
+                                previous_count,
+                                &previous_title,
+                                prefix_digest,
+                                delta_pricing,
+                                reclaim_connection,
+                            )?;
+                            #[cfg(test)]
+                            DELTA_FAST_PATH_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            applied_delta = true;
+                        }
+                    }
+                    DeltaCheck::Fallback => {}
+                }
+                if !applied_delta && !extend_from_base(tx, &mut session, base)? {
+                    super::tasks::queue_rescan(
+                        tx,
+                        node,
+                        std::slice::from_ref(&reference.agent_name),
+                        "Session update did not match the Hub copy",
+                    )?;
+                    tx.execute("INSERT INTO hub_orphans VALUES(?,?,?,?) ON CONFLICT(node_id,agent,session_id) DO UPDATE SET payload=excluded.payload",params![node,reference.agent_name,reference.session_id,serde_json::to_string(operation)?])?;
+                    if data.is_none() {
+                        tx.execute(
+                            "DELETE FROM hub_chunks WHERE node_id=? AND stream_id=? AND transfer_id=?",
+                            params![node, stream, transfer_id],
+                        )?;
+                    }
+                    return Ok(None);
+                }
+            }
+            if !applied_delta {
+                session.detail.head = session.head.clone();
+                crate::storage::reprice::reprice_session(&mut session, pricing);
+                Cache::write_sessions(tx, &[session], &[], None, None, reclaim_connection)?;
+            }
             match messages {
                 Some(state) => tx.execute(
                     "INSERT OR REPLACE INTO hub_message_bases VALUES(?,?,?,?,?)",
@@ -281,6 +340,160 @@ fn apply_operation(
             Ok(Some(reference))
         }
     }
+}
+
+enum DeltaCheck {
+    Mismatch,
+    Fast {
+        keep: usize,
+        previous_count: usize,
+        previous_title: String,
+        prefix_digest: String,
+        stored_pricing: Option<crate::storage::reprice::PricingState>,
+        existing_has_merged_pricing_models: bool,
+    },
+    Fallback,
+}
+
+/// Validates a delta base against Hub state without loading prefix message bodies.
+fn inspect_delta_base(
+    tx: &Transaction<'_>,
+    reference: &SessionReference,
+    base: &crate::sync::SnapshotBase,
+) -> Result<DeltaCheck> {
+    let stored: Option<(u32, String)> = tx
+        .query_row(
+            "SELECT message_count,digest FROM hub_message_bases WHERE node_id=? AND agent=? AND session_id=?",
+            params![
+                reference.source_node_id,
+                reference.agent_name,
+                reference.session_id
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if base.keep > base.previous.count
+        || stored.as_ref() != Some(&(base.previous.count, base.previous.digest.clone()))
+    {
+        return Ok(DeltaCheck::Mismatch);
+    }
+    let Some((previous_title, raw_meta, existing_has_merged_pricing_models)): Option<(
+        String,
+        Option<String>,
+        bool,
+    )> = tx
+        .query_row(
+            "SELECT title,meta_json,has_merged_pricing_models FROM sessions \
+             WHERE source_node_id=? AND agent_name=? AND session_id=? AND publication_id IS NULL",
+            params![
+                reference.source_node_id,
+                reference.agent_name,
+                reference.session_id
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+    else {
+        return Ok(DeltaCheck::Mismatch);
+    };
+    let Some(indexed_count): Option<i64> = tx
+        .query_row(
+            "SELECT indexed_message_count FROM session_documents \
+             WHERE source_node_id=? AND agent_name=? AND session_id=?",
+            params![
+                reference.source_node_id,
+                reference.agent_name,
+                reference.session_id
+            ],
+            |r| r.get(0),
+        )
+        .optional()?
+    else {
+        return Ok(DeltaCheck::Mismatch);
+    };
+    let expected_count = i64::from(base.previous.count);
+    if indexed_count != expected_count {
+        return Ok(DeltaCheck::Mismatch);
+    }
+    let (row_count, min_index, max_index): (i64, Option<i64>, Option<i64>) = tx.query_row(
+        "SELECT COUNT(*), MIN(message_index), MAX(message_index) FROM messages \
+         WHERE source_node_id=? AND agent_name=? AND session_id=?",
+        params![
+            reference.source_node_id,
+            reference.agent_name,
+            reference.session_id
+        ],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if row_count != expected_count {
+        return Ok(DeltaCheck::Mismatch);
+    }
+    if base.previous.count > 0 && (min_index != Some(0) || max_index != Some(expected_count - 1)) {
+        return Ok(DeltaCheck::Fallback);
+    }
+    if base.keep == 0 {
+        return Ok(DeltaCheck::Fallback);
+    }
+    let pending: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pending_reindex WHERE source_node_id=? AND agent_name=? AND session_id=?)",
+        params![
+            reference.source_node_id,
+            reference.agent_name,
+            reference.session_id
+        ],
+        |r| r.get(0),
+    )?;
+    if pending {
+        return Ok(DeltaCheck::Fallback);
+    }
+    let Some(raw_meta) = raw_meta else {
+        return Ok(DeltaCheck::Fallback);
+    };
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct DeltaMeta {
+        parser_version: Option<String>,
+        #[serde(default)]
+        rust_pricing_revision: i64,
+        rust_pricing: Option<crate::storage::reprice::PricingState>,
+    }
+    let Ok(metadata) = serde_json::from_str::<DeltaMeta>(&raw_meta) else {
+        return Ok(DeltaCheck::Fallback);
+    };
+    if metadata.parser_version.as_deref()
+        != Some(crate::agents::parser_version(&reference.agent_name))
+        || metadata.rust_pricing_revision != 0
+    {
+        return Ok(DeltaCheck::Fallback);
+    }
+    let stored_pricing = metadata.rust_pricing;
+    let prefix_row: Option<(Option<String>, i64)> = tx
+        .query_row(
+            "SELECT content_chain_digest, parts_format_version FROM messages \
+             WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index=?",
+            params![
+                reference.source_node_id,
+                reference.agent_name,
+                reference.session_id,
+                i64::from(base.keep) - 1
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((Some(prefix_digest), parts_format_version)) = prefix_row else {
+        return Ok(DeltaCheck::Fallback);
+    };
+    if parts_format_version < 1 {
+        return Ok(DeltaCheck::Fallback);
+    }
+    Ok(DeltaCheck::Fast {
+        keep: base.keep as usize,
+        previous_count: base.previous.count as usize,
+        previous_title,
+        prefix_digest,
+        stored_pricing,
+        existing_has_merged_pricing_models,
+    })
 }
 
 /// Prepends the stored messages a delta keeps, if the Hub copy is the state the Worker built on.
@@ -340,9 +553,17 @@ fn update_metadata(
     source: &str,
     pricing: &Pricing,
 ) -> Result<()> {
-    let mut metadata: serde_json::Value = {
-        let raw: String = tx.query_row("SELECT meta_json FROM sessions WHERE source_node_id=? AND agent_name=? AND session_id=?", params![head.reference.source_node_id, head.reference.agent_name, head.reference.session_id], |r|r.get(0))?;
-        serde_json::from_str(&raw)?
+    let (mut metadata, previous_title): (serde_json::Value, String) = {
+        let (raw, title): (String, String) = tx.query_row(
+            "SELECT meta_json,title FROM sessions WHERE source_node_id=? AND agent_name=? AND session_id=?",
+            params![
+                head.reference.source_node_id,
+                head.reference.agent_name,
+                head.reference.session_id
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        (serde_json::from_str(&raw)?, title)
     };
     let has_unmatched_pricing_meta =
         crate::storage::reprice::reprice_head(head, pricing, &mut metadata["rustPricing"])?;
@@ -355,23 +576,13 @@ fn update_metadata(
     let head_metadata = crate::storage::snapshot::HeadMetadata::encode(head)?;
     tx.execute("UPDATE sessions SET message_count=?,title=?,source_path=?,directory=?,project_identity_kind=?,project_identity_key=?,project_display_name=?,project_identity_resolver_revision=?,project_identity_input_signature=?,time_created=?,time_updated=?,activity_time=?,parent_agent_name=?,parent_session_id=?,total_input_tokens=?,total_output_tokens=?,total_cache_read_tokens=?,total_cache_create_tokens=?,total_tokens=?,total_cost=?,cost_source=?,model_usage_json=?,smart_tags_json=?,smart_tags_source_updated_at=?,smart_tags_classifier_revision=?,meta_json=?,head_meta_json=?,has_unmatched_pricing_meta=?,has_head_pricing_inputs=? WHERE source_node_id=? AND agent_name=? AND session_id=?",
         params![head.stats.message_count as i64,head.title,source,head.directory,head.project_identity.kind,head.project_identity.key,head.project_identity.display_name,head.project_identity_resolver_revision,head.project_identity_input_signature,head.time_created,head.time_updated,head.time_updated,head.parent_reference.as_ref().map(|p|&p.agent_name),head.parent_reference.as_ref().map(|p|&p.session_id),head.stats.total_input_tokens,head.stats.total_output_tokens,head.stats.total_cache_read_tokens,head.stats.total_cache_create_tokens,head.stats.total_tokens,head.stats.total_cost,head.stats.cost_source.as_ref().map(|v|v.as_str()),head.model_usage.as_ref().map(serde_json::to_string).transpose()?,serde_json::to_string(&head.smart_tags)?,head.smart_tags_source_updated_at,head.smart_tags_classifier_revision,serde_json::to_string(&metadata)?,head_metadata,has_unmatched_pricing_meta,has_head_pricing_inputs,reference.source_node_id,reference.agent_name,reference.session_id])?;
-    crate::storage::search_text::index_title_for_reference(tx, reference, &head.title)?;
+    if previous_title != head.title {
+        crate::storage::search_text::index_title_for_reference(tx, reference, &head.title)?;
+    }
     tx.execute("UPDATE session_documents SET content_hash=? WHERE source_node_id=? AND agent_name=? AND session_id=?",params![crate::storage::facts::content_hash(head)?,reference.source_node_id,reference.agent_name,reference.session_id])?;
     tx.execute("UPDATE session_documents SET title=?1 WHERE source_node_id=?2 AND agent_name=?3 AND session_id=?4 AND title IS NOT ?1",params![head.title,reference.source_node_id,reference.agent_name,reference.session_id])?;
     tx.execute("UPDATE session_file_activity SET project_identity_key=? WHERE source_node_id=? AND agent_name=? AND session_id=?",params![head.project_identity.key,reference.source_node_id,reference.agent_name,reference.session_id])?;
-    for table in ["session_model_cost", "session_cost_summary"] {
-        tx.execute(
-            &format!(
-                "DELETE FROM {table} WHERE source_node_id=? AND agent_name=? AND session_id=?"
-            ),
-            params![
-                reference.source_node_id,
-                reference.agent_name,
-                reference.session_id
-            ],
-        )?;
-    }
-    crate::storage::facts::write(tx, reference, &[])?;
+    crate::storage::facts::replace_from_db(tx, reference)?;
     tx.execute("INSERT INTO cache_meta VALUES('analytics_revision','1') ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1",[])?;
     Ok(())
 }

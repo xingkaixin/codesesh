@@ -3,6 +3,11 @@ mod local;
 mod receive;
 mod tasks;
 
+#[cfg(test)]
+pub(super) fn delta_fast_path_hits() -> usize {
+    receive::DELTA_FAST_PATH_HITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 use super::Cache;
 use crate::{
     model::{SessionHead, SessionReference},
