@@ -6,43 +6,226 @@ pub(crate) mod rollout;
 mod tool_events;
 mod usage;
 
-use super::{ParsedSession, jsonl::timestamp};
+use super::ParsedSession;
 use crate::{model::*, pricing::Pricing};
 use anyhow::Result;
 pub use checkpoints::Checkpoints;
 use parser::Parser;
-use regex::Regex;
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     path::{Path, PathBuf},
-    sync::LazyLock,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use usage::Usage;
 use walkdir::WalkDir;
 
-pub fn scan(root: &Path, pricing: &Pricing) -> Result<Vec<ParsedSession>> {
-    let mut titles = HashMap::new();
-    if let Ok(file) = File::open(root.join("session_index.jsonl")) {
-        let mut lines = super::jsonl::JsonLines::new(file);
-        while let Ok(Some(line)) = lines.next_line() {
-            if let Ok(record) = serde_json::from_str::<Value>(line)
-                && let (Some(id), Some(title)) =
-                    (record["id"].as_str(), record["thread_name"].as_str())
-            {
-                titles.insert(id.to_owned(), title.to_owned());
-            }
+fn worker_count(items: usize) -> usize {
+    if items < 2 {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .clamp(1, 8)
+        .min(items)
+}
+
+fn replay_price_dependencies(
+    pricing: &Pricing,
+    seen: &mut HashSet<String>,
+    dependencies: crate::pricing::PriceDependencies,
+) {
+    for model in dependencies.into_keys() {
+        if seen.insert(model.clone()) {
+            let _ = pricing.resolve(&model);
         }
     }
+}
+
+fn parse_batch_with_checkpoints(
+    paths: Vec<PathBuf>,
+    titles: &HashMap<String, String>,
+    pricing: &Pricing,
+    checkpoints: &mut Checkpoints,
+) -> Result<Vec<(PathBuf, bool, Option<SessionDetail>)>> {
+    let workers = worker_count(paths.len());
+    if workers <= 1 {
+        let mut results = Vec::with_capacity(paths.len());
+        for path in paths {
+            let exists = rollout::physical_path(&path)?.is_some();
+            let detail = if exists {
+                checkpoints.parse(&path, titles, pricing)?
+            } else {
+                None
+            };
+            results.push((path, exists, detail));
+        }
+        return Ok(results);
+    }
+    let total = paths.len();
+    let jobs: Vec<_> = paths
+        .into_iter()
+        .map(|path| {
+            let logical = rollout::logical_path(&path);
+            let prev = checkpoints.take(&logical);
+            (path, logical, prev)
+        })
+        .collect();
+    let queue = Mutex::new(jobs.into_iter().enumerate());
+    let failed = AtomicBool::new(false);
+    type SlotResult = Result<(bool, Option<SessionDetail>, Option<checkpoints::Checkpoint>)>;
+    let worker_outputs: Vec<_> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                crate::pricing::capture_dependencies(|| {
+                    let mut local = Vec::new();
+                    while !failed.load(Ordering::Relaxed) {
+                        let next = {
+                            let mut guard = queue.lock().unwrap();
+                            guard.next()
+                        };
+                        let Some((pos, (path, logical, prev))) = next else {
+                            break;
+                        };
+                        let result: SlotResult = match rollout::physical_path(&path) {
+                            Ok(Some(_)) => Checkpoints::parse_one(&path, prev, titles, pricing)
+                                .map(|(detail, next_cp)| (true, detail, next_cp)),
+                            Ok(None) => Ok((false, None, None)),
+                            Err(error) => Err(error.into()),
+                        };
+                        if result.is_err() {
+                            failed.store(true, Ordering::Relaxed);
+                        }
+                        local.push((pos, path, logical, result));
+                    }
+                    local
+                })
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("codex batch worker panicked"))
+            .collect()
+    });
+    let mut seen_models = HashSet::new();
+    let mut ordered: Vec<Option<(PathBuf, PathBuf, SlotResult)>> =
+        (0..total).map(|_| None).collect();
+    for (local, dependencies) in worker_outputs {
+        replay_price_dependencies(pricing, &mut seen_models, dependencies);
+        for (pos, path, logical, result) in local {
+            ordered[pos] = Some((path, logical, result));
+        }
+    }
+    let mut results = Vec::with_capacity(total);
+    for slot in ordered.into_iter().flatten() {
+        let (path, logical, result) = slot;
+        let (exists, detail, next_cp) = result?;
+        if let Some(cp) = next_cp {
+            checkpoints.push(logical, cp);
+        }
+        results.push((path, exists, detail));
+    }
+    Ok(results)
+}
+
+fn read_titles(root: &Path, strict: bool) -> Result<HashMap<String, String>> {
+    let mut titles = HashMap::new();
+    let Ok(file) = File::open(root.join("session_index.jsonl")) else {
+        return Ok(titles);
+    };
+    let mut lines = super::jsonl::JsonLines::new(file);
+    loop {
+        let line = if strict {
+            lines.next_line()?
+        } else {
+            match lines.next_line() {
+                Ok(line) => line,
+                Err(_) => break,
+            }
+        };
+        let Some(line) = line else {
+            break;
+        };
+        if let Some((id, title)) = parser::parse_title_entry(line) {
+            titles.insert(id, title);
+        }
+    }
+    Ok(titles)
+}
+
+pub fn scan(root: &Path, pricing: &Pricing) -> Result<Vec<ParsedSession>> {
+    let titles = read_titles(root, false)?;
+    let paths = rollout::paths(root)?;
+    let workers = worker_count(paths.len());
     let mut sessions = Vec::new();
-    for path in rollout::paths(root)? {
-        if let Some(detail) = parse(&path, &titles, pricing)? {
-            sessions.push(ParsedSession {
-                source: path,
-                head: detail.head.clone(),
-                detail,
-            });
+    if workers <= 1 {
+        for path in paths {
+            if let Some(detail) = parse(&path, &titles, pricing)? {
+                sessions.push(ParsedSession {
+                    source: path,
+                    head: detail.head.clone(),
+                    detail,
+                });
+            }
+        }
+    } else {
+        let total = paths.len();
+        let queue = Mutex::new(paths.into_iter().enumerate());
+        let failed = AtomicBool::new(false);
+        let titles_ref = &titles;
+        let worker_outputs: Vec<_> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                handles.push(scope.spawn(|| {
+                    crate::pricing::capture_dependencies(|| {
+                        let mut local = Vec::new();
+                        while !failed.load(Ordering::Relaxed) {
+                            let next = {
+                                let mut guard = queue.lock().unwrap();
+                                guard.next()
+                            };
+                            let Some((pos, path)) = next else {
+                                break;
+                            };
+                            let parsed = parse(&path, titles_ref, pricing);
+                            if parsed.is_err() {
+                                failed.store(true, Ordering::Relaxed);
+                            }
+                            local.push((pos, path, parsed));
+                        }
+                        local
+                    })
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("codex scan worker panicked"))
+                .collect()
+        });
+        let mut seen_models = HashSet::new();
+        let mut ordered: Vec<Option<(PathBuf, Result<Option<SessionDetail>>)>> =
+            (0..total).map(|_| None).collect();
+        for (local, dependencies) in worker_outputs {
+            replay_price_dependencies(pricing, &mut seen_models, dependencies);
+            for (pos, path, parsed) in local {
+                ordered[pos] = Some((path, parsed));
+            }
+        }
+        for slot in ordered.into_iter().flatten() {
+            let (path, parsed) = slot;
+            if let Some(detail) = parsed? {
+                sessions.push(ParsedSession {
+                    source: path,
+                    head: detail.head.clone(),
+                    detail,
+                });
+            }
         }
     }
     merge_children(&mut sessions, pricing, None, &[], None)?;
@@ -115,18 +298,7 @@ pub fn scan_changed(
             files.insert(session.source.clone());
         }
     }
-    let mut titles = HashMap::new();
-    if let Ok(file) = File::open(root.join("session_index.jsonl")) {
-        let mut lines = super::jsonl::JsonLines::new(file);
-        while let Some(line) = lines.next_line()? {
-            if let Ok(value) = serde_json::from_str::<Value>(line)
-                && let (Some(id), Some(title)) =
-                    (value["id"].as_str(), value["thread_name"].as_str())
-            {
-                titles.insert(id.into(), title.into());
-            }
-        }
-    }
+    let titles = read_titles(root, true)?;
     let mut affected = std::collections::HashSet::<String>::new();
     for session in previous
         .iter()
@@ -138,37 +310,45 @@ pub fn scan_changed(
         }
     }
     let mut changed = Vec::new();
-    for file in &files {
-        if rollout::physical_path(file)?.is_some()
-            && let Some(detail) = checkpoints.parse(file, &titles, pricing)?
-        {
+    let mut sorted_files: Vec<PathBuf> = files.iter().cloned().collect();
+    sorted_files.sort();
+    for (file, exists, detail) in
+        parse_batch_with_checkpoints(sorted_files, &titles, pricing, checkpoints)?
+    {
+        if exists && let Some(detail) = detail {
             affected.insert(detail.head.reference.session_id.clone());
             if let Some(parent) = &detail.head.parent_reference {
                 affected.insert(parent.session_id.clone());
             }
             changed.push(ParsedSession {
-                source: file.clone(),
+                source: file,
                 head: detail.head.clone(),
                 detail,
             });
-        } else if rollout::physical_path(file)?.is_some()
-            && previous.iter().any(|session| session.source == *file)
-        {
+        } else if exists && previous.iter().any(|session| session.source == file) {
             anyhow::bail!("Codex source is incomplete: {}", file.display());
         }
     }
-    for session in previous.iter().filter(|session| {
-        affected.contains(&session.head.reference.session_id) && !files.contains(&session.source)
-    }) {
-        if rollout::physical_path(&session.source)?.is_some() {
-            if let Some(detail) = checkpoints.parse(&session.source, &titles, pricing)? {
+    let related_sources: Vec<PathBuf> = previous
+        .iter()
+        .filter(|session| {
+            affected.contains(&session.head.reference.session_id)
+                && !files.contains(&session.source)
+        })
+        .map(|session| session.source.clone())
+        .collect();
+    for (source, exists, detail) in
+        parse_batch_with_checkpoints(related_sources, &titles, pricing, checkpoints)?
+    {
+        if exists {
+            if let Some(detail) = detail {
                 changed.push(ParsedSession {
-                    source: session.source.clone(),
+                    source,
                     head: detail.head.clone(),
                     detail,
                 });
             } else {
-                anyhow::bail!("Codex source is incomplete: {}", session.source.display());
+                anyhow::bail!("Codex source is incomplete: {}", source.display());
             }
         }
     }
@@ -225,18 +405,72 @@ fn merge_children(
                 })
                 .map(|s| (&s.head, s.source.as_path())),
         );
+    let mut pending_children = Vec::new();
     for (head, source) in records {
         if let Some(parent) = &head.parent_reference
             && selected.is_none_or(|ids| ids.contains(&parent.session_id))
         {
-            let summary = match cache.as_deref_mut() {
-                Some(cache) => cached_child_summary(cache, head, source, pricing)?,
-                None => child_summary(head, source, pricing)?,
-            };
-            children
-                .entry(parent.session_id.clone())
-                .or_default()
-                .push(summary);
+            pending_children.push((parent.session_id.clone(), head, source));
+        }
+    }
+    if let Some(cache) = cache.as_deref_mut() {
+        for (parent_id, head, source) in pending_children {
+            let summary = cached_child_summary(cache, head, source, pricing)?;
+            children.entry(parent_id).or_default().push(summary);
+        }
+    } else {
+        let workers = worker_count(pending_children.len());
+        if workers <= 1 {
+            for (parent_id, head, source) in pending_children {
+                let summary = child_summary(head, source, pricing)?;
+                children.entry(parent_id).or_default().push(summary);
+            }
+        } else {
+            let total = pending_children.len();
+            let queue = Mutex::new(pending_children.into_iter().enumerate());
+            let failed = AtomicBool::new(false);
+            let worker_outputs: Vec<_> = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers);
+                for _ in 0..workers {
+                    handles.push(scope.spawn(|| {
+                        crate::pricing::capture_dependencies(|| {
+                            let mut local = Vec::new();
+                            while !failed.load(Ordering::Relaxed) {
+                                let next = {
+                                    let mut guard = queue.lock().unwrap();
+                                    guard.next()
+                                };
+                                let Some((pos, (parent_id, head, source))) = next else {
+                                    break;
+                                };
+                                let summary = child_summary(head, source, pricing);
+                                if summary.is_err() {
+                                    failed.store(true, Ordering::Relaxed);
+                                }
+                                local.push((pos, parent_id, summary));
+                            }
+                            local
+                        })
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().expect("codex child summary worker panicked"))
+                    .collect()
+            });
+            type ChildSummarySlot = Option<(String, Result<(SessionStats, Option<Message>)>)>;
+            let mut seen_models = HashSet::new();
+            let mut ordered: Vec<ChildSummarySlot> = (0..total).map(|_| None).collect();
+            for (local, dependencies) in worker_outputs {
+                replay_price_dependencies(pricing, &mut seen_models, dependencies);
+                for (pos, parent_id, summary) in local {
+                    ordered[pos] = Some((parent_id, summary));
+                }
+            }
+            for slot in ordered.into_iter().flatten() {
+                let (parent_id, summary) = slot;
+                children.entry(parent_id).or_default().push(summary?);
+            }
         }
     }
     if let Some(cache) = cache {
@@ -371,65 +605,89 @@ fn child_summary(
     let fallback = crate::time::file_mtime_ms(&physical)?;
     let mut lines = super::jsonl::JsonLines::new(reader);
     while let Some(line) = lines.next_line()? {
-        let Ok(record) = serde_json::from_str::<Value>(line) else {
+        let Some(record) = parser::parse_child_summary_line(line) else {
             continue;
         };
-        let payload = &record["payload"];
-        match record["type"].as_str().unwrap_or("") {
-            "session_meta" | "turn_context" => {
-                if let Some(value) = payload["model"]
-                    .as_str()
+        match record {
+            parser::ChildSummaryLine::SessionMeta {
+                model: next_model,
+                agent_nickname,
+                id,
+                forked,
+            } => {
+                if let Some(value) = next_model
+                    .as_deref()
                     .filter(|value| !value.trim().is_empty())
                 {
                     model = Some(value.trim().to_owned());
                 }
                 // A forked rollout replays its parent's session_meta later in the file.
-                if record["type"] == "session_meta" && !meta_seen {
+                if !meta_seen {
                     meta_seen = true;
-                    nickname = payload["agent_nickname"].as_str().map(str::to_owned);
-                    usage = Usage::new(payload);
-                }
-                if record["type"] == "turn_context" {
-                    usage.turn(payload);
+                    nickname = agent_nickname.map(std::borrow::Cow::into_owned);
+                    usage = Usage::from_meta(id.as_deref(), forked);
                 }
             }
-            "event_msg" if payload["type"] == "thread_settings_applied" => {
-                if let Some(tier) = payload["thread_settings"]["service_tier"].as_str() {
-                    service_tier = Some(tier.to_owned());
+            parser::ChildSummaryLine::TurnContext {
+                model: next_model,
+                turn_id,
+            } => {
+                if let Some(value) = next_model
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                {
+                    model = Some(value.trim().to_owned());
                 }
-                if let Some(value) = payload["thread_settings"]["model"]
-                    .as_str()
+                usage.turn_id(turn_id.as_deref());
+            }
+            parser::ChildSummaryLine::ThreadSettings {
+                service_tier: next_tier,
+                model: next_model,
+            } => {
+                if let Some(tier) = next_tier {
+                    service_tier = Some(tier.into_owned());
+                }
+                if let Some(value) = next_model
+                    .as_deref()
                     .filter(|value| !value.trim().is_empty())
                 {
                     model = Some(value.trim().to_owned());
                 }
             }
-            "event_msg" if payload["type"] == "token_count" => usage.consume(
-                payload,
+            parser::ChildSummaryLine::TokenCount { total, last } => usage.consume_counts(
+                total,
+                last,
                 model.as_deref(),
                 service_tier.as_deref(),
                 pricing,
                 &mut [],
             ),
-            "token_usage_record" => usage.record(payload),
-            "compacted" => usage.compacted(
-                payload,
+            parser::ChildSummaryLine::TokenUsageRecord(payload) => usage.record(&payload),
+            parser::ChildSummaryLine::Compacted { response_id } => usage.compacted_id(
+                response_id.as_deref(),
                 model.as_deref(),
                 service_tier.as_deref(),
                 pricing,
                 &mut [],
             ),
-            "response_item" if payload["type"] == "message" && payload["role"] == "assistant" => {
-                let text = clean(&content(payload, true));
+            parser::ChildSummaryLine::AssistantMessage {
+                record_time,
+                record_phase,
+                payload,
+            } => {
+                let text = clean(&content(&payload, true));
                 if text.is_empty() {
                     continue;
                 }
-                let time = timestamp(&record);
-                let time = if time != 0.0 {
-                    time
+                let time = if record_time != 0.0 {
+                    record_time
                 } else {
-                    let time = timestamp(payload);
-                    if time != 0.0 { time } else { fallback }
+                    let payload_time = super::jsonl::timestamp(&payload);
+                    if payload_time != 0.0 {
+                        payload_time
+                    } else {
+                        fallback
+                    }
                 };
                 let mut output = message(
                     Role::Assistant,
@@ -446,24 +704,104 @@ fn child_summary(
                     .unwrap_or_else(|| format!("codex-subagent-{}", head.reference.session_id));
                 output.subagent_id = Some(head.reference.session_id.clone());
                 output.nickname = nickname.clone();
-                if record["phase"] == "final_answer" || payload["phase"] == "final_answer" {
+                if record_phase.as_deref() == Some("final_answer")
+                    || payload["phase"] == "final_answer"
+                {
                     final_output = Some(output.clone());
                 }
                 latest = Some(output);
             }
-            _ => {}
         }
     }
     Ok((usage.stats(0), final_output.or(latest)))
 }
 
+fn trim_trailing_lines_len(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 && bytes[end - 1] == b'\n' {
+        end -= 1;
+        if end > 0 && bytes[end - 1] == b'\r' {
+            end -= 1;
+        }
+    }
+    end
+}
+
+fn has_trailing_line_space(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    if len == 0 {
+        return false;
+    }
+    let mut eof = len;
+    if bytes[eof - 1] == b'\r' {
+        eof -= 1;
+    }
+    if eof > 0 && matches!(bytes[eof - 1], b' ' | b'\t') {
+        return true;
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\n' && i > 0 {
+            let mut prev = i - 1;
+            if bytes[prev] == b'\r' {
+                if prev == 0 {
+                    continue;
+                }
+                prev -= 1;
+            }
+            if matches!(bytes[prev], b' ' | b'\t') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn strip_trailing_line_spaces_and_lines(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for (index, line) in s.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        if let Some(body) = line.strip_suffix('\r') {
+            out.push_str(body.trim_end_matches([' ', '\t']));
+            out.push('\r');
+        } else {
+            out.push_str(line.trim_end_matches([' ', '\t']));
+        }
+    }
+    let end = trim_trailing_lines_len(&out);
+    out.truncate(end);
+    out
+}
+
+pub(super) fn clean_in_place(text: &mut String) {
+    if text.as_bytes().contains(&b'<') {
+        *text = super::message_text::strip_tags(text);
+    }
+    if !has_trailing_line_space(text) {
+        let end = trim_trailing_lines_len(text);
+        text.truncate(end);
+        return;
+    }
+    *text = strip_trailing_line_spaces_and_lines(text);
+}
+
 fn clean(text: &str) -> String {
-    let text = super::message_text::strip_tags(text);
-    static TRAILING_SPACE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?m)[ \t]+(\r?$)").unwrap());
-    static TRAILING_LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:\r?\n)+$").unwrap());
-    let text = TRAILING_SPACE.replace_all(&text, "$1");
-    TRAILING_LINES.replace_all(&text, "").into_owned()
+    if text.as_bytes().contains(&b'<') {
+        let mut stripped = super::message_text::strip_tags(text);
+        if !has_trailing_line_space(&stripped) {
+            let end = trim_trailing_lines_len(&stripped);
+            stripped.truncate(end);
+            return stripped;
+        }
+        return strip_trailing_line_spaces_and_lines(&stripped);
+    }
+    if !has_trailing_line_space(text) {
+        return text[..trim_trailing_lines_len(text)].to_owned();
+    }
+    strip_trailing_line_spaces_and_lines(text)
 }
 
 fn content(payload: &Value, assistant: bool) -> String {
