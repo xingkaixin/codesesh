@@ -1123,18 +1123,21 @@ fn direct_scan_fast_path_preserves_fts_token_and_diacritic_semantics() {
         )
         .unwrap();
         db.execute(
-            "INSERT INTO messages(agent_name,session_id,message_index,message_id,role,time_created,parts_json,content_text) VALUES('codex',?,0,'m0','assistant',10,'[]','generic error message')",
+            "INSERT INTO messages(agent_name,session_id,message_index,message_id,role,time_created,parts_json,content_text) VALUES('codex',?,0,'m0','assistant',10,'[]','generic error errorb message')",
             params![sid],
         )
         .unwrap();
     }
-    // Recent sessions in a narrow project exercising boundary & diacritic cases.
+    // Recent sessions in a narrow project exercising boundary & Unicode cases.
     let cases = [
         ("p-camel", 5000, "handleErrorBar and foo"),
         ("p-cross-camel", 5001, "fooErrorBar only"),
         ("p-han-adj", 5002, "修复error问题"),
         ("p-midword", 5003, "supererrorx"),
         ("p-diacritic", 5004, "érror folded"),
+        ("p-kana-camel", 5005, "をerrorHandler"),
+        ("p-emoji", 5006, "🧪error"),
+        ("p-combining", 5007, "e\u{301}error"),
     ];
     for (sid, time, body) in cases {
         db.execute(
@@ -1151,14 +1154,15 @@ fn direct_scan_fast_path_preserves_fts_token_and_diacritic_semantics() {
     db.execute_batch("COMMIT").unwrap();
     index(&db);
 
-    // Narrow project with diacritic session: direct scan bails out conservatively to FTS5 so
-    // `érror` is still matched, while `supererrorx` is not.
+    // Narrow project with non-ASCII boundary & diacritic sessions: direct scan falls back to FTS5
+    // so `をerrorHandler` and `érror` match while `🧪error`, `e\u{301}error`, and `supererrorx` do not.
     let narrow_all: Vec<_> = execute(
         &db,
         "error",
         &SearchOptions {
             project_kind: Some("path".into()),
             project_key: Some("/narrow".into()),
+            limit: Some(usize::MAX),
             ..Default::default()
         },
     )
@@ -1168,11 +1172,17 @@ fn direct_scan_fast_path_preserves_fts_token_and_diacritic_semantics() {
     .collect();
     assert_eq!(
         narrow_all,
-        vec!["p-diacritic", "p-han-adj", "p-cross-camel", "p-camel"]
+        vec![
+            "p-kana-camel",
+            "p-diacritic",
+            "p-han-adj",
+            "p-cross-camel",
+            "p-camel",
+        ]
     );
 
-    // Narrow time window excluding the diacritic session runs direct scan to completion:
-    // `errorb` must NOT match `fooErrorBar` across the internal camelCase boundary.
+    // Narrow time window excluding the diacritic/non-Han sessions runs direct scan to completion:
+    // `errorb` probes >=500 bulk hits and must NOT match `fooErrorBar` across camelCase boundary.
     assert!(
         execute(
             &db,

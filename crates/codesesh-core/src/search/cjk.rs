@@ -249,6 +249,20 @@ struct MatchedRow {
     message_hits: Vec<MessageHit>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirectMatch {
+    Match,
+    NoMatch,
+    Uncertain,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TokenBoundary {
+    Separator,
+    Word,
+    Uncertain,
+}
+
 enum DirectTerm {
     AsciiPrefix(regex::bytes::Regex),
     AsciiExact(regex::bytes::Regex),
@@ -295,68 +309,98 @@ impl DirectTerm {
         }
     }
 
-    fn matches(&self, text: &str) -> bool {
+    fn matches(&self, text: &str) -> DirectMatch {
         match self {
-            Self::PureHan(needle) => text.contains(needle.as_str()),
+            Self::PureHan(needle) => {
+                if text.contains(needle.as_str()) {
+                    DirectMatch::Match
+                } else {
+                    DirectMatch::NoMatch
+                }
+            }
             Self::AsciiPrefix(re) => matches_ascii_token(text, re, false),
             Self::AsciiExact(re) => matches_ascii_token(text, re, true),
         }
     }
 }
 
-fn is_token_separator_before(text: &str, pos: usize) -> bool {
+fn token_boundary_before(text: &str, pos: usize) -> TokenBoundary {
     if pos == 0 {
-        return true;
+        return TokenBoundary::Separator;
     }
     let prev_byte = text.as_bytes()[pos - 1];
     if prev_byte.is_ascii() {
-        !prev_byte.is_ascii_alphanumeric()
+        if prev_byte.is_ascii_alphanumeric() {
+            TokenBoundary::Word
+        } else {
+            TokenBoundary::Separator
+        }
+    } else if text[..pos].chars().next_back().is_some_and(is_han_char) {
+        // `index_text` pads every Han character with spaces.
+        TokenBoundary::Separator
     } else {
-        text[..pos]
-            .chars()
-            .next_back()
-            .is_none_or(|ch| !ch.is_alphanumeric() || is_han_char(ch))
+        TokenBoundary::Uncertain
     }
 }
 
-fn is_token_separator_after(text: &str, end: usize) -> bool {
+fn token_boundary_after(text: &str, end: usize) -> TokenBoundary {
     let bytes = text.as_bytes();
     if end >= bytes.len() {
-        return true;
+        return TokenBoundary::Separator;
     }
     let next_byte = bytes[end];
     if next_byte.is_ascii() {
-        !next_byte.is_ascii_alphanumeric()
+        if next_byte.is_ascii_alphanumeric() {
+            TokenBoundary::Word
+        } else {
+            TokenBoundary::Separator
+        }
+    } else if text[end..].chars().next().is_some_and(is_han_char) {
+        TokenBoundary::Separator
     } else {
-        text[end..]
-            .chars()
-            .next()
-            .is_none_or(|ch| !ch.is_alphanumeric() || is_han_char(ch))
+        TokenBoundary::Uncertain
     }
 }
 
-fn matches_ascii_token(text: &str, re: &regex::bytes::Regex, exact: bool) -> bool {
+fn matches_ascii_token(text: &str, re: &regex::bytes::Regex, exact: bool) -> DirectMatch {
     let bytes = text.as_bytes();
     let mut offset = 0;
+    let mut uncertain = false;
     while let Some(hit) = re.find_at(bytes, offset) {
         let i = hit.start();
         let end = hit.end();
-        if is_token_separator_before(text, i) {
-            if !exact || is_token_separator_after(text, end) {
-                return true;
+        match token_boundary_before(text, i) {
+            TokenBoundary::Separator => {
+                if !exact {
+                    return DirectMatch::Match;
+                }
+                match token_boundary_after(text, end) {
+                    TokenBoundary::Separator => return DirectMatch::Match,
+                    TokenBoundary::Word => {}
+                    TokenBoundary::Uncertain => uncertain = true,
+                }
             }
-        } else if !exact
-            && i > 0
-            && bytes[i - 1].is_ascii_alphanumeric()
-            && is_camel_boundary(bytes[i - 1], bytes[i], bytes.get(i + 1).copied())
-            && (i + 1..end)
-                .all(|k| !is_camel_boundary(bytes[k - 1], bytes[k], bytes.get(k + 1).copied()))
-        {
-            return true;
+            TokenBoundary::Word => {
+                if !exact
+                    && is_camel_boundary(bytes[i - 1], bytes[i], bytes.get(i + 1).copied())
+                    && (i + 1..end).all(|k| {
+                        !is_camel_boundary(bytes[k - 1], bytes[k], bytes.get(k + 1).copied())
+                    })
+                {
+                    return DirectMatch::Match;
+                }
+            }
+            TokenBoundary::Uncertain => {
+                uncertain = true;
+            }
         }
         offset = i + 1;
     }
-    false
+    if uncertain {
+        DirectMatch::Uncertain
+    } else {
+        DirectMatch::NoMatch
+    }
 }
 
 // Conservative guard for SQLite FTS5 unicode61 diacritic/compatibility folding into ASCII
@@ -455,16 +499,6 @@ impl TermData {
 
     fn has_session(&self, session_rowid: i64) -> bool {
         self.title_hits.contains(&session_rowid) || self.message_hits.contains_key(&session_rowid)
-    }
-
-    fn matches_title(&self, session_rowid: i64, title: Option<&str>) -> bool {
-        if !self.title_hits.contains(&session_rowid) {
-            return false;
-        }
-        match &self.han_pattern {
-            None => true,
-            Some(pattern) => title.is_some_and(|t| pattern.is_match(t)),
-        }
     }
 
     fn matches_session(
@@ -624,21 +658,7 @@ fn try_direct_scan(
         .filter_map(|&rowid| eligible.activity_time(rowid).map(|t| (t, rowid)))
         .collect();
     ranked_titles.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    let remaining = limit.saturating_sub(ranked_titles.len());
-    if remaining == 0 {
-        ranked_titles.truncate(limit);
-        return Ok(Some(build_matched_sessions(
-            connection,
-            ranked_titles
-                .into_iter()
-                .map(|(_, rowid)| MatchedRow {
-                    title_match: true,
-                    rowid,
-                    message_hits: Vec::new(),
-                })
-                .collect(),
-        )?));
-    }
+    let remaining = limit - ranked_titles.len();
 
     let ordered = eligible.ordered_by_activity();
     let mut session_key_stmt = connection.prepare_cached(
@@ -680,10 +700,28 @@ fn try_direct_scan(
             scanned_messages += 1;
             scanned_bytes += text.len();
 
-            if direct_terms.iter().any(|dt| dt.matches(&text)) {
+            let mut msg_matched = false;
+            let mut msg_uncertain = false;
+            for dt in &direct_terms {
+                match dt.matches(&text) {
+                    DirectMatch::Match => {
+                        msg_matched = true;
+                        break;
+                    }
+                    DirectMatch::Uncertain => msg_uncertain = true,
+                    DirectMatch::NoMatch => {}
+                }
+            }
+            if msg_matched {
+                if session_uncertain {
+                    return Ok(None);
+                }
                 body_matches.push((session_rowid, vec![(msg_index, msg_rowid)]));
                 session_matched = true;
                 break;
+            }
+            if msg_uncertain {
+                return Ok(None);
             }
             if any_ascii && !session_uncertain && has_ascii_foldable_non_ascii(&text) {
                 session_uncertain = true;
@@ -746,6 +784,7 @@ pub(super) fn search_candidates(
     if eligible.is_empty() {
         return Ok(Vec::new());
     }
+    let limit = limit.min(eligible.len());
 
     let mut unique_terms: Vec<QueryTerm> = Vec::new();
     let mut term_index: HashMap<(String, bool), usize> = HashMap::new();
@@ -874,7 +913,6 @@ pub(super) fn search_candidates(
     }
 
     let mut candidate_rowids: HashSet<i64> = HashSet::new();
-    let mut title_candidate_rowids: HashSet<i64> = HashSet::new();
     for group in &groups {
         if group
             .iter()
@@ -902,24 +940,6 @@ pub(super) fn search_candidates(
                 candidate_rowids.insert(rowid);
             }
         }
-
-        if group
-            .iter()
-            .all(|&idx| !term_data[idx].as_ref().unwrap().title_hits.is_empty())
-        {
-            let title_pivot = *group
-                .iter()
-                .min_by_key(|&&idx| term_data[idx].as_ref().unwrap().title_hits.len())
-                .unwrap();
-            for &rowid in &term_data[title_pivot].as_ref().unwrap().title_hits {
-                if group.iter().all(|&idx| {
-                    idx == title_pivot
-                        || term_data[idx].as_ref().unwrap().title_hits.contains(&rowid)
-                }) {
-                    title_candidate_rowids.insert(rowid);
-                }
-            }
-        }
     }
 
     if candidate_rowids.is_empty() {
@@ -931,36 +951,16 @@ pub(super) fn search_candidates(
         .flatten()
         .any(|data| data.han_pattern.is_some());
 
-    let title_texts: HashMap<i64, String> = if any_han && !title_candidate_rowids.is_empty() {
-        fetch_titles(connection, &title_candidate_rowids)?
-    } else {
-        HashMap::new()
-    };
-
     let mut ranked = Vec::with_capacity(candidate_rowids.len());
     for rowid in candidate_rowids {
         let Some(activity_time) = eligible.activity_time(rowid) else {
             continue;
         };
-        let title = title_texts.get(&rowid).cloned();
-        let title_match = if !title_candidate_rowids.contains(&rowid) {
-            false
-        } else if !any_han {
-            true
-        } else {
-            groups.iter().any(|group| {
-                group.iter().all(|&idx| {
-                    term_data[idx]
-                        .as_ref()
-                        .is_some_and(|term| term.matches_title(rowid, title.as_deref()))
-                })
-            })
-        };
         ranked.push(RankedCandidate {
             rowid,
             activity_time,
-            title_match,
-            title,
+            title_match: verified_title_matches.contains(&rowid),
+            title: None,
         });
     }
 
