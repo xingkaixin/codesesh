@@ -255,6 +255,234 @@ pub(crate) fn reprice_session(session: &mut ParsedSession, pricing: &Pricing) {
     }
 }
 
+pub(super) struct DeltaPricingResult {
+    pub(super) pricing_state: PricingState,
+    pub(super) has_unmatched_pricing_meta: bool,
+    pub(super) has_merged_pricing_models: bool,
+    pub(super) has_head_pricing_inputs: bool,
+}
+
+/// Reprices `session.head` and tail messages `keep..` without loading prefix messages.
+/// Returns `Ok(None)` when prefix pricing inputs need repricing or fail validation,
+/// so the caller falls back to full `extend_from_base`.
+pub(super) fn reprice_delta_tail(
+    tx: &Connection,
+    session: &mut ParsedSession,
+    keep: usize,
+    previous_count: usize,
+    mut stored_pricing: Option<PricingState>,
+    existing_has_merged_pricing_models: bool,
+    pricing: &Pricing,
+) -> Result<Option<DeltaPricingResult>> {
+    if let Some(stored) = stored_pricing.as_ref() {
+        if stored
+            .messages
+            .keys()
+            .next_back()
+            .is_some_and(|&max| max >= previous_count)
+        {
+            return Ok(None);
+        }
+        // `CostInput::generation` is `#[serde(skip)]`, so stored prefix freshness is tracked by `PricingState::generation`.
+        let has_prefix_inputs = stored
+            .messages
+            .range(..keep)
+            .any(|(_, basis)| !basis.inputs.is_empty());
+        if has_prefix_inputs && stored.generation != Some(pricing.generation()) {
+            return Ok(None);
+        }
+    }
+
+    let reference = &session.head.reference;
+    let tail_has_untracked_estimated = session.detail.messages.iter().any(|message| {
+        message.cost_inputs.is_empty()
+            && message.cost_source == Some(CostSource::Estimated)
+            && message.cost.unwrap_or(0.0) > 0.0
+    });
+    let prefix_has_untracked_estimated = if tail_has_untracked_estimated {
+        false
+    } else {
+        match stored_pricing.as_ref() {
+            Some(stored) if stored.head.fixed_source == CostSource::Recorded => false,
+            Some(_) if keep == previous_count => true,
+            _ => {
+                let mut query = tx.prepare_cached(
+                    "SELECT message_index FROM messages \
+                     WHERE source_node_id=? AND agent_name=? AND session_id=? \
+                       AND message_index<? AND cost_source='estimated' AND cost>0",
+                )?;
+                let mut rows = query.query(params![
+                    reference.source_node_id,
+                    reference.agent_name,
+                    reference.session_id,
+                    keep as i64
+                ])?;
+                let mut found = false;
+                while let Some(row) = rows.next()? {
+                    let index = row.get::<_, i64>(0)? as usize;
+                    let has_inputs = stored_pricing
+                        .as_ref()
+                        .and_then(|s| s.messages.get(&index))
+                        .is_some_and(|basis| !basis.inputs.is_empty());
+                    if !has_inputs {
+                        found = true;
+                        break;
+                    }
+                }
+                found
+            }
+        }
+    };
+    let fixed_source = if tail_has_untracked_estimated || prefix_has_untracked_estimated {
+        CostSource::Estimated
+    } else {
+        CostSource::Recorded
+    };
+
+    let round_total = matches!(
+        session.head.reference.agent_name.as_str(),
+        "kimi" | "kimi-code"
+    );
+    for stats in [&mut session.head.stats, &mut session.detail.head.stats] {
+        if stats
+            .cost_inputs
+            .iter()
+            .all(|input| input.generation == pricing.generation())
+        {
+            continue;
+        }
+        let mut basis = CostBasis {
+            cost: Some(stats.total_cost),
+            source: stats.cost_source.clone(),
+            inputs: std::mem::take(&mut stats.cost_inputs),
+            fixed_source: fixed_source.clone(),
+            round_total,
+        };
+        basis.reprice(pricing);
+        stats.total_cost = basis.cost.unwrap_or(0.0);
+        stats.cost_source = basis.source;
+        stats.cost_inputs = basis.inputs;
+    }
+    for message in &mut session.detail.messages {
+        if message
+            .cost_inputs
+            .iter()
+            .all(|input| input.generation == pricing.generation())
+        {
+            continue;
+        }
+        let mut basis = CostBasis {
+            cost: message.cost,
+            source: message.cost_source.clone(),
+            inputs: std::mem::take(&mut message.cost_inputs),
+            fixed_source: CostSource::Recorded,
+            round_total: false,
+        };
+        basis.reprice(pricing);
+        message.cost = basis.cost;
+        message.cost_source = basis.source;
+        message.cost_inputs = basis.inputs;
+    }
+
+    let mut messages = stored_pricing
+        .take()
+        .map(|mut stored| {
+            stored.messages.split_off(&keep);
+            stored.messages.retain(|_, basis| !basis.inputs.is_empty());
+            stored.messages
+        })
+        .unwrap_or_default();
+    for (offset, message) in session.detail.messages.iter().enumerate() {
+        if !message.cost_inputs.is_empty() {
+            messages.insert(
+                keep + offset,
+                CostBasis {
+                    cost: message.cost,
+                    source: message.cost_source.clone(),
+                    inputs: message.cost_inputs.clone(),
+                    fixed_source: CostSource::Recorded,
+                    round_total: false,
+                },
+            );
+        }
+    }
+
+    let generation = if !session.head.stats.cost_inputs.is_empty() {
+        Some(session.head.stats.cost_inputs[0].generation)
+    } else if !messages.is_empty() {
+        Some(pricing.generation())
+    } else {
+        None
+    };
+
+    let pricing_state = PricingState {
+        version: 1,
+        generation,
+        head: CostBasis {
+            cost: Some(session.head.stats.total_cost),
+            source: session.head.stats.cost_source.clone(),
+            inputs: session.head.stats.cost_inputs.clone(),
+            fixed_source,
+            round_total,
+        },
+        messages,
+    };
+
+    let has_unmatched_pricing_meta = pricing_state.has_unmatched_head_input();
+    let has_head_pricing_inputs = pricing_state.has_head_pricing_inputs();
+    let tail_merged = pricing_state.messages.range(keep..).any(|(&index, basis)| {
+        let Some(message) = session.detail.messages.get(index - keep) else {
+            return false;
+        };
+        basis
+            .inputs
+            .iter()
+            .any(|input| !pricing_models_match(input.model.as_deref(), message.model.as_deref()))
+    });
+    let has_merged_pricing_models = if tail_merged {
+        true
+    } else if !existing_has_merged_pricing_models {
+        false
+    } else if keep == previous_count {
+        true
+    } else {
+        let mut query = tx.prepare_cached(
+            "SELECT message_index, model FROM messages \
+             WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index<?",
+        )?;
+        let mut rows = query.query(params![
+            reference.source_node_id,
+            reference.agent_name,
+            reference.session_id,
+            keep as i64
+        ])?;
+        let mut merged = false;
+        while let Some(row) = rows.next()? {
+            let index = row.get::<_, i64>(0)? as usize;
+            let Some(basis) = pricing_state.messages.get(&index) else {
+                continue;
+            };
+            let model = row.get_ref(1)?.as_str_or_null()?;
+            if basis
+                .inputs
+                .iter()
+                .any(|input| !pricing_models_match(input.model.as_deref(), model))
+            {
+                merged = true;
+                break;
+            }
+        }
+        merged
+    };
+
+    Ok(Some(DeltaPricingResult {
+        pricing_state,
+        has_unmatched_pricing_meta,
+        has_merged_pricing_models,
+        has_head_pricing_inputs,
+    }))
+}
+
 pub(super) fn restore_inputs(session: &mut ParsedSession, value: &serde_json::Value) -> Result<()> {
     if value.is_null() {
         return Ok(());
@@ -447,15 +675,7 @@ fn reprice_rows(
                 id
             ],
         )?;
-        for table in ["session_model_cost", "session_cost_summary"] {
-            transaction.execute(
-                &format!(
-                    "DELETE FROM {table} WHERE source_node_id=? AND agent_name=? AND session_id=?"
-                ),
-                params![node, agent, id],
-            )?;
-        }
-        facts::write(transaction, &reference, &[])?;
+        facts::replace_from_db(transaction, &reference)?;
         let head = transaction.query_row(
             &format!(
                 "SELECT {} FROM sessions WHERE source_node_id=? AND agent_name=? AND session_id=?",

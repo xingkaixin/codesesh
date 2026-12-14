@@ -351,6 +351,8 @@ impl Cache {
             }
         }
         let mut cursors = Vec::with_capacity(sessions.len());
+        let mut parts_buf = Vec::with_capacity(1024);
+        let mut tokens_buf = Vec::with_capacity(128);
         for (order, session) in sessions.iter().enumerate() {
             let head = &session.head;
             let reference = &head.reference;
@@ -360,22 +362,6 @@ impl Cache {
                     .is_none_or(|parent| parent.source_node_id == reference.source_node_id),
                 "Parent session must belong to the same source node"
             );
-            let file_meta = if reference.source_node_id == crate::model::LOCAL_SOURCE_NODE_ID {
-                std::fs::metadata(&session.source).ok()
-            } else {
-                None
-            };
-            let modified = file_meta
-                .as_ref()
-                .and_then(|meta| meta.modified().ok())
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|duration| duration.as_secs_f64() * 1000.0);
-            let fingerprint = json::stringify(&serde_json::json!([
-                crate::agents::parser_version(&reference.agent_name),
-                modified,
-                file_meta.as_ref().map(|meta| meta.len())
-            ]))?;
-            let mut metadata = serde_json::json!({"sourcePath":session.source.to_string_lossy(),"sourceFingerprint":fingerprint,"parserVersion":crate::agents::parser_version(&reference.agent_name)});
             let head_metadata = snapshot::HeadMetadata::encode(head)?;
             let pricing_state = reprice::state(session);
             let has_unmatched_pricing_meta = pricing_state.has_unmatched_head_input();
@@ -385,20 +371,13 @@ impl Cache {
             if let Some(generation) = pricing_state.generation {
                 reprice::invalidate_other_generation(transaction, generation)?;
             }
-            metadata["rustPricing"] = serde_json::to_value(&pricing_state)?;
-            let detail_version = json::stringify(&serde_json::json!([
-                "session-detail-v1",
-                fingerprint,
-                [[
-                    "parserVersion",
-                    crate::agents::parser_version(&reference.agent_name)
-                ]]
-            ]))?;
+            let (metadata_json, detail_version) = build_session_metadata(session, &pricing_state)?;
             transaction.execute(
                 "DELETE FROM session_documents WHERE source_node_id=? AND agent_name=? AND session_id=?",
                 params![reference.source_node_id,reference.agent_name,reference.session_id],
             )?;
-            let retained = message_reuse::stored_digests(transaction, reference)?;
+            let reuse = message_reuse::stored_digests(transaction, reference)?;
+            let retained = reuse.digests;
             if retained.is_empty() {
                 search_text::forget(transaction, reference, 0..i64::MAX)?;
                 search_text::forget_title(transaction, reference)?;
@@ -411,101 +390,34 @@ impl Cache {
                     ],
                 )?;
             } else {
-                for table in [
-                    "session_model_cost",
-                    "session_cost_summary",
-                    "session_file_activity",
-                ] {
+                let count = session.detail.messages.len() as i64;
+                if reuse.max_index.is_some_and(|max| max >= count) {
+                    search_text::forget(transaction, reference, count..i64::MAX)?;
                     transaction.execute(
-                        &format!("DELETE FROM {table} WHERE source_node_id=? AND agent_name=? AND session_id=?"),
-                        params![reference.source_node_id, reference.agent_name, reference.session_id],
+                        "DELETE FROM messages WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index>=?",
+                        params![reference.source_node_id, reference.agent_name, reference.session_id, count],
                     )?;
                 }
-                let count = session.detail.messages.len() as i64;
-                search_text::forget(transaction, reference, count..i64::MAX)?;
-                transaction.execute(
-                    "DELETE FROM messages WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index>=?",
-                    params![reference.source_node_id, reference.agent_name, reference.session_id, session.detail.messages.len() as i64],
-                )?;
             }
-            // Upsert all session columns in one statement so the 29-column idx_sessions_heads index is updated once.
-            transaction
-                .prepare_cached(
-                    "INSERT INTO sessions(\
-                     source_node_id,agent_name,session_id,sort_index,title,source_path,directory,\
-                     parent_agent_name,parent_session_id,project_identity_kind,project_identity_key,\
-                     project_display_name,project_identity_resolver_revision,project_identity_input_signature,\
-                     time_created,time_updated,activity_time,message_count,total_input_tokens,\
-                     total_output_tokens,total_cache_read_tokens,total_cache_create_tokens,total_cost,\
-                     cost_source,total_tokens,model_usage_json,smart_tags_json,\
-                     smart_tags_source_updated_at,smart_tags_classifier_revision,meta_json,head_meta_json,\
-                     has_unmatched_pricing_meta,has_merged_pricing_models,has_head_pricing_inputs\
-                     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
-                     ON CONFLICT(source_node_id,agent_name,session_id) DO UPDATE SET \
-                     sort_index=excluded.sort_index,title=excluded.title,source_path=excluded.source_path,\
-                     directory=excluded.directory,parent_agent_name=excluded.parent_agent_name,\
-                     parent_session_id=excluded.parent_session_id,\
-                     project_identity_kind=excluded.project_identity_kind,\
-                     project_identity_key=excluded.project_identity_key,\
-                     project_display_name=excluded.project_display_name,\
-                     project_identity_resolver_revision=excluded.project_identity_resolver_revision,\
-                     project_identity_input_signature=excluded.project_identity_input_signature,\
-                     time_created=excluded.time_created,time_updated=excluded.time_updated,\
-                     activity_time=excluded.activity_time,message_count=excluded.message_count,\
-                     total_input_tokens=excluded.total_input_tokens,\
-                     total_output_tokens=excluded.total_output_tokens,\
-                     total_cache_read_tokens=excluded.total_cache_read_tokens,\
-                     total_cache_create_tokens=excluded.total_cache_create_tokens,\
-                     total_cost=excluded.total_cost,cost_source=excluded.cost_source,\
-                     total_tokens=excluded.total_tokens,model_usage_json=excluded.model_usage_json,\
-                     smart_tags_json=excluded.smart_tags_json,\
-                     smart_tags_source_updated_at=excluded.smart_tags_source_updated_at,\
-                     smart_tags_classifier_revision=excluded.smart_tags_classifier_revision,\
-                     meta_json=excluded.meta_json,head_meta_json=excluded.head_meta_json,\
-                     has_unmatched_pricing_meta=excluded.has_unmatched_pricing_meta,\
-                     has_merged_pricing_models=excluded.has_merged_pricing_models,\
-                     has_head_pricing_inputs=excluded.has_head_pricing_inputs,publication_id=NULL",
-                )?
-                .execute(params![
-                    reference.source_node_id,
-                    reference.agent_name,
-                    reference.session_id,
-                    order as i64,
-                    head.title,
-                    session.source.to_string_lossy(),
-                    head.directory,
-                    head.parent_reference.as_ref().map(|parent| &parent.agent_name),
-                    head.parent_reference.as_ref().map(|parent| &parent.session_id),
-                    head.project_identity.kind,
-                    head.project_identity.key,
-                    head.project_identity.display_name,
-                    head.project_identity_resolver_revision,
-                    head.project_identity_input_signature,
-                    head.time_created,
-                    head.time_updated,
-                    head.time_updated,
-                    head.stats.message_count as i64,
-                    head.stats.total_input_tokens,
-                    head.stats.total_output_tokens,
-                    head.stats.total_cache_read_tokens,
-                    head.stats.total_cache_create_tokens,
-                    head.stats.total_cost,
-                    head.stats.cost_source.as_ref().map(CostSource::as_str),
-                    head.stats.total_tokens,
-                    head.model_usage.as_ref().map(json::stringify).transpose()?,
-                    serde_json::to_string(&head.smart_tags)?,
-                    head.smart_tags_source_updated_at,
-                    head.smart_tags_classifier_revision,
-                    json::stringify(&metadata)?,
-                    head_metadata,
-                    has_unmatched_pricing_meta,
-                    has_merged_pricing_models,
-                    has_head_pricing_inputs,
-                ])?;
-            search_text::index_title_for_reference(transaction, reference, &head.title)?;
+            upsert_session_row(
+                transaction,
+                session,
+                order as i64,
+                &head_metadata,
+                &metadata_json,
+                has_unmatched_pricing_meta,
+                has_merged_pricing_models,
+                has_head_pricing_inputs,
+            )?;
+            if retained.is_empty() || reuse.previous_title.as_deref() != Some(head.title.as_str()) {
+                search_text::index_title_for_reference(transaction, reference, &head.title)?;
+            }
             let message_started = std::time::Instant::now();
             let mut digest = cursor::initial(reference);
             let mut indexed_bytes = 0;
+            let mut reused_count = 0usize;
+            let mut pure_append =
+                !retained.is_empty() && reuse.total_rows <= session.detail.messages.len();
             for (index, message) in session.detail.messages.iter().enumerate() {
                 let normalized;
                 let message = if message.id.is_empty() {
@@ -516,17 +428,25 @@ impl Cache {
                 } else {
                     message
                 };
-                let parts = json::message_parts(head, &message.parts)?;
-                let tokens = message
-                    .tokens
-                    .as_ref()
-                    .map(|tokens| json::tokens(&reference.agent_name, tokens))
-                    .transpose()?;
-                digest = cursor::advance(&digest, message, &parts, tokens.as_deref(), 1)?;
+                parts_buf.clear();
+                json::write_message_parts(head, &message.parts, &mut parts_buf);
+                let parts = std::str::from_utf8(&parts_buf).expect("JSON output is valid UTF-8");
+                let tokens = message.tokens.as_ref().map(|tokens| {
+                    tokens_buf.clear();
+                    json::write_tokens(&reference.agent_name, tokens, &mut tokens_buf);
+                    std::str::from_utf8(&tokens_buf).expect("JSON output is valid UTF-8")
+                });
+                digest = cursor::advance(&digest, message, parts, tokens, 1)?;
                 if retained.get(&(index as i64)) == Some(&digest) {
+                    if index != reused_count {
+                        pure_append = false;
+                    }
+                    reused_count += 1;
                     continue;
                 }
-                let content = search_text::message_text(message);
+                if index < reuse.total_rows {
+                    pure_append = false;
+                }
                 if !retained.is_empty() {
                     let index = index as i64;
                     search_text::forget(transaction, reference, index..index + 1)?;
@@ -534,23 +454,50 @@ impl Cache {
                         params![reference.source_node_id, reference.agent_name, reference.session_id, index],
                     )?;
                 }
-                transaction.prepare_cached("INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,time_completed,agent,mode,model,provider,tokens_json,cost,cost_source,parts_json,parts_format_version,content_chain_digest,subagent_id,nickname,automated,content_text,tool_metadata_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?)")?.execute(
-                    params![reference.source_node_id,reference.agent_name,reference.session_id,index as i64,message.id,role_name(&message.role),message.time_created,message.time_completed,message.agent,message.mode,message.model,message.provider,tokens,message.cost,message.cost_source.as_ref().map(CostSource::as_str),body::pack(&parts)?,digest,message.subagent_id,message.nickname,message.automated.unwrap_or(false),body::pack(&content)?,facts::tool_metadata(message)?])?;
-                search_text::index(transaction, transaction.last_insert_rowid(), &content)?;
-                indexed_bytes += content.len() as i64;
+                indexed_bytes += insert_message(
+                    transaction,
+                    reference,
+                    index as i64,
+                    message,
+                    parts,
+                    tokens,
+                    &digest,
+                )?;
             }
             message_time += message_started.elapsed();
             let document_started = std::time::Instant::now();
             memory::note_document_size(indexed_bytes, reclaim_connection);
-            transaction.execute("INSERT INTO session_documents(source_node_id,agent_name,session_id,title,content_hash,indexed_message_count,indexed_at,detail_version) VALUES(?,?,?,?,?,?,?,?)", params![reference.source_node_id,reference.agent_name,reference.session_id,session.detail.head.title,facts::content_hash(head)?,session.detail.messages.len() as i64,chrono::Utc::now().timestamp_millis(),detail_version])?;
+            transaction.prepare_cached("INSERT INTO session_documents(source_node_id,agent_name,session_id,title,content_hash,indexed_message_count,indexed_at,detail_version) VALUES(?,?,?,?,?,?,?,?)")?.execute(
+                params![reference.source_node_id,reference.agent_name,reference.session_id,session.detail.head.title,facts::content_hash(head)?,session.detail.messages.len() as i64,chrono::Utc::now().timestamp_millis(),detail_version],
+            )?;
             document_time += document_started.elapsed();
             let facts_started = std::time::Instant::now();
-            for activity in &session.detail.file_activity {
-                transaction.execute("INSERT INTO session_file_activity(source_node_id,agent_name,session_id,project_identity_key,path,kind,count,latest_time) VALUES(?,?,?,?,?,?,?,?)",params![reference.source_node_id,reference.agent_name,reference.session_id,activity.project_identity_key,activity.path,activity.kind,activity.count as i64,activity.latest_time])?;
+            sync_file_activity(
+                transaction,
+                reference,
+                &session.detail.file_activity,
+                !retained.is_empty(),
+            )?;
+            if pure_append
+                && reused_count == reuse.total_rows
+                && !facts::tail_has_nonzero_cost(&session.detail.messages[reused_count..])
+            {
+                facts::append_from_messages(
+                    transaction,
+                    reference,
+                    &session.detail.messages[reused_count..],
+                )?;
+            } else {
+                facts::replace_from_messages(
+                    transaction,
+                    reference,
+                    &session.detail.messages,
+                    !retained.is_empty(),
+                )?;
             }
-            facts::write(transaction, reference, &session.detail.messages)?;
-            transaction.execute(
+            transaction.prepare_cached(
                 "DELETE FROM pending_reindex WHERE source_node_id=? AND agent_name=? AND session_id=?",
+            )?.execute(
                 params![reference.source_node_id,reference.agent_name,reference.session_id],
             )?;
             facts_time += facts_started.elapsed();
@@ -609,6 +556,138 @@ impl Cache {
         Ok(cursors)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn write_delta_session(
+        transaction: &rusqlite::Transaction<'_>,
+        session: &ParsedSession,
+        keep: usize,
+        previous_count: usize,
+        previous_title: &str,
+        mut digest: String,
+        pricing: reprice::DeltaPricingResult,
+        reclaim_connection: &std::cell::Cell<bool>,
+    ) -> Result<()> {
+        let head = &session.head;
+        let reference = &head.reference;
+        anyhow::ensure!(
+            head.parent_reference
+                .as_ref()
+                .is_none_or(|parent| parent.source_node_id == reference.source_node_id),
+            "Parent session must belong to the same source node"
+        );
+        let head_metadata = snapshot::HeadMetadata::encode(head)?;
+        if let Some(generation) = pricing.pricing_state.generation {
+            reprice::invalidate_other_generation(transaction, generation)?;
+        }
+        let (metadata_json, detail_version) =
+            build_session_metadata(session, &pricing.pricing_state)?;
+        transaction
+            .prepare_cached(
+                "DELETE FROM session_documents WHERE source_node_id=? AND agent_name=? AND session_id=?",
+            )?
+            .execute(params![
+                reference.source_node_id,
+                reference.agent_name,
+                reference.session_id
+            ])?;
+        if keep < previous_count {
+            let keep_i64 = keep as i64;
+            search_text::forget(transaction, reference, keep_i64..i64::MAX)?;
+            transaction
+                .prepare_cached(
+                    "DELETE FROM messages WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index>=?",
+                )?
+                .execute(params![
+                    reference.source_node_id,
+                    reference.agent_name,
+                    reference.session_id,
+                    keep_i64
+                ])?;
+        }
+        upsert_session_row(
+            transaction,
+            session,
+            0,
+            &head_metadata,
+            &metadata_json,
+            pricing.has_unmatched_pricing_meta,
+            pricing.has_merged_pricing_models,
+            pricing.has_head_pricing_inputs,
+        )?;
+        if previous_title != head.title {
+            search_text::index_title_for_reference(transaction, reference, &head.title)?;
+        }
+        let mut parts_buf = Vec::with_capacity(1024);
+        let mut tokens_buf = Vec::with_capacity(128);
+        let mut indexed_bytes = 0;
+        for (offset, message) in session.detail.messages.iter().enumerate() {
+            let index = keep + offset;
+            let normalized;
+            let message = if message.id.is_empty() {
+                let mut copy = message.clone();
+                copy.id = format!("{}:{index}", reference.session_id);
+                normalized = copy;
+                &normalized
+            } else {
+                message
+            };
+            parts_buf.clear();
+            json::write_message_parts(head, &message.parts, &mut parts_buf);
+            let parts = std::str::from_utf8(&parts_buf).expect("JSON output is valid UTF-8");
+            let tokens = message.tokens.as_ref().map(|tokens| {
+                tokens_buf.clear();
+                json::write_tokens(&reference.agent_name, tokens, &mut tokens_buf);
+                std::str::from_utf8(&tokens_buf).expect("JSON output is valid UTF-8")
+            });
+            digest = cursor::advance(&digest, message, parts, tokens, 1)?;
+            indexed_bytes += insert_message(
+                transaction,
+                reference,
+                index as i64,
+                message,
+                parts,
+                tokens,
+                &digest,
+            )?;
+        }
+        memory::note_document_size(indexed_bytes, reclaim_connection);
+        let total_count = keep + session.detail.messages.len();
+        transaction
+            .prepare_cached(
+                "INSERT INTO session_documents(source_node_id,agent_name,session_id,title,content_hash,indexed_message_count,indexed_at,detail_version) VALUES(?,?,?,?,?,?,?,?)",
+            )?
+            .execute(params![
+                reference.source_node_id,
+                reference.agent_name,
+                reference.session_id,
+                session.detail.head.title,
+                facts::content_hash(head)?,
+                total_count as i64,
+                chrono::Utc::now().timestamp_millis(),
+                detail_version
+            ])?;
+        sync_file_activity(transaction, reference, &session.detail.file_activity, true)?;
+        if keep == previous_count && !facts::tail_has_nonzero_cost(&session.detail.messages) {
+            facts::append_from_messages(transaction, reference, &session.detail.messages)?;
+        } else {
+            facts::replace_from_db(transaction, reference)?;
+        }
+        transaction
+            .prepare_cached(
+                "DELETE FROM pending_reindex WHERE source_node_id=? AND agent_name=? AND session_id=?",
+            )?
+            .execute(params![
+                reference.source_node_id,
+                reference.agent_name,
+                reference.session_id
+            ])?;
+        transaction.execute(
+            "INSERT INTO cache_meta VALUES('analytics_revision','1') ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1",
+            [],
+        )?;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn remove(&mut self, references: &[SessionReference]) -> Result<()> {
         self.apply(&mut [], references)
@@ -631,6 +710,290 @@ impl Cache {
             |row| row.get(0),
         )?)
     }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionMetadata<'a> {
+    source_path: std::borrow::Cow<'a, str>,
+    source_fingerprint: &'a str,
+    parser_version: &'a str,
+    rust_pricing: &'a reprice::PricingState,
+}
+
+fn build_session_metadata(
+    session: &ParsedSession,
+    pricing_state: &reprice::PricingState,
+) -> Result<(String, String)> {
+    let reference = &session.head.reference;
+    let file_meta = if reference.source_node_id == crate::model::LOCAL_SOURCE_NODE_ID {
+        std::fs::metadata(&session.source).ok()
+    } else {
+        None
+    };
+    let modified = file_meta
+        .as_ref()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs_f64() * 1000.0);
+    let parser_version = crate::agents::parser_version(&reference.agent_name);
+    let fingerprint = json::stringify(&serde_json::json!([
+        parser_version,
+        modified,
+        file_meta.as_ref().map(|meta| meta.len())
+    ]))?;
+    let metadata_json = json::stringify_js(&SessionMetadata {
+        source_path: session.source.to_string_lossy(),
+        source_fingerprint: &fingerprint,
+        parser_version,
+        rust_pricing: pricing_state,
+    })?;
+    let detail_version = json::stringify(&serde_json::json!([
+        "session-detail-v1",
+        fingerprint,
+        [["parserVersion", parser_version]]
+    ]))?;
+    Ok((metadata_json, detail_version))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn upsert_session_row(
+    transaction: &rusqlite::Transaction<'_>,
+    session: &ParsedSession,
+    order: i64,
+    head_metadata: &str,
+    metadata_json: &str,
+    has_unmatched_pricing_meta: bool,
+    has_merged_pricing_models: bool,
+    has_head_pricing_inputs: bool,
+) -> Result<()> {
+    let head = &session.head;
+    let reference = &head.reference;
+    // Upsert all session columns in one statement so the 29-column idx_sessions_heads index is updated once.
+    transaction
+        .prepare_cached(
+            "INSERT INTO sessions(\
+             source_node_id,agent_name,session_id,sort_index,title,source_path,directory,\
+             parent_agent_name,parent_session_id,project_identity_kind,project_identity_key,\
+             project_display_name,project_identity_resolver_revision,project_identity_input_signature,\
+             time_created,time_updated,activity_time,message_count,total_input_tokens,\
+             total_output_tokens,total_cache_read_tokens,total_cache_create_tokens,total_cost,\
+             cost_source,total_tokens,model_usage_json,smart_tags_json,\
+             smart_tags_source_updated_at,smart_tags_classifier_revision,meta_json,head_meta_json,\
+             has_unmatched_pricing_meta,has_merged_pricing_models,has_head_pricing_inputs\
+             ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
+             ON CONFLICT(source_node_id,agent_name,session_id) DO UPDATE SET \
+             sort_index=excluded.sort_index,title=excluded.title,source_path=excluded.source_path,\
+             directory=excluded.directory,parent_agent_name=excluded.parent_agent_name,\
+             parent_session_id=excluded.parent_session_id,\
+             project_identity_kind=excluded.project_identity_kind,\
+             project_identity_key=excluded.project_identity_key,\
+             project_display_name=excluded.project_display_name,\
+             project_identity_resolver_revision=excluded.project_identity_resolver_revision,\
+             project_identity_input_signature=excluded.project_identity_input_signature,\
+             time_created=excluded.time_created,time_updated=excluded.time_updated,\
+             activity_time=excluded.activity_time,message_count=excluded.message_count,\
+             total_input_tokens=excluded.total_input_tokens,\
+             total_output_tokens=excluded.total_output_tokens,\
+             total_cache_read_tokens=excluded.total_cache_read_tokens,\
+             total_cache_create_tokens=excluded.total_cache_create_tokens,\
+             total_cost=excluded.total_cost,cost_source=excluded.cost_source,\
+             total_tokens=excluded.total_tokens,model_usage_json=excluded.model_usage_json,\
+             smart_tags_json=excluded.smart_tags_json,\
+             smart_tags_source_updated_at=excluded.smart_tags_source_updated_at,\
+             smart_tags_classifier_revision=excluded.smart_tags_classifier_revision,\
+             meta_json=excluded.meta_json,head_meta_json=excluded.head_meta_json,\
+             has_unmatched_pricing_meta=excluded.has_unmatched_pricing_meta,\
+             has_merged_pricing_models=excluded.has_merged_pricing_models,\
+             has_head_pricing_inputs=excluded.has_head_pricing_inputs,publication_id=NULL",
+        )?
+        .execute(params![
+            reference.source_node_id,
+            reference.agent_name,
+            reference.session_id,
+            order,
+            head.title,
+            session.source.to_string_lossy(),
+            head.directory,
+            head.parent_reference.as_ref().map(|parent| &parent.agent_name),
+            head.parent_reference.as_ref().map(|parent| &parent.session_id),
+            head.project_identity.kind,
+            head.project_identity.key,
+            head.project_identity.display_name,
+            head.project_identity_resolver_revision,
+            head.project_identity_input_signature,
+            head.time_created,
+            head.time_updated,
+            head.time_updated,
+            head.stats.message_count as i64,
+            head.stats.total_input_tokens,
+            head.stats.total_output_tokens,
+            head.stats.total_cache_read_tokens,
+            head.stats.total_cache_create_tokens,
+            head.stats.total_cost,
+            head.stats.cost_source.as_ref().map(CostSource::as_str),
+            head.stats.total_tokens,
+            head.model_usage.as_ref().map(json::stringify).transpose()?,
+            serde_json::to_string(&head.smart_tags)?,
+            head.smart_tags_source_updated_at,
+            head.smart_tags_classifier_revision,
+            metadata_json,
+            head_metadata,
+            has_unmatched_pricing_meta,
+            has_merged_pricing_models,
+            has_head_pricing_inputs,
+        ])?;
+    Ok(())
+}
+
+fn insert_message(
+    transaction: &rusqlite::Transaction<'_>,
+    reference: &SessionReference,
+    index: i64,
+    message: &crate::model::Message,
+    parts: &str,
+    tokens: Option<&str>,
+    digest: &str,
+) -> Result<i64> {
+    let content = search_text::message_text(message);
+    transaction
+        .prepare_cached(
+            "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,time_completed,agent,mode,model,provider,tokens_json,cost,cost_source,parts_json,parts_format_version,content_chain_digest,subagent_id,nickname,automated,content_text,tool_metadata_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?)",
+        )?
+        .execute(params![
+            reference.source_node_id,
+            reference.agent_name,
+            reference.session_id,
+            index,
+            message.id,
+            role_name(&message.role),
+            message.time_created,
+            message.time_completed,
+            message.agent,
+            message.mode,
+            message.model,
+            message.provider,
+            tokens,
+            message.cost,
+            message.cost_source.as_ref().map(CostSource::as_str),
+            body::pack(parts)?,
+            digest,
+            message.subagent_id,
+            message.nickname,
+            message.automated.unwrap_or(false),
+            body::pack(&content)?,
+            facts::tool_metadata(message)?
+        ])?;
+    search_text::index(transaction, transaction.last_insert_rowid(), &content)?;
+    facts::insert_message_tools(transaction, reference, index, message)?;
+    Ok(content.len() as i64)
+}
+
+fn sync_file_activity(
+    transaction: &rusqlite::Transaction<'_>,
+    reference: &SessionReference,
+    incoming: &[crate::model::SessionFileActivity],
+    had_existing: bool,
+) -> Result<()> {
+    if !had_existing {
+        let mut stmt = transaction.prepare_cached(
+            "INSERT INTO session_file_activity(source_node_id,agent_name,session_id,project_identity_key,path,kind,count,latest_time) VALUES(?,?,?,?,?,?,?,?)",
+        )?;
+        for activity in incoming {
+            stmt.execute(params![
+                reference.source_node_id,
+                reference.agent_name,
+                reference.session_id,
+                activity.project_identity_key,
+                activity.path,
+                activity.kind,
+                activity.count as i64,
+                activity.latest_time
+            ])?;
+        }
+        return Ok(());
+    }
+    let mut existing = std::collections::HashMap::new();
+    {
+        let mut query = transaction.prepare_cached(
+            "SELECT project_identity_key,path,kind,count,latest_time \
+             FROM session_file_activity \
+             WHERE source_node_id=? AND agent_name=? AND session_id=?",
+        )?;
+        let mut rows = query.query(params![
+            reference.source_node_id,
+            reference.agent_name,
+            reference.session_id
+        ])?;
+        while let Some(row) = rows.next()? {
+            let key: (String, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            let value: (i64, f64) = (row.get(3)?, row.get(4)?);
+            existing.insert(key, value);
+        }
+    }
+    for activity in incoming {
+        let key = (
+            activity.project_identity_key.clone(),
+            activity.path.clone(),
+            activity.kind.clone(),
+        );
+        match existing.remove(&key) {
+            Some((old_count, old_time))
+                if old_count == activity.count as i64 && old_time == activity.latest_time => {}
+            Some(_) => {
+                transaction
+                    .prepare_cached(
+                        "UPDATE session_file_activity SET count=?,latest_time=? \
+                         WHERE source_node_id=? AND agent_name=? AND session_id=? \
+                           AND project_identity_key=? AND path=? AND kind=?",
+                    )?
+                    .execute(params![
+                        activity.count as i64,
+                        activity.latest_time,
+                        reference.source_node_id,
+                        reference.agent_name,
+                        reference.session_id,
+                        activity.project_identity_key,
+                        activity.path,
+                        activity.kind,
+                    ])?;
+            }
+            None => {
+                transaction
+                    .prepare_cached(
+                        "INSERT INTO session_file_activity(source_node_id,agent_name,session_id,project_identity_key,path,kind,count,latest_time) VALUES(?,?,?,?,?,?,?,?)",
+                    )?
+                    .execute(params![
+                        reference.source_node_id,
+                        reference.agent_name,
+                        reference.session_id,
+                        activity.project_identity_key,
+                        activity.path,
+                        activity.kind,
+                        activity.count as i64,
+                        activity.latest_time,
+                    ])?;
+            }
+        }
+    }
+    if !existing.is_empty() {
+        let mut delete = transaction.prepare_cached(
+            "DELETE FROM session_file_activity \
+             WHERE source_node_id=? AND agent_name=? AND session_id=? \
+               AND project_identity_key=? AND path=? AND kind=?",
+        )?;
+        for (project_identity_key, path, kind) in existing.into_keys() {
+            delete.execute(params![
+                reference.source_node_id,
+                reference.agent_name,
+                reference.session_id,
+                project_identity_key,
+                path,
+                kind,
+            ])?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn role_name(role: &Role) -> &'static str {

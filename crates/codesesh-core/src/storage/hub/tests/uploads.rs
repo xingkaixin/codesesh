@@ -849,3 +849,443 @@ fn hub_accepts_legacy_chunked_single_snapshot_and_validates_inline_integrity() {
         );
     }
 }
+
+#[test]
+fn delta_fast_path_preserves_prefix_and_matches_full_upload_on_append_truncate_and_reprice() {
+    use crate::model::{
+        CostSource, Message, MessagePart, MessageTokens, Role, ToolPartStatus, ToolState,
+    };
+    use crate::pricing::PricingController;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let controller = PricingController::load(dir.path());
+    controller
+        .stage_remote(&json!({
+            "openai": { "models": { "delta-m1": { "cost": { "input": 2, "output": 4 } } } }
+        }))
+        .unwrap();
+    controller.publish_pending().unwrap();
+    let pricing_v1 = controller.snapshot().unwrap().pricing;
+
+    let make_msg = |id: &str, time: f64, model: &str, tool: &str, pricing: &Pricing| -> Message {
+        let tokens = MessageTokens {
+            input: Some(500_000.0),
+            output: Some(250_000.0),
+            reasoning: Some(100.0),
+            cache_read: Some(50.0),
+            cache_create: Some(25.0),
+            cache_create_1h: None,
+        };
+        let mut msg = Message {
+            cost_inputs: Vec::new(),
+            cost_breakdown: None,
+            id: id.into(),
+            role: Role::Assistant,
+            agent: Some("codex".into()),
+            time_created: time,
+            time_completed: Some(time + 500.0),
+            mode: None,
+            model: Some(model.into()),
+            provider: Some("openai".into()),
+            tokens: Some(tokens),
+            cost: None,
+            cost_source: None,
+            parts: vec![MessagePart::Tool {
+                tool: tool.into(),
+                call_id: Some(format!("call-{id}")),
+                state: Box::new(ToolState {
+                    status: ToolPartStatus::Completed,
+                    input: Some(json!({"file_path": format!("/fixture/{id}.rs")})),
+                    output: Some(json!({"ok": true})),
+                    error: None,
+                    metadata: Some(json!({"ms": 5})),
+                }),
+                time_created: Some(time),
+                title: Some(format!("{tool} {id}")),
+            }],
+            subagent_id: None,
+            nickname: None,
+            automated: None,
+        };
+        pricing.apply_message_cost(&mut msg);
+        msg
+    };
+
+    let sync_head = |session: &mut crate::agents::ParsedSession| {
+        session.head.stats.message_count = session.detail.messages.len();
+        session.head.stats.cost_inputs = session
+            .detail
+            .messages
+            .iter()
+            .flat_map(|m| m.cost_inputs.iter().cloned())
+            .collect();
+        session.head.stats.total_cost = session.detail.messages.iter().filter_map(|m| m.cost).sum();
+        session.head.stats.cost_source = Some(CostSource::Estimated);
+        session.detail.head = session.head.clone();
+        crate::agents::complete_projections(session);
+    };
+
+    let save = |worker: &mut WorkerStore, session: &crate::agents::ParsedSession| {
+        let mut batch = ScanBatch {
+            source_presence: None,
+            sessions: vec![session.clone()],
+            removed: Vec::new(),
+            checkpoint: None,
+            complete: true,
+            completion: None,
+            on_reject: None,
+            pricing: None,
+        };
+        worker.save_batch("codex", &mut batch).unwrap();
+    };
+
+    let send_with_pricing =
+        |hub: &mut Cache, worker: &mut WorkerStore, grant: &PairingGrant, pricing: &Pricing| {
+            while let Some(pending) = worker.next_upload().unwrap() {
+                let upload = Upload {
+                    epoch: grant.epoch.clone(),
+                    stream_id: worker.stream_id().unwrap(),
+                    sequence: pending.sequence,
+                    payload_version: pending.payload_version,
+                    digest: pending.digest,
+                    operation: pending.operation,
+                };
+                let receipt = hub
+                    .receive_upload(&grant.node_id, &upload, pricing)
+                    .unwrap();
+                worker
+                    .acknowledge(&receipt.stream_id, receipt.sequence, &receipt.digest)
+                    .unwrap();
+            }
+        };
+
+    let assert_hub_parity = |delta_hub: &Cache,
+                             delta_grant: &PairingGrant,
+                             session: &crate::agents::ParsedSession,
+                             pricing: &Pricing| {
+        let mut full_worker =
+            WorkerStore::open(&dir.path().join(format!("full-{}.db", uuid::Uuid::new_v4())))
+                .unwrap();
+        let mut full_hub = Cache::open(None).unwrap();
+        full_hub.initialize_hub("hub-parity").unwrap();
+        let token = full_hub.create_pairing_token().unwrap();
+        let full_grant = full_hub
+            .pair_worker(&token, "Laptop", "1.5.5", &full_worker.stream_id().unwrap())
+            .unwrap();
+        save(&mut full_worker, session);
+        send_with_pricing(&mut full_hub, &mut full_worker, &full_grant, pricing);
+
+        let delta_head = delta_hub.snapshot().unwrap().remove(0);
+        let full_head = full_hub.snapshot().unwrap().remove(0);
+        let delta_detail = delta_hub.detail(delta_head.clone()).unwrap().unwrap();
+        let full_detail = full_hub.detail(full_head.clone()).unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(&delta_detail.messages).unwrap(),
+            serde_json::to_value(&full_detail.messages).unwrap()
+        );
+        assert_eq!(delta_head.stats.total_cost, full_head.stats.total_cost);
+        assert_eq!(delta_head.stats.cost_source, full_head.stats.cost_source);
+
+        let flags = |hub: &Cache| -> (bool, bool, bool, String) {
+            hub.connection()
+                .query_row(
+                    "SELECT has_unmatched_pricing_meta,has_merged_pricing_models,has_head_pricing_inputs,meta_json FROM sessions",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(flags(delta_hub), flags(&full_hub));
+
+        let tools = |hub: &Cache| -> Vec<(i64, String)> {
+            hub.connection()
+                .prepare("SELECT message_index, tool_name FROM message_tools ORDER BY message_index, tool_name")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(tools(delta_hub), tools(&full_hub));
+
+        let summary = |hub: &Cache| -> Vec<i64> {
+            hub.connection()
+                .query_row(
+                    "SELECT message_count,untimed_message_count,input_tokens,output_tokens,reasoning_tokens,cache_read_tokens,cache_create_tokens FROM session_cost_summary",
+                    [],
+                    |r| Ok(vec![r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?]),
+                )
+                .unwrap()
+        };
+        assert_eq!(summary(delta_hub), summary(&full_hub));
+
+        let buckets = |hub: &Cache| -> Vec<(i64, String, String, i64, i64, f64)> {
+            hub.connection()
+                .prepare("SELECT bucket_start,model,cost_source,message_count,input_tokens,cost FROM session_usage_bucket ORDER BY bucket_start,model,cost_source")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(buckets(delta_hub), buckets(&full_hub));
+
+        let model_costs = |hub: &Cache| -> Vec<(String, f64, f64)> {
+            hub.connection()
+                .prepare("SELECT model,cost,cost_recorded FROM session_model_cost ORDER BY model")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(model_costs(delta_hub), model_costs(&full_hub));
+
+        // Verify cursor chain digests match by encoding a fresh session under the same node ID.
+        let mut expected_session = session.clone();
+        expected_session.head.set_source_node(&delta_grant.node_id);
+        expected_session.detail.head = expected_session.head.clone();
+        for a in &mut expected_session.detail.file_activity {
+            a.reference = expected_session.head.reference.clone();
+            a.project_identity_key = expected_session.head.project_identity.key.clone();
+        }
+        crate::storage::reprice::reprice_session(&mut expected_session, pricing);
+        let mut same_node_hub = Cache::open(None).unwrap();
+        same_node_hub
+            .publish(std::slice::from_mut(&mut expected_session))
+            .unwrap();
+        let digests = |hub: &Cache| -> Vec<Option<String>> {
+            hub.connection()
+                .prepare("SELECT content_chain_digest FROM messages ORDER BY message_index")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(digests(delta_hub), digests(&same_node_hub));
+    };
+
+    let mut worker = WorkerStore::open(&dir.path().join("delta-worker.db")).unwrap();
+    let mut hub = Cache::open(Some(&dir.path().join("delta-hub.db"))).unwrap();
+    hub.initialize_hub("hub-delta-fast").unwrap();
+    let token = hub.create_pairing_token().unwrap();
+    let grant = hub
+        .pair_worker(&token, "Laptop", "1.5.5", &worker.stream_id().unwrap())
+        .unwrap();
+
+    let mut session = crate::storage::tests::source(dir.path(), "delta-fast");
+    let t0 = 1_790_326_800_000.0;
+    session
+        .detail
+        .messages
+        .push(make_msg("m1", t0, "delta-m1", "Read", &pricing_v1));
+    session.detail.messages.push(make_msg(
+        "m2",
+        t0 + 10_000.0,
+        "delta-m1",
+        "Edit",
+        &pricing_v1,
+    ));
+    sync_head(&mut session);
+    save(&mut worker, &session);
+    send_with_pricing(&mut hub, &mut worker, &grant, &pricing_v1);
+    assert_hub_parity(&hub, &grant, &session, &pricing_v1);
+
+    // 1. Pure append delta: prefix rows 0..3 must never be inserted, updated, or deleted.
+    let hits_before = super::super::delta_fast_path_hits();
+    hub.connection()
+        .execute_batch(
+            "CREATE TRIGGER protect_delta_ins BEFORE INSERT ON messages WHEN new.message_index<3 BEGIN SELECT RAISE(ABORT,'prefix inserted'); END;
+             CREATE TRIGGER protect_delta_upd BEFORE UPDATE ON messages WHEN old.message_index<3 BEGIN SELECT RAISE(ABORT,'prefix updated'); END;
+             CREATE TRIGGER protect_delta_del BEFORE DELETE ON messages WHEN old.message_index<3 BEGIN SELECT RAISE(ABORT,'prefix deleted'); END;",
+        )
+        .unwrap();
+    session.detail.messages.push(make_msg(
+        "m3",
+        t0 + 900_000.0,
+        "delta-m1",
+        "Write",
+        &pricing_v1,
+    ));
+    sync_head(&mut session);
+    save(&mut worker, &session);
+    send_with_pricing(&mut hub, &mut worker, &grant, &pricing_v1);
+    assert_eq!(super::super::delta_fast_path_hits(), hits_before + 1);
+    assert_hub_parity(&hub, &grant, &session, &pricing_v1);
+
+    // 2. Truncate & replace tail (keep=2): prefix 0..2 must remain untouched.
+    let hits_before = super::super::delta_fast_path_hits();
+    hub.connection()
+        .execute_batch(
+            "DROP TRIGGER protect_delta_ins; DROP TRIGGER protect_delta_upd; DROP TRIGGER protect_delta_del;
+             CREATE TRIGGER protect_delta_ins BEFORE INSERT ON messages WHEN new.message_index<2 BEGIN SELECT RAISE(ABORT,'prefix inserted'); END;
+             CREATE TRIGGER protect_delta_upd BEFORE UPDATE ON messages WHEN old.message_index<2 BEGIN SELECT RAISE(ABORT,'prefix updated'); END;
+             CREATE TRIGGER protect_delta_del BEFORE DELETE ON messages WHEN old.message_index<2 BEGIN SELECT RAISE(ABORT,'prefix deleted'); END;",
+        )
+        .unwrap();
+    session.detail.messages.truncate(2);
+    session.detail.messages.push(make_msg(
+        "m2-new",
+        t0 + 20_000.0,
+        "delta-m1",
+        "Bash",
+        &pricing_v1,
+    ));
+    sync_head(&mut session);
+    save(&mut worker, &session);
+    send_with_pricing(&mut hub, &mut worker, &grant, &pricing_v1);
+    assert_eq!(super::super::delta_fast_path_hits(), hits_before + 1);
+    assert_hub_parity(&hub, &grant, &session, &pricing_v1);
+
+    // 3. Pricing generation mismatch: Hub updates pricing table; delta falls back cleanly & reprices prefix.
+    let hits_before = super::super::delta_fast_path_hits();
+    hub.connection()
+        .execute_batch(
+            "DROP TRIGGER protect_delta_ins; DROP TRIGGER protect_delta_upd; DROP TRIGGER protect_delta_del;",
+        )
+        .unwrap();
+    controller
+        .stage_remote(&json!({
+            "openai": { "models": { "delta-m1": { "cost": { "input": 10, "output": 20 } } } }
+        }))
+        .unwrap();
+    controller.publish_pending().unwrap();
+    let pricing_v2 = controller.snapshot().unwrap().pricing;
+    session.detail.messages.push(make_msg(
+        "m3-v1",
+        t0 + 30_000.0,
+        "delta-m1",
+        "Glob",
+        &pricing_v1,
+    ));
+    sync_head(&mut session);
+    save(&mut worker, &session);
+    send_with_pricing(&mut hub, &mut worker, &grant, &pricing_v2);
+    assert_eq!(super::super::delta_fast_path_hits(), hits_before);
+    assert_hub_parity(&hub, &grant, &session, &pricing_v2);
+
+    // 4. Fractional cost parity ([0.1, 0.2, 0.3]) across full publish, incremental append,
+    // and legacy SQLite SUM(), plus JS-style `meta_json` number formatting (`"cost":0`).
+    let mut frac_session = crate::storage::tests::source(dir.path(), "frac-costs");
+    frac_session.detail.messages.clear();
+    let make_cost_msg = |id: &str, cost: f64| crate::model::Message {
+        cost_inputs: Vec::new(),
+        cost_breakdown: None,
+        id: id.into(),
+        role: crate::model::Role::Assistant,
+        agent: Some("codex".into()),
+        time_created: t0,
+        time_completed: Some(t0 + 1_000.0),
+        mode: None,
+        model: Some("frac-model".into()),
+        provider: None,
+        tokens: Some(crate::model::MessageTokens {
+            input: Some(10.0),
+            output: Some(5.0),
+            ..Default::default()
+        }),
+        cost: Some(cost),
+        cost_source: Some(crate::model::CostSource::Recorded),
+        parts: vec![crate::model::MessagePart::Text {
+            text: id.into(),
+            time_created: Some(t0),
+        }],
+        subagent_id: None,
+        nickname: None,
+        automated: None,
+    };
+    frac_session.detail.messages.push(make_cost_msg("f0", 0.1));
+    sync_head(&mut frac_session);
+    let mut inc_cache = Cache::open(None).unwrap();
+    inc_cache
+        .publish(std::slice::from_mut(&mut frac_session))
+        .unwrap();
+    // Verify meta_json uses JS number formatting (`0`, not `0.0`).
+    let frac_sid = frac_session.head.reference.session_id.clone();
+    let meta_json: String = inc_cache
+        .connection()
+        .query_row(
+            "SELECT meta_json FROM sessions WHERE session_id=?",
+            [&frac_sid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        meta_json.contains("\"cost\":0"),
+        "expected JS-formatted integer zero in meta_json, got: {meta_json}"
+    );
+    assert!(
+        !meta_json.contains("\"cost\":0.0"),
+        "unexpected float .0 in meta_json: {meta_json}"
+    );
+    let reparsed_meta: serde_json::Value = serde_json::from_str(&meta_json).unwrap();
+    assert_eq!(
+        meta_json,
+        crate::storage::json::stringify(&reparsed_meta).unwrap()
+    );
+    for (idx, cost) in [(1, 0.2), (2, 0.3)] {
+        frac_session
+            .detail
+            .messages
+            .push(make_cost_msg(&format!("f{idx}"), cost));
+        sync_head(&mut frac_session);
+        inc_cache
+            .publish(std::slice::from_mut(&mut frac_session))
+            .unwrap();
+    }
+    let mut full_cache = Cache::open(None).unwrap();
+    full_cache
+        .publish(std::slice::from_mut(&mut frac_session))
+        .unwrap();
+    let sql_sum: f64 = full_cache
+        .connection()
+        .query_row(
+            "SELECT SUM(COALESCE(cost,0)) FROM messages WHERE session_id=?",
+            [&frac_sid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    for cache in [&inc_cache, &full_cache] {
+        let model_cost: (f64, f64) = cache
+            .connection()
+            .query_row(
+                "SELECT cost, cost_recorded FROM session_model_cost WHERE session_id=?",
+                [&frac_sid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let summary_cost: f64 = cache
+            .connection()
+            .query_row(
+                "SELECT message_cost FROM session_cost_summary WHERE session_id=?",
+                [&frac_sid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let bucket_cost: f64 = cache
+            .connection()
+            .query_row(
+                "SELECT cost FROM session_usage_bucket WHERE session_id=?",
+                [&frac_sid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(model_cost.0.to_bits(), sql_sum.to_bits());
+        assert_eq!(model_cost.1.to_bits(), sql_sum.to_bits());
+        assert_eq!(summary_cost.to_bits(), sql_sum.to_bits());
+        assert_eq!(bucket_cost.to_bits(), sql_sum.to_bits());
+    }
+    crate::storage::facts::replace_from_db(full_cache.connection(), &frac_session.head.reference)
+        .unwrap();
+    let db_summary_cost: f64 = full_cache
+        .connection()
+        .query_row(
+            "SELECT message_cost FROM session_cost_summary WHERE session_id=?",
+            [&frac_sid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(db_summary_cost.to_bits(), sql_sum.to_bits());
+}

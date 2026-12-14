@@ -159,6 +159,21 @@ impl std::fmt::Display for ReadBusy {
 }
 impl std::error::Error for ReadBusy {}
 
+#[derive(Debug)]
+pub struct WorkerAuthUnavailable(pub anyhow::Error);
+
+impl std::fmt::Display for WorkerAuthUnavailable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl std::error::Error for WorkerAuthUnavailable {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StartupTimings {
     pub cache_open: Duration,
@@ -407,11 +422,34 @@ impl Runtime {
         upload: crate::sync::Upload,
         pricing: crate::pricing::PricingSnapshot,
     ) -> Result<crate::sync::Receipt> {
+        self.receive_upload_inner(credential, None, upload, pricing)
+            .await
+    }
+
+    pub async fn receive_worker_upload(
+        &self,
+        credential: String,
+        instance: String,
+        upload: crate::sync::Upload,
+        pricing: crate::pricing::PricingSnapshot,
+    ) -> Result<crate::sync::Receipt> {
+        self.receive_upload_inner(credential, Some(instance), upload, pricing)
+            .await
+    }
+
+    async fn receive_upload_inner(
+        &self,
+        credential: String,
+        instance: Option<String>,
+        upload: crate::sync::Upload,
+        pricing: crate::pricing::PricingSnapshot,
+    ) -> Result<crate::sync::Receipt> {
         let (response, result) = oneshot::channel();
         self.inner
             .writer
             .try_send(writer::Command::Upload {
                 credential,
+                instance,
                 upload,
                 pricing,
                 response,
