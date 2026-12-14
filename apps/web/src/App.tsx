@@ -14,7 +14,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useLocation, useMatches, useNavigate } from "react-router-dom";
-import type { SessionHead } from "@codesesh/contract";
+import type { BookmarkView, SessionHead } from "@codesesh/contract";
 import { logClientEvent } from "./lib/api";
 import { getSessionRoutePath } from "./lib/session-indexes";
 import { viewStateFromRouteMatches } from "./lib/view-state";
@@ -43,7 +43,7 @@ import {
   type AppRouteModel,
 } from "./components/app/AppRouteContent";
 import { AppPageHeader, AppPageHero } from "./components/app/AppPageHeader";
-import { AppToasts } from "./components/app/AppToasts";
+import { AppToasts, type AppToastItem } from "./components/app/AppToasts";
 import {
   MobileSessionDockContext,
   type SessionDockOverride,
@@ -57,6 +57,7 @@ import { AppMainContent } from "./components/app/AppMainContent";
 import { PricingNotice } from "./components/app/PricingNotice";
 import type { PricingDrawerTab } from "./components/pricing/PricingDrawer";
 import { findAgent } from "./lib/agents";
+import { toBookmarkView } from "./lib/bookmarks";
 import { getProjectIdentityKey, getProjectPath } from "./lib/projects";
 import {
   agentRoutePath,
@@ -368,9 +369,100 @@ export default function App() {
     error: bookmarksError,
     isSessionBookmarked,
     toggleBookmark,
-    toggleSessionBookmark,
     refresh: refreshBookmarks,
   } = bookmarks;
+  const [removedBookmarkToast, setRemovedBookmarkToast] = useState<{
+    id: string;
+    bookmark: BookmarkView;
+  } | null>(null);
+  const removedBookmarkTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (removedBookmarkTimerRef.current !== null) {
+        window.clearTimeout(removedBookmarkTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clearRemovedBookmarkToast = useCallback(() => {
+    if (removedBookmarkTimerRef.current !== null) {
+      window.clearTimeout(removedBookmarkTimerRef.current);
+      removedBookmarkTimerRef.current = null;
+    }
+    setRemovedBookmarkToast(null);
+  }, []);
+
+  const handleToggleBookmarkWithUndo = useCallback(
+    (bookmark: BookmarkView) => {
+      const wasBookmarked = isSessionBookmarked(
+        bookmark.reference.agentName,
+        bookmark.reference.sessionId,
+        bookmark.reference.sourceNodeId,
+      );
+      if (wasBookmarked) {
+        const toastId = `bookmark-undo:${Date.now()}`;
+        toggleBookmark(bookmark, {
+          onError: () => {
+            setRemovedBookmarkToast((current) => {
+              if (current?.id !== toastId) return current;
+              if (removedBookmarkTimerRef.current !== null) {
+                window.clearTimeout(removedBookmarkTimerRef.current);
+                removedBookmarkTimerRef.current = null;
+              }
+              return null;
+            });
+          },
+        });
+        if (removedBookmarkTimerRef.current !== null) {
+          window.clearTimeout(removedBookmarkTimerRef.current);
+        }
+        setRemovedBookmarkToast({ id: toastId, bookmark });
+        removedBookmarkTimerRef.current = window.setTimeout(() => {
+          removedBookmarkTimerRef.current = null;
+          setRemovedBookmarkToast(null);
+        }, 4500);
+      } else {
+        toggleBookmark(bookmark);
+        clearRemovedBookmarkToast();
+      }
+    },
+    [clearRemovedBookmarkToast, isSessionBookmarked, toggleBookmark],
+  );
+
+  const handleToggleSessionBookmarkWithUndo = useCallback(
+    (sessionItem: SessionHead, agentKey: string) => {
+      handleToggleBookmarkWithUndo(toBookmarkView(sessionItem, agentKey));
+    },
+    [handleToggleBookmarkWithUndo],
+  );
+
+  const actionToasts = useMemo<AppToastItem[]>(() => {
+    if (!removedBookmarkToast) return [];
+    return [
+      {
+        id: removedBookmarkToast.id,
+        message: t("Removed from bookmarks"),
+        durationMs: 4500,
+        action: {
+          label: t("Undo"),
+          onClick: () => {
+            const target = removedBookmarkToast.bookmark;
+            clearRemovedBookmarkToast();
+            if (
+              !isSessionBookmarked(
+                target.reference.agentName,
+                target.reference.sessionId,
+                target.reference.sourceNodeId,
+              )
+            ) {
+              toggleBookmark(target);
+            }
+          },
+        },
+      },
+    ];
+  }, [clearRemovedBookmarkToast, isSessionBookmarked, removedBookmarkToast, toggleBookmark]);
   const sessionsError =
     sessionListLoad.status === "failed"
       ? t("Session loading failed. Displayed sessions may be incomplete or out of date.")
@@ -430,9 +522,9 @@ export default function App() {
 
   const handleToggleSidebarSessionBookmark = useCallback(
     (sessionItem: SessionHead) => {
-      toggleSessionBookmark(sessionItem, getSessionAgentKey(sessionItem));
+      handleToggleSessionBookmarkWithUndo(sessionItem, getSessionAgentKey(sessionItem));
     },
-    [toggleSessionBookmark],
+    [handleToggleSessionBookmarkWithUndo],
   );
 
   const { liveNotice } = useLiveSync({
@@ -488,7 +580,7 @@ export default function App() {
   };
   const bookmarkActions = {
     isBookmarked: bookmarks.isSessionBookmarked,
-    toggleSessionBookmark: bookmarks.toggleSessionBookmark,
+    toggleSessionBookmark: handleToggleSessionBookmarkWithUndo,
   };
   let routeContent: AppRouteModel;
   switch (viewState.mode) {
@@ -663,7 +755,7 @@ export default function App() {
           session.reference.sessionId,
           session.reference.sourceNodeId,
         )}
-        onToggleBookmark={() => toggleSessionBookmark(session, agentKey)}
+        onToggleBookmark={() => handleToggleSessionBookmarkWithUndo(session, agentKey)}
         onRename={() => sessionAliases.openSession(session)}
         onCopyAsMarkdown={() => void copySessionAsMarkdown(session)}
         onOpenReceipt={openSessionReceipt}
@@ -736,10 +828,18 @@ export default function App() {
     </div>
   ) : undefined;
   const hasFloatingNotices = Boolean(
-    scanStatusVisible || pricingNoticeVisible || hubEnabled || sessionLoadNotice,
+    scanStatusVisible || pricingNoticeVisible || hubEnabled || sessionLoadNotice || liveNotice,
   );
   const floatingNotices = hasFloatingNotices ? (
     <>
+      {liveNotice ? (
+        <div
+          role="status"
+          className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-[10px] border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2 text-xs font-medium text-[var(--console-text-secondary)] shadow-[var(--shadow-overlay)]"
+        >
+          <span>{liveNotice}</span>
+        </div>
+      ) : null}
       {scanStatusVisible ? (
         <Suspense fallback={null}>
           <ScanStatusNotice visible issuesOnly={!isDashboardOrSearch} />
@@ -867,7 +967,7 @@ export default function App() {
             }}
             actions={{
               onCollapse: () => setSidebarCollapsed(true),
-              onToggleBookmark: toggleBookmark,
+              onToggleBookmark: handleToggleBookmarkWithUndo,
               onSelectFlatSidebarSession: handleSelectFlatSidebarSession,
               onCopySessionAsMarkdown: (sessionHead) => void copySessionAsMarkdown(sessionHead),
               onToggleSidebarSessionBookmark: handleToggleSidebarSessionBookmark,
@@ -923,7 +1023,11 @@ export default function App() {
             >
               {content}
             </AppMainContent>
-            <AppToasts messages={[sessionCopyNotice, liveNotice]} notices={floatingNotices} />
+            <AppToasts
+              messages={[sessionCopyNotice]}
+              toasts={actionToasts}
+              notices={floatingNotices}
+            />
           </main>
           {isMobileViewport ? (
             <Suspense fallback={null}>
@@ -946,7 +1050,7 @@ export default function App() {
                   onCloseSearch: closeSearch,
                   onRetryProjects: () => void retryProjects(),
                   onRetryBookmarks: () => void refreshBookmarks(),
-                  onToggleBookmark: toggleBookmark,
+                  onToggleBookmark: handleToggleBookmarkWithUndo,
                   onCopySessionAsMarkdown: (sessionHead) => void copySessionAsMarkdown(sessionHead),
                   onRenameBookmarkedSession: sessionAliases.openBookmark,
                 }}

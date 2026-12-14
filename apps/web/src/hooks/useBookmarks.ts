@@ -7,7 +7,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo } from "react";
-import type { BookmarkView, SessionHead } from "@codesesh/contract";
+import type { BookmarkView } from "@codesesh/contract";
 import {
   deleteBookmark,
   fetchBookmarks,
@@ -15,12 +15,7 @@ import {
   logClientEvent,
   upsertBookmark,
 } from "../lib/api";
-import {
-  clearLegacyBookmarks,
-  getSessionBookmarkKey,
-  loadLegacyBookmarks,
-  toBookmarkView,
-} from "../lib/bookmarks";
+import { clearLegacyBookmarks, getSessionBookmarkKey, loadLegacyBookmarks } from "../lib/bookmarks";
 import { queryKeys } from "../lib/query-keys";
 
 interface ToggleBookmarkVariables {
@@ -171,25 +166,21 @@ export function useBookmarks() {
   );
 
   const toggleBookmark = useCallback(
-    (bookmark: BookmarkView) => {
+    (bookmark: BookmarkView, options?: { onError?: () => void }) => {
       const confirmed =
         queryClient.getQueryData<{ bookmarks: BookmarkView[] }>(queryKeys.bookmarks)?.bookmarks ??
         EMPTY_BOOKMARKS;
       const current = applyBookmarkToggles(confirmed, getPendingBookmarkToggles(queryClient));
       const key = getSessionBookmarkKey(bookmark.reference);
-      mutateBookmark({
-        bookmark,
-        isBookmarked: current.some((item) => getSessionBookmarkKey(item.reference) === key),
-      });
+      mutateBookmark(
+        {
+          bookmark,
+          isBookmarked: current.some((item) => getSessionBookmarkKey(item.reference) === key),
+        },
+        options?.onError ? { onError: () => options.onError?.() } : undefined,
+      );
     },
     [mutateBookmark, queryClient],
-  );
-
-  const toggleSessionBookmark = useCallback(
-    (session: SessionHead, agentKey: string) => {
-      toggleBookmark(toBookmarkView(session, agentKey));
-    },
-    [toggleBookmark],
   );
 
   const refreshBookmarks = bookmarksQuery.refetch;
@@ -208,7 +199,6 @@ export function useBookmarks() {
     error,
     isSessionBookmarked,
     toggleBookmark,
-    toggleSessionBookmark,
     refresh,
   };
 }
