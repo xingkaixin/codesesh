@@ -28,6 +28,7 @@ pub(super) enum Command {
     },
     Upload {
         credential: String,
+        instance: Option<String>,
         upload: crate::sync::Upload,
         pricing: crate::pricing::PricingSnapshot,
         response: oneshot::Sender<Result<crate::sync::Receipt>>,
@@ -133,12 +134,16 @@ pub(super) fn run(
             }
             Command::Upload {
                 credential,
+                instance,
                 upload,
                 pricing,
                 response,
             } => {
                 let result = pricing.with_latest(|active_pricing| {
                     let node = cache.authenticate_worker(&credential)?;
+                    if let Some(instance) = &instance {
+                        cache.claim_worker_instance(&node, instance)?;
+                    }
                     let receipt = cache.receive_upload(&node, &upload, active_pricing)?;
                     if let Some(reference) = &receipt.changed {
                         unpublished_heads.push(reference.clone());

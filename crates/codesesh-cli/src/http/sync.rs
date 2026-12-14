@@ -20,7 +20,49 @@ fn compatibility(version: &str, protocol: u32, payload: u32) -> Option<Response>
 
 struct AuthenticatedWorker {
     node: String,
-    credential: String,
+}
+
+struct NodeUploadPermit {
+    state: Arc<State>,
+    key: String,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl NodeUploadPermit {
+    fn try_acquire(state: Arc<State>, key: String) -> Result<Self, &'static str> {
+        let permit = {
+            let Ok(mut slots) = state.node_uploads.lock() else {
+                return Err("Node upload state is unavailable");
+            };
+            let slot = slots
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1)));
+            match Arc::clone(slot).try_acquire_owned() {
+                Ok(permit) => permit,
+                Err(_) => return Err("This node already has an upload in flight"),
+            }
+        };
+        Ok(Self {
+            state,
+            key,
+            permit: Some(permit),
+        })
+    }
+}
+
+impl Drop for NodeUploadPermit {
+    fn drop(&mut self) {
+        if let Ok(mut slots) = self.state.node_uploads.lock() {
+            drop(self.permit.take());
+            // Acquiring and releasing happen under the same lock, so strong_count == 1 means idle.
+            if slots
+                .get(&self.key)
+                .is_some_and(|slot| Arc::strong_count(slot) == 1)
+            {
+                slots.remove(&self.key);
+            }
+        }
+    }
 }
 
 fn worker_headers(headers: &HeaderMap) -> Option<(String, String)> {
@@ -80,7 +122,7 @@ async fn with_worker<T: Send + 'static>(
         .hub_control(move |cache| {
             let node = cache.authenticate_worker(&credential)?;
             cache.claim_worker_instance(&node, &instance)?;
-            Ok(operation(cache, AuthenticatedWorker { node, credential }))
+            Ok(operation(cache, AuthenticatedWorker { node }))
         })
         .await
         .map_err(|failure| {
@@ -202,22 +244,21 @@ pub async fn upload(
     if let Some(response) = compatibility(version, protocol, request.payload_version) {
         return response;
     }
-    let auth = match with_worker(&state, &headers, |_, auth| Ok(auth)).await {
-        Ok(auth) => auth,
-        Err(response) => return response,
+    let Some((credential, instance)) = worker_headers(&headers) else {
+        return error(StatusCode::UNAUTHORIZED, "Worker credential required");
     };
+    if uuid::Uuid::parse_str(&instance).is_err() {
+        return error(
+            StatusCode::UNAUTHORIZED,
+            &WorkerAuthRejection::InvalidCredentialOrInstance.to_string(),
+        );
+    }
     let Ok(_global) = state.upload_slots.clone().try_acquire_owned() else {
         return retry("Hub upload capacity is busy");
     };
-    let node_slot = match state.node_uploads.lock() {
-        Ok(mut slots) => slots
-            .entry(auth.node.clone())
-            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1)))
-            .clone(),
-        Err(_) => return retry("Node upload state is unavailable"),
-    };
-    let Ok(_node) = node_slot.try_acquire_owned() else {
-        return retry("This node already has an upload in flight");
+    let _node = match NodeUploadPermit::try_acquire(Arc::clone(&state), credential.clone()) {
+        Ok(permit) => permit,
+        Err(message) => return retry(message),
     };
     let pricing = match state.pricing.snapshot() {
         Ok(pricing) => pricing,
@@ -225,11 +266,13 @@ pub async fn upload(
     };
     match state
         .runtime
-        .receive_upload(auth.credential, request, pricing)
+        .receive_worker_upload(credential, instance, request, pricing)
         .await
     {
         Ok(receipt) => Json(receipt).into_response(),
-        Err(failure) => worker_operation_error(&failure),
+        Err(failure) => {
+            worker_auth_error(&failure).unwrap_or_else(|| worker_operation_error(&failure))
+        }
     }
 }
 

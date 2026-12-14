@@ -407,11 +407,34 @@ impl Runtime {
         upload: crate::sync::Upload,
         pricing: crate::pricing::PricingSnapshot,
     ) -> Result<crate::sync::Receipt> {
+        self.receive_upload_inner(credential, None, upload, pricing)
+            .await
+    }
+
+    pub async fn receive_worker_upload(
+        &self,
+        credential: String,
+        instance: String,
+        upload: crate::sync::Upload,
+        pricing: crate::pricing::PricingSnapshot,
+    ) -> Result<crate::sync::Receipt> {
+        self.receive_upload_inner(credential, Some(instance), upload, pricing)
+            .await
+    }
+
+    async fn receive_upload_inner(
+        &self,
+        credential: String,
+        instance: Option<String>,
+        upload: crate::sync::Upload,
+        pricing: crate::pricing::PricingSnapshot,
+    ) -> Result<crate::sync::Receipt> {
         let (response, result) = oneshot::channel();
         self.inner
             .writer
             .try_send(writer::Command::Upload {
                 credential,
+                instance,
                 upload,
                 pricing,
                 response,
