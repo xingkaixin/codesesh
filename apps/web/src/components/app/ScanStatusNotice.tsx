@@ -1,4 +1,4 @@
-import { useCallback, useId, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../i18n/translate";
 import { CollectionSources } from "../CollectionStatus";
@@ -37,19 +37,27 @@ export function ScanStatusNotice({
     }
   }, []);
 
-  const togglePopup = useCallback(() => {
-    setOpen((previous) => {
-      if (!previous && triggerRef.current) {
-        const rect = triggerRef.current.getBoundingClientRect();
-        setAnchor({
-          bottom: Math.max(16, Math.round(window.innerHeight - rect.top + 8)),
-          right: Math.max(16, Math.round(window.innerWidth - rect.right)),
-          maxHeight: Math.max(160, Math.min(512, Math.round(rect.top - 24))),
-        });
-      }
-      return !previous;
+  const computeAnchor = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    setAnchor({
+      bottom: Math.max(16, Math.round(window.innerHeight - rect.top + 8)),
+      right: Math.max(16, Math.round(window.innerWidth - rect.right)),
+      maxHeight: Math.max(160, Math.min(512, Math.round(rect.top - 24))),
     });
   }, []);
+
+  const togglePopup = useCallback(() => {
+    setOpen((previous) => !previous);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    computeAnchor();
+    window.addEventListener("resize", computeAnchor);
+    return () => window.removeEventListener("resize", computeAnchor);
+  }, [computeAnchor, open]);
 
   usePopoverDialog(open, triggerRef, popupRef, closePopup);
 

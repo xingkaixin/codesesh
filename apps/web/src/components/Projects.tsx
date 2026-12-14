@@ -27,6 +27,8 @@ import { OverviewScreen } from "./overview/OverviewScreen";
 import { OverviewProjectKpisSkeleton } from "./overview/OverviewSkeleton";
 import { ProjectTimeline } from "./project-timeline/ProjectTimeline";
 import { ResourceLoadFailure } from "./ResourceLoadFailure";
+import { BUTTON_OUTLINE_CLASS } from "./ui/dialog-styles";
+import { EmptyState } from "./ui/empty-state";
 import { Panel } from "./ui/panel";
 import { OverflowTooltip, OverflowTooltipGroup } from "./ui/overflow-tooltip";
 import { ScrollFadeStrip } from "./ui/scroll-fade-strip";
@@ -506,9 +508,33 @@ export function ProjectsOverview({
         </Panel>
       );
     }
+    const isBoundedRange = Boolean(window && window.days !== 0);
     return (
-      <Panel className="mx-auto max-w-6xl p-6 text-sm text-[var(--console-muted)]">
-        {t("No projects found")}
+      <Panel className="mx-auto max-w-6xl p-4">
+        <EmptyState variant="wireframe" title={t("No projects found")}>
+          <p className="max-w-sm leading-5">
+            {t("Projects with sessions in the selected time range will appear here.")}
+          </p>
+          {isBoundedRange ? (
+            <button
+              type="button"
+              onClick={() =>
+                setSearchParams((current) => {
+                  const updated = new URLSearchParams(current);
+                  updated.set("range", "all");
+                  updated.delete("from");
+                  updated.delete("to");
+                  updated.delete("page");
+                  updated.delete("cursor");
+                  return updated;
+                })
+              }
+              className={`${BUTTON_OUTLINE_CLASS} mt-1`}
+            >
+              {t("Show all time")}
+            </button>
+          ) : null}
+        </EmptyState>
       </Panel>
     );
   }

@@ -256,7 +256,7 @@ export function PreferencesMenu({
                     key={option.value}
                     value={option.value}
                     className={cn(
-                      "flex h-[26px] flex-1 items-center justify-center rounded-md text-xs font-medium outline-none data-[highlighted]:text-[var(--console-text)]",
+                      "flex h-[26px] flex-1 items-center justify-center rounded-[7px] text-xs font-medium outline-none data-[highlighted]:text-[var(--console-text)]",
                       theme === option.value
                         ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
                         : "text-[var(--console-muted)]",
@@ -326,7 +326,7 @@ export function SidebarFooter({
   const handleManageNodes = onManageNodes ?? (() => setNodesOpen(true));
   return (
     <div className="mt-2 mr-2 flex shrink-0 flex-col gap-1.5">
-      <div className="relative overflow-hidden rounded-2xl bg-[linear-gradient(90deg,var(--ember-from),var(--ember-to))] text-[var(--ember-fg)] shadow-[var(--shadow-overlay)]">
+      <div className="console-superellipse relative overflow-hidden rounded-2xl bg-[linear-gradient(90deg,var(--ember-from),var(--ember-to))] text-[var(--ember-fg)] shadow-[var(--shadow-overlay)]">
         <div className="flex flex-col gap-1.5 px-3 py-2.5">
           {hubEnabled ? (
             <NodeSummary onManage={handleManageNodes} sessionCount={sessionCount} />

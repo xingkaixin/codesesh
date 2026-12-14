@@ -19,8 +19,22 @@ import { createPortal } from "react-dom";
 
 type OpenFocusTarget = "menu" | "first" | "last";
 
+type TransitionPhase = "closed" | "starting" | "open" | "ending";
+
+const EXIT_FALLBACK_MS = 140;
+
+function hasAnimatedExit(element: HTMLElement | null): boolean {
+  if (!element || typeof window === "undefined") return false;
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return false;
+  const durations = window.getComputedStyle(element).transitionDuration.split(",");
+  return durations.some((value) => Number.parseFloat(value) > 0);
+}
+
 interface PopupMenuContextValue {
   open: boolean;
+  mounted: boolean;
+  phase: TransitionPhase;
+  finishExit: () => void;
   setOpen: (next: boolean, focusTarget?: OpenFocusTarget) => void;
   openFocusTargetRef: RefObject<OpenFocusTarget>;
   triggerEl: HTMLElement | null;
@@ -68,6 +82,39 @@ function Root({
   const openFocusTargetRef = useRef<OpenFocusTarget>("menu");
   const finalFocusRef = useRef<RefObject<HTMLElement | null> | undefined>(undefined);
   const open = controlledOpen ?? uncontrolledOpen;
+  const [wasOpen, setWasOpen] = useState(open);
+  const [phase, setPhase] = useState<TransitionPhase>(open ? "starting" : "closed");
+
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setPhase("starting");
+    } else if (hasAnimatedExit(popupEl)) {
+      setPhase("ending");
+    } else {
+      setPhase("closed");
+    }
+  }
+
+  const finishExit = useCallback(() => {
+    setPhase((current) => (current === "ending" ? "closed" : current));
+  }, []);
+
+  useEffect(() => {
+    if (phase === "starting") {
+      const frame = requestAnimationFrame(() => {
+        setPhase((current) => (current === "starting" ? "open" : current));
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    if (phase === "ending") {
+      const timer = window.setTimeout(finishExit, EXIT_FALLBACK_MS);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [finishExit, phase]);
+
+  const mounted = open || phase !== "closed";
 
   const setOpen = useCallback(
     (next: boolean, focusTarget: OpenFocusTarget = "menu") => {
@@ -90,6 +137,9 @@ function Root({
     <PopupMenuContext.Provider
       value={{
         open,
+        mounted,
+        phase,
+        finishExit,
         setOpen,
         openFocusTargetRef,
         triggerEl,
@@ -158,8 +208,8 @@ function Trigger({
 }
 
 function Portal({ children }: { children: ReactNode }) {
-  const { open } = usePopupMenuContext();
-  if (!open || typeof document === "undefined") return null;
+  const { mounted } = usePopupMenuContext();
+  if (!mounted || typeof document === "undefined") return null;
   return createPortal(children, document.body);
 }
 
@@ -210,6 +260,8 @@ function Popup({
 }) {
   const {
     open,
+    phase,
+    finishExit,
     setOpen,
     openFocusTargetRef,
     triggerEl,
@@ -226,10 +278,12 @@ function Popup({
   } = useContext(PositionerContext);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const localRef = useRef<HTMLDivElement | null>(null);
+  const setOpenRef = useRef(setOpen);
 
   useLayoutEffect(() => {
     finalFocusRef.current = finalFocus;
-  }, [finalFocus, finalFocusRef]);
+    setOpenRef.current = setOpen;
+  }, [finalFocus, finalFocusRef, setOpen]);
 
   const handleRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -245,53 +299,122 @@ function Popup({
     const wrapper = wrapperRef.current;
     const popup = localRef.current;
     if (anchorEl && wrapper && popup) {
+      const updateScrollFade = () => {
+        const overflow = popup.scrollHeight > popup.clientHeight + 2;
+        if (!overflow) {
+          popup.style.removeProperty("mask-image");
+          popup.style.removeProperty("-webkit-mask-image");
+          return;
+        }
+        const atTop = popup.scrollTop <= 2;
+        const atBottom = popup.scrollTop + popup.clientHeight >= popup.scrollHeight - 2;
+        const mask =
+          atTop && atBottom
+            ? ""
+            : atTop
+              ? "linear-gradient(to bottom, #000 calc(100% - 20px), transparent)"
+              : atBottom
+                ? "linear-gradient(to bottom, transparent, #000 20px)"
+                : "linear-gradient(to bottom, transparent, #000 18px, #000 calc(100% - 18px), transparent)";
+        if (mask) {
+          popup.style.maskImage = mask;
+          popup.style.webkitMaskImage = mask;
+        } else {
+          popup.style.removeProperty("mask-image");
+          popup.style.removeProperty("-webkit-mask-image");
+        }
+      };
+
       const updatePosition = () => {
         const rect = anchorEl.getBoundingClientRect();
-        const popupRect = popup.getBoundingClientRect();
+        const previousScrollTop = popup.scrollTop;
+        popup.style.removeProperty("max-height");
+        const measuredRect = popup.getBoundingClientRect();
+        // Use offsetWidth/offsetHeight so starting scaleY(0.94) does not under-measure height.
+        const popupWidth = popup.offsetWidth || measuredRect.width;
+        const popupHeight = popup.offsetHeight || measuredRect.height;
         const vw = window.innerWidth;
         const vh = window.innerHeight;
-        const padding = 8;
+        const padding = Math.min(16, Math.max(8, Math.floor(Math.min(vw, vh) * 0.04)));
+
+        const spaceBelow = Math.max(0, vh - rect.bottom - sideOffset - padding);
+        const spaceAbove = Math.max(0, rect.top - sideOffset - padding);
+
+        let resolvedSide: "top" | "bottom" = side;
+        if (side === "top" && popupHeight > spaceAbove && spaceBelow > spaceAbove) {
+          resolvedSide = "bottom";
+        } else if (side === "bottom" && popupHeight > spaceBelow && spaceAbove > spaceBelow) {
+          resolvedSide = "top";
+        }
+
+        const availableHeight = Math.max(96, resolvedSide === "top" ? spaceAbove : spaceBelow);
+        const constrainedHeight = Math.min(popupHeight, availableHeight);
+        if (popupHeight > availableHeight + 1) {
+          popup.style.maxHeight = `${Math.floor(availableHeight)}px`;
+          popup.style.overflowY = "auto";
+          if (previousScrollTop > 0) popup.scrollTop = previousScrollTop;
+        } else {
+          popup.style.removeProperty("overflow-y");
+        }
 
         let top =
-          side === "top" ? rect.top - popupRect.height - sideOffset : rect.bottom + sideOffset;
-        if (
-          side === "top" &&
-          top < padding &&
-          rect.bottom + sideOffset + popupRect.height <= vh - padding
-        ) {
-          top = rect.bottom + sideOffset;
-        } else if (
-          side === "bottom" &&
-          top + popupRect.height > vh - padding &&
-          rect.top - popupRect.height - sideOffset >= padding
-        ) {
-          top = rect.top - popupRect.height - sideOffset;
-        }
-        top = Math.max(padding, Math.min(top, Math.max(padding, vh - popupRect.height - padding)));
+          resolvedSide === "top"
+            ? rect.top - constrainedHeight - sideOffset
+            : rect.bottom + sideOffset;
+        top = Math.max(padding, Math.min(top, Math.max(padding, vh - constrainedHeight - padding)));
 
-        let left = align === "end" ? rect.right - popupRect.width : rect.left;
-        left = Math.max(padding, Math.min(left, Math.max(padding, vw - popupRect.width - padding)));
+        let left = align === "end" ? rect.right - popupWidth : rect.left;
+        left = Math.max(padding, Math.min(left, Math.max(padding, vw - popupWidth - padding)));
+
+        const originY = resolvedSide === "top" ? "bottom" : "top";
+        const originX = align === "end" ? "right" : "left";
+        popup.dataset.side = resolvedSide;
+        popup.style.setProperty("--transform-origin", `${originY} ${originX}`);
+
         wrapper.style.top = `${top}px`;
         wrapper.style.left = `${left}px`;
+        updateScrollFade();
       };
+
+      const handleOutsideScroll = (event: Event) => {
+        const target = event.target as Node | null;
+        if (target && popup.contains(target)) {
+          updateScrollFade();
+          return;
+        }
+        setOpenRef.current(false);
+      };
+
       updatePosition();
       window.addEventListener("resize", updatePosition);
+      window.addEventListener("scroll", handleOutsideScroll, true);
 
-      const items = getFocusableMenuItems(popup);
-      const mode = openFocusTargetRef.current;
-      if (mode === "first" && items.length > 0) {
-        items[0]!.focus({ preventScroll: true });
-      } else if (mode === "last" && items.length > 0) {
-        items[items.length - 1]!.focus({ preventScroll: true });
-      } else {
-        popup.focus({ preventScroll: true });
-      }
-
-      return () => window.removeEventListener("resize", updatePosition);
+      return () => {
+        window.removeEventListener("resize", updatePosition);
+        window.removeEventListener("scroll", handleOutsideScroll, true);
+      };
     }
-    popup?.focus({ preventScroll: true });
     return undefined;
-  }, [open, anchor, triggerEl, side, align, sideOffset, openFocusTargetRef]);
+  }, [open, anchor, triggerEl, side, align, sideOffset]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const popup = localRef.current;
+    if (!popup) return;
+    const items = getFocusableMenuItems(popup);
+    const mode = openFocusTargetRef.current;
+    if (mode === "first" && items.length > 0) {
+      const first = items[0]!;
+      first.focus({ preventScroll: true });
+      first.scrollIntoView?.({ block: "nearest" });
+    } else if (mode === "last" && items.length > 0) {
+      const last = items[items.length - 1]!;
+      last.focus({ preventScroll: true });
+      last.scrollIntoView?.({ block: "nearest" });
+    } else {
+      popup.focus({ preventScroll: true });
+    }
+  }, [open, openFocusTargetRef]);
 
   useEffect(() => {
     if (!open) return;
@@ -351,11 +474,13 @@ function Popup({
   return (
     <div
       ref={wrapperRef}
+      inert={phase === "ending"}
       className={positionerClass}
       style={{
         position: "fixed",
         top: 0,
         left: 0,
+        pointerEvents: phase === "ending" ? "none" : undefined,
       }}
     >
       <div
@@ -363,9 +488,16 @@ function Popup({
         ref={handleRef}
         role="menu"
         tabIndex={-1}
+        data-starting-style={phase === "starting" ? "" : undefined}
+        data-ending-style={phase === "ending" ? "" : undefined}
         className={className}
         onFocus={handleFocus}
         onKeyDown={handleKeyDown}
+        onTransitionEnd={(event) => {
+          if (event.target === event.currentTarget && phase === "ending") {
+            finishExit();
+          }
+        }}
       >
         {children}
       </div>

@@ -345,6 +345,8 @@ describe("PricingDrawer", () => {
 
     const removeButtons = screen.getAllByRole("button", { name: "Remove" });
     fireEvent.click(removeButtons[0]!);
+    expect(calls).not.toContain("del:custom/broken");
+    fireEvent.click(screen.getByRole("button", { name: "Remove rule" }));
     await waitFor(() => {
       expect(calls).toContain("del:custom/broken");
       expect(screen.queryByText("custom/broken")).toBeNull();
@@ -373,6 +375,8 @@ describe("PricingDrawer", () => {
 
     renderDrawer("overrides");
     fireEvent.click(await screen.findByRole("button", { name: "Use official price" }));
+    expect(deletedModels).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove rule" }));
 
     await waitFor(() => {
       expect(deletedModels).toEqual(["custom/new-official"]);

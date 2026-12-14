@@ -122,6 +122,16 @@
     }
   }
 
+  @keyframes toast-countdown {
+    from {
+      transform: scaleX(1);
+    }
+
+    to {
+      transform: scaleX(0);
+    }
+  }
+
   --animate-pulse-soft: pulse-soft 1.8s ease-in-out infinite;
   --animate-shimmer: shimmer 1.4s linear infinite;
 }
@@ -269,6 +279,8 @@
 
     /* Motion */
     --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --ease-out-strong: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-in: cubic-bezier(0.4, 0, 1, 1);
     --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
     --dur-fast: 120ms;
     --dur-base: 180ms;
@@ -431,6 +443,24 @@
 @layer utilities {
   .console-ui {
     font-family: var(--font-sans);
+    text-autospace: normal;
+    text-spacing-trim: trim-start;
+  }
+
+  .console-ui :where(h1, h2, h3) {
+    text-wrap: balance;
+  }
+
+  .console-ui :where(p) {
+    text-wrap: pretty;
+  }
+
+  .console-superellipse {
+    corner-shape: superellipse(1.25);
+  }
+
+  .toast-countdown-bar {
+    animation: toast-countdown linear forwards;
   }
 
   .console-mono {
@@ -517,7 +547,7 @@
 
   .motion-backdrop[data-ending-style] {
     opacity: 0;
-    transition-duration: 150ms;
+    transition: opacity 130ms var(--ease-in);
   }
 
   .motion-modal {
@@ -525,7 +555,7 @@
     scale: 1;
     transform-origin: center;
     transition:
-      opacity 200ms var(--ease-out),
+      opacity 180ms var(--ease-out),
       scale 200ms var(--ease-out);
   }
 
@@ -536,15 +566,17 @@
   }
 
   .motion-modal[data-ending-style] {
-    transition-duration: 150ms;
+    transition:
+      opacity 120ms var(--ease-in),
+      scale 130ms var(--ease-in);
   }
 
   .motion-drawer {
     opacity: 1;
     transform: translateX(0);
     transition:
-      opacity 200ms var(--ease-out),
-      transform 260ms var(--ease-drawer);
+      opacity 180ms var(--ease-out),
+      transform 240ms var(--ease-drawer);
   }
 
   .motion-drawer[data-starting-style],
@@ -559,22 +591,35 @@
   }
 
   .motion-drawer[data-ending-style] {
-    transition-duration: 180ms;
+    transition:
+      opacity 140ms var(--ease-in),
+      transform 160ms var(--ease-in);
   }
 
   .motion-menu {
     opacity: 1;
-    scale: 1;
-    transform-origin: var(--transform-origin);
+    transform: translateY(0) scaleY(1);
+    transform-origin: var(--transform-origin, top left);
     transition:
-      opacity var(--dur-fast) var(--ease-out),
-      scale var(--dur-fast) var(--ease-out);
+      opacity 90ms var(--ease-out-strong),
+      transform 150ms var(--ease-out-strong);
   }
 
   .motion-menu[data-starting-style],
   .motion-menu[data-ending-style] {
     opacity: 0;
-    scale: 0.96;
+    transform: translateY(-3px) scaleY(0.94);
+  }
+
+  .motion-menu[data-side="top"][data-starting-style],
+  .motion-menu[data-side="top"][data-ending-style] {
+    transform: translateY(3px) scaleY(0.94);
+  }
+
+  .motion-menu[data-ending-style] {
+    transition:
+      opacity 90ms var(--ease-in),
+      transform 100ms var(--ease-in);
   }
 
   .motion-hover {
@@ -892,8 +937,14 @@
 
   .motion-menu,
   .motion-menu[data-starting-style],
-  .motion-menu[data-ending-style] {
-    scale: 1;
+  .motion-menu[data-ending-style],
+  .motion-menu[data-side="top"][data-starting-style],
+  .motion-menu[data-side="top"][data-ending-style] {
+    transform: none;
+  }
+
+  .toast-countdown-bar {
+    animation: none;
   }
 
   .motion-collapsible {

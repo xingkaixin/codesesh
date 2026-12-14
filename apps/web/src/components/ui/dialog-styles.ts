@@ -1,5 +1,5 @@
 export const DIALOG_POPUP_CLASS =
-  "motion-modal fixed top-1/2 left-1/2 z-50 flex max-h-[90dvh] w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[16px] border border-[var(--console-border)] bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-overlay)] outline-none";
+  "motion-modal console-superellipse fixed top-1/2 left-1/2 z-50 flex max-h-[90dvh] w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[16px] border border-[var(--console-border)] bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-overlay)] outline-none";
 export const DIALOG_HEADER_CLASS = "flex items-start justify-between gap-4 px-6 pt-5 pb-3";
 export const DIALOG_TITLE_CLASS = "text-base font-semibold text-[var(--console-text)]";
 export const DIALOG_DESCRIPTION_CLASS = "mt-1 text-xs text-[var(--console-muted)]";

@@ -1176,4 +1176,36 @@ export const messages = {
   "{0} tags": ["{0} 个标签", "{0} タグ"],
   "No tagged sessions": ["暂无已标记会话", "タグ付きセッションなし"],
   "Search {0} sessions": ["搜索 {0} 会话", "{0} のセッションを検索"],
+  "Remove this custom pricing rule?": [
+    "移除这条自定义定价规则？",
+    "このカスタム価格ルールを削除しますか？",
+  ],
+  "Affected sessions will fall back to official or unmatched pricing. Your custom rates will not be kept.":
+    [
+      "相关会话将回退为官方定价或未匹配状态，手动填写的费率不会保留。",
+      "対象セッションは公式価格または未一致に戻ります。カスタム単価は保持されません。",
+    ],
+  "Remove rule": ["移除规则", "ルールを削除"],
+  "Switch to official pricing?": ["切换为官方定价？", "公式価格に切り替えますか？"],
+  "Your custom pricing rule will be removed and replaced with official rates.": [
+    "你的自定义定价规则将被移除，并改用官方费率。",
+    "カスタム価格ルールは削除され、公式単価に置き換わります。",
+  ],
+  "Removed from bookmarks": ["已从书签移除", "ブックマークから削除しました"],
+  Undo: ["撤销", "元に戻す"],
+  "System notifications": ["系统通知", "システム通知"],
+  "Technical details": ["技术详情", "技術詳細"],
+  "Projects with sessions in the selected time range will appear here.": [
+    "所选时间范围内包含会话的项目将展示在这里。",
+    "選択した期間内にセッションがあるプロジェクトがここに表示されます。",
+  ],
+  "Show all time": ["查看全部时间", "全期間を表示"],
+  "The search request did not complete. Try again or check the server connection.": [
+    "搜索请求未能完成。请重试或检查服务连接。",
+    "検索リクエストを完了できませんでした。再試行するか、サーバー接続を確認してください。",
+  ],
+  "Check that CodeSesh is running, then retry.": [
+    "请确认 CodeSesh 正在运行后重试。",
+    "CodeSesh が起動しているか確認してから再試行してください。",
+  ],
 } as const;
