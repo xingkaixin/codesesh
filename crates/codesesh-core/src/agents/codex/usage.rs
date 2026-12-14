@@ -21,8 +21,8 @@ pub struct Usage {
     latest_record: Option<(String, [f64; 4])>,
 }
 
-fn uuid_v7(value: &Value) -> Option<uuid::Uuid> {
-    uuid::Uuid::parse_str(value.as_str()?)
+fn uuid_v7_str(value: Option<&str>) -> Option<uuid::Uuid> {
+    uuid::Uuid::parse_str(value?)
         .ok()
         .filter(|id| id.get_version_num() == 7)
 }
@@ -53,16 +53,20 @@ impl Usage {
         let forked = meta["forked_from_id"]
             .as_str()
             .is_some_and(|id| !id.is_empty());
+        Self::from_meta(meta["id"].as_str(), forked)
+    }
+
+    pub fn from_meta(id: Option<&str>, forked: bool) -> Self {
         Self {
-            replaying: uuid_v7(&meta["id"]).filter(|_| forked),
+            replaying: uuid_v7_str(id).filter(|_| forked),
             ..Default::default()
         }
     }
 
     // UUIDv7 ids order by creation time; replayed turns started before the fork did.
-    pub fn turn(&mut self, payload: &Value) {
+    pub fn turn_id(&mut self, turn_id: Option<&str>) {
         if let Some(session) = self.replaying
-            && uuid_v7(&payload["turn_id"]).is_none_or(|turn| turn >= session)
+            && uuid_v7_str(turn_id).is_none_or(|turn| turn >= session)
         {
             self.replaying = None;
         }
@@ -72,6 +76,7 @@ impl Usage {
         self.replaying.is_some()
     }
 
+    #[cfg(test)]
     pub fn consume(
         &mut self,
         payload: &Value,
@@ -82,20 +87,37 @@ impl Usage {
     ) {
         let total = &payload["info"]["total_token_usage"];
         let last = &payload["info"]["last_token_usage"];
-        let cumulative = count(&total["total_tokens"]);
+        let total_raw = total
+            .is_object()
+            .then(|| (count(&total["total_tokens"]), counts(total)));
+        let last_raw = last.is_object().then(|| counts(last));
+        self.consume_counts(total_raw, last_raw, model, service_tier, pricing, messages);
+    }
+
+    pub fn consume_counts(
+        &mut self,
+        total: Option<(f64, [f64; 4])>,
+        last: Option<[f64; 4]>,
+        model: Option<&str>,
+        service_tier: Option<&str>,
+        pricing: &Pricing,
+        messages: &mut [Message],
+    ) {
+        let cumulative = total.map_or(0.0, |(cumulative, _)| cumulative);
         if cumulative > 0.0 && cumulative == self.previous_total {
             return;
         }
-        let delta = if last.is_object() {
-            counts(last)
-        } else if total.is_object() && cumulative > 0.0 {
-            let next = counts(total);
+        let delta = if let Some(last) = last {
+            last
+        } else if let Some((_, next)) = total
+            && cumulative > 0.0
+        {
             std::array::from_fn(|i| next[i] - self.previous[i])
         } else {
             return;
         };
-        if total.is_object() {
-            self.previous = counts(total);
+        if let Some((_, next)) = total {
+            self.previous = next;
         }
         if cumulative > 0.0 {
             self.previous_total = cumulative;
@@ -119,16 +141,16 @@ impl Usage {
 
     // Remote compaction reports its usage only in a token_usage_record. Local compaction
     // advances token_count between that record and the compacted marker.
-    pub fn compacted(
+    pub fn compacted_id(
         &mut self,
-        payload: &Value,
+        response_id: Option<&str>,
         model: Option<&str>,
         service_tier: Option<&str>,
         pricing: &Pricing,
         messages: &mut [Message],
     ) {
         if let Some((id, delta)) = self.latest_record.take()
-            && payload["compaction_response_id"] == id.as_str()
+            && response_id == Some(id.as_str())
         {
             self.add(delta, model, service_tier, pricing, messages);
         }
@@ -241,6 +263,10 @@ impl Usage {
     }
     pub fn models(self) -> Option<BTreeMap<String, f64>> {
         (!self.models.is_empty()).then_some(self.models)
+    }
+
+    pub fn models_cloned(&self) -> Option<BTreeMap<String, f64>> {
+        (!self.models.is_empty()).then(|| self.models.clone())
     }
 }
 

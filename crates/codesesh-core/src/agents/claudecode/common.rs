@@ -1,19 +1,52 @@
 use crate::{model::*, projects::path_identity};
 use serde_json::Value;
-use std::{collections::BTreeMap, path::Path};
+use std::{borrow::Cow, collections::BTreeMap, path::Path};
 
-pub fn text(value: &Value) -> String {
+pub fn text_cow(value: &Value) -> Cow<'_, str> {
     match value {
-        Value::Null => String::new(),
-        Value::String(s) => s.clone(),
-        Value::Object(_) => "[object Object]".into(),
-        Value::Array(a) => a.iter().map(text).collect::<Vec<_>>().join(","),
-        _ => value.to_string(),
+        Value::Null => Cow::Borrowed(""),
+        Value::String(s) => Cow::Borrowed(s.as_str()),
+        Value::Object(_) => Cow::Borrowed("[object Object]"),
+        Value::Array(a) => Cow::Owned(a.iter().map(text).collect::<Vec<_>>().join(",")),
+        _ => Cow::Owned(value.to_string()),
     }
 }
 
-pub fn clean(value: &str) -> String {
-    let value = super::super::message_text::strip_tags(value);
+pub fn text(value: &Value) -> String {
+    text_cow(value).into_owned()
+}
+
+fn has_trailing_line_space(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    if len == 0 {
+        return false;
+    }
+    let mut eof = len;
+    if bytes[eof - 1] == b'\r' {
+        eof -= 1;
+    }
+    if eof > 0 && matches!(bytes[eof - 1], b' ' | b'\t') {
+        return true;
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\n' && i > 0 {
+            let mut prev = i - 1;
+            if bytes[prev] == b'\r' {
+                if prev == 0 {
+                    continue;
+                }
+                prev -= 1;
+            }
+            if matches!(bytes[prev], b' ' | b'\t') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn strip_lines_and_trailing(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
     for (index, line) in value.split('\n').enumerate() {
         if index > 0 {
@@ -32,6 +65,51 @@ pub fn clean(value: &str) -> String {
         output.truncate(output.trim_end_matches(['\r', '\n']).len());
     }
     output
+}
+
+pub fn clean_in_place(value: &mut String) {
+    if value.is_empty() {
+        return;
+    }
+    if value.as_bytes().contains(&b'<') {
+        *value = super::super::message_text::strip_tags(value);
+    }
+    if value.trim().is_empty() {
+        value.clear();
+        return;
+    }
+    if !has_trailing_line_space(value) {
+        let end = value.trim_end_matches(['\r', '\n']).len();
+        value.truncate(end);
+        return;
+    }
+    *value = strip_lines_and_trailing(value);
+}
+
+pub fn clean(value: &str) -> String {
+    if value.is_empty() {
+        return String::new();
+    }
+    if value.as_bytes().contains(&b'<') {
+        let mut stripped = super::super::message_text::strip_tags(value);
+        if stripped.trim().is_empty() {
+            stripped.clear();
+            return stripped;
+        }
+        if !has_trailing_line_space(&stripped) {
+            let end = stripped.trim_end_matches(['\r', '\n']).len();
+            stripped.truncate(end);
+            return stripped;
+        }
+        return strip_lines_and_trailing(&stripped);
+    }
+    if value.trim().is_empty() {
+        return String::new();
+    }
+    if !has_trailing_line_space(value) {
+        return value.trim_end_matches(['\r', '\n']).to_owned();
+    }
+    strip_lines_and_trailing(value)
 }
 
 pub fn title(value: &str) -> Option<String> {
@@ -108,7 +186,7 @@ pub fn text_part(value: &str, time: f64) -> Option<MessagePart> {
 
 fn clean_value(value: &mut Value) {
     match value {
-        Value::String(s) => *s = clean(s),
+        Value::String(s) => clean_in_place(s),
         Value::Array(a) => a.iter_mut().for_each(clean_value),
         Value::Object(o) => o.values_mut().for_each(clean_value),
         _ => {}
@@ -121,11 +199,16 @@ pub fn finish_messages(messages: &mut Vec<Message>) {
             MessagePart::Text { text, .. }
             | MessagePart::Reasoning { text, .. }
             | MessagePart::Plan { text, .. } => {
-                *text = clean(text);
+                clean_in_place(text);
                 !text.is_empty()
             }
             MessagePart::Tool { title, state, .. } => {
-                *title = title.as_ref().map(|t| clean(t)).filter(|t| !t.is_empty());
+                if let Some(t) = title.as_mut() {
+                    clean_in_place(t);
+                    if t.is_empty() {
+                        *title = None;
+                    }
+                }
                 for v in [
                     &mut state.input,
                     &mut state.output,

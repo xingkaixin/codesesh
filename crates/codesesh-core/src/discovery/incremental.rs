@@ -509,12 +509,38 @@ impl AgentScanner {
                 }
             }
         }
-        for session in &mut delta.upserts {
-            let previous = self
-                .previous_identities
-                .get(&session.head.reference)
-                .map(|(identity, signature)| (identity, signature.as_deref()));
-            agents::complete_projections_with_previous(session, previous);
+        let projection_workers = if delta.upserts.len() < 2 {
+            1
+        } else {
+            std::thread::available_parallelism()
+                .map(usize::from)
+                .unwrap_or(1)
+                .clamp(1, 8)
+                .min(delta.upserts.len())
+        };
+        if projection_workers > 1 {
+            let previous_identities = &self.previous_identities;
+            let chunk_size = delta.upserts.len().div_ceil(projection_workers);
+            std::thread::scope(|scope| {
+                for chunk in delta.upserts.chunks_mut(chunk_size) {
+                    scope.spawn(move || {
+                        for session in chunk {
+                            let previous = previous_identities
+                                .get(&session.head.reference)
+                                .map(|(identity, signature)| (identity, signature.as_deref()));
+                            agents::complete_projections_with_previous(session, previous);
+                        }
+                    });
+                }
+            });
+        } else {
+            for session in &mut delta.upserts {
+                let previous = self
+                    .previous_identities
+                    .get(&session.head.reference)
+                    .map(|(identity, signature)| (identity, signature.as_deref()));
+                agents::complete_projections_with_previous(session, previous);
+            }
         }
         if delta.complete {
             let refs: HashSet<_> = delta

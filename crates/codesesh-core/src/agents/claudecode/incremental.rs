@@ -1,4 +1,4 @@
-use super::{Child, Parser, child, common::changed_sources, parse, subagents_dir};
+use super::{Child, Parser, child, common::changed_sources, parse, subagents_dir, worker_count};
 use crate::{
     agents::{ParsedSession, ScanDelta},
     pricing::Pricing,
@@ -10,6 +10,10 @@ use std::{
     fs::{self, File},
     io::{BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[cfg(not(test))]
@@ -31,28 +35,45 @@ struct Checkpoint {
     parser: Parser,
 }
 
+type ParsedClaudeResult = Result<(
+    Option<(crate::model::SessionHead, crate::model::SessionDetail)>,
+    Option<Checkpoint>,
+)>;
+
 impl Checkpoints {
+    fn take(&mut self, path: &Path) -> Option<Checkpoint> {
+        self.0
+            .iter()
+            .position(|(key, _)| key == path)
+            .map(|index| self.0.remove(index).1)
+    }
+
+    fn push(&mut self, path: PathBuf, checkpoint: Checkpoint) {
+        self.0.push((path, checkpoint));
+        if self.0.len() > CHECKPOINT_LIMIT {
+            self.0.remove(0);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn parse(
-        &mut self,
+    fn parse_one(
         path: &Path,
+        previous: Option<Checkpoint>,
         agent: &str,
         child: Option<&Child>,
         project: &Path,
         index: &Value,
         children: &HashMap<String, String>,
         pricing: &Pricing,
-    ) -> Result<Option<(crate::model::SessionHead, crate::model::SessionDetail)>> {
-        let previous = self
-            .0
-            .iter()
-            .position(|(key, _)| key == path)
-            .map(|index| self.0.remove(index).1);
+    ) -> ParsedClaudeResult {
         let mut file = File::open(path).with_context(|| format!("reading {}", path.display()))?;
         let metadata = file.metadata()?;
         let len = metadata.len();
         if len < CHECKPOINT_MIN_BYTES || !crate::agents::jsonl::recently_written(&metadata) {
-            return parse(path, agent, child, project, index, children, pricing);
+            return Ok((
+                parse(path, agent, child, project, index, children, pricing)?,
+                None,
+            ));
         }
         // Subagent links are resolved while lines are converted, so a changed map needs a full pass.
         let mut resumed = None;
@@ -96,24 +117,44 @@ impl Checkpoints {
             parser.feed(&line, children, pricing)?;
             offset += read as u64;
         }
-        let mut current = parser.clone();
-        if let Some(line) = &partial {
+        let result = if let Some(line) = &partial {
+            let mut current = parser.clone();
             current.feed(line, children, pricing)?;
-        }
-        self.0.push((
-            path.to_owned(),
-            Checkpoint {
+            current.finish(path, child, project, index, pricing)?
+        } else {
+            parser.snapshot(path, child, project, index, pricing)?
+        };
+        Ok((
+            result,
+            Some(Checkpoint {
                 offset,
                 tail,
                 generation: pricing.generation(),
                 children: children.clone(),
                 parser,
-            },
-        ));
-        if self.0.len() > CHECKPOINT_LIMIT {
-            self.0.remove(0);
+            }),
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn parse(
+        &mut self,
+        path: &Path,
+        agent: &str,
+        child: Option<&Child>,
+        project: &Path,
+        index: &Value,
+        children: &HashMap<String, String>,
+        pricing: &Pricing,
+    ) -> Result<Option<(crate::model::SessionHead, crate::model::SessionDetail)>> {
+        let previous = self.take(path);
+        let (result, next) = Self::parse_one(
+            path, previous, agent, child, project, index, children, pricing,
+        )?;
+        if let Some(checkpoint) = next {
+            self.push(path.to_owned(), checkpoint);
         }
-        current.finish(path, child, project, index, pricing)
+        Ok(result)
     }
 
     /// A transcript that stops being written raises no further change, so scans release it here.
@@ -247,49 +288,169 @@ pub fn scan_changed_as(
         }
     }
     sources.extend(associated);
+    let sources: Vec<PathBuf> = sources.into_iter().collect();
     let mut indexes = HashMap::<PathBuf, Value>::new();
+    for source in &sources {
+        let project = contexts
+            .get(source)
+            .map(|c| c.project.as_path())
+            .unwrap_or_else(|| source.parent().unwrap());
+        indexes.entry(project.to_owned()).or_insert_with(|| {
+            fs::read(project.join("sessions-index.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or(Value::Null)
+        });
+    }
     let mut upserts = Vec::new();
     let mut removed = HashSet::new();
-    for source in sources {
-        let old = previous_by_source.get(source.as_path());
-        let parsed = match fs::metadata(&source) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-            Ok(_) => {
-                let context = contexts.get(&source);
-                let project = context
-                    .map(|c| c.project.as_path())
-                    .unwrap_or_else(|| source.parent().unwrap());
-                let index = indexes.entry(project.to_owned()).or_insert_with(|| {
-                    fs::read(project.join("sessions-index.json"))
-                        .ok()
-                        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                        .unwrap_or(Value::Null)
-                });
-                checkpoints.parse(
-                    &source,
-                    agent,
-                    context,
-                    project,
-                    index,
-                    &tool_children,
-                    pricing,
-                )?
+    let workers = worker_count(sources.len());
+    if workers <= 1 {
+        for source in sources {
+            let old = previous_by_source.get(source.as_path());
+            let parsed = match fs::metadata(&source) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+                Ok(_) => {
+                    let context = contexts.get(&source);
+                    let project = context
+                        .map(|c| c.project.as_path())
+                        .unwrap_or_else(|| source.parent().unwrap());
+                    let index = &indexes[project];
+                    checkpoints.parse(
+                        &source,
+                        agent,
+                        context,
+                        project,
+                        index,
+                        &tool_children,
+                        pricing,
+                    )?
+                }
+            };
+            if let Some(old) = old
+                && parsed
+                    .as_ref()
+                    .is_none_or(|(head, _)| head.reference != old.head.reference)
+            {
+                removed.insert(old.head.reference.clone());
             }
-        };
-        if let Some(old) = old
-            && parsed
-                .as_ref()
-                .is_none_or(|(head, _)| head.reference != old.head.reference)
-        {
-            removed.insert(old.head.reference.clone());
+            if let Some((head, detail)) = parsed {
+                upserts.push(ParsedSession {
+                    source,
+                    head,
+                    detail,
+                });
+            }
         }
-        if let Some((head, detail)) = parsed {
-            upserts.push(ParsedSession {
-                source,
-                head,
-                detail,
+    } else {
+        let contexts_ref = &contexts;
+        let indexes_ref = &indexes;
+        let tool_children_ref = &tool_children;
+        let mut seen_models = HashSet::new();
+        // Process in bounded waves so evicted checkpoints are reclaimed instead of accumulating across the batch.
+        let wave_size = (workers * 2).max(1);
+        for chunk in sources.chunks(wave_size) {
+            let jobs: Vec<_> = chunk
+                .iter()
+                .map(|source| {
+                    let prev = checkpoints.take(source);
+                    (source.clone(), prev)
+                })
+                .collect();
+            let chunk_len = jobs.len();
+            let queue = Mutex::new(jobs.into_iter().enumerate());
+            let failed = AtomicBool::new(false);
+            let wave_workers = workers.min(chunk_len);
+            let worker_outputs: Vec<_> = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(wave_workers);
+                for _ in 0..wave_workers {
+                    handles.push(scope.spawn(|| {
+                        crate::pricing::capture_dependencies(|| {
+                            let mut local = Vec::new();
+                            while !failed.load(Ordering::Relaxed) {
+                                let next = {
+                                    let mut guard = queue.lock().unwrap();
+                                    guard.next()
+                                };
+                                let Some((pos, (source, prev))) = next else {
+                                    break;
+                                };
+                                let result: ParsedClaudeResult = match fs::metadata(&source) {
+                                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                        Ok((None, None))
+                                    }
+                                    Err(error) => Err(error.into()),
+                                    Ok(_) => {
+                                        let context = contexts_ref.get(&source);
+                                        let project = context
+                                            .map(|c| c.project.as_path())
+                                            .unwrap_or_else(|| source.parent().unwrap());
+                                        let index = &indexes_ref[project];
+                                        Checkpoints::parse_one(
+                                            &source,
+                                            prev,
+                                            agent,
+                                            context,
+                                            project,
+                                            index,
+                                            tool_children_ref,
+                                            pricing,
+                                        )
+                                    }
+                                };
+                                if result.is_err() {
+                                    failed.store(true, Ordering::Relaxed);
+                                }
+                                local.push((pos, source, result));
+                            }
+                            local
+                        })
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .map(|handle| {
+                        handle
+                            .join()
+                            .expect("claude incremental scan worker panicked")
+                    })
+                    .collect()
             });
+            let mut ordered: Vec<Option<(PathBuf, ParsedClaudeResult)>> =
+                (0..chunk_len).map(|_| None).collect();
+            for (local, dependencies) in worker_outputs {
+                for model in dependencies.into_keys() {
+                    if seen_models.insert(model.clone()) {
+                        let _ = pricing.resolve(&model);
+                    }
+                }
+                for (pos, source, result) in local {
+                    ordered[pos] = Some((source, result));
+                }
+            }
+            for slot in ordered.into_iter().flatten() {
+                let (source, result) = slot;
+                let (parsed, next_cp) = result?;
+                if let Some(cp) = next_cp {
+                    checkpoints.push(source.clone(), cp);
+                }
+                let old = previous_by_source.get(source.as_path());
+                if let Some(old) = old
+                    && parsed
+                        .as_ref()
+                        .is_none_or(|(head, _)| head.reference != old.head.reference)
+                {
+                    removed.insert(old.head.reference.clone());
+                }
+                if let Some((head, detail)) = parsed {
+                    upserts.push(ParsedSession {
+                        source,
+                        head,
+                        detail,
+                    });
+                }
+            }
         }
     }
     let mut removed: Vec<_> = removed.into_iter().collect();

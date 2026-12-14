@@ -31,30 +31,38 @@ pub(super) struct Checkpoint {
 }
 
 impl Checkpoints {
-    pub fn parse(
-        &mut self,
+    pub(super) fn take(&mut self, logical: &Path) -> Option<Checkpoint> {
+        self.parsers
+            .iter()
+            .position(|(key, _)| key == logical)
+            .map(|index| self.parsers.remove(index).1)
+    }
+
+    pub(super) fn push(&mut self, logical: PathBuf, checkpoint: Checkpoint) {
+        self.parsers.push((logical, checkpoint));
+        if self.parsers.len() > CHECKPOINT_LIMIT {
+            self.parsers.remove(0);
+        }
+    }
+
+    pub(super) fn parse_one(
         path: &Path,
+        previous: Option<Checkpoint>,
         titles: &HashMap<String, String>,
         pricing: &Pricing,
-    ) -> Result<Option<SessionDetail>> {
-        let logical = rollout::logical_path(path);
-        let previous = self
-            .parsers
-            .iter()
-            .position(|(key, _)| *key == logical)
-            .map(|index| self.parsers.remove(index).1);
+    ) -> Result<(Option<SessionDetail>, Option<Checkpoint>)> {
         let Some(physical) = rollout::physical_path(path)?
             .filter(|physical| physical.extension().is_some_and(|ext| ext == "jsonl"))
         else {
-            return parse(path, titles, pricing);
+            return Ok((parse(path, titles, pricing)?, None));
         };
         let Ok(mut file) = File::open(&physical) else {
-            return parse(path, titles, pricing);
+            return Ok((parse(path, titles, pricing)?, None));
         };
         let metadata = file.metadata()?;
         let len = metadata.len();
         if len < CHECKPOINT_MIN_BYTES || !jsonl::recently_written(&metadata) {
-            return parse(path, titles, pricing);
+            return Ok((parse(path, titles, pricing)?, None));
         }
         let mut resumed = None;
         if let Some(checkpoint) = previous
@@ -98,33 +106,47 @@ impl Checkpoints {
                 Some(state) => state,
                 None => match Parser::new(path, &physical, &line)? {
                     Some(state) => parser.insert(state),
-                    None => return Ok(None),
+                    None => return Ok((None, None)),
                 },
             };
             state.feed(&line, pricing);
             offset += read as u64;
         }
         let Some(parser) = parser else {
-            return parse(path, titles, pricing);
+            return Ok((parse(path, titles, pricing)?, None));
         };
-        let mut current = parser.clone();
-        if let Some(line) = &partial {
+        let detail = if let Some(line) = &partial {
+            let mut current = parser.clone();
             current.feed(line, pricing);
-        }
-        self.parsers.push((
-            logical,
-            Checkpoint {
+            current.finish(titles)
+        } else {
+            parser.snapshot(titles)
+        };
+        Ok((
+            detail,
+            Some(Checkpoint {
                 physical,
                 offset,
                 tail,
                 generation: pricing.generation(),
                 parser,
-            },
-        ));
-        if self.parsers.len() > CHECKPOINT_LIMIT {
-            self.parsers.remove(0);
+            }),
+        ))
+    }
+
+    pub fn parse(
+        &mut self,
+        path: &Path,
+        titles: &HashMap<String, String>,
+        pricing: &Pricing,
+    ) -> Result<Option<SessionDetail>> {
+        let logical = rollout::logical_path(path);
+        let previous = self.take(&logical);
+        let (detail, next) = Self::parse_one(path, previous, titles, pricing)?;
+        if let Some(checkpoint) = next {
+            self.push(logical, checkpoint);
         }
-        Ok(current.finish(titles))
+        Ok(detail)
     }
 
     /// A rollout that stops being written raises no further change, so scans release it here.
