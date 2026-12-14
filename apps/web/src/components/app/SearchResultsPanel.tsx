@@ -244,10 +244,10 @@ export function SearchResultsPanel({
           tone="error"
           icon={<XCircle className="size-4" />}
           title={t("Search Failed")}
+          technicalDetail={state.error}
         >
-          <p className="break-words">
-            {state.error}
-            {t(". Check the server connection, then try again.")}
+          <p className="max-w-sm leading-5">
+            {t("The search request did not complete. Try again or check the server connection.")}
           </p>
           <button type="button" onClick={onRetry} className={`${BUTTON_PRIMARY_CLASS} mt-1.5`}>
             <RefreshCw aria-hidden="true" className="size-3.5" />

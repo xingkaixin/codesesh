@@ -371,12 +371,21 @@ export const DetailLanding = memo(function DetailLanding({
           )}
         />
 
-        <div className="flex flex-wrap items-end justify-between gap-3 rounded-md border border-[var(--console-border)] bg-[var(--console-surface-muted)] p-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--console-error-border)] bg-[var(--console-error-bg)]/50 p-3.5">
           <div className="min-w-0 flex-1">
-            <DiagnosticItem
-              label={t("Request Error")}
-              value={loadFailureMessage ?? t("Unable to load this session.")}
-            />
+            <p className="text-xs font-medium text-[var(--console-text)]">
+              {t("Check that CodeSesh is running, then retry.")}
+            </p>
+            {loadFailureMessage ? (
+              <details className="mt-1.5">
+                <summary className="cursor-pointer text-[11px] font-medium text-[var(--console-muted)] hover:text-[var(--console-text)]">
+                  {t("Technical details")}
+                </summary>
+                <p className="console-mono mt-1.5 rounded-[6px] border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 py-1.5 text-[11px] break-words text-[var(--console-text-secondary)]">
+                  {loadFailureMessage}
+                </p>
+              </details>
+            ) : null}
           </div>
           <button type="button" onClick={onRetry} className={`${BUTTON_OUTLINE_CLASS} shrink-0`}>
             {t("Retry")}

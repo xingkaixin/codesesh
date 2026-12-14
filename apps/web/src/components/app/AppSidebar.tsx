@@ -25,7 +25,8 @@ import { AgentIcon } from "../AgentIcon";
 import { RenderProfiler } from "../RenderProfiler";
 import { ResourceLoadFailure } from "../ResourceLoadFailure";
 import { SessionActionsMenu } from "../SessionActionsMenu";
-import { Folder, LayoutDashboard, PanelLeftClose, Search } from "../ui/icons";
+import { Bookmark, Folder, LayoutDashboard, PanelLeftClose, Search } from "../ui/icons";
+import { EmptyState } from "../ui/empty-state";
 import { Kbd } from "../ui/kbd";
 import { OverflowTooltip, OverflowTooltipGroup } from "../ui/overflow-tooltip";
 import { Link } from "react-router-dom";
@@ -395,9 +396,12 @@ export function AppSidebar({
               {t("Loading bookmarks...")}
             </span>
           ) : bookmarkedSessions.length === 0 && !bookmarksError ? (
-            <span className="block px-3 py-1.5 text-xs text-[var(--console-muted)]">
-              {t("No bookmarks yet")}
-            </span>
+            <EmptyState
+              variant="mini"
+              icon={<Bookmark aria-hidden="true" className="size-3.5" />}
+              title={t("No bookmarks yet")}
+              className="mx-2 my-1"
+            />
           ) : (
             <OverflowTooltipGroup>
               <ul className="flex flex-col gap-0.5">
