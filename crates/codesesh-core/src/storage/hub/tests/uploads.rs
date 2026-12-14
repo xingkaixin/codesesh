@@ -1220,6 +1220,11 @@ fn delta_fast_path_preserves_prefix_and_matches_full_upload_on_append_truncate_a
         !meta_json.contains("\"cost\":0.0"),
         "unexpected float .0 in meta_json: {meta_json}"
     );
+    let reparsed_meta: serde_json::Value = serde_json::from_str(&meta_json).unwrap();
+    assert_eq!(
+        meta_json,
+        crate::storage::json::stringify(&reparsed_meta).unwrap()
+    );
     for (idx, cost) in [(1, 0.2), (2, 0.3)] {
         frac_session
             .detail

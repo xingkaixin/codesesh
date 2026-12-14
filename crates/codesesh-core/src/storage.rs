@@ -742,7 +742,7 @@ fn build_session_metadata(
         modified,
         file_meta.as_ref().map(|meta| meta.len())
     ]))?;
-    let metadata_json = json::stringify(&SessionMetadata {
+    let metadata_json = json::stringify_js(&SessionMetadata {
         source_path: session.source.to_string_lossy(),
         source_fingerprint: &fingerprint,
         parser_version,

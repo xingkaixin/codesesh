@@ -24,6 +24,33 @@ pub fn stringify(value: &impl Serialize) -> serde_json::Result<String> {
     Ok(stringify_value(&value))
 }
 
+struct JsFormatter;
+
+impl serde_json::ser::Formatter for JsFormatter {
+    fn write_f32<W>(&mut self, writer: &mut W, value: f32) -> std::io::Result<()>
+    where
+        W: ?Sized + std::io::Write,
+    {
+        writer.write_all(ryu_js::Buffer::new().format(f64::from(value)).as_bytes())
+    }
+
+    fn write_f64<W>(&mut self, writer: &mut W, value: f64) -> std::io::Result<()>
+    where
+        W: ?Sized + std::io::Write,
+    {
+        writer.write_all(ryu_js::Buffer::new().format(value).as_bytes())
+    }
+}
+
+/// Streams a `Serialize` value directly with JS number formatting (`ryu_js`) without building a `Value` DOM.
+/// Callers must already serialize object keys in JS property order (e.g. fixed structs and `BTreeMap<usize, _>`).
+pub fn stringify_js(value: &impl Serialize) -> serde_json::Result<String> {
+    let mut buf = Vec::with_capacity(256);
+    let mut ser = serde_json::Serializer::with_formatter(&mut buf, JsFormatter);
+    value.serialize(&mut ser)?;
+    Ok(String::from_utf8(buf).expect("JSON output is valid UTF-8"))
+}
+
 pub fn stringify_value(value: &Value) -> String {
     let mut out = Vec::with_capacity(128);
     write_value(value, &mut out);
