@@ -942,3 +942,277 @@ fn find_session_message_matches_preserves_unicode_casefold_and_json_escapes() {
         vec![0, 1]
     );
 }
+
+#[test]
+fn find_session_message_matches_handles_non_ascii_cjk_special_casefold_and_or_queries() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../storage/schema.sql"))
+        .unwrap();
+    let reference = SessionReference {
+        source_node_id: "local".into(),
+        agent_name: "codex".into(),
+        session_id: "unicode-prefilter".into(),
+    };
+    db.execute(
+        "INSERT INTO sessions(source_node_id,agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('local','codex','unicode-prefilter','title','/repo','path','/repo','repo',1,2,2,8,0,0,0)",
+        [],
+    )
+    .unwrap();
+    let rows = [
+        (
+            0,
+            r#"[{"type":"text","text":"中文 — 🔎 \u001b[31merror\u001b[0m log"}]"#,
+        ),
+        (
+            1,
+            r#"[{"type":"text","text":"只有中文和标点 — 没有英文关键词"}]"#,
+        ),
+        (
+            2,
+            "[{\"type\":\"text\",\"text\":\"\u{0130}stanbul \u{017f}ample\"}]",
+        ),
+        (
+            3,
+            "[{\"type\":\"text\",\"text\":\"\u{212a}elvin 数据库连接\"}]",
+        ),
+        (
+            4,
+            r#"[{"type":"text","text":"path src\/main.rs with HTTP请求"}]"#,
+        ),
+        (
+            5,
+            r#"[{"type":"text","text":"escaped \u6570\u636e\u5e93 hit"}]"#,
+        ),
+    ];
+    for (idx, parts_json) in rows {
+        db.execute(
+            "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,parts_json,parts_format_version,content_text) VALUES('local','codex','unicode-prefilter',?,?,'assistant',1,?,1,'')",
+            params![idx, format!("m{idx}"), parts_json],
+        )
+        .unwrap();
+    }
+
+    assert_eq!(
+        find_session_message_matches(&db, &reference, "error").unwrap(),
+        vec![0]
+    );
+    assert_eq!(
+        find_session_message_matches(&db, &reference, "kelvin").unwrap(),
+        vec![3]
+    );
+    assert_eq!(
+        find_session_message_matches(&db, &reference, "i").unwrap(),
+        vec![2, 3, 4, 5]
+    );
+    assert!(
+        find_session_message_matches(&db, &reference, "istanbul")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        find_session_message_matches(&db, &reference, "sample")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        find_session_message_matches(&db, &reference, "\u{017f}ample").unwrap(),
+        vec![2]
+    );
+    assert_eq!(
+        find_session_message_matches(&db, &reference, "数据库").unwrap(),
+        vec![3, 5]
+    );
+    assert_eq!(
+        find_session_message_matches(&db, &reference, "src/main.rs").unwrap(),
+        vec![4]
+    );
+    assert_eq!(
+        find_session_message_matches(&db, &reference, "http请求").unwrap(),
+        vec![4]
+    );
+    assert_eq!(
+        find_session_message_matches(&db, &reference, "error OR 数据库").unwrap(),
+        vec![0, 3, 5]
+    );
+    assert_eq!(
+        find_session_message_matches(&db, &reference, "kelvin 数据库").unwrap(),
+        vec![3]
+    );
+}
+
+#[test]
+fn single_term_fts_retains_fallback_hits_and_title_limit_short_circuits() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../storage/schema.sql"))
+        .unwrap();
+    for (id, title, time) in [
+        ("s-old", "plain old", 100),
+        ("s-mid", "plain mid", 200),
+        ("s-win", "plain win", 300),
+        ("s-title-1", "signal title one", 10),
+        ("s-title-2", "signal title two", 20),
+    ] {
+        db.execute(
+            "INSERT INTO sessions(agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('codex',?,?,'/work','path','/work','work',10,?,?,2,0,0,0)",
+            params![id, title, time, time],
+        )
+        .unwrap();
+    }
+    for (sid, idx, text) in [
+        ("s-old", 0, "signal in old"),
+        ("s-mid", 0, "signal in mid"),
+        // Message 0 has diacritic folding in FTS only; message 1 is the first literal snippet hit.
+        ("s-win", 0, "sígnal folded only"),
+        ("s-win", 1, "actual signal snippet here"),
+    ] {
+        db.execute(
+            "INSERT INTO messages(agent_name,session_id,message_index,message_id,role,time_created,parts_json,content_text) VALUES('codex',?,?,'m','user',10,'[]',?)",
+            params![sid, idx, text],
+        )
+        .unwrap();
+    }
+    index(&db);
+
+    // limit=2 is filled entirely by title hits (s-title-2, s-title-1) without scanning body hits.
+    let title_only = execute(
+        &db,
+        "signal",
+        &SearchOptions {
+            limit: Some(2),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        title_only
+            .iter()
+            .map(|r| (r.reference.session_id.as_str(), r.match_type.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("s-title-2", "title"), ("s-title-1", "title")]
+    );
+
+    // limit=3 takes 2 title hits + top 1 body hit (s-win), advancing past folded msg 0 to msg 1.
+    let top3 = execute(
+        &db,
+        "signal",
+        &SearchOptions {
+            limit: Some(3),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(top3.len(), 3);
+    assert_eq!(top3[2].reference.session_id, "s-win");
+    assert_eq!(top3[2].message_index, Some(1));
+    assert_eq!(top3[2].snippet, "actual signal snippet here");
+}
+
+#[test]
+fn direct_scan_fast_path_preserves_fts_token_and_diacritic_semantics() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../storage/schema.sql"))
+        .unwrap();
+    db.execute_batch("BEGIN").unwrap();
+    // Seed >500 matching messages so the FTS frequency probe triggers the direct-scan path.
+    for i in 0..520i64 {
+        let sid = format!("bulk-{i:04}");
+        let time = 1000 + i;
+        db.execute(
+            "INSERT INTO sessions(agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('codex',?,'bulk','/bulk','path','/bulk','bulk',10,?,?,1,0,0,0)",
+            params![sid, time, time],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO messages(agent_name,session_id,message_index,message_id,role,time_created,parts_json,content_text) VALUES('codex',?,0,'m0','assistant',10,'[]','generic error errorb message')",
+            params![sid],
+        )
+        .unwrap();
+    }
+    // Recent sessions in a narrow project exercising boundary & Unicode cases.
+    let cases = [
+        ("p-camel", 5000, "handleErrorBar and foo"),
+        ("p-cross-camel", 5001, "fooErrorBar only"),
+        ("p-han-adj", 5002, "修复error问题"),
+        ("p-midword", 5003, "supererrorx"),
+        ("p-diacritic", 5004, "érror folded"),
+        ("p-kana-camel", 5005, "をerrorHandler"),
+        ("p-emoji", 5006, "🧪error"),
+        ("p-combining", 5007, "e\u{301}error"),
+    ];
+    for (sid, time, body) in cases {
+        db.execute(
+            "INSERT INTO sessions(agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('codex',?,'narrow','/narrow','path','/narrow','narrow',10,?,?,1,0,0,0)",
+            params![sid, time, time],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO messages(agent_name,session_id,message_index,message_id,role,time_created,parts_json,content_text) VALUES('codex',?,0,'m0','user',10,'[]',?)",
+            params![sid, body],
+        )
+        .unwrap();
+    }
+    db.execute_batch("COMMIT").unwrap();
+    index(&db);
+
+    // Narrow project with non-ASCII boundary & diacritic sessions: direct scan falls back to FTS5
+    // so `をerrorHandler` and `érror` match while `🧪error`, `e\u{301}error`, and `supererrorx` do not.
+    let narrow_all: Vec<_> = execute(
+        &db,
+        "error",
+        &SearchOptions {
+            project_kind: Some("path".into()),
+            project_key: Some("/narrow".into()),
+            limit: Some(usize::MAX),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .into_iter()
+    .map(|r| r.reference.session_id)
+    .collect();
+    assert_eq!(
+        narrow_all,
+        vec![
+            "p-kana-camel",
+            "p-diacritic",
+            "p-han-adj",
+            "p-cross-camel",
+            "p-camel",
+        ]
+    );
+
+    // Narrow time window excluding the diacritic/non-Han sessions runs direct scan to completion:
+    // `errorb` probes >=500 bulk hits and must NOT match `fooErrorBar` across camelCase boundary.
+    assert!(
+        execute(
+            &db,
+            "errorb",
+            &SearchOptions {
+                project_kind: Some("path".into()),
+                project_key: Some("/narrow".into()),
+                from: Some(5000.0),
+                to: Some(5003.0),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .is_empty()
+    );
+
+    // Top-3 across the whole DB hits direct scan and returns the exact 3 most recent matches.
+    let top3: Vec<_> = execute(
+        &db,
+        "error",
+        &SearchOptions {
+            from: Some(1000.0),
+            to: Some(5002.0),
+            limit: Some(3),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .into_iter()
+    .map(|r| r.reference.session_id)
+    .collect();
+    assert_eq!(top3, vec!["p-han-adj", "p-cross-camel", "p-camel"]);
+}

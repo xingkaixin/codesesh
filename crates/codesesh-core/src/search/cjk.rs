@@ -1,6 +1,6 @@
 use super::{
     parser::{QueryTerm, parse_terms},
-    reader::HEAD_COLUMNS,
+    reader::{HEAD_COLUMNS, MESSAGE_MATCH_SCAN_LIMIT},
     sql,
 };
 use crate::model::SessionHead;
@@ -9,7 +9,8 @@ use regex::{Regex, RegexBuilder};
 use rusqlite::{Connection, params_from_iter, types::Value};
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    cmp::Ordering,
+    collections::{BinaryHeap, HashMap, HashSet},
     sync::LazyLock,
 };
 
@@ -18,10 +19,25 @@ static HAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Han}").unwrap());
 const CANDIDATE_CHUNK_SIZE: usize = 500;
 const NON_HAN_HIT_CAP: usize = 2000;
 const DENSE_ROWID_LIMIT: usize = 2_000_000;
+const DIRECT_PROBE_LIMIT: usize = 500;
+const DIRECT_SCAN_MSG_BUDGET: usize = 1_500;
+const DIRECT_SCAN_BYTE_BUDGET: usize = 12 * 1024 * 1024;
+const ROWID_BOUNDS_SESSION_LIMIT: usize = 2_000;
 
-enum EligibleSessions {
-    Dense { activity: Vec<f64>, count: usize },
+enum ActivityIndex {
+    Dense(Vec<f64>),
     Sparse(HashMap<i64, f64>),
+}
+
+struct EligibleSessions {
+    index: ActivityIndex,
+    pairs: Vec<(i64, f64)>,
+}
+
+enum MessageRowidBounds {
+    Unbounded,
+    Empty,
+    Range(i64, i64),
 }
 
 impl EligibleSessions {
@@ -45,42 +61,71 @@ impl EligibleSessions {
             }
             pairs.push((rowid, time));
         }
-        let count = pairs.len();
-        if non_negative && (max_rowid as usize) < DENSE_ROWID_LIMIT {
+        let index = if non_negative && (max_rowid as usize) < DENSE_ROWID_LIMIT {
             let mut activity = vec![f64::NAN; max_rowid as usize + 1];
-            for (rowid, time) in pairs {
+            for &(rowid, time) in &pairs {
                 activity[rowid as usize] = time;
             }
-            Ok(Self::Dense { activity, count })
+            ActivityIndex::Dense(activity)
         } else {
-            Ok(Self::Sparse(pairs.into_iter().collect()))
-        }
+            ActivityIndex::Sparse(pairs.iter().copied().collect())
+        };
+        Ok(Self { index, pairs })
     }
 
     fn is_empty(&self) -> bool {
-        match self {
-            Self::Dense { count, .. } => *count == 0,
-            Self::Sparse(map) => map.is_empty(),
-        }
+        self.pairs.is_empty()
+    }
+
+    fn len(&self) -> usize {
+        self.pairs.len()
     }
 
     #[inline]
     fn activity_time(&self, rowid: i64) -> Option<f64> {
-        match self {
-            Self::Dense { activity, .. } => {
+        match &self.index {
+            ActivityIndex::Dense(activity) => {
                 let idx = usize::try_from(rowid).ok()?;
                 let t = *activity.get(idx)?;
                 (!t.is_nan()).then_some(t)
             }
-            Self::Sparse(map) => map.get(&rowid).copied(),
+            ActivityIndex::Sparse(map) => map.get(&rowid).copied(),
         }
     }
 
-    fn dense_len(&self) -> Option<usize> {
-        match self {
-            Self::Dense { activity, .. } => Some(activity.len()),
-            Self::Sparse(_) => None,
+    fn ordered_by_activity(&self) -> Vec<(i64, f64)> {
+        let mut ordered = self.pairs.clone();
+        ordered.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        ordered
+    }
+
+    fn message_rowid_bounds(
+        &self,
+        connection: &Connection,
+        parts: &sql::FilterParts,
+    ) -> Result<MessageRowidBounds> {
+        if parts.session_cheap.clauses.is_empty() || self.len() > ROWID_BOUNDS_SESSION_LIMIT {
+            return Ok(MessageRowidBounds::Unbounded);
         }
+        let sql = format!(
+            "SELECT MIN(m.rowid), MAX(m.rowid) \
+             FROM sessions s \
+             JOIN messages m \
+               ON m.source_node_id = s.source_node_id \
+              AND m.agent_name = s.agent_name \
+              AND m.session_id = s.session_id \
+             WHERE s.publication_id IS NULL {}",
+            parts.session_cheap.where_sql()
+        );
+        let mut stmt = connection.prepare_cached(&sql)?;
+        let (min_r, max_r): (Option<i64>, Option<i64>) = stmt
+            .query_row(params_from_iter(parts.session_cheap.params.iter()), |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        Ok(match (min_r, max_r) {
+            (Some(lo), Some(hi)) if lo <= hi => MessageRowidBounds::Range(lo, hi),
+            _ => MessageRowidBounds::Empty,
+        })
     }
 }
 
@@ -190,12 +235,250 @@ fn fts_expr(term: &QueryTerm, primary_col: &str) -> String {
     }
 }
 
+type MessageHit = (i64, i64);
+
 pub(super) struct MatchedSession {
     pub session: SessionHead,
-    pub session_rowid: i64,
     pub title_match: bool,
-    pub message_hits: Vec<(i64, i64)>,
-    pub single_term_fts_query: Option<String>,
+    pub message_hits: Vec<MessageHit>,
+}
+
+struct MatchedRow {
+    title_match: bool,
+    rowid: i64,
+    message_hits: Vec<MessageHit>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirectMatch {
+    Match,
+    NoMatch,
+    Uncertain,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TokenBoundary {
+    Separator,
+    Word,
+    Uncertain,
+}
+
+enum DirectTerm {
+    AsciiPrefix(regex::bytes::Regex),
+    AsciiExact(regex::bytes::Regex),
+    PureHan(String),
+}
+
+impl DirectTerm {
+    fn from_query_term(term: &QueryTerm) -> Option<Self> {
+        if term.text.is_empty() {
+            return None;
+        }
+        if term.text.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            let re = regex::bytes::RegexBuilder::new(&regex::escape(&term.text))
+                .case_insensitive(true)
+                .unicode(false)
+                .build()
+                .ok()?;
+            Some(if term.quoted {
+                Self::AsciiExact(re)
+            } else {
+                Self::AsciiPrefix(re)
+            })
+        } else if term.text.chars().all(is_han_char) {
+            Some(Self::PureHan(term.text.clone()))
+        } else {
+            None
+        }
+    }
+
+    fn is_ascii(&self) -> bool {
+        matches!(self, Self::AsciiPrefix(_) | Self::AsciiExact(_))
+    }
+
+    fn is_prefix(&self) -> bool {
+        matches!(self, Self::AsciiPrefix(_))
+    }
+
+    // Probe without `*` for AsciiPrefix so FTS5 never runs slow prefix expansion just to test
+    // whether a term is high-frequency; exact hits are a lower bound on prefix hits.
+    fn probe_fts_query(&self, term: &QueryTerm) -> String {
+        match self {
+            Self::AsciiPrefix(_) => format!("\"{}\"", term.text.replace('"', "\"\"")),
+            Self::AsciiExact(_) | Self::PureHan(_) => fts_expr(term, "content_text"),
+        }
+    }
+
+    fn matches(&self, text: &str) -> DirectMatch {
+        match self {
+            Self::PureHan(needle) => {
+                if text.contains(needle.as_str()) {
+                    DirectMatch::Match
+                } else {
+                    DirectMatch::NoMatch
+                }
+            }
+            Self::AsciiPrefix(re) => matches_ascii_token(text, re, false),
+            Self::AsciiExact(re) => matches_ascii_token(text, re, true),
+        }
+    }
+}
+
+fn token_boundary_before(text: &str, pos: usize) -> TokenBoundary {
+    if pos == 0 {
+        return TokenBoundary::Separator;
+    }
+    let prev_byte = text.as_bytes()[pos - 1];
+    if prev_byte.is_ascii() {
+        if prev_byte.is_ascii_alphanumeric() {
+            TokenBoundary::Word
+        } else {
+            TokenBoundary::Separator
+        }
+    } else if text[..pos].chars().next_back().is_some_and(is_han_char) {
+        // `index_text` pads every Han character with spaces.
+        TokenBoundary::Separator
+    } else {
+        TokenBoundary::Uncertain
+    }
+}
+
+fn token_boundary_after(text: &str, end: usize) -> TokenBoundary {
+    let bytes = text.as_bytes();
+    if end >= bytes.len() {
+        return TokenBoundary::Separator;
+    }
+    let next_byte = bytes[end];
+    if next_byte.is_ascii() {
+        if next_byte.is_ascii_alphanumeric() {
+            TokenBoundary::Word
+        } else {
+            TokenBoundary::Separator
+        }
+    } else if text[end..].chars().next().is_some_and(is_han_char) {
+        TokenBoundary::Separator
+    } else {
+        TokenBoundary::Uncertain
+    }
+}
+
+fn matches_ascii_token(text: &str, re: &regex::bytes::Regex, exact: bool) -> DirectMatch {
+    let bytes = text.as_bytes();
+    let mut offset = 0;
+    let mut uncertain = false;
+    while let Some(hit) = re.find_at(bytes, offset) {
+        let i = hit.start();
+        let end = hit.end();
+        match token_boundary_before(text, i) {
+            TokenBoundary::Separator => {
+                if !exact {
+                    return DirectMatch::Match;
+                }
+                match token_boundary_after(text, end) {
+                    TokenBoundary::Separator => return DirectMatch::Match,
+                    TokenBoundary::Word => {}
+                    TokenBoundary::Uncertain => uncertain = true,
+                }
+            }
+            TokenBoundary::Word => {
+                if !exact
+                    && is_camel_boundary(bytes[i - 1], bytes[i], bytes.get(i + 1).copied())
+                    && (i + 1..end).all(|k| {
+                        !is_camel_boundary(bytes[k - 1], bytes[k], bytes.get(k + 1).copied())
+                    })
+                {
+                    return DirectMatch::Match;
+                }
+            }
+            TokenBoundary::Uncertain => {
+                uncertain = true;
+            }
+        }
+        offset = i + 1;
+    }
+    if uncertain {
+        DirectMatch::Uncertain
+    } else {
+        DirectMatch::NoMatch
+    }
+}
+
+// Conservative guard for SQLite FTS5 unicode61 diacritic/compatibility folding into ASCII
+// alphanumeric tokens (Latin diacritics, combining marks, Kelvin/Angstrom, fullwidth alnum).
+fn has_ascii_foldable_non_ascii(text: &str) -> bool {
+    if text.is_ascii() {
+        return false;
+    }
+    text.chars().any(|ch| {
+        matches!(
+            ch as u32,
+            0x00C0..=0x00D6
+                | 0x00D8..=0x00F6
+                | 0x00F8..=0x024F
+                | 0x0300..=0x036F
+                | 0x1E00..=0x1EFF
+                | 0x212A..=0x212B
+                | 0x2C60..=0x2C7F
+                | 0xA720..=0xA7FF
+                | 0xAB30..=0xAB6F
+                | 0xFF10..=0xFF19
+                | 0xFF21..=0xFF3A
+                | 0xFF41..=0xFF5A
+        )
+    })
+}
+
+fn fts_term_is_common(connection: &Connection, probe_query: &str) -> Result<bool> {
+    let mut stmt = connection
+        .prepare_cached("SELECT rowid FROM message_fts WHERE message_fts MATCH ? LIMIT ?")?;
+    let mut rows = stmt.query(rusqlite::params![probe_query, DIRECT_PROBE_LIMIT as i64])?;
+    let mut count = 0usize;
+    while rows.next()?.is_some() {
+        count += 1;
+    }
+    Ok(count >= DIRECT_PROBE_LIMIT)
+}
+
+#[derive(Clone, Copy)]
+struct MinActivityEntry {
+    activity_time: f64,
+    session_rowid: i64,
+}
+
+impl PartialEq for MinActivityEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.activity_time.total_cmp(&other.activity_time) == Ordering::Equal
+            && self.session_rowid == other.session_rowid
+    }
+}
+
+impl Eq for MinActivityEntry {}
+
+// Reversed ordering so BinaryHeap keeps the lowest-ranked winner at peek().
+impl Ord for MinActivityEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .activity_time
+            .total_cmp(&self.activity_time)
+            .then_with(|| other.session_rowid.cmp(&self.session_rowid))
+    }
+}
+
+impl PartialOrd for MinActivityEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn push_bounded_hit(heap: &mut BinaryHeap<(i64, i64)>, pair: (i64, i64), cap: usize) {
+    if heap.len() < cap {
+        heap.push(pair);
+    } else if let Some(&max_pair) = heap.peek()
+        && pair < max_pair
+    {
+        heap.pop();
+        heap.push(pair);
+    }
 }
 
 struct TermData {
@@ -216,16 +499,6 @@ impl TermData {
 
     fn has_session(&self, session_rowid: i64) -> bool {
         self.title_hits.contains(&session_rowid) || self.message_hits.contains_key(&session_rowid)
-    }
-
-    fn matches_title(&self, session_rowid: i64, title: Option<&str>) -> bool {
-        if !self.title_hits.contains(&session_rowid) {
-            return false;
-        }
-        match &self.han_pattern {
-            None => true,
-            Some(pattern) => title.is_some_and(|t| pattern.is_match(t)),
-        }
     }
 
     fn matches_session(
@@ -273,6 +546,223 @@ struct RankedCandidate {
     title: Option<String>,
 }
 
+fn title_match_rowids(
+    connection: &Connection,
+    title_hits: &[HashSet<i64>],
+    han_patterns: &[Option<Regex>],
+    groups: &[Vec<usize>],
+) -> Result<HashSet<i64>> {
+    let mut candidates = HashSet::new();
+    for group in groups {
+        if group.iter().any(|&idx| title_hits[idx].is_empty()) {
+            continue;
+        }
+        let pivot = *group
+            .iter()
+            .min_by_key(|&&idx| title_hits[idx].len())
+            .unwrap();
+        for &rowid in &title_hits[pivot] {
+            if group
+                .iter()
+                .all(|&idx| idx == pivot || title_hits[idx].contains(&rowid))
+            {
+                candidates.insert(rowid);
+            }
+        }
+    }
+    let any_han = han_patterns.iter().any(Option::is_some);
+    if !any_han || candidates.is_empty() {
+        return Ok(candidates);
+    }
+    let titles = fetch_titles(connection, &candidates)?;
+    Ok(candidates
+        .into_iter()
+        .filter(|&rowid| {
+            let Some(title) = titles.get(&rowid) else {
+                return false;
+            };
+            groups.iter().any(|group| {
+                group.iter().all(|&idx| {
+                    title_hits[idx].contains(&rowid)
+                        && han_patterns[idx]
+                            .as_ref()
+                            .is_none_or(|pattern| pattern.is_match(title))
+                })
+            })
+        })
+        .collect())
+}
+
+fn build_matched_sessions(
+    connection: &Connection,
+    items: Vec<MatchedRow>,
+) -> Result<Vec<MatchedSession>> {
+    let mut head_stmt = connection.prepare_cached(&format!(
+        "SELECT {HEAD_COLUMNS} FROM sessions s WHERE s.rowid=?"
+    ))?;
+    let mut results = Vec::with_capacity(items.len());
+    for item in items {
+        let session = head_stmt.query_row([item.rowid], super::reader::head)?;
+        results.push(MatchedSession {
+            session,
+            title_match: item.title_match,
+            message_hits: item.message_hits,
+        });
+    }
+    Ok(results)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_direct_scan(
+    connection: &Connection,
+    unique_terms: &[QueryTerm],
+    groups: &[Vec<usize>],
+    verified_title_matches: &HashSet<i64>,
+    eligible: &EligibleSessions,
+    extra_cache: &mut ExtraFilterCache<'_>,
+    limit: usize,
+) -> Result<Option<Vec<MatchedSession>>> {
+    // Only scan sessions directly when every OR branch is a single term: the first matching
+    // message in a session is guaranteed to be a full match, so we break out immediately
+    // without reading the rest of the session.
+    if !groups.iter().all(|group| group.len() == 1) {
+        return Ok(None);
+    }
+    let Some(direct_terms) = unique_terms
+        .iter()
+        .map(DirectTerm::from_query_term)
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+
+    // Non-prefix FTS queries (exact/CJK) use FTS5 doclist seeking directly and don't pay the
+    // ~40ms prefix-expansion cost, so only run direct scan when a prefix term is involved.
+    if !direct_terms.iter().any(DirectTerm::is_prefix) {
+        return Ok(None);
+    }
+
+    let mut has_common = false;
+    for (term, dt) in unique_terms.iter().zip(&direct_terms) {
+        if fts_term_is_common(connection, &dt.probe_fts_query(term))? {
+            has_common = true;
+            break;
+        }
+    }
+    if !has_common {
+        return Ok(None);
+    }
+
+    let mut ranked_titles: Vec<(f64, i64)> = verified_title_matches
+        .iter()
+        .filter_map(|&rowid| eligible.activity_time(rowid).map(|t| (t, rowid)))
+        .collect();
+    ranked_titles.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let remaining = limit - ranked_titles.len();
+
+    let ordered = eligible.ordered_by_activity();
+    let mut session_key_stmt = connection.prepare_cached(
+        "SELECT source_node_id, agent_name, session_id FROM sessions WHERE rowid=?",
+    )?;
+    let mut messages_stmt = connection.prepare_cached(
+        "SELECT rowid, message_index, content_text \
+         FROM messages \
+         WHERE source_node_id=? AND agent_name=? AND session_id=? \
+         ORDER BY message_index",
+    )?;
+
+    let any_ascii = direct_terms.iter().any(DirectTerm::is_ascii);
+    let mut scanned_messages = 0usize;
+    let mut scanned_bytes = 0usize;
+    let mut body_matches: Vec<(i64, Vec<(i64, i64)>)> = Vec::with_capacity(remaining);
+
+    for (session_rowid, _) in ordered {
+        if verified_title_matches.contains(&session_rowid) {
+            continue;
+        }
+        if !extra_cache.accepts(connection, session_rowid)? {
+            continue;
+        }
+
+        let (source_node_id, agent_name, session_id): (String, String, String) =
+            session_key_stmt.query_row([session_rowid], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        let mut rows =
+            messages_stmt.query(rusqlite::params![source_node_id, agent_name, session_id])?;
+        let mut session_matched = false;
+        let mut session_uncertain = false;
+
+        while let Some(row) = rows.next()? {
+            let msg_rowid: i64 = row.get(0)?;
+            let msg_index: i64 = row.get(1)?;
+            let text = crate::storage::body::unpack(row.get_ref(2)?)?;
+            scanned_messages += 1;
+            scanned_bytes += text.len();
+
+            let mut msg_matched = false;
+            let mut msg_uncertain = false;
+            for dt in &direct_terms {
+                match dt.matches(&text) {
+                    DirectMatch::Match => {
+                        msg_matched = true;
+                        break;
+                    }
+                    DirectMatch::Uncertain => msg_uncertain = true,
+                    DirectMatch::NoMatch => {}
+                }
+            }
+            if msg_matched {
+                if session_uncertain {
+                    return Ok(None);
+                }
+                body_matches.push((session_rowid, vec![(msg_index, msg_rowid)]));
+                session_matched = true;
+                break;
+            }
+            if msg_uncertain {
+                return Ok(None);
+            }
+            if any_ascii && !session_uncertain && has_ascii_foldable_non_ascii(&text) {
+                session_uncertain = true;
+            }
+            if scanned_messages >= DIRECT_SCAN_MSG_BUDGET
+                || scanned_bytes >= DIRECT_SCAN_BYTE_BUDGET
+            {
+                return Ok(None);
+            }
+        }
+
+        if !session_matched && session_uncertain {
+            return Ok(None);
+        }
+        if body_matches.len() >= remaining {
+            break;
+        }
+        if scanned_messages >= DIRECT_SCAN_MSG_BUDGET || scanned_bytes >= DIRECT_SCAN_BYTE_BUDGET {
+            return Ok(None);
+        }
+    }
+
+    let mut items = Vec::with_capacity(ranked_titles.len() + body_matches.len());
+    for (_, rowid) in ranked_titles {
+        items.push(MatchedRow {
+            title_match: true,
+            rowid,
+            message_hits: Vec::new(),
+        });
+    }
+    for (rowid, message_hits) in body_matches {
+        items.push(MatchedRow {
+            title_match: false,
+            rowid,
+            message_hits,
+        });
+    }
+    items.truncate(limit);
+    Ok(Some(build_matched_sessions(connection, items)?))
+}
+
 pub(super) fn search_candidates(
     connection: &Connection,
     query: &str,
@@ -294,6 +784,7 @@ pub(super) fn search_candidates(
     if eligible.is_empty() {
         return Ok(Vec::new());
     }
+    let limit = limit.min(eligible.len());
 
     let mut unique_terms: Vec<QueryTerm> = Vec::new();
     let mut term_index: HashMap<(String, bool), usize> = HashMap::new();
@@ -317,11 +808,76 @@ pub(super) fn search_candidates(
     }
 
     let mut extra_cache = ExtraFilterCache::new(&parts);
-    // Fast path for single-term non-Han queries: avoid building a 150k-entry HashMap<i64, Vec>.
-    if unique_terms.len() == 1 && !contains_han(&unique_terms[0].text) {
+    let han_patterns: Vec<Option<Regex>> = unique_terms
+        .iter()
+        .map(|term| {
+            if contains_han(&term.text) {
+                Ok(Some(
+                    RegexBuilder::new(&regex::escape(&term.text))
+                        .case_insensitive(true)
+                        .build()?,
+                ))
+            } else {
+                Ok(None)
+            }
+        })
+        .collect::<Result<_>>()?;
+    let title_hits: Vec<HashSet<i64>> = unique_terms
+        .iter()
+        .map(|term| {
+            query_title_hits(
+                connection,
+                &fts_expr(term, "title"),
+                &eligible,
+                &mut extra_cache,
+            )
+        })
+        .collect::<Result<_>>()?;
+    let verified_title_matches =
+        title_match_rowids(connection, &title_hits, &han_patterns, &groups)?;
+
+    if verified_title_matches.len() >= limit {
+        let mut ranked_titles: Vec<(f64, i64)> = verified_title_matches
+            .into_iter()
+            .filter_map(|rowid| eligible.activity_time(rowid).map(|t| (t, rowid)))
+            .collect();
+        ranked_titles.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        ranked_titles.truncate(limit);
+        return build_matched_sessions(
+            connection,
+            ranked_titles
+                .into_iter()
+                .map(|(_, rowid)| MatchedRow {
+                    title_match: true,
+                    rowid,
+                    message_hits: Vec::new(),
+                })
+                .collect(),
+        );
+    }
+
+    if let Some(results) = try_direct_scan(
+        connection,
+        &unique_terms,
+        &groups,
+        &verified_title_matches,
+        &eligible,
+        &mut extra_cache,
+        limit,
+    )? {
+        return Ok(results);
+    }
+
+    let bounds = eligible.message_rowid_bounds(connection, &parts)?;
+
+    // Fast path for single-term non-Han queries: retain top-`limit` sessions and their earliest
+    // hits in a single pass without building a 150k-entry HashMap or re-scanning FTS.
+    if unique_terms.len() == 1 && han_patterns[0].is_none() {
         return search_single_non_han_term(
             connection,
             &unique_terms[0],
+            &title_hits[0],
+            &bounds,
             &eligible,
             &mut extra_cache,
             limit,
@@ -329,15 +885,26 @@ pub(super) fn search_candidates(
     }
 
     let mut term_data: Vec<Option<TermData>> = (0..unique_terms.len()).map(|_| None).collect();
+    let mut title_hits_opt: Vec<Option<HashSet<i64>>> = title_hits.into_iter().map(Some).collect();
+    let mut han_patterns_opt: Vec<Option<Regex>> = han_patterns;
     for group in &groups {
         for &idx in group {
             if term_data[idx].is_none() {
-                term_data[idx] = Some(fetch_term(
+                let message_query = fts_expr(&unique_terms[idx], "content_text");
+                let han_pattern = han_patterns_opt[idx].take();
+                let message_hits = query_message_hits(
                     connection,
-                    &unique_terms[idx],
+                    &message_query,
+                    han_pattern.is_none(),
+                    &bounds,
                     &eligible,
                     &mut extra_cache,
-                )?);
+                )?;
+                term_data[idx] = Some(TermData {
+                    title_hits: title_hits_opt[idx].take().unwrap_or_default(),
+                    message_hits,
+                    han_pattern,
+                });
             }
             if term_data[idx].as_ref().is_some_and(TermData::is_empty) {
                 break;
@@ -346,7 +913,6 @@ pub(super) fn search_candidates(
     }
 
     let mut candidate_rowids: HashSet<i64> = HashSet::new();
-    let mut title_candidate_rowids: HashSet<i64> = HashSet::new();
     for group in &groups {
         if group
             .iter()
@@ -374,24 +940,6 @@ pub(super) fn search_candidates(
                 candidate_rowids.insert(rowid);
             }
         }
-
-        if group
-            .iter()
-            .all(|&idx| !term_data[idx].as_ref().unwrap().title_hits.is_empty())
-        {
-            let title_pivot = *group
-                .iter()
-                .min_by_key(|&&idx| term_data[idx].as_ref().unwrap().title_hits.len())
-                .unwrap();
-            for &rowid in &term_data[title_pivot].as_ref().unwrap().title_hits {
-                if group.iter().all(|&idx| {
-                    idx == title_pivot
-                        || term_data[idx].as_ref().unwrap().title_hits.contains(&rowid)
-                }) {
-                    title_candidate_rowids.insert(rowid);
-                }
-            }
-        }
     }
 
     if candidate_rowids.is_empty() {
@@ -403,36 +951,16 @@ pub(super) fn search_candidates(
         .flatten()
         .any(|data| data.han_pattern.is_some());
 
-    let title_texts: HashMap<i64, String> = if any_han && !title_candidate_rowids.is_empty() {
-        fetch_titles(connection, &title_candidate_rowids)?
-    } else {
-        HashMap::new()
-    };
-
     let mut ranked = Vec::with_capacity(candidate_rowids.len());
     for rowid in candidate_rowids {
         let Some(activity_time) = eligible.activity_time(rowid) else {
             continue;
         };
-        let title = title_texts.get(&rowid).cloned();
-        let title_match = if !title_candidate_rowids.contains(&rowid) {
-            false
-        } else if !any_han {
-            true
-        } else {
-            groups.iter().any(|group| {
-                group.iter().all(|&idx| {
-                    term_data[idx]
-                        .as_ref()
-                        .is_some_and(|term| term.matches_title(rowid, title.as_deref()))
-                })
-            })
-        };
         ranked.push(RankedCandidate {
             rowid,
             activity_time,
-            title_match,
-            title,
+            title_match: verified_title_matches.contains(&rowid),
+            title: None,
         });
     }
 
@@ -471,10 +999,8 @@ pub(super) fn search_candidates(
         };
         results.push(MatchedSession {
             session,
-            session_rowid: candidate.rowid,
             title_match: candidate.title_match,
             message_hits,
-            single_term_fts_query: None,
         });
     }
     Ok(results)
@@ -537,192 +1063,130 @@ impl<'a> ExtraFilterCache<'a> {
 fn search_single_non_han_term(
     connection: &Connection,
     term: &QueryTerm,
+    title_hits: &HashSet<i64>,
+    bounds: &MessageRowidBounds,
     eligible: &EligibleSessions,
     extra_cache: &mut ExtraFilterCache<'_>,
     limit: usize,
 ) -> Result<Vec<MatchedSession>> {
-    let title_query = fts_expr(term, "title");
-    let title_hits = query_title_hits(connection, &title_query, eligible, extra_cache)?;
-    let message_query = fts_expr(term, "content_text");
+    let mut ranked_titles: Vec<(f64, i64)> = title_hits
+        .iter()
+        .filter_map(|&rowid| eligible.activity_time(rowid).map(|t| (t, rowid)))
+        .collect();
+    ranked_titles.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 
-    type SingleTermCandidate = (bool, f64, i64, Option<(i64, i64)>);
-    let mut ranked: Vec<SingleTermCandidate> = Vec::new();
-    for &rowid in &title_hits {
-        if let Some(time) = eligible.activity_time(rowid) {
-            ranked.push((true, time, rowid, None));
-        }
-    }
-
-    let mut stmt = connection.prepare_cached(
-        "SELECT l.message_rowid, l.message_index, l.session_rowid \
-         FROM message_fts \
-         CROSS JOIN message_locator l ON l.message_rowid = message_fts.rowid \
-         WHERE message_fts MATCH ?",
-    )?;
-    let mut rows = stmt.query([message_query.as_str()])?;
-    if let Some(dense_len) = eligible.dense_len() {
-        let mut best_msg: Vec<(i64, i64)> = vec![(i64::MAX, 0); dense_len];
-        let mut matched_sessions: Vec<i64> = Vec::new();
-        while let Some(row) = rows.next()? {
-            let session_rowid: i64 = row.get(2)?;
-            if eligible.activity_time(session_rowid).is_none()
-                || title_hits.contains(&session_rowid)
-            {
-                continue;
-            }
-            if !extra_cache.accepts(connection, session_rowid)? {
-                continue;
-            }
-            let msg_rowid: i64 = row.get(0)?;
-            let msg_index: i64 = row.get(1)?;
-            let slot = &mut best_msg[session_rowid as usize];
-            if slot.0 == i64::MAX {
-                matched_sessions.push(session_rowid);
-                *slot = (msg_index, msg_rowid);
-            } else if (msg_index, msg_rowid) < *slot {
-                *slot = (msg_index, msg_rowid);
-            }
-        }
-        for session_rowid in matched_sessions {
-            let time = eligible.activity_time(session_rowid).unwrap();
-            let hit = best_msg[session_rowid as usize];
-            ranked.push((false, time, session_rowid, Some(hit)));
-        }
-    } else {
-        let mut best_msg: HashMap<i64, (i64, i64)> = HashMap::new();
-        while let Some(row) = rows.next()? {
-            let session_rowid: i64 = row.get(2)?;
-            if eligible.activity_time(session_rowid).is_none()
-                || title_hits.contains(&session_rowid)
-            {
-                continue;
-            }
-            if !extra_cache.accepts(connection, session_rowid)? {
-                continue;
-            }
-            let msg_rowid: i64 = row.get(0)?;
-            let msg_index: i64 = row.get(1)?;
-            best_msg
-                .entry(session_rowid)
-                .and_modify(|slot| {
-                    if (msg_index, msg_rowid) < *slot {
-                        *slot = (msg_index, msg_rowid);
-                    }
+    let remaining = limit.saturating_sub(ranked_titles.len());
+    if remaining == 0 || matches!(bounds, MessageRowidBounds::Empty) {
+        ranked_titles.truncate(limit);
+        return build_matched_sessions(
+            connection,
+            ranked_titles
+                .into_iter()
+                .map(|(_, rowid)| MatchedRow {
+                    title_match: true,
+                    rowid,
+                    message_hits: Vec::new(),
                 })
-                .or_insert((msg_index, msg_rowid));
-        }
-        for (session_rowid, hit) in best_msg {
-            let time = eligible.activity_time(session_rowid).unwrap();
-            ranked.push((false, time, session_rowid, Some(hit)));
-        }
+                .collect(),
+        );
     }
 
-    if ranked.len() > limit {
-        ranked.select_nth_unstable_by(limit, |a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| b.1.total_cmp(&a.1))
-                .then_with(|| b.2.cmp(&a.2))
-        });
-        ranked.truncate(limit);
-    }
-    ranked.sort_unstable_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.total_cmp(&a.1))
-            .then_with(|| b.2.cmp(&a.2))
-    });
+    let message_query = fts_expr(term, "content_text");
+    let mut top_heap: BinaryHeap<MinActivityEntry> = BinaryHeap::with_capacity(remaining + 1);
+    let mut top_hits: HashMap<i64, BinaryHeap<(i64, i64)>> = HashMap::with_capacity(remaining + 1);
+    let mut cutoff: Option<MinActivityEntry> = None;
 
-    let mut head_stmt = connection.prepare_cached(&format!(
-        "SELECT {HEAD_COLUMNS} FROM sessions s WHERE s.rowid=?"
-    ))?;
-    let mut results = Vec::with_capacity(ranked.len());
-    for (title_match, _, rowid, best_hit) in ranked {
-        let session = head_stmt.query_row([rowid], super::reader::head)?;
-        let message_hits = best_hit.into_iter().collect();
-        results.push(MatchedSession {
-            session,
-            session_rowid: rowid,
-            title_match,
-            message_hits,
-            single_term_fts_query: (!title_match).then(|| message_query.clone()),
-        });
-    }
-    Ok(results)
-}
-
-pub(super) fn fetch_sessions_message_hits(
-    connection: &Connection,
-    session_rowids: &HashSet<i64>,
-    fts_query: &str,
-    per_session_limit: usize,
-) -> Result<HashMap<i64, Vec<(i64, i64)>>> {
-    if session_rowids.is_empty() || per_session_limit == 0 {
-        return Ok(HashMap::new());
-    }
-    let mut stmt = connection.prepare_cached(
-        "SELECT l.session_rowid, l.message_index, l.message_rowid \
-         FROM message_fts \
-         CROSS JOIN message_locator l ON l.message_rowid = message_fts.rowid \
-         WHERE message_fts MATCH ?",
-    )?;
-    let mut rows = stmt.query([fts_query])?;
-    // Bounded max-heap per session keeps only the earliest `per_session_limit` hits in memory.
-    let mut heaps: HashMap<i64, std::collections::BinaryHeap<(i64, i64)>> =
-        HashMap::with_capacity(session_rowids.len());
-    while let Some(row) = rows.next()? {
-        let session_rowid: i64 = row.get(0)?;
-        if !session_rowids.contains(&session_rowid) {
-            continue;
+    let mut process_row = |msg_rowid: i64, msg_index: i64, session_rowid: i64| -> Result<()> {
+        if let Some(hits) = top_hits.get_mut(&session_rowid) {
+            push_bounded_hit(hits, (msg_index, msg_rowid), MESSAGE_MATCH_SCAN_LIMIT);
+            return Ok(());
         }
-        let pair = (row.get(1)?, row.get(2)?);
-        let heap = heaps.entry(session_rowid).or_default();
-        if heap.len() < per_session_limit {
-            heap.push(pair);
-        } else if let Some(&max_pair) = heap.peek()
-            && pair < max_pair
+        let Some(time) = eligible.activity_time(session_rowid) else {
+            return Ok(());
+        };
+        if let Some(min_entry) = cutoff
+            && time
+                .total_cmp(&min_entry.activity_time)
+                .then_with(|| session_rowid.cmp(&min_entry.session_rowid))
+                != Ordering::Greater
         {
-            heap.pop();
-            heap.push(pair);
+            return Ok(());
         }
-    }
-    Ok(heaps
-        .into_iter()
-        .map(|(session_rowid, heap)| (session_rowid, heap.into_sorted_vec()))
-        .collect())
-}
-
-fn fetch_term(
-    connection: &Connection,
-    term: &QueryTerm,
-    eligible: &EligibleSessions,
-    extra_cache: &mut ExtraFilterCache<'_>,
-) -> Result<TermData> {
-    let han_pattern = if contains_han(&term.text) {
-        Some(
-            RegexBuilder::new(&regex::escape(&term.text))
-                .case_insensitive(true)
-                .build()?,
-        )
-    } else {
-        None
+        if title_hits.contains(&session_rowid) || !extra_cache.accepts(connection, session_rowid)? {
+            return Ok(());
+        }
+        let mut hits = BinaryHeap::with_capacity(1);
+        hits.push((msg_index, msg_rowid));
+        top_hits.insert(session_rowid, hits);
+        top_heap.push(MinActivityEntry {
+            activity_time: time,
+            session_rowid,
+        });
+        if top_heap.len() > remaining
+            && let Some(evicted) = top_heap.pop()
+        {
+            top_hits.remove(&evicted.session_rowid);
+        }
+        if top_heap.len() == remaining {
+            cutoff = top_heap.peek().copied();
+        }
+        Ok(())
     };
 
-    let title_query = fts_expr(term, "title");
-    let title_hits = query_title_hits(connection, &title_query, eligible, extra_cache)?;
+    match *bounds {
+        MessageRowidBounds::Range(lo, hi) => {
+            let mut stmt = connection.prepare_cached(
+                "SELECT l.message_rowid, l.message_index, l.session_rowid \
+                 FROM message_fts \
+                 CROSS JOIN message_locator l ON l.message_rowid = message_fts.rowid \
+                 WHERE message_fts MATCH ? AND message_fts.rowid >= ? AND message_fts.rowid <= ?",
+            )?;
+            let mut rows = stmt.query(rusqlite::params![message_query.as_str(), lo, hi])?;
+            while let Some(row) = rows.next()? {
+                process_row(row.get(0)?, row.get(1)?, row.get(2)?)?;
+            }
+        }
+        MessageRowidBounds::Unbounded => {
+            let mut stmt = connection.prepare_cached(
+                "SELECT l.message_rowid, l.message_index, l.session_rowid \
+                 FROM message_fts \
+                 CROSS JOIN message_locator l ON l.message_rowid = message_fts.rowid \
+                 WHERE message_fts MATCH ?",
+            )?;
+            let mut rows = stmt.query([message_query.as_str()])?;
+            while let Some(row) = rows.next()? {
+                process_row(row.get(0)?, row.get(1)?, row.get(2)?)?;
+            }
+        }
+        MessageRowidBounds::Empty => unreachable!(),
+    }
 
-    let message_query = fts_expr(term, "content_text");
-    let message_hits = query_message_hits(
-        connection,
-        &message_query,
-        han_pattern.is_none(),
-        eligible,
-        extra_cache,
-    )?;
+    let mut ranked_body: Vec<(f64, i64, Vec<MessageHit>)> = top_hits
+        .into_iter()
+        .map(|(session_rowid, hits)| {
+            let time = eligible.activity_time(session_rowid).unwrap();
+            (time, session_rowid, hits.into_sorted_vec())
+        })
+        .collect();
+    ranked_body.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 
-    Ok(TermData {
-        title_hits,
-        message_hits,
-        han_pattern,
-    })
+    let mut items = Vec::with_capacity(ranked_titles.len() + ranked_body.len());
+    for (_, rowid) in ranked_titles {
+        items.push(MatchedRow {
+            title_match: true,
+            rowid,
+            message_hits: Vec::new(),
+        });
+    }
+    for (_, rowid, message_hits) in ranked_body {
+        items.push(MatchedRow {
+            title_match: false,
+            rowid,
+            message_hits,
+        });
+    }
+    items.truncate(limit);
+    build_matched_sessions(connection, items)
 }
 
 fn query_title_hits(
@@ -752,32 +1216,51 @@ fn query_message_hits(
     connection: &Connection,
     fts_query: &str,
     cap_hits: bool,
+    bounds: &MessageRowidBounds,
     eligible: &EligibleSessions,
     extra_cache: &mut ExtraFilterCache<'_>,
 ) -> Result<HashMap<i64, Vec<(i64, i64)>>> {
-    let mut statement = connection.prepare_cached(
-        "SELECT l.message_rowid, l.message_index, l.session_rowid \
-         FROM message_fts \
-         CROSS JOIN message_locator l ON l.message_rowid = message_fts.rowid \
-         WHERE message_fts MATCH ?",
-    )?;
-    let mut rows = statement.query([fts_query])?;
     let mut hits: HashMap<i64, Vec<(i64, i64)>> = HashMap::new();
-    while let Some(row) = rows.next()? {
-        let session_rowid: i64 = row.get(2)?;
+    let mut process_row = |msg_rowid: i64, msg_index: i64, session_rowid: i64| -> Result<()> {
         if eligible.activity_time(session_rowid).is_none() {
-            continue;
+            return Ok(());
         }
         if !extra_cache.accepts(connection, session_rowid)? {
-            continue;
+            return Ok(());
         }
-        let msg_rowid: i64 = row.get(0)?;
-        let msg_index: i64 = row.get(1)?;
         let entry = hits.entry(session_rowid).or_default();
         entry.push((msg_index, msg_rowid));
         if cap_hits && entry.len() >= NON_HAN_HIT_CAP * 2 {
             entry.sort_unstable();
             entry.truncate(NON_HAN_HIT_CAP);
+        }
+        Ok(())
+    };
+    match *bounds {
+        MessageRowidBounds::Empty => return Ok(hits),
+        MessageRowidBounds::Range(lo, hi) => {
+            let mut statement = connection.prepare_cached(
+                "SELECT l.message_rowid, l.message_index, l.session_rowid \
+                 FROM message_fts \
+                 CROSS JOIN message_locator l ON l.message_rowid = message_fts.rowid \
+                 WHERE message_fts MATCH ? AND message_fts.rowid >= ? AND message_fts.rowid <= ?",
+            )?;
+            let mut rows = statement.query(rusqlite::params![fts_query, lo, hi])?;
+            while let Some(row) = rows.next()? {
+                process_row(row.get(0)?, row.get(1)?, row.get(2)?)?;
+            }
+        }
+        MessageRowidBounds::Unbounded => {
+            let mut statement = connection.prepare_cached(
+                "SELECT l.message_rowid, l.message_index, l.session_rowid \
+                 FROM message_fts \
+                 CROSS JOIN message_locator l ON l.message_rowid = message_fts.rowid \
+                 WHERE message_fts MATCH ?",
+            )?;
+            let mut rows = statement.query([fts_query])?;
+            while let Some(row) = rows.next()? {
+                process_row(row.get(0)?, row.get(1)?, row.get(2)?)?;
+            }
         }
     }
     Ok(hits)
