@@ -922,8 +922,6 @@ export const messages = {
   "Daily tokens": ["每日 Token", "日別トークン"],
   "Daily tokens chart": ["每日 Token 图表", "日別トークンのグラフ"],
   "Daily tokens data": ["每日 Token 数据", "日別トークンのデータ"],
-  "Token scope": ["Token 范围", "トークンの範囲"],
-  "Excluding cache reads": ["不含缓存读取", "キャッシュ読み取りを除く"],
   "Daily average {0}": ["日均 {0}", "1 日平均 {0}"],
   "{0}: {1} tokens, API value {2}, {3} sessions": [
     "{0}：{1} Token，API 价值 {2}，{3} 个会话",
