@@ -50,7 +50,7 @@ export function SegmentedControl<T extends string>({
       data-fluid-hover="x"
       role="radiogroup"
       aria-label={ariaLabel}
-      className="inline-flex gap-0.5 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface-muted)] p-0.5"
+      className="inline-flex gap-0.5 rounded-[10px] border border-[var(--console-border)] bg-[var(--console-surface-muted)] p-[3px]"
     >
       {options.map((option, index) => {
         const selected = index === selectedIndex;
@@ -76,7 +76,7 @@ export function SegmentedControl<T extends string>({
               }
             }}
             className={cn(
-              "motion-hover rounded-md font-medium whitespace-nowrap focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
+              "motion-hover rounded-[7px] font-medium whitespace-nowrap focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
               SIZE_CLASS[size],
               selected
                 ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"

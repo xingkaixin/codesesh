@@ -10,7 +10,7 @@ export function Panel({ className, children, ...rest }: React.ComponentProps<"se
   return (
     <section
       className={cn(
-        "rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-raised)]",
+        "console-superellipse rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-raised)]",
         className,
       )}
       {...rest}

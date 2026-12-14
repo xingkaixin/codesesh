@@ -133,7 +133,7 @@ export function TimeRangeControl({
                 else onSelectPreset(option.value);
               }}
               className={cn(
-                "motion-hover h-[26px] rounded-md px-2.5 text-xs font-medium whitespace-nowrap focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none sm:px-3",
+                "motion-hover h-[26px] rounded-[7px] px-2.5 text-xs font-medium whitespace-nowrap focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none sm:px-3",
                 selected
                   ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
                   : "text-[var(--console-muted)] hover:text-[var(--console-text)]",

@@ -469,7 +469,7 @@ export function CommandPalette({
           initialFocus={inputRef}
           finalFocus={() => !suppressFinalFocusRef.current}
           onKeyDown={handleKeyDown}
-          className="motion-modal fixed top-[min(12dvh,96px)] left-1/2 z-50 flex max-h-[min(78dvh,600px)] w-[calc(100%-2rem)] max-w-[820px] -translate-x-1/2 flex-col overflow-hidden rounded-[16px] border border-[var(--console-border)] bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-overlay)] outline-none"
+          className="motion-modal console-superellipse fixed top-[min(12dvh,96px)] left-1/2 z-50 flex max-h-[min(78dvh,600px)] w-[calc(100%-2rem)] max-w-[820px] -translate-x-1/2 flex-col overflow-hidden rounded-[16px] border border-[var(--console-border)] bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-overlay)] outline-none"
         >
           <Dialog.Title className="sr-only">{t("Search Sessions")}</Dialog.Title>
 
@@ -644,13 +644,13 @@ export function CommandPalette({
                                 }}
                                 onClick={() => activateNavTarget(item.target)}
                                 className={cn(
-                                  "flex cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2 text-left motion-hover",
+                                  "flex cursor-pointer items-center gap-3 rounded-[8px] px-2.5 py-2 text-left motion-hover",
                                   isSelected
                                     ? "bg-[var(--brand-soft)] shadow-[inset_2px_0_0_var(--brand)]"
                                     : "hover:bg-[var(--console-surface-muted)]",
                                 )}
                               >
-                                <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-[var(--console-surface-muted)] text-[var(--console-text-secondary)]">
+                                <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-[5px] bg-[var(--console-surface-muted)] text-[var(--console-text-secondary)]">
                                   <NavItemIcon icon={item.icon} className="size-3.5" />
                                 </span>
                                 <div className="min-w-0 flex-1">
@@ -695,13 +695,13 @@ export function CommandPalette({
                               }}
                               onClick={() => openSessionResult(result, item.searchQuery)}
                               className={cn(
-                                "flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-left motion-hover",
+                                "flex cursor-pointer items-start gap-2.5 rounded-[8px] px-2.5 py-2 text-left motion-hover",
                                 isSelected
                                   ? "bg-[var(--brand-soft)] shadow-[inset_2px_0_0_var(--brand)]"
                                   : "hover:bg-[var(--console-surface-muted)]",
                               )}
                             >
-                              <span className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-[var(--console-surface)] shadow-[0_0_0_1px_var(--console-border)]">
+                              <span className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-[5px] bg-[var(--console-surface)] shadow-[0_0_0_1px_var(--console-border)]">
                                 {agent?.icon ? (
                                   <AgentIcon
                                     icon={agent.icon}
