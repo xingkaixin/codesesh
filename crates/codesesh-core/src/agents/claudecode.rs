@@ -1,7 +1,7 @@
 pub(super) mod common;
 mod incremental;
 mod transcript;
-use super::{ParsedSession, jsonl::timestamp};
+use super::ParsedSession;
 use crate::{
     model::*,
     pricing::{Pricing, priced_model},
@@ -11,11 +11,19 @@ use common::*;
 #[cfg(test)]
 pub use incremental::scan_changed;
 pub use incremental::{Checkpoints, scan_changed_as};
-use serde_json::Value;
+use regex::Regex;
+use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::{Value, value::RawValue};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
+    fmt,
     fs::{self, File},
     path::{Path, PathBuf},
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use transcript::Transcript;
 use walkdir::WalkDir;
@@ -82,6 +90,17 @@ fn child(path: &Path) -> Option<Child> {
     })
 }
 
+pub(super) fn worker_count(items: usize) -> usize {
+    if items < 2 {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .clamp(1, 8)
+        .min(items)
+}
+
 #[cfg(test)]
 pub fn scan(root: &Path, pricing: &Pricing) -> Result<Vec<ParsedSession>> {
     scan_as(root, "claudecode", pricing)
@@ -122,36 +141,122 @@ pub(super) fn scan_as(root: &Path, agent: &str, pricing: &Pricing) -> Result<Vec
     }
     paths.sort();
     let mut indexes = HashMap::<PathBuf, Value>::new();
-    let mut sessions = Vec::new();
-    for path in paths {
-        let context = children.get(&path);
-        let project = context
+    for path in &paths {
+        let project = children
+            .get(path)
             .map(|c| c.project.as_path())
             .unwrap_or_else(|| path.parent().unwrap());
-        let index = indexes.entry(project.to_owned()).or_insert_with(|| {
+        indexes.entry(project.to_owned()).or_insert_with(|| {
             fs::read(project.join("sessions-index.json"))
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or(Value::Null)
         });
-        let result = match parse(
-            &path,
-            agent,
-            context,
-            project,
-            index,
-            &tool_children,
-            pricing,
-        ) {
-            Err(error) if error.is::<InvalidSession>() => continue,
-            result => result?,
-        };
-        if let Some((head, detail)) = result {
-            sessions.push(ParsedSession {
-                source: path,
-                head,
-                detail,
-            });
+    }
+    let workers = worker_count(paths.len());
+    let mut sessions = Vec::new();
+    if workers <= 1 {
+        for path in paths {
+            let context = children.get(&path);
+            let project = context
+                .map(|c| c.project.as_path())
+                .unwrap_or_else(|| path.parent().unwrap());
+            let index = &indexes[project];
+            let result = match parse(
+                &path,
+                agent,
+                context,
+                project,
+                index,
+                &tool_children,
+                pricing,
+            ) {
+                Err(error) if error.is::<InvalidSession>() => continue,
+                result => result?,
+            };
+            if let Some((head, detail)) = result {
+                sessions.push(ParsedSession {
+                    source: path,
+                    head,
+                    detail,
+                });
+            }
+        }
+    } else {
+        let total = paths.len();
+        let queue = Mutex::new(paths.into_iter().enumerate());
+        let failed = AtomicBool::new(false);
+        let children_ref = &children;
+        let indexes_ref = &indexes;
+        let tool_children_ref = &tool_children;
+        let worker_outputs: Vec<_> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                handles.push(scope.spawn(|| {
+                    crate::pricing::capture_dependencies(|| {
+                        let mut local = Vec::new();
+                        while !failed.load(Ordering::Relaxed) {
+                            let next = {
+                                let mut guard = queue.lock().unwrap();
+                                guard.next()
+                            };
+                            let Some((index_pos, path)) = next else {
+                                break;
+                            };
+                            let context = children_ref.get(&path);
+                            let project = context
+                                .map(|c| c.project.as_path())
+                                .unwrap_or_else(|| path.parent().unwrap());
+                            let index = &indexes_ref[project];
+                            let parsed = match parse(
+                                &path,
+                                agent,
+                                context,
+                                project,
+                                index,
+                                tool_children_ref,
+                                pricing,
+                            ) {
+                                Err(error) if error.is::<InvalidSession>() => Ok(None),
+                                Err(error) => {
+                                    failed.store(true, Ordering::Relaxed);
+                                    Err(error)
+                                }
+                                Ok(parsed) => Ok(parsed),
+                            };
+                            local.push((index_pos, path, parsed));
+                        }
+                        local
+                    })
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("claude scan worker panicked"))
+                .collect()
+        });
+        type ScanSlot = Option<(PathBuf, Result<Option<(SessionHead, SessionDetail)>>)>;
+        let mut seen_models = HashSet::new();
+        let mut ordered: Vec<ScanSlot> = (0..total).map(|_| None).collect();
+        for (local, dependencies) in worker_outputs {
+            for model in dependencies.into_keys() {
+                if seen_models.insert(model.clone()) {
+                    let _ = pricing.resolve(&model);
+                }
+            }
+            for (pos, path, parsed) in local {
+                ordered[pos] = Some((path, parsed));
+            }
+        }
+        for slot in ordered.into_iter().flatten() {
+            let (path, parsed) = slot;
+            if let Some((head, detail)) = parsed? {
+                sessions.push(ParsedSession {
+                    source: path,
+                    head,
+                    detail,
+                });
+            }
         }
     }
     sessions.sort_by(|a, b| {
@@ -170,18 +275,557 @@ pub(super) fn scan_as(root: &Path, agent: &str, pricing: &Pricing) -> Result<Vec
     Ok(sessions)
 }
 
-fn internal(record: &Value) -> bool {
-    record["isMeta"] == true
-        || matches!(
-            record["type"]
-                .as_str()
-                .unwrap_or("")
-                .trim()
-                .to_lowercase()
-                .replace(['_', '-'], " ")
-                .as_str(),
+fn eq_normalized_kind(trimmed: &str, target: &[u8]) -> bool {
+    let bytes = trimmed.as_bytes();
+    if bytes.len() != target.len() {
+        return false;
+    }
+    bytes.iter().zip(target).all(|(&b, &t)| {
+        let normalized = match b {
+            b'_' | b'-' => b' ',
+            _ => b.to_ascii_lowercase(),
+        };
+        normalized == t
+    })
+}
+
+fn is_internal_kind(kind: &str) -> bool {
+    let trimmed = kind.trim();
+    if !trimmed.is_ascii() {
+        return matches!(
+            trimmed.to_lowercase().replace(['_', '-'], " ").as_str(),
             "progress" | "file history snapshot" | "queue operation" | "last prompt"
-        )
+        );
+    }
+    match trimmed.len() {
+        8 => eq_normalized_kind(trimmed, b"progress"),
+        11 => eq_normalized_kind(trimmed, b"last prompt"),
+        15 => eq_normalized_kind(trimmed, b"queue operation"),
+        21 => eq_normalized_kind(trimmed, b"file history snapshot"),
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ToolUseResultMeta {
+    pub(super) failed: bool,
+    pub(super) command_name: Option<Value>,
+}
+
+pub(super) struct ClaudeRecord<'a> {
+    pub(super) kind: Option<Cow<'a, str>>,
+    pub(super) timestamp: f64,
+    pub(super) uuid: Cow<'a, str>,
+    pub(super) request_id: Option<Cow<'a, str>>,
+    pub(super) source_tool_assistant_uuid: Cow<'a, str>,
+    pub(super) tool_use_result: ToolUseResultMeta,
+    pub(super) message: Value,
+}
+
+#[derive(Default)]
+struct OptStr<'a>(Option<Cow<'a, str>>);
+
+impl<'de> serde::Deserialize<'de> for OptStr<'de> {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StrVisitor;
+        impl<'de> Visitor<'de> for StrVisitor {
+            type Value = OptStr<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("optional string")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(OptStr(Some(Cow::Borrowed(v))))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(OptStr(Some(Cow::Owned(v.to_owned()))))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(OptStr(Some(Cow::Owned(v))))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(OptStr(None))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(OptStr(None))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(OptStr(None))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(OptStr(None))
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OptStr(None))
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OptStr(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(OptStr(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(OptStr(None))
+            }
+        }
+        deserializer.deserialize_any(StrVisitor)
+    }
+}
+
+#[derive(Default)]
+struct OptText<'a> {
+    text: Cow<'a, str>,
+    is_str: bool,
+}
+
+impl<'de> serde::Deserialize<'de> for OptText<'de> {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TextVisitor;
+        impl<'de> Visitor<'de> for TextVisitor {
+            type Value = OptText<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("JSON text value")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(OptText {
+                    text: Cow::Borrowed(v),
+                    is_str: true,
+                })
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(OptText {
+                    text: Cow::Owned(v.to_owned()),
+                    is_str: true,
+                })
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(OptText {
+                    text: Cow::Owned(v),
+                    is_str: true,
+                })
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OptText::default())
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OptText::default())
+            }
+            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(OptText {
+                    text: Cow::Borrowed(if v { "true" } else { "false" }),
+                    is_str: false,
+                })
+            }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(OptText {
+                    text: Cow::Owned(v.to_string()),
+                    is_str: false,
+                })
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(OptText {
+                    text: Cow::Owned(v.to_string()),
+                    is_str: false,
+                })
+            }
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(OptText {
+                    text: Cow::Owned(Value::from(v).to_string()),
+                    is_str: false,
+                })
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(OptText {
+                    text: Cow::Borrowed("[object Object]"),
+                    is_str: false,
+                })
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element::<OptText<'de>>()? {
+                    items.push(item.text);
+                }
+                Ok(OptText {
+                    text: Cow::Owned(items.join(",")),
+                    is_str: false,
+                })
+            }
+        }
+        deserializer.deserialize_any(TextVisitor)
+    }
+}
+
+#[derive(Default)]
+struct IsTrue(bool);
+
+impl<'de> serde::Deserialize<'de> for IsTrue {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BoolVisitor;
+        impl<'de> Visitor<'de> for BoolVisitor {
+            type Value = IsTrue;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("bool check")
+            }
+            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(IsTrue(v))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(IsTrue(false))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(IsTrue(false))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(IsTrue(false))
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(IsTrue(false))
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(IsTrue(false))
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(IsTrue(false))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(IsTrue(false))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(IsTrue(false))
+            }
+        }
+        deserializer.deserialize_any(BoolVisitor)
+    }
+}
+
+#[derive(Default)]
+struct IsFalse(bool);
+
+impl<'de> serde::Deserialize<'de> for IsFalse {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BoolVisitor;
+        impl<'de> Visitor<'de> for BoolVisitor {
+            type Value = IsFalse;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("bool false check")
+            }
+            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(IsFalse(!v))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(IsFalse(false))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(IsFalse(false))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(IsFalse(false))
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(IsFalse(false))
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(IsFalse(false))
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(IsFalse(false))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(IsFalse(false))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(IsFalse(false))
+            }
+        }
+        deserializer.deserialize_any(BoolVisitor)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ToolUseResultMeta {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MetaVisitor;
+        impl<'de> Visitor<'de> for MetaVisitor {
+            type Value = ToolUseResultMeta;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("toolUseResult metadata")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut meta = ToolUseResultMeta::default();
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "success" => meta.failed = map.next_value::<IsFalse>()?.0,
+                        "commandName" => {
+                            let val = map.next_value::<Value>()?;
+                            if !val.is_null() && val != false && val != "" {
+                                meta.command_name = Some(val);
+                            }
+                        }
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(meta)
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(ToolUseResultMeta::default())
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(ToolUseResultMeta::default())
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(ToolUseResultMeta::default())
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(ToolUseResultMeta::default())
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(ToolUseResultMeta::default())
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ToolUseResultMeta::default())
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ToolUseResultMeta::default())
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(ToolUseResultMeta::default())
+            }
+        }
+        deserializer.deserialize_any(MetaVisitor)
+    }
+}
+
+fn parse_timestamp_str(value: &str) -> f64 {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return 0.0;
+    }
+    if !trimmed.contains(' ')
+        && let Ok(date) = chrono::DateTime::parse_from_rfc3339(trimmed)
+    {
+        return date.timestamp_millis() as f64;
+    }
+    let mut owned = trimmed.replacen(' ', "T", 1);
+    static SUFFIX: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(?:Z|[+-]\d{2}:?\d{2})$").unwrap());
+    if !SUFFIX.is_match(&owned) {
+        owned.push('Z');
+    }
+    chrono::DateTime::parse_from_rfc3339(&owned)
+        .or_else(|_| chrono::DateTime::parse_from_str(&owned, "%Y-%m-%dT%H:%M:%S%.f%z"))
+        .map(|date| date.timestamp_millis() as f64)
+        .unwrap_or(0.0)
+}
+
+#[derive(Default)]
+struct RawTime(f64);
+
+impl<'de> serde::Deserialize<'de> for RawTime {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TimeVisitor;
+        impl<'de> Visitor<'de> for TimeVisitor {
+            type Value = RawTime;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("timestamp")
+            }
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(RawTime(if v.is_finite() { v } else { 0.0 }))
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(RawTime(v as f64))
+            }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(RawTime(v as f64))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(RawTime(parse_timestamp_str(v)))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(RawTime(0.0))
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(RawTime(0.0))
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(RawTime(0.0))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(RawTime(0.0))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(RawTime(0.0))
+            }
+        }
+        deserializer.deserialize_any(TimeVisitor)
+    }
+}
+
+// Kept unboxed on the stack because one value is created per JSONL line.
+#[allow(clippy::large_enum_variant)]
+enum ParsedClaudeLine<'a> {
+    NonObject,
+    Internal {
+        timestamp: f64,
+    },
+    CustomTitle {
+        timestamp: f64,
+        title: Cow<'a, str>,
+    },
+    AiTitle {
+        timestamp: f64,
+        title: Cow<'a, str>,
+    },
+    Record {
+        cwd: Option<Cow<'a, str>>,
+        uuid_is_str: bool,
+        record: ClaudeRecord<'a>,
+    },
+}
+
+impl<'de> serde::Deserialize<'de> for ParsedClaudeLine<'de> {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct LineVisitor;
+        impl<'de> Visitor<'de> for LineVisitor {
+            type Value = ParsedClaudeLine<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("claude JSONL record")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut is_meta = false;
+                let mut kind: Option<Cow<'de, str>> = None;
+                let mut timestamp = 0.0;
+                let mut custom_title: Option<Cow<'de, str>> = None;
+                let mut ai_title: Option<Cow<'de, str>> = None;
+                let mut cwd: Option<Cow<'de, str>> = None;
+                let mut uuid = OptText::default();
+                let mut request_id: Option<Cow<'de, str>> = None;
+                let mut source_tool_assistant_uuid = Cow::Borrowed("");
+                let mut tool_use_result = ToolUseResultMeta::default();
+                let mut message: Option<Value> = None;
+                let mut deferred_message: Option<&'de RawValue> = None;
+                let mut known_skip = false;
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "isMeta" => {
+                            is_meta = map.next_value::<IsTrue>()?.0;
+                            if is_meta {
+                                known_skip = true;
+                            }
+                        }
+                        "type" => {
+                            kind = map.next_value::<OptStr<'de>>()?.0;
+                            if kind.as_deref().is_some_and(|k| {
+                                is_internal_kind(k) || matches!(k, "custom-title" | "ai-title")
+                            }) {
+                                known_skip = true;
+                            }
+                        }
+                        "timestamp" => timestamp = map.next_value::<RawTime>()?.0,
+                        "customTitle" => {
+                            custom_title = Some(map.next_value::<OptText<'de>>()?.text)
+                        }
+                        "aiTitle" => ai_title = Some(map.next_value::<OptText<'de>>()?.text),
+                        _ if known_skip => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                        "cwd" => cwd = map.next_value::<OptStr<'de>>()?.0,
+                        "uuid" => uuid = map.next_value::<OptText<'de>>()?,
+                        "requestId" => request_id = map.next_value::<OptStr<'de>>()?.0,
+                        "sourceToolAssistantUUID" => {
+                            source_tool_assistant_uuid = map.next_value::<OptText<'de>>()?.text;
+                        }
+                        "toolUseResult" => {
+                            tool_use_result = map.next_value::<ToolUseResultMeta>()?;
+                        }
+                        "message" => {
+                            if kind.is_some() {
+                                message = Some(map.next_value::<Value>()?);
+                            } else {
+                                deferred_message = Some(map.next_value::<&'de RawValue>()?);
+                            }
+                        }
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                if is_meta || kind.as_deref().is_some_and(is_internal_kind) {
+                    return Ok(ParsedClaudeLine::Internal { timestamp });
+                }
+                match kind.as_deref() {
+                    Some("custom-title") => {
+                        return Ok(ParsedClaudeLine::CustomTitle {
+                            timestamp,
+                            title: custom_title.unwrap_or(Cow::Borrowed("")),
+                        });
+                    }
+                    Some("ai-title") => {
+                        return Ok(ParsedClaudeLine::AiTitle {
+                            timestamp,
+                            title: ai_title.unwrap_or(Cow::Borrowed("")),
+                        });
+                    }
+                    _ => {}
+                }
+                let message = match (message, deferred_message) {
+                    (Some(value), _) => value,
+                    (None, Some(raw)) => {
+                        serde_json::from_str::<Value>(raw.get()).map_err(de::Error::custom)?
+                    }
+                    (None, None) => Value::Null,
+                };
+                Ok(ParsedClaudeLine::Record {
+                    cwd,
+                    uuid_is_str: uuid.is_str,
+                    record: ClaudeRecord {
+                        kind,
+                        timestamp,
+                        uuid: uuid.text,
+                        request_id,
+                        source_tool_assistant_uuid,
+                        tool_use_result,
+                        message,
+                    },
+                })
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(ParsedClaudeLine::NonObject)
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(ParsedClaudeLine::NonObject)
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(ParsedClaudeLine::NonObject)
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(ParsedClaudeLine::NonObject)
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(ParsedClaudeLine::NonObject)
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ParsedClaudeLine::NonObject)
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ParsedClaudeLine::NonObject)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(ParsedClaudeLine::NonObject)
+            }
+        }
+        deserializer.deserialize_any(LineVisitor)
+    }
 }
 
 fn user_parts(value: &Value, ts: f64) -> Vec<MessagePart> {
@@ -194,9 +838,9 @@ fn user_parts(value: &Value, ts: f64) -> Vec<MessagePart> {
             .filter(|v| v["type"] != "tool_result")
             .filter_map(|v| {
                 let raw = if v.is_string() {
-                    text(v)
+                    text_cow(v)
                 } else {
-                    text(&v["text"])
+                    text_cow(&v["text"])
                 };
                 text_part(&super::message_text::strip_t3_wrappers(&raw), ts)
             })
@@ -225,7 +869,7 @@ fn output_parts(value: &Value, ts: f64) -> Vec<MessagePart> {
                 }
                 if v.is_object() {
                     text_part(
-                        &text(
+                        &text_cow(
                             v.get("text")
                                 .filter(|v| !v.is_null())
                                 .unwrap_or(&v["content"]),
@@ -233,13 +877,13 @@ fn output_parts(value: &Value, ts: f64) -> Vec<MessagePart> {
                         ts,
                     )
                 } else if v.is_string() {
-                    text_part(&text(v), ts)
+                    text_part(&text_cow(v), ts)
                 } else {
                     None
                 }
             })
             .collect(),
-        _ => text_part(&text(value), ts).into_iter().collect(),
+        _ => text_part(&text_cow(value), ts).into_iter().collect(),
     }
 }
 
@@ -314,78 +958,98 @@ impl Parser {
         }
         let record_index = self.line_index;
         self.line_index += 1;
-        let Ok(record) = serde_json::from_str::<Value>(line) else {
+        let Ok(parsed) = serde_json::from_str::<ParsedClaudeLine<'_>>(line) else {
             if record_index == 0 {
                 return Err(InvalidSession("malformed first Claude record").into());
             }
             return Ok(());
         };
-        if record_index == 0 {
-            self.first_time = timestamp(&record);
-        }
-        if internal(&record) {
-            return Ok(());
-        }
-        match record["type"].as_str() {
-            Some("custom-title") => {
-                if let Some(value) = title(&text(&record["customTitle"])) {
+        let (cwd, uuid_is_str, record) = match parsed {
+            ParsedClaudeLine::NonObject => return Ok(()),
+            ParsedClaudeLine::Internal { timestamp } => {
+                if record_index == 0 {
+                    self.first_time = timestamp;
+                }
+                return Ok(());
+            }
+            ParsedClaudeLine::CustomTitle {
+                timestamp,
+                title: raw_title,
+            } => {
+                if record_index == 0 {
+                    self.first_time = timestamp;
+                }
+                if let Some(value) = title(&raw_title) {
                     self.custom_title = Some(value);
                 }
                 return Ok(());
             }
-            Some("ai-title") => {
-                if let Some(value) = title(&text(&record["aiTitle"])) {
+            ParsedClaudeLine::AiTitle {
+                timestamp,
+                title: raw_title,
+            } => {
+                if record_index == 0 {
+                    self.first_time = timestamp;
+                }
+                if let Some(value) = title(&raw_title) {
                     self.ai_title = Some(value);
                 }
                 return Ok(());
             }
-            _ => {}
+            ParsedClaudeLine::Record {
+                cwd,
+                uuid_is_str,
+                record,
+            } => (cwd, uuid_is_str, record),
+        };
+        if record_index == 0 {
+            self.first_time = record.timestamp;
         }
-        self.latest_time = self.latest_time.max(timestamp(&record));
-        if self.cwd.is_none() {
-            self.cwd = record["cwd"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
+        self.latest_time = self.latest_time.max(record.timestamp);
+        if self.cwd.is_none()
+            && let Some(cwd) = cwd.as_deref().filter(|s| !s.is_empty())
+        {
+            self.cwd = Some(cwd.to_owned());
         }
-        let raw = &record["message"];
-        let user_title = if raw["role"] == "user" {
+        let raw = &record.message;
+        let role = raw["role"].as_str();
+        let user_title = if role == Some("user") {
             let value = &raw["content"];
             if let Some(items) = value.as_array() {
-                title(&super::message_text::strip_t3_wrappers(
-                    &items
-                        .iter()
-                        .filter(|v| v.is_object() && v.get("text").is_some())
-                        .map(|v| text(&v["text"]))
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                ))
-            } else if value.is_string() {
-                title(&super::message_text::strip_t3_wrappers(&text(value)))
+                let mut texts = items
+                    .iter()
+                    .filter(|v| v.is_object() && v.get("text").is_some())
+                    .map(|v| text_cow(&v["text"]))
+                    .peekable();
+                if texts.peek().is_some() {
+                    let joined: Vec<_> = texts.collect();
+                    title(&super::message_text::strip_t3_wrappers(&joined.join(" ")))
+                } else {
+                    None
+                }
+            } else if let Some(s) = value.as_str() {
+                title(&super::message_text::strip_t3_wrappers(s))
             } else {
                 None
             }
         } else {
             None
         };
-        if raw["role"]
-            .as_str()
-            .is_some_and(|s| !s.trim().is_empty() && (s != "user" || user_title.is_some()))
-        {
+        if role.is_some_and(|s| !s.trim().is_empty() && (s != "user" || user_title.is_some())) {
             self.visible_count += 1;
         }
         if self.prompt_title.is_none() && record_index < 20 {
             self.prompt_title = user_title;
         }
-        if raw["role"] == "assistant" && raw["usage"].is_object() {
-            let key = record["requestId"]
-                .as_str()
+        if role == Some("assistant") && raw["usage"].is_object() {
+            let key = record
+                .request_id
+                .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .or_else(|| {
-                    record["uuid"]
-                        .as_str()
-                        .map(str::trim)
+                    uuid_is_str
+                        .then_some(record.uuid.as_ref().trim())
                         .filter(|s| !s.is_empty())
                 });
             if let Some(key) = key {
@@ -408,8 +1072,26 @@ impl Parser {
                 }
             }
         }
-        self.transcript.convert(&record, children, pricing);
+        self.transcript.convert(record, children, pricing);
         Ok(())
+    }
+
+    fn snapshot(
+        &self,
+        path: &Path,
+        child: Option<&Child>,
+        project: &Path,
+        index: &Value,
+        pricing: &Pricing,
+    ) -> Result<Option<(SessionHead, SessionDetail)>> {
+        self.build_result(
+            self.transcript.messages.clone(),
+            path,
+            child,
+            project,
+            index,
+            pricing,
+        )
     }
 
     fn finish(
@@ -420,115 +1102,185 @@ impl Parser {
         index: &Value,
         pricing: &Pricing,
     ) -> Result<Option<(SessionHead, SessionDetail)>> {
-        if self.line_index == 0 {
-            return Err(InvalidSession("empty Claude session").into());
-        }
-        if self.visible_count == 0 {
-            return Ok(None);
-        }
-        let id = child.map(|c| c.id.clone()).unwrap_or_else(|| {
-            path.file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
+        let messages = self.transcript.messages;
+        finish_claude_session(
+            &self.agent,
+            self.line_index,
+            self.visible_count,
+            self.first_time,
+            self.latest_time,
+            self.cwd,
+            self.custom_title,
+            self.ai_title,
+            self.prompt_title,
+            &self.usage_order,
+            &self.usage_by_request,
+            &self.fast_requests,
+            messages,
+            path,
+            child,
+            project,
+            index,
+            pricing,
+        )
+    }
+
+    fn build_result(
+        &self,
+        messages: Vec<Message>,
+        path: &Path,
+        child: Option<&Child>,
+        project: &Path,
+        index: &Value,
+        pricing: &Pricing,
+    ) -> Result<Option<(SessionHead, SessionDetail)>> {
+        finish_claude_session(
+            &self.agent,
+            self.line_index,
+            self.visible_count,
+            self.first_time,
+            self.latest_time,
+            self.cwd.clone(),
+            self.custom_title.clone(),
+            self.ai_title.clone(),
+            self.prompt_title.clone(),
+            &self.usage_order,
+            &self.usage_by_request,
+            &self.fast_requests,
+            messages,
+            path,
+            child,
+            project,
+            index,
+            pricing,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_claude_session(
+    agent: &str,
+    line_index: usize,
+    visible_count: usize,
+    first_time: f64,
+    latest_time: f64,
+    cwd: Option<String>,
+    custom_title: Option<String>,
+    ai_title: Option<String>,
+    prompt_title: Option<String>,
+    usage_order: &[String],
+    usage_by_request: &HashMap<String, (Option<String>, MessageTokens)>,
+    fast_requests: &HashSet<String>,
+    mut messages: Vec<Message>,
+    path: &Path,
+    child: Option<&Child>,
+    project: &Path,
+    index: &Value,
+    pricing: &Pricing,
+) -> Result<Option<(SessionHead, SessionDetail)>> {
+    if line_index == 0 {
+        return Err(InvalidSession("empty Claude session").into());
+    }
+    if visible_count == 0 {
+        return Ok(None);
+    }
+    let id = child.map(|c| c.id.clone()).unwrap_or_else(|| {
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    });
+    let explicit = child
+        .and_then(|c| c.title.as_deref())
+        .map(str::to_owned)
+        .or_else(|| {
+            index["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|e| e["sessionId"] == id)
+                .and_then(|e| e.get("summary"))
+                .filter(|v| !v.is_null() && **v != false && **v != "")
+                .map(text)
         });
-        let explicit = child
-            .and_then(|c| c.title.as_deref())
-            .map(str::to_owned)
-            .or_else(|| {
-                index["entries"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|e| e["sessionId"] == id)
-                    .and_then(|e| e.get("summary"))
-                    .filter(|v| !v.is_null() && **v != false && **v != "")
-                    .map(text)
-            });
-        let created = match self.first_time {
-            0.0 => mtime(path)?,
-            t => t,
-        };
-        let updated = created.max(self.latest_time);
-        let directory = self
-            .cwd
-            .unwrap_or_else(|| project.to_string_lossy().into_owned());
-        let title = self
-            .custom_title
-            .or(self.ai_title)
-            .or_else(|| explicit.as_deref().and_then(title))
-            .or(self.prompt_title)
-            .or_else(|| {
-                title(
-                    &Path::new(&directory)
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy(),
-                )
-            })
-            .or_else(|| title(&project.file_name().unwrap_or_default().to_string_lossy()))
-            .unwrap_or_else(|| "Untitled Session".into());
-        let mut head_stats = SessionStats {
-            message_count: self.visible_count,
-            total_cache_read_tokens: Some(0.0),
-            total_cache_create_tokens: Some(0.0),
-            ..Default::default()
-        };
-        let mut models = BTreeMap::<String, f64>::new();
-        let mut head_estimated = false;
-        for key in self.usage_order {
-            let (model, tokens) = &self.usage_by_request[&key];
-            head_stats.total_input_tokens += tokens.input.unwrap_or(0.0);
-            head_stats.total_output_tokens += tokens.output.unwrap_or(0.0);
-            *head_stats.total_cache_read_tokens.as_mut().unwrap() +=
-                tokens.cache_read.unwrap_or(0.0);
-            *head_stats.total_cache_create_tokens.as_mut().unwrap() +=
-                tokens.cache_create.unwrap_or(0.0);
-            if !is_synthetic_model(model.as_deref()) && has_usage_tokens(tokens) {
-                let speed = self.fast_requests.contains(&key).then_some("fast");
-                if let Some(cost) = pricing.estimate_tracked(
-                    priced_model(model.as_deref(), speed).as_deref(),
-                    tokens,
-                    0.0,
-                    &mut head_stats.cost_inputs,
-                ) {
-                    head_stats.total_cost += cost;
-                    head_estimated = true;
-                }
-                if let Some(model) = model {
-                    *models.entry(model.clone()).or_default() +=
-                        tokens.input.unwrap_or(0.0) + tokens.output.unwrap_or(0.0);
-                }
+    let created = match first_time {
+        0.0 => mtime(path)?,
+        t => t,
+    };
+    let updated = created.max(latest_time);
+    let directory = cwd.unwrap_or_else(|| project.to_string_lossy().into_owned());
+    let title = custom_title
+        .or(ai_title)
+        .or_else(|| explicit.as_deref().and_then(title))
+        .or(prompt_title)
+        .or_else(|| {
+            title(
+                &Path::new(&directory)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy(),
+            )
+        })
+        .or_else(|| title(&project.file_name().unwrap_or_default().to_string_lossy()))
+        .unwrap_or_else(|| "Untitled Session".into());
+    let mut head_stats = SessionStats {
+        message_count: visible_count,
+        total_cache_read_tokens: Some(0.0),
+        total_cache_create_tokens: Some(0.0),
+        ..Default::default()
+    };
+    let mut models = BTreeMap::<String, f64>::new();
+    let mut head_estimated = false;
+    for key in usage_order {
+        let (model, tokens) = &usage_by_request[key];
+        head_stats.total_input_tokens += tokens.input.unwrap_or(0.0);
+        head_stats.total_output_tokens += tokens.output.unwrap_or(0.0);
+        *head_stats.total_cache_read_tokens.as_mut().unwrap() += tokens.cache_read.unwrap_or(0.0);
+        *head_stats.total_cache_create_tokens.as_mut().unwrap() +=
+            tokens.cache_create.unwrap_or(0.0);
+        if !is_synthetic_model(model.as_deref()) && has_usage_tokens(tokens) {
+            let speed = fast_requests.contains(key).then_some("fast");
+            if let Some(cost) = pricing.estimate_tracked(
+                priced_model(model.as_deref(), speed).as_deref(),
+                tokens,
+                0.0,
+                &mut head_stats.cost_inputs,
+            ) {
+                head_stats.total_cost += cost;
+                head_estimated = true;
+            }
+            if let Some(model) = model {
+                *models.entry(model.clone()).or_default() +=
+                    tokens.input.unwrap_or(0.0) + tokens.output.unwrap_or(0.0);
             }
         }
-        let mut messages = self.transcript.messages;
-        finish_messages(&mut messages);
-        let mut detail = detail(
-            SessionReference {
-                source_node_id: crate::model::local_source_node_id(),
-                agent_name: self.agent.clone(),
-                session_id: id,
-            },
-            directory,
-            title,
-            created,
-            updated,
-            messages,
-            models,
-        );
-        detail.head.parent_reference =
-            child
-                .and_then(|c| c.parent.as_ref())
-                .map(|id| SessionReference {
-                    source_node_id: crate::model::local_source_node_id(),
-                    agent_name: self.agent.clone(),
-                    session_id: id.clone(),
-                });
-        head_stats.cost_source = head_estimated.then_some(CostSource::Estimated);
-        let mut head = detail.head.clone();
-        head.stats = head_stats;
-        Ok(Some((head, detail)))
     }
+    finish_messages(&mut messages);
+    let mut detail = detail(
+        SessionReference {
+            source_node_id: crate::model::local_source_node_id(),
+            agent_name: agent.to_owned(),
+            session_id: id,
+        },
+        directory,
+        title,
+        created,
+        updated,
+        messages,
+        models,
+    );
+    detail.head.parent_reference =
+        child
+            .and_then(|c| c.parent.as_ref())
+            .map(|id| SessionReference {
+                source_node_id: crate::model::local_source_node_id(),
+                agent_name: agent.to_owned(),
+                session_id: id.clone(),
+            });
+    head_stats.cost_source = head_estimated.then_some(CostSource::Estimated);
+    let mut head = detail.head.clone();
+    head.stats = head_stats;
+    Ok(Some((head, detail)))
 }
 
 #[cfg(test)]

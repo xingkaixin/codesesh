@@ -1,5 +1,5 @@
-use super::{common::*, internal, output_parts, user_parts};
-use crate::agents::{jsonl::timestamp, tool_calls};
+use super::{ClaudeRecord, ToolUseResultMeta, common::*, output_parts, user_parts};
+use crate::agents::tool_calls;
 use crate::{
     model::*,
     pricing::{Pricing, priced_model},
@@ -106,29 +106,26 @@ impl Transcript {
         &mut self,
         id: &str,
         output: Vec<MessagePart>,
-        updates: &Value,
+        updates: &ToolUseResultMeta,
         is_error: bool,
-    ) -> bool {
+    ) -> Result<(), Vec<MessagePart>> {
         if !self.tools.contains_key(id) {
-            return false;
+            return Err(output);
         }
         let Some(state) = tool_calls::pending(&self.tools, &mut self.messages, id) else {
-            return true;
+            return Ok(());
         };
-        let status = if is_error || updates["success"] == false {
+        let status = if is_error || updates.failed {
             ToolPartStatus::Error
         } else {
             ToolPartStatus::Completed
         };
         state.output = Some(serde_json::to_value(output).unwrap());
         state.status = status;
-        if let Some(name) = updates
-            .get("commandName")
-            .filter(|v| !v.is_null() && **v != false && **v != "")
-        {
-            state.metadata = Some(json!({"commandName":name}));
+        if let Some(name) = &updates.command_name {
+            state.metadata = Some(json!({"commandName": name}));
         }
-        true
+        Ok(())
     }
     fn fallback(&mut self, id: &str, time: f64, parts: Vec<MessagePart>) {
         if !parts.is_empty() {
@@ -138,24 +135,24 @@ impl Transcript {
     }
     pub(super) fn convert(
         &mut self,
-        record: &Value,
+        mut record: ClaudeRecord<'_>,
         children: &HashMap<String, String>,
         pricing: &Pricing,
     ) {
-        if internal(record) {
-            return;
-        }
-        let raw = &record["message"];
-        let time = timestamp(record);
-        let id = text(&record["uuid"]);
-        match record["type"].as_str() {
+        let time = record.timestamp;
+        let id = record.uuid.as_ref();
+        match record.kind.as_deref() {
             Some("assistant") => {
+                let raw = &mut record.message;
                 let model = raw["model"]
                     .as_str()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let key = record["requestId"]
-                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let model_ref = model.as_deref();
+                let key = record
+                    .request_id
+                    .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| id.trim());
@@ -169,64 +166,66 @@ impl Transcript {
                     self.begin();
                 }
                 let mut calls = Vec::new();
-                for part in raw["content"].as_array().into_iter().flatten() {
-                    let converted = match part["type"].as_str() {
-                        Some("text") => text_part(&text(&part["text"]), time),
-                        Some("thinking") => {
-                            let text = clean(&text(&part["thinking"]));
-                            (!text.is_empty()).then_some(MessagePart::Reasoning {
-                                text,
-                                time_created: Some(time),
-                            })
-                        }
-                        Some("tool_use") => {
-                            let tool = text(&part["name"]);
-                            let call = text(&part["id"]);
-                            if !call.trim().is_empty() {
-                                calls.push(call.trim().to_owned());
+                if let Some(items) = raw.get_mut("content").and_then(Value::as_array_mut) {
+                    for part in items.iter_mut() {
+                        let converted = match part["type"].as_str() {
+                            Some("text") => text_part(&text_cow(&part["text"]), time),
+                            Some("thinking") => {
+                                let text = clean(&text_cow(&part["thinking"]));
+                                (!text.is_empty()).then_some(MessagePart::Reasoning {
+                                    text,
+                                    time_created: Some(time),
+                                })
                             }
-                            Some(MessagePart::Tool {
-                                title: Some(format!("Tool: {tool}")),
-                                tool,
-                                call_id: Some(call),
-                                time_created: Some(time),
-                                state: Box::new(ToolState {
-                                    status: ToolPartStatus::Running,
-                                    input: Some(
-                                        part.get("input")
-                                            .filter(|v| !v.is_null())
-                                            .cloned()
-                                            .unwrap_or(json!({})),
-                                    ),
-                                    output: Some(Value::Null),
-                                    error: None,
-                                    metadata: None,
-                                }),
-                            })
-                        }
-                        _ => None,
-                    };
-                    if let Some(part) = converted {
-                        let subagent = if let MessagePart::Tool {
-                            call_id: Some(id), ..
-                        } = &part
-                        {
-                            children.get(id.trim())
-                        } else {
-                            None
+                            Some("tool_use") => {
+                                let tool = text(&part["name"]);
+                                let call = text(&part["id"]);
+                                if !call.trim().is_empty() {
+                                    calls.push(call.trim().to_owned());
+                                }
+                                let input = part
+                                    .get_mut("input")
+                                    .map(Value::take)
+                                    .filter(|v| !v.is_null())
+                                    .unwrap_or_else(|| json!({}));
+                                Some(MessagePart::Tool {
+                                    title: Some(format!("Tool: {tool}")),
+                                    tool,
+                                    call_id: Some(call),
+                                    time_created: Some(time),
+                                    state: Box::new(ToolState {
+                                        status: ToolPartStatus::Running,
+                                        input: Some(input),
+                                        output: Some(Value::Null),
+                                        error: None,
+                                        metadata: None,
+                                    }),
+                                })
+                            }
+                            _ => None,
                         };
-                        let i = self.assistant(part, &id, time, model, subagent);
-                        usage_index.get_or_insert(i);
+                        if let Some(part) = converted {
+                            let subagent = if let MessagePart::Tool {
+                                call_id: Some(id), ..
+                            } = &part
+                            {
+                                children.get(id.trim())
+                            } else {
+                                None
+                            };
+                            let i = self.assistant(part, id, time, model_ref, subagent);
+                            usage_index.get_or_insert(i);
+                        }
                     }
                 }
                 if !calls.is_empty() {
-                    self.uuid_tools.insert(id.clone(), calls);
+                    self.uuid_tools.insert(id.to_owned(), calls);
                 }
                 if has_usage {
                     let i = usage_index.unwrap_or_else(|| {
-                        let mut m = message(id.clone(), Role::Assistant, time, Vec::new());
+                        let mut m = message(id.to_owned(), Role::Assistant, time, Vec::new());
                         m.agent = Some(self.agent.clone());
-                        m.model = model.map(str::to_owned);
+                        m.model = model.clone();
                         self.messages.push(m);
                         self.current = Some(self.messages.len() - 1);
                         self.messages.len() - 1
@@ -234,19 +233,21 @@ impl Transcript {
                     self.requests.insert(key.into(), i);
                     let tokens = usage_tokens(&raw["usage"]);
                     let m = &mut self.messages[i];
-                    m.model = model.map(str::to_owned);
+                    m.model = model;
                     m.cost_inputs.clear();
-                    let estimate = if !is_synthetic_model(model) && has_usage_tokens(&tokens) {
-                        let priced = priced_model(model, raw["usage"]["speed"].as_str());
-                        pricing.estimate_tracked(
-                            priced.as_deref(),
-                            &tokens,
-                            0.0,
-                            &mut m.cost_inputs,
-                        )
-                    } else {
-                        None
-                    };
+                    let estimate =
+                        if !is_synthetic_model(m.model.as_deref()) && has_usage_tokens(&tokens) {
+                            let priced =
+                                priced_model(m.model.as_deref(), raw["usage"]["speed"].as_str());
+                            pricing.estimate_tracked(
+                                priced.as_deref(),
+                                &tokens,
+                                0.0,
+                                &mut m.cost_inputs,
+                            )
+                        } else {
+                            None
+                        };
                     m.cost = Some(estimate.unwrap_or(0.0));
                     m.cost_source = estimate.map(|_| CostSource::Estimated);
                     m.tokens = Some(tokens);
@@ -254,39 +255,41 @@ impl Transcript {
                 }
             }
             Some("user") => {
-                let content = &raw["content"];
+                let content = &record.message["content"];
                 let visible = user_parts(content, time);
                 if let Some(items) = content.as_array() {
+                    let source = record.source_tool_assistant_uuid.trim();
                     for item in items.iter().filter(|i| i["type"] == "tool_result") {
-                        let direct = text(&item["tool_use_id"]).trim().to_owned();
-                        let source = text(&record["sourceToolAssistantUUID"]).trim().to_owned();
-                        let resolved = if !direct.is_empty() {
-                            direct
+                        let direct = text_cow(&item["tool_use_id"]);
+                        let direct = direct.trim();
+                        let resolved: std::borrow::Cow<'_, str> = if !direct.is_empty() {
+                            std::borrow::Cow::Borrowed(direct)
                         } else {
                             self.uuid_tools
-                                .get(&source)
+                                .get(source)
                                 .filter(|ids| ids.len() == 1)
-                                .map(|ids| ids[0].clone())
-                                .unwrap_or_default()
+                                .map(|ids| std::borrow::Cow::Owned(ids[0].clone()))
+                                .unwrap_or(std::borrow::Cow::Borrowed(""))
                         };
                         let output = output_parts(&item["content"], time);
-                        if !self.backfill(
+                        if let Err(output) = self.backfill(
                             &resolved,
-                            output.clone(),
-                            &record["toolUseResult"],
+                            output,
+                            &record.tool_use_result,
                             item["is_error"] == true,
                         ) {
-                            self.fallback(&id, time, output);
+                            self.fallback(id, time, output);
                         }
                     }
                 }
                 if !visible.is_empty() {
-                    self.messages.push(message(id, Role::User, time, visible));
+                    self.messages
+                        .push(message(id.to_owned(), Role::User, time, visible));
                 }
                 self.begin();
             }
             Some("tool_result") => {
-                self.fallback(&id, time, output_parts(&raw["content"], time));
+                self.fallback(id, time, output_parts(&record.message["content"], time));
                 self.begin();
             }
             _ => {}
