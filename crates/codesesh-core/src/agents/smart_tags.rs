@@ -49,36 +49,91 @@ static EDIT: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"\b(edit|write|apply_patch|patch|multiedit|notebookedit)\b"));
 static PLAN: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"\b(enterplanmode|taskcreate|update_plan|plan)\b"));
-static DOC: LazyLock<Regex> = LazyLock::new(|| pattern(r"\.(md|mdx|txt|rst|adoc)$"));
+
+fn is_doc_path(text: &str) -> bool {
+    let Some((_, ext)) = text.rsplit_once('.') else {
+        return false;
+    };
+    ext.eq_ignore_ascii_case("md")
+        || ext.eq_ignore_ascii_case("mdx")
+        || ext.eq_ignore_ascii_case("txt")
+        || ext.eq_ignore_ascii_case("rst")
+        || ext.eq_ignore_ascii_case("adoc")
+}
 
 fn doc_path(value: &Value) -> bool {
     match value {
-        Value::String(text) => DOC.is_match(text),
+        Value::String(text) => is_doc_path(text),
         Value::Array(values) => values.iter().any(doc_path),
         Value::Object(values) => values.values().any(doc_path),
         _ => false,
     }
 }
 
+fn matches_tool_name(pattern: &Regex, tool: &str, title: Option<&str>) -> bool {
+    pattern.is_match(tool) || title.is_some_and(|t| pattern.is_match(t))
+}
+
+fn match_payload_str(text: &str, tags: &mut [bool; 9]) {
+    if tags[3] && tags[5] && tags[6] {
+        return;
+    }
+    let matched = PAYLOAD_RULES.matches(text);
+    if matched.matched_any() {
+        for (rule, tag) in [3, 5, 6].into_iter().enumerate() {
+            tags[tag] |= matched.matched(rule);
+        }
+    }
+}
+
+fn match_payload_value(value: &Value, tags: &mut [bool; 9]) {
+    if tags[3] && tags[5] && tags[6] {
+        return;
+    }
+    match value {
+        Value::String(text) => match_payload_str(text, tags),
+        Value::Array(values) => {
+            for item in values {
+                match_payload_value(item, tags);
+                if tags[3] && tags[5] && tags[6] {
+                    return;
+                }
+            }
+        }
+        Value::Object(values) => {
+            for (key, item) in values {
+                match_payload_str(key, tags);
+                match_payload_value(item, tags);
+                if tags[3] && tags[5] && tags[6] {
+                    return;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn classify(messages: &[Message]) -> Vec<String> {
     let mut tags = [false; 9];
-    let mut reads = 0;
-    let mut edits = 0;
+    let mut reads = 0usize;
+    let mut edits = 0usize;
     for message in messages {
-        if message.role == Role::User {
-            let text = message
-                .parts
-                .iter()
-                .filter_map(|part| match part {
+        if message.role == Role::User && !(tags[0] && tags[1] && tags[2] && tags[4]) {
+            for part in &message.parts {
+                let text = match part {
                     MessagePart::Text { text, .. }
                     | MessagePart::Reasoning { text, .. }
-                    | MessagePart::Plan { text, .. } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            for (tag, rule) in USER_RULES.iter() {
-                tags[*tag] |= rule.is_match(&text);
+                    | MessagePart::Plan { text, .. } => text.as_str(),
+                    _ => continue,
+                };
+                for (tag, rule) in USER_RULES.iter() {
+                    if !tags[*tag] && rule.is_match(text) {
+                        tags[*tag] = true;
+                    }
+                }
+                if tags[0] && tags[1] && tags[2] && tags[4] {
+                    break;
+                }
             }
         }
         for part in &message.parts {
@@ -89,19 +144,46 @@ pub fn classify(messages: &[Message]) -> Vec<String> {
                 tool, title, state, ..
             } = part
             {
-                let name = format!("{tool} {}", title.as_deref().unwrap_or(""));
-                tags[8] |= PLAN.is_match(&name);
-                reads += usize::from(READ.is_match(&name));
-                edits += usize::from(EDIT.is_match(&name));
-                // Tool states hold full outputs; skip serializing them once every payload tag is set.
-                if !(tags[3] && tags[5] && tags[6]) {
-                    let payload = format!("{name}\n{}", serde_json::to_string(state).unwrap());
-                    let matched = PAYLOAD_RULES.matches(&payload);
-                    for (rule, tag) in [3, 5, 6].into_iter().enumerate() {
-                        tags[tag] |= matched.matched(rule);
+                let title = title.as_deref();
+                if !tags[8] {
+                    tags[8] = matches_tool_name(&PLAN, tool, title);
+                }
+                if edits <= 1 {
+                    if reads < 3 && matches_tool_name(&READ, tool, title) {
+                        reads += 1;
+                    }
+                    if matches_tool_name(&EDIT, tool, title) {
+                        edits += 1;
                     }
                 }
-                tags[4] = tags[4] || state.input.as_ref().is_some_and(doc_path);
+                if !(tags[3] && tags[5] && tags[6]) {
+                    match_payload_str(tool, &mut tags);
+                    if let Some(title) = title {
+                        match_payload_str(title, &mut tags);
+                        if !(tags[3] && tags[5] && tags[6])
+                            && (tool.eq_ignore_ascii_case("git")
+                                || tool.eq_ignore_ascii_case("npm")
+                                || tool.eq_ignore_ascii_case("pnpm")
+                                || tool.eq_ignore_ascii_case("yarn")
+                                || tool.eq_ignore_ascii_case("bun"))
+                        {
+                            let combined = format!("{tool} {title}");
+                            match_payload_str(&combined, &mut tags);
+                        }
+                    }
+                    for value in [&state.input, &state.output, &state.error, &state.metadata]
+                        .into_iter()
+                        .flatten()
+                    {
+                        match_payload_value(value, &mut tags);
+                        if tags[3] && tags[5] && tags[6] {
+                            break;
+                        }
+                    }
+                }
+                if !tags[4] {
+                    tags[4] = state.input.as_ref().is_some_and(doc_path);
+                }
             }
         }
     }
