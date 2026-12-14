@@ -10,10 +10,8 @@ export const TOKEN_KINDS: readonly { key: TokenKind; label: string; swatch: stri
   { key: "cache_read", label: "Cache read", swatch: "token-stripes" },
 ];
 
-export function bucketTokens(bucket: DashboardDailyBucket, includeCacheRead = true): number {
-  return (
-    bucket.input + bucket.output + bucket.cache_create + (includeCacheRead ? bucket.cache_read : 0)
-  );
+export function bucketTokens(bucket: DashboardDailyBucket): number {
+  return bucket.input + bucket.output + bucket.cache_create + bucket.cache_read;
 }
 
 export function sumTokenKinds(daily: readonly DashboardDailyBucket[]): Record<TokenKind, number> {

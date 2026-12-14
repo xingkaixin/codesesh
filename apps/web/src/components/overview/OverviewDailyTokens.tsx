@@ -2,8 +2,7 @@ import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
 /**
  * Tokens per calendar day, stacked by kind, with the day's API value drawn as a
- * line on its own right-hand axis. Cache reads usually dwarf the other kinds, so
- * they can be left out to read the fresh tokens at a useful scale.
+ * line on its own right-hand axis.
  */
 import { useMemo, useState } from "react";
 import type { DashboardDailyBucket } from "@codesesh/contract";
@@ -14,15 +13,12 @@ import { cn } from "../../lib/utils";
 import { ChartKeyboardList } from "../ui/chart-keyboard-list";
 import { ChartTooltip } from "../ui/chart-tooltip";
 import { Panel } from "../ui/panel";
-import { SegmentedControl } from "../ui/segmented-control";
 
 const PLOT_HEIGHT = 240;
 const TICKS = [1, 0.75, 0.5, 0.25, 0];
 /** Above this many days the per-bar labels and weekday names collide. */
 const LABELLED_DAYS = 14;
 const MAX_DATE_TICKS = 7;
-
-type Scope = "all" | "fresh";
 
 function formatCostTick(value: number): string {
   if (value === 0) return "$0";
@@ -60,15 +56,10 @@ export function OverviewDailyTokens({
     bucket.messages > 0 ||
     bucket.cost > 0 ||
     bucket.input + bucket.output + bucket.cache_read + bucket.cache_create > 0;
-  const [scope, setScope] = useState<Scope>("all");
   const [active, setActive] = useState<number | null>(null);
-  const withCacheRead = scope === "all";
-  const kinds = withCacheRead
-    ? TOKEN_KINDS
-    : TOKEN_KINDS.filter((kind) => kind.key !== "cache_read");
 
   const chart = useMemo(() => {
-    const totals = daily.map((bucket) => bucketTokens(bucket, withCacheRead));
+    const totals = daily.map((bucket) => bucketTokens(bucket));
     const tokenMax = niceMax(Math.max(0, ...totals));
     const costMax = niceMax(Math.max(0, ...daily.map((bucket) => bucket.cost)));
     const average = totals.length
@@ -96,7 +87,7 @@ export function OverviewDailyTokens({
       ]),
     );
     return { totals, tokenMax, costMax, average, days, costPoints, itemLabels };
-  }, [daily, withCacheRead, locale]);
+  }, [daily, locale]);
 
   const count = daily.length;
   const labelled = count <= LABELLED_DAYS;
@@ -114,41 +105,20 @@ export function OverviewDailyTokens({
     <Panel role="region" aria-label={t("Daily tokens")} className="relative">
       <div className="flex min-h-12 flex-wrap items-center gap-x-4 gap-y-2 border-b border-[var(--console-border)] px-[18px] py-2.5">
         <h3 className="text-sm font-semibold text-[var(--console-text)]">{t("Daily tokens")}</h3>
-        <div className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-2">
-          <ul className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] text-[var(--console-muted)]">
-            {TOKEN_KINDS.map((kind) => {
-              const dimmed = !withCacheRead && kind.key === "cache_read";
-              return (
-                <li
-                  key={kind.key}
-                  className={cn(
-                    "flex items-center gap-1.5 transition-opacity duration-150",
-                    dimmed && "line-through opacity-40",
-                  )}
-                >
-                  <span aria-hidden className={cn("size-2 rounded-[2px]", kind.swatch)} />
-                  {t(kind.label)}
-                </li>
-              );
-            })}
-            {hasCost ? (
-              <li className="flex items-center gap-1.5">
-                <span aria-hidden className="h-0.5 w-3.5 rounded-full bg-[var(--console-text)]" />
-                {t("API value")}
-              </li>
-            ) : null}
-          </ul>
-          <SegmentedControl
-            size="sm"
-            ariaLabel={t("Token scope")}
-            value={scope}
-            onChange={setScope}
-            options={[
-              { value: "all", label: t("All") },
-              { value: "fresh", label: t("Excluding cache reads") },
-            ]}
-          />
-        </div>
+        <ul className="ml-auto flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] text-[var(--console-muted)]">
+          {TOKEN_KINDS.map((kind) => (
+            <li key={kind.key} className="flex items-center gap-1.5">
+              <span aria-hidden className={cn("size-2 rounded-[2px]", kind.swatch)} />
+              {t(kind.label)}
+            </li>
+          ))}
+          {hasCost ? (
+            <li className="flex items-center gap-1.5">
+              <span aria-hidden className="h-0.5 w-3.5 rounded-full bg-[var(--console-text)]" />
+              {t("API value")}
+            </li>
+          ) : null}
+        </ul>
       </div>
 
       <div className="px-[18px] pb-[18px]">
@@ -216,7 +186,7 @@ export function OverviewDailyTokens({
                           labelled ? "w-[44%] max-w-[60px]" : "w-[70%]",
                         )}
                       >
-                        {kinds.map((kind) =>
+                        {TOKEN_KINDS.map((kind) =>
                           bucket[kind.key] > 0 ? (
                             <span
                               key={kind.key}
@@ -308,7 +278,7 @@ export function OverviewDailyTokens({
                         {t("{0} sessions", [formatInt(hovered.sessions)])}
                       </span>
                     </div>
-                    {kinds.map((kind) => (
+                    {TOKEN_KINDS.map((kind) => (
                       <div key={kind.key} className="mt-1 flex items-center gap-2">
                         <span aria-hidden className={cn("size-2 rounded-[2px]", kind.swatch)} />
                         {t(kind.label)}
