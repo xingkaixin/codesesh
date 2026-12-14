@@ -4,14 +4,16 @@ import { t } from "../../i18n/translate";
  * Tokens per calendar day, stacked by kind, with the day's API value drawn as a
  * line on its own right-hand axis.
  */
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { DashboardDailyBucket } from "@codesesh/contract";
 import { niceMax, smoothPath, type ChartPoint } from "../../lib/chart-scale";
 import { formatCompact, formatInt, formatMonthDay, formatUsd } from "../../lib/format";
 import { TOKEN_KINDS, bucketTokens } from "../../lib/token-usage";
 import { cn } from "../../lib/utils";
 import { ChartKeyboardList } from "../ui/chart-keyboard-list";
-import { ChartTooltip } from "../ui/chart-tooltip";
+import { ChartTooltip, type ChartTooltipPointer } from "../ui/chart-tooltip";
+import { EmptyState } from "../ui/empty-state";
+import { Clock3 } from "../ui/icons";
 import { Panel } from "../ui/panel";
 
 const PLOT_HEIGHT = 240;
@@ -57,6 +59,8 @@ export function OverviewDailyTokens({
     bucket.cost > 0 ||
     bucket.input + bucket.output + bucket.cache_read + bucket.cache_create > 0;
   const [active, setActive] = useState<number | null>(null);
+  const [pointer, setPointer] = useState<ChartTooltipPointer | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const chart = useMemo(() => {
     const totals = daily.map((bucket) => bucketTokens(bucket));
@@ -123,11 +127,25 @@ export function OverviewDailyTokens({
 
       <div className="px-[18px] pb-[18px]">
         {count === 0 ? (
-          <p className="pt-16 pb-10 text-center text-sm text-[var(--console-muted)]">
-            {t("No usage data")}
-          </p>
+          <div className="py-10">
+            <EmptyState
+              variant="mini"
+              icon={<Clock3 aria-hidden="true" className="size-3.5" />}
+              title={t("No usage data")}
+              className="mx-auto max-w-xs"
+            />
+          </div>
         ) : (
-          <div className="overflow-x-auto pt-6 pb-1">
+          <div
+            ref={scrollContainerRef}
+            onScroll={() => {
+              if (pointer !== null) {
+                setPointer(null);
+                setActive(null);
+              }
+            }}
+            className="overflow-x-auto pt-6 pb-1"
+          >
             <div
               className="grid grid-cols-[44px_minmax(0,1fr)_48px] gap-x-2.5"
               style={minChartWidth ? { minWidth: minChartWidth } : undefined}
@@ -148,6 +166,29 @@ export function OverviewDailyTokens({
                   backgroundImage: "linear-gradient(var(--console-border) 1px, transparent 1px)",
                   backgroundSize: `100% ${PLOT_HEIGHT / (TICKS.length - 1)}px`,
                 }}
+                onPointerMove={(event) => {
+                  if (event.pointerType !== "mouse") return;
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  if (rect.width <= 0 || rect.height <= 0) return;
+                  const scrollRect = scrollContainerRef.current?.getBoundingClientRect();
+                  const visibleLeft = scrollRect ? Math.max(0, scrollRect.left - rect.left) : 0;
+                  const visibleRight = scrollRect
+                    ? Math.min(rect.width, scrollRect.right - rect.left)
+                    : rect.width;
+                  setPointer({
+                    x: event.clientX - rect.left,
+                    y: event.clientY - rect.top,
+                    plotWidth: rect.width,
+                    plotHeight: rect.height,
+                    visibleLeft,
+                    visibleRight,
+                  });
+                }}
+                onPointerLeave={(event) => {
+                  if (event.pointerType === "mouse") {
+                    setPointer(null);
+                  }
+                }}
               >
                 <div className="absolute inset-0 flex">
                   {daily.map((bucket, index) => (
@@ -165,6 +206,11 @@ export function OverviewDailyTokens({
                       )}
                       onPointerEnter={(event) => {
                         if (event.pointerType === "mouse") setActive(index);
+                      }}
+                      onPointerMove={(event) => {
+                        if (event.pointerType === "mouse") {
+                          setActive((current) => (current === index ? current : index));
+                        }
                       }}
                       onPointerLeave={(event) => {
                         if (event.pointerType === "mouse") setActive(null);
@@ -256,7 +302,10 @@ export function OverviewDailyTokens({
                   label={t("Daily tokens chart")}
                   itemLabels={chart.itemLabels}
                   activeIndex={active}
-                  onActiveIndexChange={setActive}
+                  onActiveIndexChange={(next) => {
+                    setPointer(null);
+                    setActive(next);
+                  }}
                   onActivate={
                     onSelectDay
                       ? (index) => {
@@ -269,7 +318,7 @@ export function OverviewDailyTokens({
                 />
 
                 {hovered && active !== null ? (
-                  <ChartTooltip index={active} count={count}>
+                  <ChartTooltip index={active} count={count} pointer={pointer}>
                     <div className="flex justify-between gap-6 font-semibold">
                       <span>
                         {chart.days[active]!.label} {chart.days[active]!.weekday}

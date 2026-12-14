@@ -1,25 +1,33 @@
+import { useState, type ReactNode } from "react";
 import { useLocale } from "../hooks/useLocale";
 import { t } from "../i18n/translate";
-import type { ReactNode } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { X } from "./ui/icons";
 
 const VARIANT_STYLES = {
   desktop: {
     backdrop: "z-[60] bg-[var(--scrim)]",
-    popup: "z-[61] w-[min(92vw,430px)] p-4",
+    popup: "z-[61] w-[min(92vw,430px)]",
+    header: "px-4 pt-4 pb-3",
+    body: "px-4 pb-4",
   },
   filters: {
     backdrop: "z-50 bg-[var(--scrim)] min-[1280px]:hidden",
-    popup: "console-scrollbar z-[51] w-[min(90vw,380px)] overflow-y-auto p-3 min-[1280px]:hidden",
+    popup: "z-[51] w-[min(90vw,380px)] min-[1280px]:hidden",
+    header: "px-3 pt-3 pb-2.5",
+    body: "px-3 pb-3",
   },
   mobile: {
     backdrop: "z-50 bg-[var(--scrim)] min-[1025px]:hidden",
-    popup: "console-scrollbar z-[51] w-[min(90vw,380px)] overflow-y-auto p-3 min-[1025px]:hidden",
+    popup: "z-[51] w-[min(90vw,380px)] min-[1025px]:hidden",
+    header: "px-3 pt-3 pb-2.5",
+    body: "px-3 pb-3",
   },
   panel: {
     backdrop: "z-[60] bg-[var(--scrim)]",
-    popup: "console-scrollbar z-[61] flex w-[min(94vw,520px)] flex-col overflow-y-auto p-4",
+    popup: "z-[61] w-[min(94vw,520px)]",
+    header: "px-4 pt-4 pb-3",
+    body: "px-4 pb-4",
   },
 } as const;
 
@@ -45,17 +53,26 @@ export function DrawerDialog({
 }) {
   useLocale();
 
+  const [bodyScrolled, setBodyScrolled] = useState(false);
   const styles = VARIANT_STYLES[variant];
 
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) setBodyScrolled(false);
+    onOpenChange(nextOpen);
+  };
+
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <Dialog.Root open={open} onOpenChange={handleOpenChange}>
       <Dialog.Portal>
         <Dialog.Backdrop className={`motion-backdrop fixed inset-0 ${styles.backdrop}`} />
         <Dialog.Popup
           data-drawer-side={side}
-          className={`motion-drawer fixed bottom-0 top-0 overscroll-contain border-[var(--console-border)] bg-[var(--console-bg)] shadow-[var(--shadow-drawer)] outline-none ${SIDE_STYLES[side]} ${styles.popup}`}
+          className={`motion-drawer fixed bottom-0 top-0 flex flex-col overflow-hidden overscroll-contain border-[var(--console-border)] bg-[var(--console-bg)] shadow-[var(--shadow-drawer)] outline-none ${SIDE_STYLES[side]} ${styles.popup}`}
         >
-          <div className="mb-3 flex items-center justify-between gap-3">
+          <div
+            data-scrolled={bodyScrolled ? "true" : undefined}
+            className={`flex shrink-0 items-center justify-between gap-3 border-b transition-colors duration-150 ${bodyScrolled ? "border-[var(--console-border)]" : "border-transparent"} ${styles.header}`}
+          >
             <Dialog.Title className="console-mono text-xs font-semibold uppercase tracking-[0.16em] text-[var(--console-text)]">
               {title}
             </Dialog.Title>
@@ -66,7 +83,15 @@ export function DrawerDialog({
               <X className="size-4" aria-hidden="true" />
             </Dialog.Close>
           </div>
-          {children}
+          <div
+            onScroll={(event) => {
+              const next = event.currentTarget.scrollTop > 4;
+              setBodyScrolled((current) => (current === next ? current : next));
+            }}
+            className={`console-scrollbar min-h-0 flex-1 overflow-y-auto pt-1 ${styles.body}`}
+          >
+            {children}
+          </div>
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

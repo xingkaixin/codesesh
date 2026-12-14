@@ -423,7 +423,10 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
     return initialAncestors && initialAncestors.length > 0 ? new Set(initialAncestors) : new Set();
   });
   const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
-  const [menuSession, setMenuSession] = useState<SessionHead | null>(null);
+  const [menuState, setMenuState] = useState<{ open: boolean; session: SessionHead | null }>({
+    open: false,
+    session: null,
+  });
   const menuAnchorRef = useRef<HTMLElement | null>(null);
   const menuTriggerRef = useRef<HTMLElement | null>(null);
   const rowElementsRef = useRef(new Map<string, HTMLDivElement>());
@@ -487,16 +490,20 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
   const openSessionMenu = useCallback(
     (session: SessionHead, anchor: HTMLElement, trigger: HTMLElement, keyboard = false) => {
       const reference = getSessionReferenceKey(session);
-      if (menuSession && getSessionReferenceKey(menuSession) === reference) {
-        setMenuSession(null);
+      if (
+        menuState.open &&
+        menuState.session &&
+        getSessionReferenceKey(menuState.session) === reference
+      ) {
+        setMenuState((prev) => ({ ...prev, open: false }));
         return;
       }
       menuKeyboardOpen.current = keyboard;
       menuAnchorRef.current = anchor;
       menuTriggerRef.current = trigger;
-      setMenuSession(session);
+      setMenuState({ open: true, session });
     },
-    [menuSession],
+    [menuState.open, menuState.session],
   );
 
   const visibleRowIndexById = useMemo(() => {
@@ -621,7 +628,8 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
 
   const hasPendingSessionSelection =
     selectedSessionReference !== null && selectedSessionReference !== activeSessionReference;
-  const openMenuSessionReference = menuSession ? getSessionReferenceKey(menuSession) : null;
+  const openMenuSessionReference =
+    menuState.open && menuState.session ? getSessionReferenceKey(menuState.session) : null;
 
   const handleRowKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>, row: VisibleTreeRow) => {
@@ -865,9 +873,9 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
         </div>
 
         <Menu.Root
-          open={menuSession !== null}
+          open={menuState.open}
           onOpenChange={(open) => {
-            if (!open) setMenuSession(null);
+            if (!open) setMenuState((prev) => ({ ...prev, open: false }));
           }}
           modal={false}
         >
@@ -888,14 +896,14 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
                 finalFocus={menuTriggerRef}
                 className="motion-menu w-40 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] p-1 shadow-[var(--shadow-overlay)] focus-visible:outline-none"
               >
-                {menuSession ? (
+                {menuState.session ? (
                   <SessionActionMenuItems
                     bookmarked={bookmarkedSessionReferences.has(
-                      getSessionReferenceKey(menuSession),
+                      getSessionReferenceKey(menuState.session),
                     )}
-                    onCopyAsMarkdown={() => onCopySessionAsMarkdown(menuSession)}
-                    onRename={() => onRenameSession(menuSession)}
-                    onToggleBookmark={() => onToggleBookmark(menuSession)}
+                    onCopyAsMarkdown={() => onCopySessionAsMarkdown(menuState.session!)}
+                    onRename={() => onRenameSession(menuState.session!)}
+                    onToggleBookmark={() => onToggleBookmark(menuState.session!)}
                   />
                 ) : null}
               </Menu.Popup>
