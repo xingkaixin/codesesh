@@ -87,28 +87,30 @@ fn match_payload_raw(text: &str, tags: &mut [bool; 9]) {
     }
 }
 
-fn match_payload_json_str(text: &str, tags: &mut [bool; 9]) {
+fn match_payload_json_str(text: &str, tags: &mut [bool; 9], scratch: &mut Vec<u8>) {
     if tags[3] && tags[5] && tags[6] {
         return;
     }
     // Control chars become `\n`/`\t`/`\u00XX` in JSON, introducing word chars that alter `\b` and `\s`.
     if text.bytes().any(|b| b < 0x20) {
-        let escaped = serde_json::to_string(text).unwrap();
-        match_payload_raw(&escaped, tags);
+        scratch.clear();
+        serde_json::to_writer(&mut *scratch, text).unwrap();
+        let escaped = std::str::from_utf8(scratch).expect("JSON string is valid UTF-8");
+        match_payload_raw(escaped, tags);
     } else {
         match_payload_raw(text, tags);
     }
 }
 
-fn match_payload_value(value: &Value, tags: &mut [bool; 9]) {
+fn match_payload_value(value: &Value, tags: &mut [bool; 9], scratch: &mut Vec<u8>) {
     if tags[3] && tags[5] && tags[6] {
         return;
     }
     match value {
-        Value::String(text) => match_payload_json_str(text, tags),
+        Value::String(text) => match_payload_json_str(text, tags, scratch),
         Value::Array(values) => {
             for item in values {
-                match_payload_value(item, tags);
+                match_payload_value(item, tags, scratch);
                 if tags[3] && tags[5] && tags[6] {
                     return;
                 }
@@ -116,8 +118,8 @@ fn match_payload_value(value: &Value, tags: &mut [bool; 9]) {
         }
         Value::Object(values) => {
             for (key, item) in values {
-                match_payload_json_str(key, tags);
-                match_payload_value(item, tags);
+                match_payload_json_str(key, tags, scratch);
+                match_payload_value(item, tags, scratch);
                 if tags[3] && tags[5] && tags[6] {
                     return;
                 }
@@ -131,6 +133,7 @@ pub fn classify(messages: &[Message]) -> Vec<String> {
     let mut tags = [false; 9];
     let mut reads = 0usize;
     let mut edits = 0usize;
+    let mut payload_scratch = Vec::new();
     for message in messages {
         if message.role == Role::User && !(tags[0] && tags[1] && tags[2] && tags[4]) {
             for part in &message.parts {
@@ -189,7 +192,7 @@ pub fn classify(messages: &[Message]) -> Vec<String> {
                         .into_iter()
                         .flatten()
                     {
-                        match_payload_value(value, &mut tags);
+                        match_payload_value(value, &mut tags, &mut payload_scratch);
                         if tags[3] && tags[5] && tags[6] {
                             break;
                         }
