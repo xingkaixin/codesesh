@@ -67,69 +67,74 @@ fn parse_batch_with_checkpoints(
         }
         return Ok(results);
     }
-    let total = paths.len();
-    let jobs: Vec<_> = paths
-        .into_iter()
-        .map(|path| {
-            let logical = rollout::logical_path(&path);
-            let prev = checkpoints.take(&logical);
-            (path, logical, prev)
-        })
-        .collect();
-    let queue = Mutex::new(jobs.into_iter().enumerate());
-    let failed = AtomicBool::new(false);
     type SlotResult = Result<(bool, Option<SessionDetail>, Option<checkpoints::Checkpoint>)>;
-    let worker_outputs: Vec<_> = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            handles.push(scope.spawn(|| {
-                crate::pricing::capture_dependencies(|| {
-                    let mut local = Vec::new();
-                    while !failed.load(Ordering::Relaxed) {
-                        let next = {
-                            let mut guard = queue.lock().unwrap();
-                            guard.next()
-                        };
-                        let Some((pos, (path, logical, prev))) = next else {
-                            break;
-                        };
-                        let result: SlotResult = match rollout::physical_path(&path) {
-                            Ok(Some(_)) => Checkpoints::parse_one(&path, prev, titles, pricing)
-                                .map(|(detail, next_cp)| (true, detail, next_cp)),
-                            Ok(None) => Ok((false, None, None)),
-                            Err(error) => Err(error.into()),
-                        };
-                        if result.is_err() {
-                            failed.store(true, Ordering::Relaxed);
-                        }
-                        local.push((pos, path, logical, result));
-                    }
-                    local
-                })
-            }));
-        }
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("codex batch worker panicked"))
-            .collect()
-    });
+    let mut results = Vec::with_capacity(paths.len());
     let mut seen_models = HashSet::new();
-    let mut ordered: Vec<Option<(PathBuf, PathBuf, SlotResult)>> =
-        (0..total).map(|_| None).collect();
-    for (local, dependencies) in worker_outputs {
-        replay_price_dependencies(pricing, &mut seen_models, dependencies);
-        for (pos, path, logical, result) in local {
-            ordered[pos] = Some((path, logical, result));
+    // Process in bounded waves so evicted checkpoints are reclaimed instead of accumulating across the batch.
+    let wave_size = (workers * 2).max(1);
+    for chunk in paths.chunks(wave_size) {
+        let jobs: Vec<_> = chunk
+            .iter()
+            .map(|path| {
+                let logical = rollout::logical_path(path);
+                let prev = checkpoints.take(&logical);
+                (path.clone(), logical, prev)
+            })
+            .collect();
+        let chunk_len = jobs.len();
+        let queue = Mutex::new(jobs.into_iter().enumerate());
+        let failed = AtomicBool::new(false);
+        let wave_workers = workers.min(chunk_len);
+        let worker_outputs: Vec<_> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(wave_workers);
+            for _ in 0..wave_workers {
+                handles.push(scope.spawn(|| {
+                    crate::pricing::capture_dependencies(|| {
+                        let mut local = Vec::new();
+                        while !failed.load(Ordering::Relaxed) {
+                            let next = {
+                                let mut guard = queue.lock().unwrap();
+                                guard.next()
+                            };
+                            let Some((pos, (path, logical, prev))) = next else {
+                                break;
+                            };
+                            let result: SlotResult = match rollout::physical_path(&path) {
+                                Ok(Some(_)) => Checkpoints::parse_one(&path, prev, titles, pricing)
+                                    .map(|(detail, next_cp)| (true, detail, next_cp)),
+                                Ok(None) => Ok((false, None, None)),
+                                Err(error) => Err(error.into()),
+                            };
+                            if result.is_err() {
+                                failed.store(true, Ordering::Relaxed);
+                            }
+                            local.push((pos, path, logical, result));
+                        }
+                        local
+                    })
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("codex batch worker panicked"))
+                .collect()
+        });
+        let mut ordered: Vec<Option<(PathBuf, PathBuf, SlotResult)>> =
+            (0..chunk_len).map(|_| None).collect();
+        for (local, dependencies) in worker_outputs {
+            replay_price_dependencies(pricing, &mut seen_models, dependencies);
+            for (pos, path, logical, result) in local {
+                ordered[pos] = Some((path, logical, result));
+            }
         }
-    }
-    let mut results = Vec::with_capacity(total);
-    for slot in ordered.into_iter().flatten() {
-        let (path, logical, result) = slot;
-        let (exists, detail, next_cp) = result?;
-        if let Some(cp) = next_cp {
-            checkpoints.push(logical, cp);
+        for slot in ordered.into_iter().flatten() {
+            let (path, logical, result) = slot;
+            let (exists, detail, next_cp) = result?;
+            if let Some(cp) = next_cp {
+                checkpoints.push(logical, cp);
+            }
+            results.push((path, exists, detail));
         }
-        results.push((path, exists, detail));
     }
     Ok(results)
 }

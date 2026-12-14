@@ -121,12 +121,13 @@ fn file_path(text: &str) -> bool {
         && (text.contains(['/', '\\']) || is_simple_filename(text))
 }
 
-fn paths(
-    value: &Value,
+fn visit_paths<'a>(
+    value: &'a Value,
     key: &str,
     depth: usize,
-    output: &mut Vec<String>,
-    seen: &mut Option<HashSet<String>>,
+    first: &mut Option<&'a str>,
+    seen: &mut Option<HashSet<&'a str>>,
+    emit: &mut impl FnMut(&'a str),
 ) {
     if depth > 4 {
         return;
@@ -134,74 +135,83 @@ fn paths(
     match value {
         Value::String(text) if path_key(key) && file_path(text) => {
             let trimmed = text.trim();
-            if output.is_empty() {
-                output.push(trimmed.to_owned());
-            } else if output.len() == 1 && seen.is_none() {
-                if output[0] != trimmed {
-                    let mut set = HashSet::with_capacity(4);
-                    set.insert(output[0].clone());
-                    let owned = trimmed.to_owned();
-                    set.insert(owned.clone());
-                    output.push(owned);
-                    *seen = Some(set);
+            match *first {
+                None => {
+                    *first = Some(trimmed);
+                    emit(trimmed);
                 }
-            } else if let Some(set) = seen.as_mut()
-                && !set.contains(trimmed)
-            {
-                let owned = trimmed.to_owned();
-                set.insert(owned.clone());
-                output.push(owned);
+                Some(prev) if seen.is_none() => {
+                    if prev != trimmed {
+                        let mut set = HashSet::with_capacity(4);
+                        set.insert(prev);
+                        set.insert(trimmed);
+                        *seen = Some(set);
+                        emit(trimmed);
+                    }
+                }
+                Some(_) => {
+                    if seen.as_mut().expect("seen initialized").insert(trimmed) {
+                        emit(trimmed);
+                    }
+                }
             }
         }
         Value::Array(values) => {
             for value in values {
-                paths(value, key, depth + 1, output, seen);
+                visit_paths(value, key, depth + 1, first, seen, emit);
             }
         }
         Value::Object(values) => {
             for (key, value) in values {
-                paths(value, key, depth + 1, output, seen);
+                visit_paths(value, key, depth + 1, first, seen, emit);
             }
         }
         _ => {}
     }
 }
 
-fn operations(tool: &str, input: &Value) -> Vec<(&'static str, String)> {
+fn visit_operations<'a>(tool: &str, input: &'a Value, mut emit: impl FnMut(&'static str, &'a str)) {
     let entries = input.as_array().or_else(|| input["content"].as_array());
     if let Some(entries) = entries {
-        let patch = entries
-            .iter()
-            .filter_map(|entry| {
-                let kind = match entry["type"].as_str()? {
-                    "edit_file" | "update_file" | "move_file" => "edit",
-                    "write_file" => "write",
-                    "delete_file" => "delete",
-                    _ => return None,
-                };
-                let path = entry["path"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| entry["old_path"].as_str())?
-                    .trim();
-                (!path.is_empty()).then(|| (kind, path.to_owned()))
-            })
-            .collect::<Vec<_>>();
-        if !patch.is_empty() {
-            return patch;
+        let mut emitted = false;
+        for entry in entries {
+            let Some(kind) = entry["type"].as_str().and_then(|kind| match kind {
+                "edit_file" | "update_file" | "move_file" => Some("edit"),
+                "write_file" => Some("write"),
+                "delete_file" => Some("delete"),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let Some(path) = entry["path"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| entry["old_path"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            emitted = true;
+            emit(kind, path);
+        }
+        if emitted {
+            return;
         }
     }
     let Some(kind) = kind(tool) else {
-        return Vec::new();
+        return;
     };
-    let mut collected = Vec::new();
-    paths(input, "", 0, &mut collected, &mut None);
-    collected.into_iter().map(|path| (kind, path)).collect()
+    let mut first = None;
+    let mut seen = None;
+    visit_paths(input, "", 0, &mut first, &mut seen, &mut |path| {
+        emit(kind, path);
+    });
 }
 
 pub fn summarize(head: &SessionHead, messages: &[Message]) -> Vec<SessionFileActivity> {
     let mut activities = Vec::<SessionFileActivity>::new();
-    let mut indexes: [HashMap<String, usize>; 4] = Default::default();
+    let mut indexes: [HashMap<&str, usize>; 4] = Default::default();
     for message in messages {
         for part in &message.parts {
             if let MessagePart::Tool {
@@ -213,17 +223,17 @@ pub fn summarize(head: &SessionHead, messages: &[Message]) -> Vec<SessionFileAct
                 && let Some(input) = &state.input
             {
                 let time = time_created.unwrap_or(message.time_created);
-                for (kind, path) in operations(tool, input) {
+                visit_operations(tool, input, |kind, path| {
                     let slot = &mut indexes[kind_slot(kind)];
-                    let index = if let Some(&index) = slot.get(path.as_str()) {
+                    let index = if let Some(&index) = slot.get(path) {
                         index
                     } else {
                         let index = activities.len();
-                        slot.insert(path.clone(), index);
+                        slot.insert(path, index);
                         activities.push(SessionFileActivity {
                             reference: head.reference.clone(),
                             project_identity_key: head.project_identity.key.clone(),
-                            path,
+                            path: path.to_owned(),
                             kind: kind.to_owned(),
                             count: 0,
                             latest_time: time,
@@ -233,7 +243,7 @@ pub fn summarize(head: &SessionHead, messages: &[Message]) -> Vec<SessionFileAct
                     let activity = &mut activities[index];
                     activity.count += 1;
                     activity.latest_time = activity.latest_time.max(time);
-                }
+                });
             }
         }
     }

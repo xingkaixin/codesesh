@@ -1,5 +1,5 @@
 use crate::model::{Message, MessagePart, Role};
-use regex::{Regex, RegexSet};
+use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
 
@@ -31,17 +31,22 @@ static USER_RULES: LazyLock<Vec<(usize, Regex)>> = LazyLock::new(|| {
         ),
     ]
 });
-// Testing, git and build-deploy tags, matched in one pass over each tool payload.
-static PAYLOAD_RULES: LazyLock<RegexSet> = LazyLock::new(|| {
-    RegexSet::new(
-        [
-            r"\b(pytest|vitest|jest|mocha|pnpm\s+test|npm\s+test|yarn\s+test)\b",
-            r"\bgit\s+(push|commit|merge|branch|checkout|switch|rebase|tag)\b",
-            r"\b((npm|pnpm|yarn|bun)\s+(run\s+)?build|docker|pm2|deploy|vercel|netlify)\b",
-        ]
-        .map(rule),
-    )
-    .unwrap()
+// Testing, git and build-deploy tags; matched individually to skip already-set tags without PatternSet allocation.
+static PAYLOAD_RULES: LazyLock<[(usize, Regex); 3]> = LazyLock::new(|| {
+    [
+        (
+            3,
+            pattern(r"\b(pytest|vitest|jest|mocha|pnpm\s+test|npm\s+test|yarn\s+test)\b"),
+        ),
+        (
+            5,
+            pattern(r"\bgit\s+(push|commit|merge|branch|checkout|switch|rebase|tag)\b"),
+        ),
+        (
+            6,
+            pattern(r"\b((npm|pnpm|yarn|bun)\s+(run\s+)?build|docker|pm2|deploy|vercel|netlify)\b"),
+        ),
+    ]
 });
 static READ: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"\b(read|grep|glob|websearch|web_search|search|find|rg)\b"));
@@ -74,15 +79,24 @@ fn matches_tool_name(pattern: &Regex, tool: &str, title: Option<&str>) -> bool {
     pattern.is_match(tool) || title.is_some_and(|t| pattern.is_match(t))
 }
 
-fn match_payload_str(text: &str, tags: &mut [bool; 9]) {
+fn match_payload_raw(text: &str, tags: &mut [bool; 9]) {
+    for &(tag, ref re) in PAYLOAD_RULES.iter() {
+        if !tags[tag] && re.is_match(text) {
+            tags[tag] = true;
+        }
+    }
+}
+
+fn match_payload_json_str(text: &str, tags: &mut [bool; 9]) {
     if tags[3] && tags[5] && tags[6] {
         return;
     }
-    let matched = PAYLOAD_RULES.matches(text);
-    if matched.matched_any() {
-        for (rule, tag) in [3, 5, 6].into_iter().enumerate() {
-            tags[tag] |= matched.matched(rule);
-        }
+    // Control chars become `\n`/`\t`/`\u00XX` in JSON, introducing word chars that alter `\b` and `\s`.
+    if text.bytes().any(|b| b < 0x20) {
+        let escaped = serde_json::to_string(text).unwrap();
+        match_payload_raw(&escaped, tags);
+    } else {
+        match_payload_raw(text, tags);
     }
 }
 
@@ -91,7 +105,7 @@ fn match_payload_value(value: &Value, tags: &mut [bool; 9]) {
         return;
     }
     match value {
-        Value::String(text) => match_payload_str(text, tags),
+        Value::String(text) => match_payload_json_str(text, tags),
         Value::Array(values) => {
             for item in values {
                 match_payload_value(item, tags);
@@ -102,7 +116,7 @@ fn match_payload_value(value: &Value, tags: &mut [bool; 9]) {
         }
         Value::Object(values) => {
             for (key, item) in values {
-                match_payload_str(key, tags);
+                match_payload_json_str(key, tags);
                 match_payload_value(item, tags);
                 if tags[3] && tags[5] && tags[6] {
                     return;
@@ -157,9 +171,9 @@ pub fn classify(messages: &[Message]) -> Vec<String> {
                     }
                 }
                 if !(tags[3] && tags[5] && tags[6]) {
-                    match_payload_str(tool, &mut tags);
+                    match_payload_raw(tool, &mut tags);
                     if let Some(title) = title {
-                        match_payload_str(title, &mut tags);
+                        match_payload_raw(title, &mut tags);
                         if !(tags[3] && tags[5] && tags[6])
                             && (tool.eq_ignore_ascii_case("git")
                                 || tool.eq_ignore_ascii_case("npm")
@@ -168,7 +182,7 @@ pub fn classify(messages: &[Message]) -> Vec<String> {
                                 || tool.eq_ignore_ascii_case("bun"))
                         {
                             let combined = format!("{tool} {title}");
-                            match_payload_str(&combined, &mut tags);
+                            match_payload_raw(&combined, &mut tags);
                         }
                     }
                     for value in [&state.input, &state.output, &state.error, &state.metadata]
@@ -204,4 +218,50 @@ pub fn classify(messages: &[Message]) -> Vec<String> {
     .filter(|(i, _)| tags[*i])
     .map(|(_, tag)| tag.into())
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ToolPartStatus, ToolState};
+
+    fn tool_message(command: &str) -> Message {
+        Message {
+            cost_inputs: Vec::new(),
+            cost_breakdown: None,
+            id: "m1".into(),
+            role: Role::Assistant,
+            agent: Some("codex".into()),
+            time_created: 1.0,
+            time_completed: None,
+            mode: Some("tool".into()),
+            model: None,
+            provider: None,
+            tokens: None,
+            cost: None,
+            cost_source: None,
+            parts: vec![MessagePart::Tool {
+                tool: "bash".into(),
+                call_id: None,
+                state: Box::new(ToolState {
+                    status: ToolPartStatus::Completed,
+                    input: Some(serde_json::json!({ "command": command })),
+                    output: None,
+                    error: None,
+                    metadata: None,
+                }),
+                time_created: None,
+                title: None,
+            }],
+            subagent_id: None,
+            nickname: None,
+            automated: None,
+        }
+    }
+
+    #[test]
+    fn multiline_tool_command_preserves_json_escaped_word_boundaries() {
+        assert!(!classify(&[tool_message("cd app\nnpm test")]).contains(&"testing".to_string()));
+        assert!(classify(&[tool_message("cd app && npm test")]).contains(&"testing".to_string()));
+    }
 }
