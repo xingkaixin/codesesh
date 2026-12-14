@@ -271,7 +271,11 @@ pub async fn upload(
     {
         Ok(receipt) => Json(receipt).into_response(),
         Err(failure) => {
-            worker_auth_error(&failure).unwrap_or_else(|| worker_operation_error(&failure))
+            if failure.is::<codesesh_core::runtime::WorkerAuthUnavailable>() {
+                retry("Worker authentication is temporarily unavailable")
+            } else {
+                worker_auth_error(&failure).unwrap_or_else(|| worker_operation_error(&failure))
+            }
         }
     }
 }

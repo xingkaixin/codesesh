@@ -1165,4 +1165,122 @@ fn delta_fast_path_preserves_prefix_and_matches_full_upload_on_append_truncate_a
     send_with_pricing(&mut hub, &mut worker, &grant, &pricing_v2);
     assert_eq!(super::super::delta_fast_path_hits(), hits_before);
     assert_hub_parity(&hub, &grant, &session, &pricing_v2);
+
+    // 4. Fractional cost parity ([0.1, 0.2, 0.3]) across full publish, incremental append,
+    // and legacy SQLite SUM(), plus JS-style `meta_json` number formatting (`"cost":0`).
+    let mut frac_session = crate::storage::tests::source(dir.path(), "frac-costs");
+    frac_session.detail.messages.clear();
+    let make_cost_msg = |id: &str, cost: f64| crate::model::Message {
+        cost_inputs: Vec::new(),
+        cost_breakdown: None,
+        id: id.into(),
+        role: crate::model::Role::Assistant,
+        agent: Some("codex".into()),
+        time_created: t0,
+        time_completed: Some(t0 + 1_000.0),
+        mode: None,
+        model: Some("frac-model".into()),
+        provider: None,
+        tokens: Some(crate::model::MessageTokens {
+            input: Some(10.0),
+            output: Some(5.0),
+            ..Default::default()
+        }),
+        cost: Some(cost),
+        cost_source: Some(crate::model::CostSource::Recorded),
+        parts: vec![crate::model::MessagePart::Text {
+            text: id.into(),
+            time_created: Some(t0),
+        }],
+        subagent_id: None,
+        nickname: None,
+        automated: None,
+    };
+    frac_session.detail.messages.push(make_cost_msg("f0", 0.1));
+    sync_head(&mut frac_session);
+    let mut inc_cache = Cache::open(None).unwrap();
+    inc_cache
+        .publish(std::slice::from_mut(&mut frac_session))
+        .unwrap();
+    // Verify meta_json uses JS number formatting (`0`, not `0.0`).
+    let frac_sid = frac_session.head.reference.session_id.clone();
+    let meta_json: String = inc_cache
+        .connection()
+        .query_row(
+            "SELECT meta_json FROM sessions WHERE session_id=?",
+            [&frac_sid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        meta_json.contains("\"cost\":0"),
+        "expected JS-formatted integer zero in meta_json, got: {meta_json}"
+    );
+    assert!(
+        !meta_json.contains("\"cost\":0.0"),
+        "unexpected float .0 in meta_json: {meta_json}"
+    );
+    for (idx, cost) in [(1, 0.2), (2, 0.3)] {
+        frac_session
+            .detail
+            .messages
+            .push(make_cost_msg(&format!("f{idx}"), cost));
+        sync_head(&mut frac_session);
+        inc_cache
+            .publish(std::slice::from_mut(&mut frac_session))
+            .unwrap();
+    }
+    let mut full_cache = Cache::open(None).unwrap();
+    full_cache
+        .publish(std::slice::from_mut(&mut frac_session))
+        .unwrap();
+    let sql_sum: f64 = full_cache
+        .connection()
+        .query_row(
+            "SELECT SUM(COALESCE(cost,0)) FROM messages WHERE session_id=?",
+            [&frac_sid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    for cache in [&inc_cache, &full_cache] {
+        let model_cost: (f64, f64) = cache
+            .connection()
+            .query_row(
+                "SELECT cost, cost_recorded FROM session_model_cost WHERE session_id=?",
+                [&frac_sid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let summary_cost: f64 = cache
+            .connection()
+            .query_row(
+                "SELECT message_cost FROM session_cost_summary WHERE session_id=?",
+                [&frac_sid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let bucket_cost: f64 = cache
+            .connection()
+            .query_row(
+                "SELECT cost FROM session_usage_bucket WHERE session_id=?",
+                [&frac_sid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(model_cost.0.to_bits(), sql_sum.to_bits());
+        assert_eq!(model_cost.1.to_bits(), sql_sum.to_bits());
+        assert_eq!(summary_cost.to_bits(), sql_sum.to_bits());
+        assert_eq!(bucket_cost.to_bits(), sql_sum.to_bits());
+    }
+    crate::storage::facts::replace_from_db(full_cache.connection(), &frac_session.head.reference)
+        .unwrap();
+    let db_summary_cost: f64 = full_cache
+        .connection()
+        .query_row(
+            "SELECT message_cost FROM session_cost_summary WHERE session_id=?",
+            [&frac_sid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(db_summary_cost.to_bits(), sql_sum.to_bits());
 }

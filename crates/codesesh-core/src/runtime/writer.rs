@@ -140,9 +140,23 @@ pub(super) fn run(
                 response,
             } => {
                 let result = pricing.with_latest(|active_pricing| {
-                    let node = cache.authenticate_worker(&credential)?;
+                    let node = cache.authenticate_worker(&credential).map_err(|err| {
+                        if err.is::<crate::sync::WorkerAuthRejection>() {
+                            err
+                        } else {
+                            anyhow::Error::new(super::WorkerAuthUnavailable(err))
+                        }
+                    })?;
                     if let Some(instance) = &instance {
-                        cache.claim_worker_instance(&node, instance)?;
+                        cache
+                            .claim_worker_instance(&node, instance)
+                            .map_err(|err| {
+                                if err.is::<crate::sync::WorkerAuthRejection>() {
+                                    err
+                                } else {
+                                    anyhow::Error::new(super::WorkerAuthUnavailable(err))
+                                }
+                            })?;
                     }
                     let receipt = cache.receive_upload(&node, &upload, active_pricing)?;
                     if let Some(reference) = &receipt.changed {

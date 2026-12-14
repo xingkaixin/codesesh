@@ -159,6 +159,21 @@ impl std::fmt::Display for ReadBusy {
 }
 impl std::error::Error for ReadBusy {}
 
+#[derive(Debug)]
+pub struct WorkerAuthUnavailable(pub anyhow::Error);
+
+impl std::fmt::Display for WorkerAuthUnavailable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl std::error::Error for WorkerAuthUnavailable {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StartupTimings {
     pub cache_open: Duration,

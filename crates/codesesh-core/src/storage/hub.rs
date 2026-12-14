@@ -5,7 +5,7 @@ mod tasks;
 
 #[cfg(test)]
 pub(super) fn delta_fast_path_hits() -> usize {
-    receive::DELTA_FAST_PATH_HITS.load(std::sync::atomic::Ordering::Relaxed)
+    receive::DELTA_FAST_PATH_HITS.with(std::cell::Cell::get)
 }
 
 use super::Cache;

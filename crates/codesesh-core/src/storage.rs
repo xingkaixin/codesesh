@@ -478,7 +478,10 @@ impl Cache {
                 &session.detail.file_activity,
                 !retained.is_empty(),
             )?;
-            if pure_append && reused_count == reuse.total_rows {
+            if pure_append
+                && reused_count == reuse.total_rows
+                && !facts::tail_has_nonzero_cost(&session.detail.messages[reused_count..])
+            {
                 facts::append_from_messages(
                     transaction,
                     reference,
@@ -664,7 +667,7 @@ impl Cache {
                 detail_version
             ])?;
         sync_file_activity(transaction, reference, &session.detail.file_activity, true)?;
-        if keep == previous_count {
+        if keep == previous_count && !facts::tail_has_nonzero_cost(&session.detail.messages) {
             facts::append_from_messages(transaction, reference, &session.detail.messages)?;
         } else {
             facts::replace_from_db(transaction, reference)?;
@@ -739,7 +742,7 @@ fn build_session_metadata(
         modified,
         file_meta.as_ref().map(|meta| meta.len())
     ]))?;
-    let metadata_json = serde_json::to_string(&SessionMetadata {
+    let metadata_json = json::stringify(&SessionMetadata {
         source_path: session.source.to_string_lossy(),
         source_fingerprint: &fingerprint,
         parser_version,

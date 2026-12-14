@@ -1,8 +1,9 @@
 use super::*;
 
 #[cfg(test)]
-pub(super) static DELTA_FAST_PATH_HITS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    pub(super) static DELTA_FAST_PATH_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 fn namespace(head: &mut SessionHead, node: &str) -> Result<()> {
     ensure!(
@@ -257,7 +258,7 @@ fn apply_operation(
                                 reclaim_connection,
                             )?;
                             #[cfg(test)]
-                            DELTA_FAST_PATH_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            DELTA_FAST_PATH_HITS.with(|hits| hits.set(hits.get() + 1));
                             applied_delta = true;
                         }
                     }
@@ -415,23 +416,41 @@ fn inspect_delta_base(
     if indexed_count != expected_count {
         return Ok(DeltaCheck::Mismatch);
     }
-    let (row_count, min_index, max_index): (i64, Option<i64>, Option<i64>) = tx.query_row(
-        "SELECT COUNT(*), MIN(message_index), MAX(message_index) FROM messages \
-         WHERE source_node_id=? AND agent_name=? AND session_id=?",
-        params![
-            reference.source_node_id,
-            reference.agent_name,
-            reference.session_id
-        ],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    if row_count != expected_count {
-        return Ok(DeltaCheck::Mismatch);
-    }
-    if base.previous.count > 0 && (min_index != Some(0) || max_index != Some(expected_count - 1)) {
+    if base.keep == 0 {
         return Ok(DeltaCheck::Fallback);
     }
-    if base.keep == 0 {
+    // Check boundary indices via O(log N) seeks instead of scanning all N message index entries.
+    let min_index: Option<i64> = tx
+        .prepare_cached(
+            "SELECT message_index FROM messages \
+             WHERE source_node_id=? AND agent_name=? AND session_id=? \
+             ORDER BY message_index ASC LIMIT 1",
+        )?
+        .query_row(
+            params![
+                reference.source_node_id,
+                reference.agent_name,
+                reference.session_id
+            ],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let max_index: Option<i64> = tx
+        .prepare_cached(
+            "SELECT message_index FROM messages \
+             WHERE source_node_id=? AND agent_name=? AND session_id=? \
+             ORDER BY message_index DESC LIMIT 1",
+        )?
+        .query_row(
+            params![
+                reference.source_node_id,
+                reference.agent_name,
+                reference.session_id
+            ],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if min_index != Some(0) || max_index != Some(expected_count - 1) {
         return Ok(DeltaCheck::Fallback);
     }
     let pending: bool = tx.query_row(

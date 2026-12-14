@@ -65,10 +65,35 @@ pub fn content_hash(head: &SessionHead) -> Result<String> {
     Ok(super::json::stringify_value(&Value::Object(facts)))
 }
 
+#[derive(Default, Clone, Copy)]
+struct KbnSum {
+    sum: f64,
+    comp: f64,
+}
+
+impl KbnSum {
+    // Matches SQLite's Kahan-Babuska-Neumaier `SUM()` accumulation bit-for-bit.
+    #[inline]
+    fn add(&mut self, value: f64) {
+        let t = self.sum + value;
+        if self.sum.abs() >= value.abs() {
+            self.comp += (self.sum - t) + value;
+        } else {
+            self.comp += (value - t) + self.sum;
+        }
+        self.sum = t;
+    }
+
+    #[inline]
+    fn total(self) -> f64 {
+        self.sum + self.comp
+    }
+}
+
 #[derive(Default)]
 struct ModelCost {
-    cost: f64,
-    cost_recorded: f64,
+    cost: KbnSum,
+    cost_recorded: KbnSum,
 }
 
 #[derive(Default)]
@@ -85,8 +110,8 @@ struct CostSummary {
     untimed_reasoning_tokens: i64,
     untimed_cache_read_tokens: i64,
     untimed_cache_create_tokens: i64,
-    message_cost: f64,
-    untimed_message_cost: f64,
+    message_cost: KbnSum,
+    untimed_message_cost: KbnSum,
 }
 
 #[derive(Default)]
@@ -97,7 +122,7 @@ struct UsageBucket {
     reasoning_tokens: i64,
     cache_read_tokens: i64,
     cache_create_tokens: i64,
-    cost: f64,
+    cost: KbnSum,
 }
 
 #[derive(Default)]
@@ -132,23 +157,14 @@ impl SessionFacts {
         if let Some(model) = model
             && !model.is_empty()
         {
-            if let Some(entry) = self.model_costs.get_mut(model) {
-                entry.cost += raw_cost;
-                if cost_source == Some("recorded") {
-                    entry.cost_recorded += raw_cost;
-                }
+            let entry = if let Some(entry) = self.model_costs.get_mut(model) {
+                entry
             } else {
-                self.model_costs.insert(
-                    model.to_owned(),
-                    ModelCost {
-                        cost: raw_cost,
-                        cost_recorded: if cost_source == Some("recorded") {
-                            raw_cost
-                        } else {
-                            0.0
-                        },
-                    },
-                );
+                self.model_costs.entry(model.to_owned()).or_default()
+            };
+            entry.cost.add(raw_cost);
+            if cost_source == Some("recorded") {
+                entry.cost_recorded.add(raw_cost);
             }
         }
 
@@ -176,7 +192,7 @@ impl SessionFacts {
         s.reasoning_tokens += reasoning;
         s.cache_read_tokens += cache_read;
         s.cache_create_tokens += cache_create;
-        s.message_cost += positive_cost;
+        s.message_cost.add(positive_cost);
         if untimed {
             s.untimed_message_count += 1;
             s.untimed_input_tokens += input;
@@ -184,7 +200,7 @@ impl SessionFacts {
             s.untimed_reasoning_tokens += reasoning;
             s.untimed_cache_read_tokens += cache_read;
             s.untimed_cache_create_tokens += cache_create;
-            s.untimed_message_cost += positive_cost;
+            s.untimed_message_cost.add(positive_cost);
         }
 
         if let Some(t) = effective_time {
@@ -206,7 +222,7 @@ impl SessionFacts {
             entry.reasoning_tokens += reasoning;
             entry.cache_read_tokens += cache_read;
             entry.cache_create_tokens += cache_create;
-            entry.cost += positive_cost;
+            entry.cost.add(positive_cost);
         }
     }
 
@@ -236,8 +252,8 @@ impl SessionFacts {
                     reference.agent_name,
                     reference.session_id,
                     model,
-                    cost.cost,
-                    cost.cost_recorded,
+                    cost.cost.total(),
+                    cost.cost_recorded.total(),
                 ])?;
             }
         }
@@ -269,8 +285,8 @@ impl SessionFacts {
                     s.untimed_reasoning_tokens,
                     s.untimed_cache_read_tokens,
                     s.untimed_cache_create_tokens,
-                    s.message_cost,
-                    s.untimed_message_cost,
+                    s.message_cost.total(),
+                    s.untimed_message_cost.total(),
                 ])?;
         }
         if !self.buckets.is_empty() {
@@ -294,7 +310,7 @@ impl SessionFacts {
                     bucket.reasoning_tokens,
                     bucket.cache_read_tokens,
                     bucket.cache_create_tokens,
-                    bucket.cost,
+                    bucket.cost.total(),
                 ])?;
             }
         }
@@ -316,8 +332,8 @@ impl SessionFacts {
                     reference.agent_name,
                     reference.session_id,
                     model,
-                    cost.cost,
-                    cost.cost_recorded,
+                    cost.cost.total(),
+                    cost.cost_recorded.total(),
                 ])?;
             }
         }
@@ -364,8 +380,8 @@ impl SessionFacts {
                     s.untimed_reasoning_tokens,
                     s.untimed_cache_read_tokens,
                     s.untimed_cache_create_tokens,
-                    s.message_cost,
-                    s.untimed_message_cost,
+                    s.message_cost.total(),
+                    s.untimed_message_cost.total(),
                 ])?;
         }
         if !self.buckets.is_empty() {
@@ -397,7 +413,7 @@ impl SessionFacts {
                     bucket.reasoning_tokens,
                     bucket.cache_read_tokens,
                     bucket.cache_create_tokens,
-                    bucket.cost,
+                    bucket.cost.total(),
                 ])?;
             }
         }
@@ -431,6 +447,14 @@ pub fn replace_from_messages(
     }
     let facts = SessionFacts::from_messages(messages);
     facts.write_replace(connection, reference)
+}
+
+pub fn tail_has_nonzero_cost(tail: &[Message]) -> bool {
+    tail.iter().any(|message| {
+        message
+            .cost
+            .is_some_and(|cost| cost.is_finite() && cost != 0.0)
+    })
 }
 
 pub fn append_from_messages(
