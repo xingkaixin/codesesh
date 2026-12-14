@@ -450,35 +450,119 @@ fn find_message_text(parts: Vec<crate::model::MessagePart>) -> String {
     fields.join("\n")
 }
 
-fn ascii_contains_ignore_case(haystack: &[u8], needle_lower: &[u8]) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    if needle_lower.len() > haystack.len() {
-        return false;
-    }
-    let first = needle_lower[0];
-    let first_upper = first.to_ascii_uppercase();
-    let limit = haystack.len() - needle_lower.len();
-    for i in 0..=limit {
-        let b = haystack[i];
-        if (b == first || b == first_upper)
-            && haystack[i..i + needle_lower.len()]
-                .iter()
-                .zip(needle_lower)
-                .all(|(h, n)| h.to_ascii_lowercase() == *n)
+// Unicode ranges whose codepoints are never produced by `str::to_lowercase()` of another char
+// (CJK ideographs/kana/punctuation, Hangul syllables, emoji, and supplementary CJK blocks).
+fn is_unmapped_caseless_non_ascii(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0x1F000..=0x3FFFF
+    )
+}
+
+// Prefilterable terms exclude ASCII control chars, so `\u0000`..`\u001f` escapes (such as
+// ANSI `\u001b` in tool output) can never decode into a matching character.
+fn is_ascii_control_unicode_escape(bytes: &[u8], after_backslash_u: usize) -> bool {
+    after_backslash_u + 4 <= bytes.len()
+        && bytes[after_backslash_u] == b'0'
+        && bytes[after_backslash_u + 1] == b'0'
+        && matches!(bytes[after_backslash_u + 2], b'0' | b'1')
+        && bytes[after_backslash_u + 3].is_ascii_hexdigit()
+}
+
+fn has_prefilter_escape(bytes: &[u8], escape_re: &regex::bytes::Regex) -> bool {
+    let mut offset = 0;
+    while let Some(hit) = escape_re.find_at(bytes, offset) {
+        if &bytes[hit.start()..hit.end()] == b"\\u"
+            && is_ascii_control_unicode_escape(bytes, hit.end())
         {
-            return true;
+            offset = hit.end() + 4;
+            continue;
         }
+        return true;
     }
     false
 }
 
-fn plain_ascii_json_safe(term: &str) -> bool {
-    !term.is_empty()
-        && term
-            .bytes()
-            .all(|b| b.is_ascii() && !b.is_ascii_control() && b != b'"' && b != b'\\')
+enum PrefilterMatcher<'a> {
+    ExactUtf8(&'a str),
+    AsciiCaseInsensitive(regex::bytes::Regex),
+    None,
+}
+
+struct TermPrefilter<'a> {
+    matcher: PrefilterMatcher<'a>,
+    escape_re: Option<regex::bytes::Regex>,
+}
+
+impl<'a> TermPrefilter<'a> {
+    fn new(term: &'a str) -> Self {
+        let safe = !term.is_empty()
+            && term.chars().all(|ch| {
+                if ch.is_ascii() {
+                    !ch.is_ascii_control() && ch != '"' && ch != '\\'
+                } else {
+                    is_unmapped_caseless_non_ascii(ch)
+                }
+            });
+        let matcher = if !safe {
+            PrefilterMatcher::None
+        } else if !term.bytes().any(|b| b.is_ascii_lowercase()) {
+            PrefilterMatcher::ExactUtf8(term)
+        } else {
+            match regex::bytes::RegexBuilder::new(&regex::escape(term))
+                .case_insensitive(true)
+                .unicode(false)
+                .build()
+            {
+                Ok(re) => PrefilterMatcher::AsciiCaseInsensitive(re),
+                Err(_) => PrefilterMatcher::None,
+            }
+        };
+        let escape_re = (!matches!(matcher, PrefilterMatcher::None))
+            .then(|| {
+                let mut pattern = String::from(r"\\u");
+                if term.as_bytes().contains(&b'/') {
+                    pattern.push_str(r"|\\/");
+                }
+                // Only U+0130 ('İ' -> "i\u{307}") and U+212A ('K' -> "k") lowercase to ASCII.
+                if term.as_bytes().contains(&b'i') {
+                    pattern.push_str("|\u{0130}");
+                }
+                if term.as_bytes().contains(&b'k') {
+                    pattern.push_str("|\u{212a}");
+                }
+                regex::bytes::RegexBuilder::new(&pattern)
+                    .unicode(false)
+                    .build()
+                    .ok()
+            })
+            .flatten();
+        Self { matcher, escape_re }
+    }
+
+    fn is_enabled(&self) -> bool {
+        !matches!(self.matcher, PrefilterMatcher::None) && self.escape_re.is_some()
+    }
+
+    fn priority(&self) -> u8 {
+        match self.matcher {
+            PrefilterMatcher::ExactUtf8(_) => 0,
+            PrefilterMatcher::AsciiCaseInsensitive(_) => 1,
+            PrefilterMatcher::None => 2,
+        }
+    }
+
+    fn definitely_absent(&self, raw: &str) -> bool {
+        let Some(escape_re) = &self.escape_re else {
+            return false;
+        };
+        let matched = match &self.matcher {
+            PrefilterMatcher::None => return false,
+            PrefilterMatcher::ExactUtf8(term) => raw.contains(term),
+            PrefilterMatcher::AsciiCaseInsensitive(re) => re.is_match(raw.as_bytes()),
+        };
+        !matched && !has_prefilter_escape(raw.as_bytes(), escape_re)
+    }
 }
 
 pub fn find_session_message_matches(
@@ -497,7 +581,12 @@ pub fn find_session_message_matches(
     if terms.is_empty() {
         return Ok(Vec::new());
     }
-    let can_prefilter = terms.iter().all(|term| plain_ascii_json_safe(term));
+    let mut prefilters: Vec<_> = terms.iter().map(|term| TermPrefilter::new(term)).collect();
+    // For AND queries, test SIMD ExactUtf8 (e.g. CJK) terms first to reject misses earliest.
+    if !any {
+        prefilters.sort_by_key(TermPrefilter::priority);
+    }
+    let can_prefilter_any = prefilters.iter().all(TermPrefilter::is_enabled);
     let mut statement = connection.prepare_cached(
         "SELECT message_index, parts_json, parts_format_version FROM messages WHERE source_node_id=? AND agent_name=? AND session_id=? ORDER BY message_index",
     )?;
@@ -510,22 +599,13 @@ pub fn find_session_message_matches(
     while let Some(row) = rows.next()? {
         let index: i64 = row.get(0)?;
         let raw = crate::storage::body::unpack(row.get_ref(1)?)?;
-        // Only prefilter when raw JSON is pure ASCII with no \uXXXX escapes; non-ASCII text
-        // (e.g. U+212A Kelvin sign -> 'k') and unicode escapes can fold into ASCII search terms.
-        if can_prefilter && raw.is_ascii() && !raw.contains("\\u") {
-            let raw_bytes = raw.as_bytes();
-            let may_match = if any {
-                terms
-                    .iter()
-                    .any(|term| ascii_contains_ignore_case(raw_bytes, term.as_bytes()))
-            } else {
-                terms
-                    .iter()
-                    .all(|term| ascii_contains_ignore_case(raw_bytes, term.as_bytes()))
-            };
-            if !may_match {
-                continue;
-            }
+        let skip = if any {
+            can_prefilter_any && prefilters.iter().all(|pf| pf.definitely_absent(&raw))
+        } else {
+            prefilters.iter().any(|pf| pf.definitely_absent(&raw))
+        };
+        if skip {
+            continue;
         }
         let content_text =
             find_message_text(crate::storage::body::decode_parts(&raw, row.get(2)?)?);
