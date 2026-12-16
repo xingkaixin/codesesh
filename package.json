@@ -41,19 +41,19 @@
     "bench:rust": "node scripts/rust/benchmark.mjs"
   },
   "devDependencies": {
-    "@oxlint/plugins": "1.96.0",
+    "@oxlint/plugins": "1.98.0",
     "@shadcn/lint": "0.2.5",
     "@types/node": "catalog:",
     "@typescript/native": "catalog:",
-    "oxfmt": "^0.81.0",
-    "oxlint": "^1.95.0",
-    "playwright": "^1.65.2",
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0",
+    "playwright": "^1.66.0",
     "turbo": "^2.11.14",
     "typescript": "catalog:",
     "vitest": "^5.1.2",
     "@codesesh/contract": "workspace:*"
   },
-  "packageManager": "pnpm@12.21.0",
+  "packageManager": "pnpm@12.29.0",
   "engines": {
     "node": ">=22.0.0"
   }

@@ -234,8 +234,8 @@ impl RescanStatus {
 }
 
 impl rusqlite::ToSql for RescanStatus {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(self.as_str().into())
+    fn to_sql(&self, assign: rusqlite::types::Assign<'_>) -> rusqlite::Result<()> {
+        self.as_str().to_sql(assign)
     }
 }
 

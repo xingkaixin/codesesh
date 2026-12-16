@@ -292,7 +292,17 @@ impl Cache {
         index: Option<&json_index::Publication<'_>>,
     ) -> Result<()> {
         let result = self.apply_inner(sessions, removed, checkpoint, index);
-        let fts_corrupt=result.as_ref().err().and_then(|error|error.downcast_ref::<rusqlite::Error>()).is_some_and(|error|matches!(error,rusqlite::Error::SqliteFailure(code,_) if code.extended_code==rusqlite::ffi::SQLITE_CORRUPT_VTAB));
+        let fts_corrupt = result
+            .as_ref()
+            .err()
+            .and_then(|error| error.downcast_ref::<rusqlite::Error>())
+            .is_some_and(|error| {
+                matches!(
+                    error,
+                    rusqlite::Error::SqliteFailure(code, _)
+                        if code.extended_code.get() == rusqlite::ffi::SQLITE_CORRUPT_VTAB
+                )
+            });
         if fts_corrupt {
             self.rebuild_search_indexes()?;
             self.apply_inner(sessions, removed, checkpoint, index)

@@ -438,21 +438,25 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
     ? modelData.ancestorIdsBySessionReference.get(targetReference)
     : undefined;
   const targetPath = ancestors ? JSON.stringify([targetReference, ...ancestors]) : null;
-  const target = useMemo(
-    () => (targetPath ? { path: targetPath, selection } : null),
-    [targetPath, selection],
-  );
+  const targetSelection = targetPath ? selection : null;
   const focusedAncestors = focusedItemId?.startsWith("session:")
     ? modelData.ancestorIdsBySessionReference.get(focusedItemId.slice("session:".length))
     : undefined;
   const focusPath = focusedAncestors ? JSON.stringify([focusedItemId, ...focusedAncestors]) : null;
-  const [expandedPaths, setExpandedPaths] = useState({ target, focusPath });
-  if (expandedPaths.target !== target || expandedPaths.focusPath !== focusPath) {
+  const [expandedPaths, setExpandedPaths] = useState({
+    targetPath,
+    targetSelection,
+    focusPath,
+  });
+  const targetChanged =
+    expandedPaths.targetPath !== targetPath || expandedPaths.targetSelection !== targetSelection;
+  const focusChanged = expandedPaths.focusPath !== focusPath;
+  if (targetChanged || focusChanged) {
     const reveal = [
-      ...(expandedPaths.target !== target ? (ancestors ?? []) : []),
-      ...(expandedPaths.focusPath !== focusPath ? (focusedAncestors ?? []) : []),
+      ...(targetChanged ? (ancestors ?? []) : []),
+      ...(focusChanged ? (focusedAncestors ?? []) : []),
     ];
-    setExpandedPaths({ target, focusPath });
+    setExpandedPaths({ targetPath, targetSelection, focusPath });
     if (reveal.some((id) => !expandedIds.has(id)))
       setExpandedIds(new Set([...expandedIds, ...reveal]));
   }
@@ -461,7 +465,10 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
   // request, so they scroll to it once but never take focus from another row.
   const targetRequest = selection ?? targetReference;
   const lastFocusedRequestRef = useRef<typeof targetRequest>(null);
-  const lastRevealedTargetRef = useRef<typeof target>(null);
+  const lastRevealedTargetRef = useRef<{
+    path: string;
+    selection: typeof selection;
+  } | null>(null);
 
   const visibleRows = useMemo(
     () => collectVisibleRows(modelData.roots, expandedIds),
@@ -547,15 +554,21 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
   }, [visibleRows, visibleRowIndexById]);
 
   useLayoutEffect(() => {
-    if (!target || !targetReference) {
+    if (!targetPath || !targetReference) {
       lastFocusedRequestRef.current = null;
+      lastRevealedTargetRef.current = null;
       return;
     }
-    if (lastRevealedTargetRef.current === target) return;
+    if (
+      lastRevealedTargetRef.current?.path === targetPath &&
+      lastRevealedTargetRef.current.selection === selection
+    ) {
+      return;
+    }
     const id = `session:${targetReference}`;
     const row = rowElementsRef.current.get(id);
     if (!row) return;
-    lastRevealedTargetRef.current = target;
+    lastRevealedTargetRef.current = { path: targetPath, selection };
     if (lastFocusedRequestRef.current === targetRequest) {
       // Only a reader on another session row keeps its place; group rows,
       // the target row and focus outside the tree still follow the target.
@@ -575,7 +588,7 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
     setFocusedItemId(id);
     row.scrollIntoView?.({ block: "nearest" });
     syncScrollAnchor(visibleRows);
-  }, [syncScrollAnchor, target, targetReference, targetRequest, visibleRows]);
+  }, [selection, syncScrollAnchor, targetPath, targetReference, targetRequest, visibleRows]);
 
   const registerRowRef = useCallback((id: string, element: HTMLDivElement | null) => {
     if (element) rowElementsRef.current.set(id, element);
