@@ -1013,7 +1013,7 @@ fn metadata_snapshot(
                 continue;
             }
             if let Ok(metadata) = entry.metadata() {
-                snapshot.insert(entry.into_path(), FileStamp::new(&metadata));
+                snapshot.insert(entry.into_path(), FileStamp::from_walkdir(&metadata));
             }
         }
     }
@@ -1024,6 +1024,17 @@ fn metadata_snapshot(
 impl FileStamp {
     fn new(metadata: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
+        Self {
+            length: metadata.len(),
+            modified: metadata.modified().ok(),
+            inode: metadata.ino(),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+            is_dir: metadata.is_dir(),
+        }
+    }
+
+    fn from_walkdir(metadata: &walkdir::Metadata) -> Self {
+        use walkdir::os::unix::MetadataExt;
         Self {
             length: metadata.len(),
             modified: metadata.modified().ok(),

@@ -329,7 +329,7 @@ pub(crate) fn inventory_with_antigravity_summaries(
     let entries = walkdir::WalkDir::new(&root)
         .follow_links(false)
         .into_iter()
-        .collect::<walkdir::Result<Vec<_>>>()?;
+        .collect::<std::result::Result<Vec<_>, walkdir::Error>>()?;
     // Claude Code checks two optional companions per transcript; the walk already lists them.
     let claude_layout = matches!(source.agent.as_str(), "claudecode" | "qoder" | "qoder-cn");
     let files: std::collections::HashSet<&Path> = if claude_layout {
