@@ -443,8 +443,7 @@ Pages 迁移已完成，旧 Pages 项目可以删除。站点仅通过正式自�
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 是事实源，包含 Rust、前端、浏览器和
 原生制品检查。下列命令列出工作流门禁，按对应 job 顺序运行。
-含 `${{ matrix.* }}` 的行是 CI 模板，本地使用 `pnpm package:artifact` 和 `pnpm test:e2e`；
-`verify-set` 需要先汇总四个 runner 的制品：
+含 `${{ matrix.* }}` 的行是 CI 模板，本地使用 `pnpm package:artifact` 和 `pnpm test:e2e`：
 
 <!-- repo-fact:ci-commands:start -->
 
@@ -471,7 +470,6 @@ node scripts/rust/pack.mjs ${{ matrix.target }} target/release/${{ matrix.execut
 node scripts/rust/smoke.mjs --contracts
 pnpm exec playwright install --with-deps --only-shell chromium
 pnpm exec playwright test --shard=${{ matrix.shard }}/2
-node scripts/rust/verify-set.mjs
 ```
 
 <!-- repo-fact:ci-commands:end -->
@@ -491,10 +489,10 @@ pnpm bench:perf -- --cold --react-profile --target heaviest --navigation direct
 
 ### CI 与发布边界
 
-前端、契约、覆盖率、文档和完整 Rust 测试在 Linux / Node 24 执行一次。四个原生目标
-都编译并检查文件发现、数据迁移、监听、SQLite 持久化、原生服务、进程生命周期和打包。
-macOS 与 Windows 使用 `pnpm test:rust:platform`；每个目标的 npm 安装分别使用 Node 22.0.0
-和 Node 24 验证。平台选择依据见[测试策略](docs/engineering/testing.md)。旧 Node 差分套件已移除，
+前端、契约、文档和完整 Rust 测试在 Linux / Node 24 执行一次。CI 阶段由 Linux 与 Windows
+执行原生打包、进程生命周期与 Node 22.0.0 / Node 24 安装验收；macOS arm64 与 Windows x64 在改动
+Rust 或构建配置时运行 Clippy 和 `pnpm test:rust:platform`。四个原生目标的完整构建、安装验收与
+`scripts/rust/verify-set.mjs` 统一在 Release 工作流执行。平台选择依据见[测试策略](docs/engineering/testing.md)。旧 Node 差分套件已移除，
 锁定参考包仅保留给手动性能对照。
 
 更新版本号与发布记录不会发布包。
