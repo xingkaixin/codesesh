@@ -127,7 +127,7 @@ interface LandingCopy {
   };
 }
 
-export const landingUpdated = "2026-11-27";
+export const landingUpdated = "2026-12-17";
 
 export const siteUrl = "https://codesesh.xingkaixin.me";
 
@@ -187,7 +187,7 @@ export const agents = AGENT_CATALOG.map((entry) => ({
 export const copy = {
   zh: {
     meta: {
-      title: "CodeSesh — 免费本地会话查看与成本统计（Claude Code、Codex 与 Cursor）",
+      title: "CodeSesh — Claude Code、Codex 与 Cursor 本地会话查看器",
       description: `免费开源的本地 AI 编码历史搜索、回放与 Token 成本查看器。支持 Claude Code、Codex、Cursor 等 ${agentCount} 种工具，按项目归档，无需账号。`,
     },
     header: {
@@ -397,7 +397,7 @@ export const copy = {
   },
   en: {
     meta: {
-      title: "CodeSesh — Free Local Session Viewer & Cost Tracker for Claude Code, Codex & Cursor",
+      title: "CodeSesh — Local Session Viewer: Claude Code, Codex & Cursor",
       description: `Search, replay, and track token costs for Claude Code, Codex, Cursor, and ${agentCount - 3} local AI coding agents. Open-source local Web UI, no account.`,
     },
     header: {
@@ -610,7 +610,7 @@ export const copy = {
   },
   ja: {
     meta: {
-      title: "CodeSesh — Claude Code・Codex・Cursor 無料ローカル履歴・コストビューアー",
+      title: "CodeSesh — Claude Code・Codex・Cursor ローカル履歴ビューアー",
       description: `Claude Code、Codex、Cursorなど${agentCount}種のAIコーディング履歴をローカルで横断検索・再生。トークン消費量やコストも可視化。無料・オープンソース・アカウント不要。`,
     },
     header: {

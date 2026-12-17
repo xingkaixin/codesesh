@@ -6,9 +6,15 @@ interface Props {
   locale: Locale;
   id: string;
   tone?: "ember" | "monolith";
+  npmCommand?: string;
 }
 
-const { locale, id, tone = "monolith" } = Astro.props;
+const {
+  locale,
+  id,
+  tone = "monolith",
+  npmCommand = "npx codesesh@latest",
+} = Astro.props;
 const labels = {
   en: {
     method: "Installation method",
@@ -48,7 +54,7 @@ const methods = [
   {
     id: "npm",
     name: "npm",
-    command: "npx codesesh@latest",
+    command: npmCommand,
     note: labels.npm,
   },
   {

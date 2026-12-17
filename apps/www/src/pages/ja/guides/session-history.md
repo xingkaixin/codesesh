@@ -6,7 +6,13 @@ slug: session-history
 
 多くのローカル AI コーディングエージェントは、ホームディレクトリ配下の隠し JSONL フォルダや SQLite データベースに会話履歴を分散保存します。保存形式や保持期間がツールごとに異なるため、複数ツールを併用すると過去の経緯をたどりにくくなります。CodeSesh はこれらのローカル記録を 1 つの Web UI に集約し、データを外部へ送信せずに検索・再生できます。
 
-ツール別の詳細な保存構成や再開コマンドは、[Claude Code](/ja/guides/claude-code-session-history/)、[Codex](/ja/guides/codex-session-history/)、[Cursor](/ja/guides/cursor-session-history/)、[OpenCode](/ja/guides/opencode-session-history/)、[Gemini CLI](/ja/guides/gemini-cli-session-history/) の各専用ガイドを参照してください。
+個別ツールの保存構成、アーカイブ先、保持期間、標準の再開コマンドを調べたい場合は、各専用ガイドを参照してください。
+
+- [Claude Code 会話履歴・再開ガイド](/ja/guides/claude-code-session-history/)
+- [Codex CLI セッション履歴・再開ガイド](/ja/guides/codex-session-history/)
+- [Cursor チャット履歴・アーカイブ検索ガイド](/ja/guides/cursor-session-history/)
+- [OpenCode セッション一覧・履歴ガイド](/ja/guides/opencode-session-history/)
+- [Gemini CLI 会話履歴ガイド](/ja/guides/gemini-cli-session-history/)
 
 ## 主なエージェントの標準保存場所
 
@@ -25,11 +31,11 @@ slug: session-history
 
 コーディングツールと同じ環境変数が有効なターミナルから CodeSesh を起動してください。`CLAUDE_CONFIG_DIR` や `CODEX_HOME` はツールのルートディレクトリを指し、`projects/` や `sessions/` を直接指すものではありません。アーカイブ先や保持期間などツール固有の詳細は、上表の各専用ガイドを参照してください。
 
-## 標準 CLI 再開とプロジェクト横断検索の使い分け
+## 標準の再開コマンドだけでは足りない場面
 
-同じリポジトリ内で直近のスレッドを再開するだけなら、`claude --resume` や `codex resume` が手軽です。一方、エラー文言や編集したファイルパスしか覚えていない場合や、数週間前に別ツールで行った作業を探す場合は、標準のリストだけでは見つけにくくなります。
+同じリポジトリ内で直近のスレッドを続けるだけなら、各ツール標準の履歴ピッカーが手軽です。一方、エラー文言や編集したファイルパスしか覚えていない場合や、数週間前に別ツール・別 worktree で行った作業を探す場合は、ツール横断で検索できる環境が必要になります。
 
-既存の JSONL ファイルをテキストエディターで直接開くこともできますが、ツール実行イベントが多く含まれるため横断検索には向きません。確認する際は元のファイルを変更しないでください。
+ツール固有の再開手順やファイル構成は、[Claude Code](/ja/guides/claude-code-session-history/)、[Codex CLI](/ja/guides/codex-session-history/)、[Cursor](/ja/guides/cursor-session-history/)、[OpenCode](/ja/guides/opencode-session-history/)、[Gemini CLI](/ja/guides/gemini-cli-session-history/) の各専用ガイドを確認してください。元ファイルを直接開く際は変更しないでください。
 
 ## CodeSesh で会話履歴を検索・再生する
 
@@ -73,7 +79,7 @@ npx codesesh --days 0 --agent claudecode,codex
 ## 会話が見つからない場合の確認手順
 
 - **期間を確認する。** `--days 0` で再起動するか、画面の期間を「全期間」に切り替えます。`--from`、`--to`、`--cwd`、`--agent` の制限も外して確認してください。
-- **保持期間とアーカイブを確認する。** Claude Code は `cleanupPeriodDays`（既定 30 日）を過ぎた古い履歴を自動削除します。Codex のアーカイブ先 `~/.codex/archived_sessions/` は CodeSesh が `sessions/` とあわせてスキャンします。
+- **ツール別の保持期間とアーカイブ仕様を確認する。** 自動削除の条件やアーカイブ先はツールごとに異なります。詳細は [Claude Code](/ja/guides/claude-code-session-history/)、[Codex CLI](/ja/guides/codex-session-history/)、[Cursor](/ja/guides/cursor-session-history/)、[OpenCode](/ja/guides/opencode-session-history/) の各専用ガイドを確認してください。
 - **環境変数を確認する。** `CLAUDE_CONFIG_DIR` や `CODEX_HOME` などが CodeSesh を起動するシェルにも設定されているか確認してください。
 - **インデックス完了を待つ。** 初回の取り込みと全文索引はバックグラウンドで進むため、一覧に出てすぐは古い本文がまだ検索対象にならないことがあります。
 - **再現する解析問題を報告する。** 元ファイルが存在して読めるのに表示されない場合は、CodeSesh のバージョン、Agent 名、機密情報を除いたエラー内容を添えて [Issue を作成](https://github.com/xingkaixin/codesesh/issues)してください。

@@ -30,6 +30,15 @@ export function trackOutboundLinks() {
       return;
     }
 
+    const guideNav = event.target.closest<HTMLElement>("[data-guide-nav]");
+    if (guideNav) {
+      void trackEvent("guide-nav", {
+        target: guideNav.dataset.guideNav ?? "",
+        path: window.location.pathname,
+      });
+      return;
+    }
+
     const link = event.target.closest<HTMLAnchorElement>("a[href]");
     if (!link) return;
 
