@@ -6,7 +6,13 @@ slug: session-history
 
 Most local AI coding agents save session history in hidden JSONL folders or SQLite databases under your home directory. Because each tool uses a different path, format, and retention rule, finding a decision made weeks ago across tools quickly breaks down. CodeSesh indexes supported local stores into one searchable Web UI without uploading your data.
 
-For tool-specific commands, directory layouts, and retention rules, read the dedicated guides for [Claude Code](/guides/claude-code-session-history/), [Codex](/guides/codex-session-history/), [Cursor](/guides/cursor-session-history/), [OpenCode](/guides/opencode-session-history/), and [Gemini CLI](/guides/gemini-cli-session-history/).
+For tool-specific folder layouts, native resume flags, archive directories, and retention rules, go straight to the dedicated guide for your tool:
+
+- [Claude Code session history and resume guide](/guides/claude-code-session-history/)
+- [Codex CLI session history and resume guide](/guides/codex-session-history/)
+- [Cursor chat history and archived sessions guide](/guides/cursor-session-history/)
+- [OpenCode session history and opencode.db guide](/guides/opencode-session-history/)
+- [Gemini CLI session history guide](/guides/gemini-cli-session-history/)
 
 ## Default local storage locations
 
@@ -25,11 +31,11 @@ For tool-specific commands, directory layouts, and retention rules, read the ded
 
 Start CodeSesh from a terminal that has the same environment variables as your coding tool. Variables such as `CLAUDE_CONFIG_DIR` and `CODEX_HOME` point to the tool's root directory, not directly to `projects/` or `sessions/`. For agent-specific file layouts, archive folders, and retention rules, open the corresponding guide linked in the table above.
 
-## Native CLI resume vs. cross-project search
+## When native CLI resume is not enough
 
-Native commands such as `claude --resume` and `codex resume` work well when you are already in the right repository and want to continue a recent thread. They break down when you only remember a file path, an error message, or a fix you made weeks ago in another tool.
+Built-in terminal pickers work well when you are already in the right repository and want to continue a recent thread inside one tool. They break down when you only remember a file path, an error trace, or a fix you made weeks ago across multiple tools or git worktrees.
 
-You can inspect raw JSONL files in a text editor without installing a viewer, though each transcript contains many structured tool events and metadata lines. Keep original files unmodified when inspecting them.
+For single-tool commands and disk layouts, use the dedicated guides for [Claude Code](/guides/claude-code-session-history/), [Codex CLI](/guides/codex-session-history/), [Cursor](/guides/cursor-session-history/), [OpenCode](/guides/opencode-session-history/), or [Gemini CLI](/guides/gemini-cli-session-history/). Keep original transcript files unmodified if you inspect them directly in an editor.
 
 ## Search and replay history with CodeSesh
 
@@ -73,7 +79,7 @@ Replay reads recorded conversations and tool output without re-running commands 
 ## Troubleshoot missing sessions
 
 - **Check the time window.** Restart with `--days 0` or switch the UI range from 7 days to All. Remove restrictive `--from`, `--to`, `--cwd`, or `--agent` flags.
-- **Check retention and archive directories.** Claude Code deletes old local transcripts after `cleanupPeriodDays` (30 days by default). Codex moves archived threads into `~/.codex/archived_sessions/`, which CodeSesh scans alongside `sessions/`.
+- **Check tool-specific retention and archive rules.** Some tools prune old transcripts automatically or move archived threads into separate directories. See the dedicated troubleshooting sections in the [Claude Code](/guides/claude-code-session-history/), [Codex CLI](/guides/codex-session-history/), [Cursor](/guides/cursor-session-history/), and [OpenCode](/guides/opencode-session-history/) guides.
 - **Check environment variables.** Confirm `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or other custom data roots are exported in the same shell that runs CodeSesh.
 - **Wait for background indexing.** Initial backfill builds the search index in the background, so newly discovered older sessions may appear in the list before their full message text is searchable.
 - **Report reproducible parser issues.** If supported files exist and are readable but still do not appear, [open an issue](https://github.com/xingkaixin/codesesh/issues) with your CodeSesh version, agent name, and redacted error details.

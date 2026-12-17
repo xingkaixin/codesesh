@@ -6,7 +6,13 @@ slug: session-history
 
 大多数本地 AI 编码 Agent 会把历史会话分散保存在用户主目录下的隐藏 JSONL 文件夹或 SQLite 数据库中。由于各工具的存储格式、目录结构和清理周期互不相同，跨工具找回几周前的改动上下文往往很费劲。CodeSesh 可以把这些本地记录聚合到一个可全文搜索的 Web 界面中，默认不上传任何数据。
 
-如果需要具体工具的目录结构、原生恢复命令和清理机制排查，可直接阅读 [Claude Code](/zh/guides/claude-code-session-history/)、[Codex](/zh/guides/codex-session-history/)、[Cursor](/zh/guides/cursor-session-history/)、[OpenCode](/zh/guides/opencode-session-history/) 和 [Gemini CLI](/zh/guides/gemini-cli-session-history/) 专题指南。
+如果你在排查单个工具的存储目录、归档路径、保留周期或原生恢复命令，请直接打开对应专题指南：
+
+- [Claude Code 历史会话与恢复指南](/zh/guides/claude-code-session-history/)
+- [Codex CLI 历史对话与恢复指南](/zh/guides/codex-session-history/)
+- [Cursor 历史与归档对话指南](/zh/guides/cursor-session-history/)
+- [OpenCode 历史会话与 opencode.db 指南](/zh/guides/opencode-session-history/)
+- [Gemini CLI 历史会话指南](/zh/guides/gemini-cli-session-history/)
 
 ## 常见 Agent 的默认历史存储位置
 
@@ -25,11 +31,11 @@ slug: session-history
 
 请确保启动 CodeSesh 的终端与编码工具使用相同的环境变量。像 `CLAUDE_CONFIG_DIR` 和 `CODEX_HOME` 指向的是工具的根目录，而不是直接指向 `projects/` 或 `sessions/`。各工具的归档目录、保留周期与恢复命令细节请查看上表对应的专题指南。
 
-## 原生命令行恢复与跨项目检索的区别
+## 什么时候单靠原生恢复不够用
 
-如果你就在原项目目录下、只想继续最近一次对话，直接用 `claude --resume` 或 `codex resume` 最快。但当你只记得一个报错片段、某个被改过的文件路径，或者忘了几周前用的是哪个工具时，原生命令行列表很难反查。
+如果你就在原项目目录下、只想继续当前工具里最近一次对话，直接使用工具自带的恢复列表最快。但当你只记得一个报错片段、某个被改过的文件路径，或者忘了几周前是在哪个工具或 worktree 里做的改动时，单工具的原生列表很难跨项目反查。
 
-不安装任何工具也可以用文本编辑器直接打开 JSONL 文件，但单个文件里混杂了大量工具事件和元数据，跨目录检索效率很低。手动查阅时请保持原文件不变。
+单个工具的命令行参数与目录细节请查看 [Claude Code](/zh/guides/claude-code-session-history/)、[Codex CLI](/zh/guides/codex-session-history/)、[Cursor](/zh/guides/cursor-session-history/)、[OpenCode](/zh/guides/opencode-session-history/) 或 [Gemini CLI](/zh/guides/gemini-cli-session-history/) 专题指南。手动打开原始记录时请保持原文件不变。
 
 ## 用 CodeSesh 搜索和回放历史会话
 
@@ -73,7 +79,7 @@ npx codesesh --days 0 --agent claudecode,codex
 ## 找不到会话时怎么排查
 
 - **检查时间范围。** 用 `--days 0` 重新启动，或在界面将时间范围从 7 天切到「全部」，同时移除过严的 `--from`、`--to`、`--cwd` 或 `--agent` 参数。
-- **检查清理周期与归档目录。** Claude Code 会按 `cleanupPeriodDays` 自动清理旧本地记录（默认 30 天）；Codex 归档后的会话会移到 `~/.codex/archived_sessions/`，CodeSesh 会与 `sessions/` 一并扫描。
+- **核对具体工具的清理周期与归档规则。** 不同工具对旧会话的自动清理和归档目录处理各不相同，排查细节见 [Claude Code](/zh/guides/claude-code-session-history/)、[Codex CLI](/zh/guides/codex-session-history/)、[Cursor](/zh/guides/cursor-session-history/) 与 [OpenCode](/zh/guides/opencode-session-history/) 专题指南。
 - **检查自定义根目录环境变量。** 确认启动 CodeSesh 的终端里能读到 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 等变量。
 - **等待后台索引完成。** 首次全量回填在后台运行，列表先出现会话标题后，全文索引可能仍在进行。
 - **反馈可复现的解析问题。** 如果源文件存在且可读但依然缺失，可[提交 Issue](https://github.com/xingkaixin/codesesh/issues)，附上 CodeSesh 版本、Agent 名称和脱敏后的错误信息。
