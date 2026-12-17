@@ -56,10 +56,12 @@ export function bindCopyButtons() {
       }
       showIcon(copied ? "done" : "idle");
       if (copied) {
-        const isInstall = INSTALL_COMMAND_RE.test(value);
+        const kind = button.dataset.copyKind;
+        const isInstall = kind === "install" || (!kind && INSTALL_COMMAND_RE.test(value));
         void trackEvent(isInstall ? "install-copy" : "guide-copy", {
-          method: isInstall ? "guide" : "command",
-          placement: window.location.pathname,
+          method: kind ?? (isInstall ? "guide" : "command"),
+          placement: button.dataset.copyPlacement ?? window.location.pathname,
+          path: window.location.pathname,
         });
       }
       window.clearTimeout(timer);
