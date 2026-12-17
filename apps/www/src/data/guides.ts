@@ -7,12 +7,20 @@ interface GuideLocaleCopy {
   faq?: FAQItem[];
 }
 
+interface GuideQuickAnswer {
+  storagePath: string;
+  nativeCommand?: string;
+  nativeNote?: Record<Locale, string>;
+  searchCommand: string;
+}
+
 interface Guide {
   slug: string;
   category: "start" | "connect" | "understand";
   published: string;
   updated: string;
   quickCommand?: string;
+  quickAnswer?: GuideQuickAnswer;
   previewAgent?: AgentPreviewKey;
   copy: Record<Locale, GuideLocaleCopy>;
 }
@@ -45,13 +53,13 @@ export const guides: Guide[] = [
     slug: "session-history",
     category: "start",
     published: "2026-10-03",
-    updated: "2026-12-06",
+    updated: "2026-12-17",
     quickCommand: "npx codesesh --days 0",
     copy: {
       en: {
-        title: "Where AI coding agents store local session history",
+        title: "AI Coding Agent Session History: Paths & Unified Search",
         description:
-          "Compare local storage paths across popular AI coding agents, see when native CLI resume falls short, and search conversations across projects with CodeSesh.",
+          "Compare where Claude Code, Codex, Cursor, OpenCode, and Gemini CLI store local session history, and search across all tools with CodeSesh.",
         faq: [
           {
             question: "How do I find a past conversation when I forgot which agent I used?",
@@ -71,7 +79,7 @@ export const guides: Guide[] = [
         ],
       },
       zh: {
-        title: "AI 编码 Agent 本地历史会话位置与跨工具搜索",
+        title: "AI 编码 Agent 历史会话路径对比与跨工具搜索",
         description:
           "对比常见 AI 编码工具的本地历史路径与原生恢复方式，解决忘记所用工具或跨仓库查找旧对话的问题，并用 CodeSesh 统一检索回放。",
         faq: [
@@ -93,7 +101,7 @@ export const guides: Guide[] = [
         ],
       },
       ja: {
-        title: "AI コーディングエージェントのローカル履歴保存場所と横断検索",
+        title: "AI コーディングエージェント履歴の保存場所比較と横断検索",
         description:
           "主要 AI コーディングツールのローカル保存先と標準再開コマンドを比較し、ツールをまたいで過去の会話を CodeSesh で検索・再生する方法を整理します。",
         faq: [
@@ -121,14 +129,19 @@ export const guides: Guide[] = [
     slug: "claude-code-session-history",
     category: "start",
     published: "2026-11-22",
-    updated: "2026-12-06",
+    updated: "2026-12-17",
     quickCommand: "npx codesesh --agent claudecode --days 0",
+    quickAnswer: {
+      storagePath: "~/.claude/projects/",
+      nativeCommand: "claude --resume",
+      searchCommand: "npx codesesh --agent claudecode --days 0",
+    },
     previewAgent: "claude-code",
     copy: {
       en: {
-        title: "Claude Code Session History: Where Stored, Resume & Search",
+        title: "Claude Code Session History: Storage, Resume & Search",
         description:
-          "Find where Claude Code stores ~/.claude/projects/ JSONL transcripts and history.jsonl, list or resume previous sessions, and search history & costs locally.",
+          "Find where Claude Code stores conversations (~/.claude/projects/ and history.jsonl), list or resume previous sessions, and search history locally.",
         faq: [
           {
             question: "Where is Claude Code history stored on disk?",
@@ -212,14 +225,19 @@ export const guides: Guide[] = [
     slug: "codex-session-history",
     category: "start",
     published: "2026-11-22",
-    updated: "2026-12-06",
+    updated: "2026-12-17",
     quickCommand: "npx codesesh --agent codex --days 0",
+    quickAnswer: {
+      storagePath: "~/.codex/sessions/",
+      nativeCommand: "codex resume",
+      searchCommand: "npx codesesh --agent codex --days 0",
+    },
     previewAgent: "codex",
     copy: {
       en: {
-        title: "Codex CLI Session History: Storage, Resume & Viewer",
+        title: "Codex CLI History: Find, List & Resume Past Sessions",
         description:
-          "Find where Codex stores rollout JSONL files and archived_sessions, list or resume past threads with codex resume, and search Codex history locally.",
+          "Locate ~/.codex/sessions/ and archived_sessions, list or resume past threads with codex resume, and search Codex CLI history across repos locally.",
         faq: [
           {
             question: "Where does Codex store session history files?",
@@ -244,9 +262,9 @@ export const guides: Guide[] = [
         ],
       },
       zh: {
-        title: "Codex CLI 历史会话查看与回放指南：目录与恢复命令",
+        title: "Codex CLI 历史对话查看：目录、归档与 codex resume",
         description:
-          "定位 ~/.codex/sessions/ 下的 rollout JSONL 与 archived_sessions，掌握 codex resume 恢复方法，并用 CodeSesh 跨仓库搜索、回放和统计 Codex CLI 成本。",
+          "快速找到 ~/.codex/sessions/ 与 archived_sessions 归档对话，掌握 codex resume 恢复命令，并用 CodeSesh 跨仓库搜索回放 Codex CLI 历史。",
         faq: [
           {
             question: "Codex 的会话历史文件保存在哪个目录？",
@@ -271,9 +289,9 @@ export const guides: Guide[] = [
         ],
       },
       ja: {
-        title: "Codex CLI セッション履歴一覧・保存場所・再開ガイド",
+        title: "Codex CLI 過去のセッション一覧・保存場所・再開コマンド",
         description:
-          "~/.codex/sessions/ の rollout JSONL や archived_sessions の構成、codex resume での一覧・再開手順、CodeSesh によるローカル検索・再生・コスト確認を解説します。",
+          "~/.codex/sessions/ と archived_sessions の場所、codex resume での一覧・再開方法、CodeSesh によるリポジトリ横断検索をまとめて解説。",
         faq: [
           {
             question: "Codex のセッション履歴はどこに保存されますか？",
@@ -303,14 +321,23 @@ export const guides: Guide[] = [
     slug: "cursor-session-history",
     category: "start",
     published: "2026-11-27",
-    updated: "2026-12-06",
+    updated: "2026-12-17",
     quickCommand: "npx codesesh --agent cursor --days 0",
+    quickAnswer: {
+      storagePath: "globalStorage/state.vscdb",
+      nativeNote: {
+        en: "Agents sidebar → Archived filter",
+        zh: "Agents 侧边栏 → Archived 筛选",
+        ja: "Agents サイドバー → Archived フィルター",
+      },
+      searchCommand: "npx codesesh --agent cursor --days 0",
+    },
     previewAgent: "cursor",
     copy: {
       en: {
-        title: "Cursor Chat History: Archived Chats & state.vscdb Viewer",
+        title: "Cursor Chat History: Find Archived Chats & state.vscdb",
         description:
-          "Find where Cursor stores active and archived Composer chats in state.vscdb on macOS, Linux, and Windows, and search past Cursor sessions locally with CodeSesh.",
+          "Find archived Cursor Composer chats and globalStorage/state.vscdb on macOS, Linux, and Windows, and search past Cursor sessions locally.",
         faq: [
           {
             question: "Where does Cursor store chat and Composer history?",
@@ -409,14 +436,19 @@ export const guides: Guide[] = [
     slug: "opencode-session-history",
     category: "start",
     published: "2026-11-27",
-    updated: "2026-12-06",
+    updated: "2026-12-17",
     quickCommand: "npx codesesh --agent opencode --days 0",
+    quickAnswer: {
+      storagePath: "~/.local/share/opencode/opencode.db",
+      nativeCommand: "opencode session list",
+      searchCommand: "npx codesesh --agent opencode --days 0",
+    },
     previewAgent: "opencode",
     copy: {
       en: {
-        title: "OpenCode session history: opencode.db, resume & viewer",
+        title: "OpenCode Session History: List, Find & Resume Chats",
         description:
-          "Locate ~/.local/share/opencode/opencode.db, override paths with OPENCODE_DB, reopen threads via opencode -s, and search OpenCode sessions and costs locally with CodeSesh.",
+          "Find where OpenCode stores chat history (opencode.db), list and reopen past sessions with opencode session list and opencode -s, or search locally.",
         faq: [
           {
             question: "Where does OpenCode store local session history?",
@@ -441,9 +473,9 @@ export const guides: Guide[] = [
         ],
       },
       zh: {
-        title: "OpenCode 历史会话指南：opencode.db 位置、恢复与搜索",
+        title: "OpenCode 查看历史对话：会话列表、opencode.db 与恢复",
         description:
-          "定位 ~/.local/share/opencode/opencode.db 与 OPENCODE_DB 覆盖方式，用 opencode -s 恢复会话，并通过 CodeSesh 本地搜索回放 OpenCode 对话与成本。",
+          "用 opencode session list 与 opencode -s 查看和恢复历史会话，定位 opencode.db 路径，并通过 CodeSesh 本地跨项目搜索与核对成本。",
         faq: [
           {
             question: "OpenCode 的本地会话历史保存在哪里？",
@@ -468,9 +500,9 @@ export const guides: Guide[] = [
         ],
       },
       ja: {
-        title: "OpenCode セッション一覧・履歴の保存場所（opencode.db）と再開",
+        title: "OpenCode セッション一覧・履歴の場所と再開コマンド",
         description:
-          "~/.local/share/opencode/opencode.db の場所、OpenCode セッション一覧の確認や opencode -s での再開手順、CodeSesh による横断検索とコスト確認を解説します。",
+          "opencode session list・opencode -s での過去セッション一覧と再開手順、opencode.db の保存場所、CodeSesh による横断検索を解説。",
         faq: [
           {
             question: "OpenCode のセッション履歴はどこに保存されますか？",
@@ -500,8 +532,13 @@ export const guides: Guide[] = [
     slug: "gemini-cli-session-history",
     category: "start",
     published: "2026-11-27",
-    updated: "2026-11-27",
+    updated: "2026-12-17",
     quickCommand: "npx codesesh --agent gemini-cli --days 0",
+    quickAnswer: {
+      storagePath: "~/.gemini/tmp/",
+      nativeCommand: "gemini --resume",
+      searchCommand: "npx codesesh --agent gemini-cli --days 0",
+    },
     previewAgent: "gemini-cli",
     copy: {
       en: {
@@ -795,6 +832,12 @@ export const guideCopy = {
     ctaBody:
       "MIT open source and read-only on your machine. Search conversations, tool calls, file changes, and token costs with one command.",
     ctaPreview: "Explore live preview",
+    quickLabel: "Quick reference",
+    quickPath: "Storage",
+    quickNative: "Native",
+    quickSearch: "Search all repos",
+    quickOtherInstalls: "No Node? brew / curl / Scoop",
+    copyShort: "Copy",
   },
   zh: {
     title: "CodeSesh 使用指南",
@@ -826,6 +869,12 @@ export const guideCopy = {
     ctaBody:
       "MIT 开源、纯本地只读运行。一条命令按项目检索对话正文、工具调用、文件改动与 Token 成本。",
     ctaPreview: "查看交互预览",
+    quickLabel: "速查",
+    quickPath: "存储路径",
+    quickNative: "原生查看",
+    quickSearch: "跨仓库搜索",
+    quickOtherInstalls: "无需 Node：brew / curl / Scoop",
+    copyShort: "复制",
   },
   ja: {
     title: "CodeSesh の使い方",
@@ -857,6 +906,12 @@ export const guideCopy = {
     ctaBody:
       "MIT オープンソース・読み取り専用。コマンドひとつで会話本文、ツール出力、ファイル変更、トークン消費量を横断検索できます。",
     ctaPreview: "デモ画面を見る",
+    quickLabel: "クイック参照",
+    quickPath: "保存先",
+    quickNative: "標準機能",
+    quickSearch: "横断検索",
+    quickOtherInstalls: "Node.js 不要：brew / curl / Scoop",
+    copyShort: "コピー",
   },
 } satisfies Record<Locale, Record<string, string>>;
 

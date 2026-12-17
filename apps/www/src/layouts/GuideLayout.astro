@@ -7,7 +7,7 @@ import Icon from "../components/Icon.astro";
 import InstallCommand from "../components/InstallCommand.astro";
 import InstallOptions from "../components/InstallOptions.astro";
 import { experience } from "../data/experience";
-import { localeConfig, type Locale } from "../data/landing";
+import { copy, localeConfig, type Locale } from "../data/landing";
 import {
   guideCategories,
   guides,
@@ -26,7 +26,35 @@ const {
 const guide = guides.find((entry) => entry.slug === slug);
 if (!guide) throw new Error(`Unknown guide: ${slug}`);
 const t = guideCopy[locale];
+const heroCopy = copy[locale].hero;
 const content = guide.copy[locale];
+const quickAnswer = guide.quickAnswer;
+const quickRows = quickAnswer
+  ? [
+      {
+        label: t.quickPath,
+        value: quickAnswer.storagePath,
+        kind: "path",
+        placement: `guide-tldr-path:${slug}`,
+        primary: false,
+      },
+      {
+        label: t.quickNative,
+        value: quickAnswer.nativeCommand,
+        note: quickAnswer.nativeNote?.[locale],
+        kind: "native",
+        placement: `guide-tldr-native:${slug}`,
+        primary: false,
+      },
+      {
+        label: t.quickSearch,
+        value: quickAnswer.searchCommand,
+        kind: "install",
+        placement: `guide-tldr:${slug}`,
+        primary: true,
+      },
+    ]
+  : [];
 const category = guideCategories.find((entry) => entry.key === guide.category)!;
 const sameCategory = guides.filter(
   (entry) => entry.category === guide.category,
@@ -76,7 +104,7 @@ const toc = [
                   <time datetime={guide.updated}>{guide.updated}</time>
                 </span>
               </p>
-              {guide.quickCommand && (
+              {guide.quickCommand && !quickAnswer && (
                 <div class="ar-quick">
                   <InstallCommand
                     locale={locale}
@@ -119,13 +147,95 @@ const toc = [
             </nav>
           </aside>
           <article class="min-w-0">
-            {guide.previewAgent && (
-              <GuidePreview locale={locale} agent={guide.previewAgent} />
+            {quickRows.length > 0 && (
+              <section class="qref" aria-label={t.quickLabel}>
+                <dl class="qref-list">
+                  {quickRows.map((row) => (
+                    <div
+                      class:list={[
+                        "qref-row",
+                        row.primary && "qref-row-search",
+                      ]}
+                    >
+                      <dt>{row.label}</dt>
+                      <dd>
+                        <div class="qref-cmd-main">
+                          {row.value ? (
+                            <>
+                              <code>{row.value}</code>
+                              <button
+                                type="button"
+                                class:list={[
+                                  "qref-cp",
+                                  row.primary && "qref-cp-primary",
+                                ]}
+                                data-copy-value={row.value}
+                                data-copy-kind={row.kind}
+                                data-copy-placement={row.placement}
+                                data-copy-label={t.copyShort}
+                                data-copied-label={heroCopy.copied}
+                                data-copy-failed-label={t.copyFailed}
+                              >
+                                <span class="copy-icon-stack">
+                                  <span
+                                    data-copy-icon="idle"
+                                    data-active="true"
+                                  >
+                                    <Icon name="copy" class="size-3.5" />
+                                  </span>
+                                  <span data-copy-icon="done">
+                                    <Icon name="check" class="size-3.5" />
+                                  </span>
+                                </span>
+                                <span class="copy-label-stack">
+                                  <span
+                                    class="copy-label-ghost"
+                                    aria-hidden="true"
+                                  >
+                                    {t.copyShort}
+                                  </span>
+                                  <span
+                                    class="copy-label-ghost"
+                                    aria-hidden="true"
+                                  >
+                                    {heroCopy.copied}
+                                  </span>
+                                  <span data-copy-text>{t.copyShort}</span>
+                                </span>
+                              </button>
+                            </>
+                          ) : (
+                            <span class="qref-note">{row.note}</span>
+                          )}
+                        </div>
+                        {row.primary && (
+                          <a
+                            class="qref-alt"
+                            href="#guide-install-section"
+                            data-guide-nav={`tldr-install:${slug}`}
+                          >
+                            {t.quickOtherInstalls}
+                          </a>
+                        )}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
             )}
             <div class="prose">
               <slot />
             </div>
-            <section class="gcta" aria-labelledby="guide-cta-heading">
+            {guide.previewAgent && (
+              <div class="gpreview">
+                <GuidePreview locale={locale} agent={guide.previewAgent} />
+              </div>
+            )}
+            <section
+              id="guide-install-section"
+              class:list={["gcta", guide.previewAgent && "gcta-after-preview"]}
+              aria-labelledby="guide-cta-heading"
+            >
               <div class="gcta-top">
                 <div>
                   <h2 id="guide-cta-heading">{t.ctaTitle}</h2>
@@ -144,6 +254,7 @@ const toc = [
                 locale={locale}
                 id="guide-install"
                 tone="monolith"
+                npmCommand={guide.quickCommand}
               />
             </section>
             {faqItems.length > 0 && (
@@ -180,7 +291,11 @@ const toc = [
               <ul class="rel-cards">
                 {links.map((entry) => (
                   <li>
-                    <a class="rcard" href={guideRoutes(entry.slug)[locale]}>
+                    <a
+                      class="rcard"
+                      href={guideRoutes(entry.slug)[locale]}
+                      data-guide-nav={`related:${entry.slug}`}
+                    >
                       <span class="k">{t[entry.category]}</span>
                       <h3>{entry.copy[locale].title}</h3>
                       <span class="go">
@@ -191,7 +306,11 @@ const toc = [
                   </li>
                 ))}
               </ul>
-              <a class="tlink" href={guideRoutes()[locale]}>
+              <a
+                class="tlink"
+                href={guideRoutes()[locale]}
+                data-guide-nav="all-guides"
+              >
                 {t.all}
                 <Icon name="arrow" />
               </a>
@@ -501,6 +620,116 @@ const toc = [
   .prose :global(td) {
     color: var(--text-2);
   }
+  .qref {
+    margin: 0 0 36px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background: var(--surface);
+    box-shadow: var(--sh-raised);
+  }
+  .qref-list {
+    margin: 0;
+  }
+  .qref-row {
+    display: grid;
+    grid-template-columns: 128px minmax(0, 1fr);
+    align-items: center;
+    gap: 12px 16px;
+    padding: 13px 16px;
+    border-top: 1px solid var(--border);
+  }
+  .qref-row:first-child {
+    border-top: 0;
+  }
+  .qref-row-search {
+    align-items: start;
+    background: var(--muted-bg);
+  }
+  .qref-row dt {
+    color: var(--muted);
+    font: 600 12px/1.4 var(--sans);
+  }
+  .qref-row-search dt {
+    padding-top: 6px;
+    color: var(--brand-ink);
+  }
+  .qref-row dd {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    margin: 0;
+    min-width: 0;
+  }
+  .qref-cmd-main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+  }
+  .qref-row code {
+    min-width: 0;
+    color: var(--text);
+    font: 500 13px/1.5 var(--mono);
+    overflow-wrap: anywhere;
+  }
+  .qref-note {
+    color: var(--text);
+    font-size: 13.5px;
+    font-weight: 500;
+  }
+  .qref-cp {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--muted-bg);
+    color: var(--text-2);
+    font: 600 11.5px/1 var(--sans);
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color 0.15s,
+      border-color 0.15s,
+      color 0.15s;
+  }
+  .qref-cp:hover {
+    border-color: var(--border-strong);
+    background: var(--side-accent);
+    color: var(--text);
+  }
+  .qref-cp-primary {
+    border-color: transparent;
+    background: var(--btn);
+    color: var(--btn-fg);
+  }
+  .qref-cp-primary:hover {
+    border-color: transparent;
+    background: var(--btn-hover);
+    color: var(--btn-fg);
+  }
+  .qref-alt {
+    align-self: flex-start;
+    color: var(--muted);
+    font: 500 12px/1.4 var(--mono);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  .qref-alt:hover {
+    color: var(--text);
+  }
+  .gpreview {
+    margin-top: 56px;
+  }
+  .gpreview :global(.gp) {
+    margin-bottom: 0;
+  }
   .gcta {
     margin-top: 56px;
     padding: 28px;
@@ -509,6 +738,10 @@ const toc = [
     background: #111115;
     box-shadow: var(--sh-raised);
     color: #f3f2ef;
+    scroll-margin-top: 92px;
+  }
+  .gcta-after-preview {
+    margin-top: 20px;
   }
   .gcta-top {
     display: flex;
@@ -722,6 +955,13 @@ const toc = [
     .ar-preview-btn {
       width: 100%;
       min-height: 48px;
+    }
+    .qref-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 6px;
+    }
+    .qref-row-search dt {
+      padding-top: 0;
     }
     .prose {
       font-size: 15px;
