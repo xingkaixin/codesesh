@@ -455,8 +455,7 @@ preview URLs are explicitly disabled in the generated deployment configuration.
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) is the source of truth. CI runs
 Rust and frontend checks, browser contracts, and native artifact validation. The following commands
 list the workflow's declared checks. Run them in their job order.
-Lines containing `${{ matrix.* }}` are CI templates: locally use `pnpm package:artifact` and `pnpm test:e2e`.
-`verify-set` needs artifacts collected from all four runners:
+Lines containing `${{ matrix.* }}` are CI templates: locally use `pnpm package:artifact` and `pnpm test:e2e`:
 
 <!-- repo-fact:ci-commands:start -->
 
@@ -483,7 +482,6 @@ node scripts/rust/pack.mjs ${{ matrix.target }} target/release/${{ matrix.execut
 node scripts/rust/smoke.mjs --contracts
 pnpm exec playwright install --with-deps --only-shell chromium
 pnpm exec playwright test --shard=${{ matrix.shard }}/2
-node scripts/rust/verify-set.mjs
 ```
 
 <!-- repo-fact:ci-commands:end -->
@@ -504,10 +502,11 @@ pnpm bench:perf -- --cold --react-profile --target heaviest --navigation direct
 
 ### CI and release boundaries
 
-Frontend, contract, coverage, documentation, and the complete Rust suite run once on Linux / Node 24.
-All four native targets compile and run platform-dependent checks: filesystem discovery, migration,
-watchers, SQLite persistence, native services, process lifecycle, and packaging. macOS and Windows
-use `pnpm test:rust:platform`; npm installation is verified on Node 22.0.0 and Node 24 for each target.
+Frontend, contract, documentation, and the complete Rust suite run once on Linux / Node 24.
+In CI, Linux and Windows run native packaging, process lifecycle checks, and npm installation checks
+on Node 22.0.0 and Node 24; macOS arm64 and Windows x64 run Clippy and `pnpm test:rust:platform`
+when Rust or build configuration changes. Release builds, packages, smoke-tests, and runs
+`scripts/rust/verify-set.mjs` across all four native targets.
 See [the test policy](docs/engineering/testing.md) for the platform selection. Legacy Node differential suites
 have been retired. The pinned Node package remains available only for manual performance benchmarks.
 

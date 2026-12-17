@@ -13,5 +13,6 @@
 完整 CI 矩阵以 `.github/workflows/ci.yml` 为事实源；以下记录跨平台设计的取舍理由：
 
 - **仅改文档时跳过重任务**：过滤写在 `changes` job 上，不用 `paths-ignore`（工作流被跳过时必需检查不会上报，PR 会卡死）；必需检查只配置汇总的 `CI OK`。
-- **原生平台子集（`pnpm test:rust:platform`）**：纯逻辑由 Linux 全量套件验证；macOS arm64 与 Windows x64 仅运行存在 OS 差异的测试子集（文件元数据、监听、权限、锁、原子替换、SQLite、子进程与 Hub/Worker 恢复）；代码无 CPU 架构分支，故 macOS x64 不重复跑 Clippy 与平台单测。改名或新增平台相关模块时，须同步 `package.json` 的过滤条件。
+- **原生平台子集（`pnpm test:rust:platform`）**：纯逻辑由 Linux 全量套件验证；macOS arm64 与 Windows x64 仅在改动 Rust 或构建配置时运行存在 OS 差异的测试子集（文件元数据、监听、权限、锁、原子替换、SQLite、子进程与 Hub/Worker 恢复）；代码无 CPU 架构分支，故 macOS x64 不重复跑 Clippy 与平台单测。改名或新增平台相关模块时，须同步 `package.json` 的过滤条件。
+- **CI 与 Release 的 macOS 分工**：日常 CI 仅保留 `rust-platform` 单个 `macos-latest` runner，避免排队超时；原生打包与 Node 22 安装验收在 CI 覆盖 Linux 与 Windows，macOS 双架构制品打包、安装验收与四目标 `verify-set` 统一在 Release 工作流执行。
 - **LTO 分工**：CI 产物不发布，关闭 LTO 加速；Release 工作流构建 thin LTO 二进制并执行四目标安装与后端契约验收。

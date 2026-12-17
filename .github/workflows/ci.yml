@@ -36,6 +36,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      rust: ${{ steps.filter.outputs.rust }}
     steps:
       - id: filter
         env:
@@ -45,11 +46,20 @@ jobs:
         # The compare API truncates at 300 files, so a list that long proves nothing.
         run: |
           files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" --jq '.files[].filename') || files=
-          if [ -z "$files" ] || [ "$(wc -l <<<"$files")" -ge 300 ] ||
-            grep -qvE '^(docs/.*|[^/]+\.md|LICENSE)$' <<<"$files"; then
+          if [ -z "$files" ] || [ "$(wc -l <<<"$files")" -ge 300 ]; then
+            echo code=true >>"$GITHUB_OUTPUT"
+            echo rust=true >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if grep -qvE '^(docs/.*|[^/]+\.md|LICENSE)$' <<<"$files"; then
             echo code=true >>"$GITHUB_OUTPUT"
           else
             echo code=false >>"$GITHUB_OUTPUT"
+          fi
+          if grep -qE '^(crates/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|package\.json$|\.github/workflows/ci\.yml$)' <<<"$files"; then
+            echo rust=true >>"$GITHUB_OUTPUT"
+          else
+            echo rust=false >>"$GITHUB_OUTPUT"
           fi
 
   docs:
@@ -66,13 +76,10 @@ jobs:
       - run: node scripts/check-docs-facts.mjs
 
   installer:
-    name: Installer (${{ matrix.os }})
+    name: Installer
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    strategy:
-      matrix:
-        os: [ubuntu-22.04, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -167,7 +174,7 @@ jobs:
   rust-platform:
     name: Rust checks (${{ matrix.target }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -203,19 +210,13 @@ jobs:
       - name: Verify platform-dependent Rust behavior
         run: npm run test:rust:platform
 
-  native:
+  # macOS packaging and the four-target release set run in Release to avoid macOS runner queue timeouts in CI.
+  native-windows:
     name: Native (${{ matrix.target }})
     needs: web-assets
     strategy:
-      fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            executable: codesesh
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            executable: codesesh
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             executable: codesesh.exe
@@ -321,17 +322,13 @@ jobs:
   # Node 24 installs run in the native jobs; this covers the minimum version on a clean runner.
   package-smoke:
     name: Native npm install (${{ matrix.target }}, Node 22.0.0)
-    needs: [native, native-linux]
+    needs: [native-linux, native-windows]
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
@@ -347,34 +344,6 @@ jobs:
           path: artifacts/rust-packaging/${{ matrix.target }}
       - run: node scripts/rust/smoke.mjs --contracts
 
-  rust-release-set:
-    name: Verify native release set
-    needs: [native, native-linux]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: native-*
-          path: artifacts/native-targets
-      - name: Assemble verification directories
-        run: |
-          mkdir -p artifacts/rust-packaging
-          for directory in artifacts/native-targets/native-*; do
-            mv "$directory" "artifacts/rust-packaging/${directory##*/native-}"
-          done
-      - run: node scripts/rust/verify-set.mjs
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: native-release-set
-          path: artifacts/rust-packaging/release-set.json
-          if-no-files-found: error
-          retention-days: 7
-
   # The one check to mark as required: it also passes when docs-only changes skip the jobs above.
   ci-ok:
     name: CI OK
@@ -387,11 +356,10 @@ jobs:
       - web-assets
       - rust-linux
       - rust-platform
-      - native
+      - native-windows
       - native-linux
       - e2e
       - package-smoke
-      - rust-release-set
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
