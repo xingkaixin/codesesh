@@ -33,6 +33,7 @@ function WireframePreview() {
 
 export function EmptyState({
   icon,
+  illustration,
   title,
   tone = "neutral",
   variant = "icon",
@@ -42,6 +43,7 @@ export function EmptyState({
   ...rest
 }: Omit<ComponentProps<"div">, "title"> & {
   icon?: ReactNode;
+  illustration?: ReactNode;
   title: ReactNode;
   tone?: "neutral" | "error";
   variant?: "icon" | "wireframe" | "mini";
@@ -93,6 +95,8 @@ export function EmptyState({
     >
       {variant === "wireframe" ? (
         <WireframePreview />
+      ) : illustration ? (
+        <div className="mb-1 flex items-center justify-center">{illustration}</div>
       ) : icon ? (
         <span
           aria-hidden="true"

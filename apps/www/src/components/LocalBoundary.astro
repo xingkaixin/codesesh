@@ -4,6 +4,7 @@ import type { Locale } from "../data/landing";
 import { sections } from "../data/sections";
 import HeadingText from "./HeadingText.astro";
 import Icon from "./Icon.astro";
+import TactileIcon, { type TactileIconName } from "./TactileIcon.astro";
 
 interface Props {
   locale: Locale;
@@ -12,7 +13,12 @@ interface Props {
 const { locale } = Astro.props;
 const t = experience[locale];
 const s = sections[locale].local;
-const nodeIcons = ["file", "scan", "database", "monitor"] as const;
+const nodeIcons: TactileIconName[] = [
+  "vault",
+  "active-cal",
+  "token-coin",
+  "alias-pen",
+];
 ---
 
 <section id="local" class="sec" aria-labelledby="local-heading">
@@ -45,9 +51,15 @@ const nodeIcons = ["file", "scan", "database", "monitor"] as const;
                   <span class="pk" />
                 </li>
               )}
-              <li class:list={["node", index === s.chain.length - 1 && "web"]}>
+              <li
+                class:list={["node", index === s.chain.length - 1 && "web"]}
+                data-tactile-host
+              >
                 <span class="node-ic">
-                  <Icon name={nodeIcons[index]!} />
+                  <TactileIcon
+                    name={nodeIcons[index]!}
+                    idPrefix={`lb-${index}`}
+                  />
                 </span>
                 <div class="node-t">{title}</div>
                 <div class="node-s">{sub}</div>
@@ -110,7 +122,7 @@ const nodeIcons = ["file", "scan", "database", "monitor"] as const;
   }
   .chain {
     display: flex;
-    align-items: center;
+    align-items: stretch;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -118,21 +130,29 @@ const nodeIcons = ["file", "scan", "database", "monitor"] as const;
   .node {
     flex: 1 1 0;
     min-width: 0;
-    padding: 18px;
+    padding: 16px 16px 18px;
     border: 1px solid var(--border);
     border-radius: 16px;
     background: var(--surface);
     box-shadow: var(--sh-raised);
+    transition:
+      border-color 0.18s var(--ease-out),
+      transform 0.2s var(--ease-out);
+  }
+  .node:hover {
+    border-color: var(--brand-line);
+    transform: translateY(-2px);
   }
   .node-ic {
     display: grid;
     place-items: center;
-    width: 36px;
-    height: 36px;
-    margin-bottom: 14px;
-    border-radius: 11px;
-    background: var(--brand-soft);
-    color: var(--brand-ink);
+    width: 78px;
+    height: 76px;
+    margin: 0 0 10px -8px;
+  }
+  .node-ic :global(.ti-obj) {
+    transform: scale(0.72);
+    transform-origin: center;
   }
   .node-t {
     font-size: 14.5px;
@@ -148,16 +168,16 @@ const nodeIcons = ["file", "scan", "database", "monitor"] as const;
     background: var(--ink);
     color: var(--ink-fg);
   }
+  .node.web:hover {
+    border-color: var(--brand);
+  }
   .node.web .node-s {
     color: color-mix(in oklab, var(--ink-fg) 72%, transparent);
-  }
-  .node.web .node-ic {
-    background: var(--brand);
-    color: #fff;
   }
   .conn {
     position: relative;
     flex: 0 0 48px;
+    align-self: center;
     height: 2px;
     background: repeating-linear-gradient(
       to right,

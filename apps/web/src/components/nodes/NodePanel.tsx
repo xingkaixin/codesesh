@@ -5,8 +5,10 @@ import { t } from "../../i18n/translate";
 import { createPairingToken, setSourceIgnored } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
 import { MoreHorizontal, Plug } from "../ui/icons";
+import { EmptyState } from "../ui/empty-state";
 import { Menu } from "../ui/popup-menu";
 import { BusyButtonLabel } from "../ui/stable-button-label";
+import { NodeMapIllustration } from "../ui/tactile-icons";
 import { NodeDialog, nodeButton, nodePrimary } from "./NodeDialog";
 import { NodeActions, type NodeAction } from "./NodeActions";
 import { CollectionSources } from "../CollectionStatus";
@@ -103,9 +105,11 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
         </div>
       )}
       {query.isSuccess && nodes.length === 0 && (
-        <p className="py-8 text-center text-sm text-[var(--console-muted)]">
-          {t("No Workers paired. Create a token to connect your first machine.")}
-        </p>
+        <EmptyState
+          illustration={<NodeMapIllustration />}
+          title={t("No Workers paired. Create a token to connect your first machine.")}
+          className="mt-4"
+        />
       )}
       {selected && (
         <div

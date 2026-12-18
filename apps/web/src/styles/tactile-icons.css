@@ -1,0 +1,730 @@
+:root {
+  --tactile-cut: #ffffff;
+  --tactile-shadow:
+    drop-shadow(0 2px 3.5px rgba(22, 22, 26, 0.1)) drop-shadow(0 5px 11px rgba(22, 22, 26, 0.055));
+  --tactile-shadow-hover:
+    drop-shadow(0 5px 9px rgba(22, 22, 26, 0.14)) drop-shadow(0 12px 20px rgba(22, 22, 26, 0.08));
+  --tactile-ease-spring: cubic-bezier(0.22, 1.28, 0.36, 1);
+  --tactile-ease-page: cubic-bezier(0.32, 0.72, 0.22, 1);
+}
+
+.dark {
+  --tactile-cut: #ebe9e2;
+  --tactile-shadow:
+    drop-shadow(0 3px 6px rgba(0, 0, 0, 0.55)) drop-shadow(0 8px 18px rgba(0, 0, 0, 0.35));
+  --tactile-shadow-hover:
+    drop-shadow(0 6px 12px rgba(0, 0, 0, 0.68)) drop-shadow(0 16px 28px rgba(0, 0, 0, 0.48));
+}
+
+/* =====================================================================
+   Set A: Die-cut interactive stickers
+   ===================================================================== */
+[data-tactile-sticker] {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  will-change: transform;
+  filter: var(--tactile-shadow);
+  transition:
+    transform 260ms var(--tactile-ease-spring),
+    filter 240ms var(--ease-out);
+}
+
+[data-tactile-sticker] svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+/* A1: Resume terminal bubble */
+[data-tactile-sticker="resume"] {
+  width: 78px;
+  height: 55px;
+  transform: rotate(5.5deg);
+}
+
+[data-tactile-resume-text] {
+  font-family: var(--font-mono);
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  transition:
+    transform 220ms var(--ease-out),
+    opacity 180ms ease;
+}
+
+[data-tactile-resume-caret] {
+  opacity: 0;
+  transform: translateX(-3px);
+  transition:
+    opacity 140ms ease,
+    transform 200ms var(--ease-out);
+}
+
+[data-tactile-resume-ret] {
+  opacity: 0;
+  transform: translateX(-4px);
+  transition:
+    opacity 180ms ease,
+    transform 220ms var(--ease-out);
+}
+
+@keyframes tactile-caret-blink {
+  0%,
+  38%,
+  100% {
+    opacity: 1;
+  }
+  58%,
+  78% {
+    opacity: 0.16;
+  }
+}
+
+[data-tactile-trigger]:hover [data-tactile-sticker="resume"],
+[data-tactile-trigger]:focus-visible [data-tactile-sticker="resume"],
+[data-tactile-trigger][data-hovered="true"] [data-tactile-sticker="resume"] {
+  transform: translateY(-2px) scale(1.14) rotate(3.6deg);
+  filter: var(--tactile-shadow-hover);
+}
+
+[data-tactile-trigger]:hover [data-tactile-resume-text],
+[data-tactile-trigger]:focus-visible [data-tactile-resume-text],
+[data-tactile-trigger][data-hovered="true"] [data-tactile-resume-text] {
+  transform: translateX(3.5px);
+  opacity: 0.62;
+}
+
+[data-tactile-trigger]:hover [data-tactile-resume-caret],
+[data-tactile-trigger]:focus-visible [data-tactile-resume-caret],
+[data-tactile-trigger][data-hovered="true"] [data-tactile-resume-caret] {
+  opacity: 1;
+  transform: translateX(0);
+  animation: tactile-caret-blink 1.05s ease-in-out 130ms infinite;
+}
+
+[data-tactile-trigger]:hover [data-tactile-resume-ret],
+[data-tactile-trigger]:focus-visible [data-tactile-resume-ret],
+[data-tactile-trigger][data-hovered="true"] [data-tactile-resume-ret] {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+/* A2: Replay 3D page-turning notebook */
+[data-tactile-sticker="replay"] {
+  width: 64px;
+  height: 56px;
+}
+
+[data-tactile-nb-backing] {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+[data-tactile-nb-body] {
+  display: block;
+  position: relative;
+  width: 52px;
+  height: 45px;
+  background: linear-gradient(180deg, #352e2a 0%, #221d1a 100%);
+  border-radius: 8px;
+  padding: 2px 2px 3px 2px;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
+}
+
+[data-tactile-nb-ribbon] {
+  display: block;
+  position: absolute;
+  left: 50%;
+  bottom: -4px;
+  width: 4.5px;
+  height: 6px;
+  transform: translateX(-50%);
+  background: linear-gradient(180deg, #e8622e 0%, #b4441a 100%);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 76%, 0 100%);
+  z-index: 1;
+}
+
+[data-tactile-nb-spread] {
+  display: block;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  perspective: 220px;
+  transform-style: preserve-3d;
+  z-index: 2;
+}
+
+[data-tactile-nb-page] {
+  display: block;
+  position: absolute;
+  top: 0;
+  width: 50%;
+  height: 100%;
+  background-color: #f9f7f2;
+  overflow: hidden;
+}
+
+[data-tactile-nb-page="left"] {
+  left: 0;
+  border-radius: 5.5px 3px 2.5px 5.5px;
+  box-shadow: inset -4px 0 5px -2px rgba(56, 44, 34, 0.15);
+}
+
+[data-tactile-nb-page="right"] {
+  right: 0;
+  border-radius: 3px 5.5px 5.5px 2.5px;
+  box-shadow: inset 4px 0 5px -2px rgba(56, 44, 34, 0.15);
+}
+
+[data-tactile-nb-leaf] {
+  display: block;
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 50%;
+  height: 100%;
+  transform-origin: left center;
+  transform-style: preserve-3d;
+  transform: rotateY(0deg);
+  transition: transform 320ms var(--tactile-ease-page);
+  will-change: transform;
+  z-index: 5;
+}
+
+[data-tactile-nb-face] {
+  display: block;
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  background-color: #f9f7f2;
+  overflow: hidden;
+}
+
+[data-tactile-nb-face="front"] {
+  border-radius: 3px 5.5px 5.5px 2.5px;
+  box-shadow: inset 4px 0 5px -2px rgba(56, 44, 34, 0.15);
+}
+
+[data-tactile-nb-face="back"] {
+  transform: rotateY(180deg);
+  border-radius: 5.5px 3px 2.5px 5.5px;
+  box-shadow: inset -4px 0 5px -2px rgba(56, 44, 34, 0.15);
+}
+
+[data-tactile-nb-spine] {
+  display: block;
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-0.5px);
+  background: linear-gradient(
+    180deg,
+    rgba(52, 44, 36, 0.24) 0%,
+    rgba(52, 44, 36, 0.12) 50%,
+    rgba(52, 44, 36, 0.26) 100%
+  );
+  z-index: 6;
+}
+
+[data-tactile-trigger]:hover [data-tactile-sticker="replay"],
+[data-tactile-trigger]:focus-visible [data-tactile-sticker="replay"],
+[data-tactile-trigger][data-hovered="true"] [data-tactile-sticker="replay"] {
+  transform: translateY(-2px) scale(1.15) rotate(-1.8deg);
+  filter: var(--tactile-shadow-hover);
+}
+
+[data-tactile-trigger]:hover [data-tactile-nb-leaf],
+[data-tactile-trigger]:focus-visible [data-tactile-nb-leaf],
+[data-tactile-trigger][data-hovered="true"] [data-tactile-nb-leaf] {
+  transform: rotateY(-180deg);
+}
+
+/* A3: Query bubble + badge */
+[data-tactile-sticker="query"] {
+  width: 78px;
+  height: 58px;
+  transform: rotate(-2.5deg);
+}
+
+[data-tactile-q-idle] {
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+  transition:
+    opacity 170ms var(--ease-out),
+    transform 210ms var(--ease-out);
+}
+
+[data-tactile-q-hits] {
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  transform: scale(0.75);
+  transition:
+    opacity 190ms var(--ease-out),
+    transform 230ms var(--ease-out);
+}
+
+[data-tactile-q-bar] {
+  transform-box: fill-box;
+  transform-origin: left center;
+}
+
+@keyframes tactile-q-pulse {
+  0%,
+  100% {
+    transform: scaleX(1);
+    opacity: 0.72;
+  }
+  30% {
+    transform: scaleX(1.14);
+    opacity: 1;
+  }
+  60% {
+    transform: scaleX(1);
+    opacity: 0.72;
+  }
+}
+
+[data-tactile-q-badge] {
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  transform: scale(0.62) rotate(-20deg);
+  transition:
+    opacity 160ms var(--ease-out),
+    transform 270ms var(--tactile-ease-spring);
+}
+
+[data-tactile-trigger]:hover [data-tactile-sticker="query"],
+[data-tactile-trigger]:focus-visible [data-tactile-sticker="query"],
+[data-tactile-trigger][data-hovered="true"] [data-tactile-sticker="query"] {
+  transform: translateY(-2px) scale(1.14) rotate(-4.5deg);
+  filter: var(--tactile-shadow-hover);
+}
+
+[data-tactile-trigger]:hover [data-tactile-q-idle],
+[data-tactile-trigger]:focus-visible [data-tactile-q-idle],
+[data-tactile-trigger][data-hovered="true"] [data-tactile-q-idle] {
+  opacity: 0;
+  transform: scale(0.68) rotate(18deg);
+}
+
+[data-tactile-trigger]:hover [data-tactile-q-hits],
+[data-tactile-trigger]:focus-visible [data-tactile-q-hits],
+[data-tactile-trigger][data-hovered="true"] [data-tactile-q-hits] {
+  opacity: 1;
+  transform: scale(1);
+}
+
+[data-tactile-trigger]:hover [data-tactile-q-bar="1"],
+[data-tactile-trigger]:focus-visible [data-tactile-q-bar="1"] {
+  animation: tactile-q-pulse 1.15s ease-in-out 140ms infinite;
+}
+
+[data-tactile-trigger]:hover [data-tactile-q-bar="2"],
+[data-tactile-trigger]:focus-visible [data-tactile-q-bar="2"] {
+  animation: tactile-q-pulse 1.15s ease-in-out 300ms infinite;
+}
+
+[data-tactile-trigger]:hover [data-tactile-q-bar="3"],
+[data-tactile-trigger]:focus-visible [data-tactile-q-bar="3"] {
+  animation: tactile-q-pulse 1.15s ease-in-out 460ms infinite;
+}
+
+[data-tactile-trigger]:hover [data-tactile-q-badge],
+[data-tactile-trigger]:focus-visible [data-tactile-q-badge],
+[data-tactile-trigger][data-hovered="true"] [data-tactile-q-badge] {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+/* A4: Pair Worker plug + sparks */
+[data-tactile-pair-stage] {
+  position: relative;
+  width: 78px;
+  height: 60px;
+  display: inline-grid;
+  place-items: center;
+}
+
+[data-tactile-sticker="pair"] {
+  width: 78px;
+  height: 60px;
+}
+
+[data-tactile-pair-sparks] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  transform: translateY(0) scale(1) rotate(0deg);
+  transition: transform 260ms var(--tactile-ease-spring);
+}
+
+[data-tactile-spark-ray] {
+  stroke: var(--brand);
+  stroke-width: 2.9;
+  stroke-linecap: round;
+  opacity: 0;
+}
+
+[data-tactile-pair-led] {
+  transition: fill 180ms ease;
+}
+
+[data-tactile-trigger]:hover [data-tactile-sticker="pair"],
+[data-tactile-trigger]:focus-visible [data-tactile-sticker="pair"],
+[data-tactile-trigger][data-hovered="true"] [data-tactile-sticker="pair"] {
+  transform: translateY(-2px) scale(1.14) rotate(-2deg);
+  filter: var(--tactile-shadow-hover);
+}
+
+[data-tactile-trigger]:hover [data-tactile-pair-sparks],
+[data-tactile-trigger]:focus-visible [data-tactile-pair-sparks],
+[data-tactile-trigger][data-hovered="true"] [data-tactile-pair-sparks] {
+  transform: translateY(-2px) scale(1.14) rotate(-2deg);
+}
+
+[data-tactile-trigger]:hover [data-tactile-pair-led],
+[data-tactile-trigger]:focus-visible [data-tactile-pair-led],
+[data-tactile-trigger][data-hovered="true"] [data-tactile-pair-led] {
+  fill: var(--positive);
+}
+
+/* =====================================================================
+   Set B: Miniature Animated Objects (112x108 base scaled smoothly)
+   ===================================================================== */
+[data-tactile-object] {
+  position: relative;
+  width: 112px;
+  height: 108px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+[data-tactile-object] svg {
+  overflow: visible;
+  display: block;
+}
+
+/* B2: Token Coin */
+[data-tactile-coin-shadow] {
+  position: absolute;
+  left: 59px;
+  top: 87px;
+  width: 36px;
+  height: 8px;
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(138, 72, 22, 0.28) 0%,
+    rgba(138, 72, 22, 0) 72%
+  );
+  transform-origin: center;
+  pointer-events: none;
+}
+
+[data-tactile-coin-scene] {
+  position: absolute;
+  left: 55px;
+  top: 46px;
+  width: 44px;
+  height: 44px;
+  perspective: 360px;
+  pointer-events: none;
+}
+
+[data-tactile-coin-3d] {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+[data-tactile-coin-layer] {
+  position: absolute;
+  inset: 0;
+  width: 44px;
+  height: 44px;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+[data-tactile-coin-edge] {
+  position: absolute;
+  left: 1.5px;
+  top: 1.5px;
+  width: 41px;
+  height: 41px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #ffd1a6 0%, #d4692b 42%, #f9c896 72%, #9a3f14 100%);
+}
+
+[data-tactile-coin-layer="front"] {
+  transform: translateZ(2.4px);
+}
+
+[data-tactile-coin-layer="back"] {
+  transform: rotateY(180deg) translateZ(2.4px);
+}
+
+/* B3: Worker Passport + Stamp */
+[data-tactile-pass] {
+  position: relative;
+  width: 112px;
+  height: 108px;
+  perspective: 520px;
+}
+
+[data-tactile-pass-book] {
+  position: absolute;
+  left: 56px;
+  top: 17px;
+  width: 52px;
+  height: 74px;
+  transform-style: preserve-3d;
+  transform-origin: left center;
+  transform: translateX(-26px) rotate(-7.5deg);
+  transition: transform 420ms cubic-bezier(0.22, 0.85, 0.28, 1);
+}
+
+[data-tactile-pass][data-open="true"] [data-tactile-pass-book] {
+  transform: translateX(0px) rotate(-3deg);
+}
+
+[data-tactile-pass-right] {
+  position: absolute;
+  inset: 0;
+  width: 52px;
+  height: 74px;
+  border-radius: 2px 6px 6px 2px;
+  background: linear-gradient(155deg, #6b3822 0%, #3d1d11 100%);
+  padding: 2.5px 2.5px 3.5px 1px;
+  box-shadow:
+    0 5px 12px rgba(20, 20, 25, 0.22),
+    0 1px 2px rgba(20, 20, 25, 0.14);
+}
+
+[data-tactile-pass-page] {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #eae6dc 0%, #ffffff 15%, #faf9f5 100%);
+  border-radius: 1px 4px 4px 1px;
+  position: relative;
+  overflow: hidden;
+  box-shadow: inset 0 -1.5px 0 #d5d0c4;
+}
+
+[data-tactile-pass-leaf] {
+  position: absolute;
+  inset: 0;
+  width: 52px;
+  height: 74px;
+  transform-origin: left center;
+  transform-style: preserve-3d;
+  transform: rotateY(0deg);
+  transition: transform 440ms cubic-bezier(0.22, 0.85, 0.28, 1);
+}
+
+[data-tactile-pass][data-open="true"] [data-tactile-pass-leaf] {
+  transform: rotateY(-174deg);
+}
+
+[data-tactile-pass-face] {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+[data-tactile-pass-face="inside"] {
+  transform: rotateY(180deg);
+  border-radius: 6px 2px 2px 6px;
+  background: linear-gradient(205deg, #6b3822 0%, #3d1d11 100%);
+  padding: 2.5px 1px 3.5px 2.5px;
+  box-shadow:
+    0 5px 12px rgba(20, 20, 25, 0.18),
+    0 1px 2px rgba(20, 20, 25, 0.12);
+}
+
+[data-tactile-pass-face="inside"] [data-tactile-pass-page] {
+  background: linear-gradient(270deg, #eae6dc 0%, #ffffff 15%, #faf9f5 100%);
+  border-radius: 4px 1px 1px 4px;
+}
+
+[data-tactile-pass-ink] {
+  opacity: 0;
+  transform: scale(1.06);
+  transform-origin: center;
+  transition:
+    opacity 90ms ease-out,
+    transform 140ms ease-out;
+}
+
+[data-tactile-pass][data-stamped="true"] [data-tactile-pass-ink] {
+  opacity: 1;
+  transform: scale(1);
+}
+
+[data-tactile-pass-rubber] {
+  position: absolute;
+  left: 57px;
+  top: 12px;
+  width: 48px;
+  height: 54px;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(18px, -28px) scale(0.86) rotate(12deg);
+  transform-origin: center bottom;
+  transition:
+    transform 220ms cubic-bezier(0.22, 0.9, 0.3, 1),
+    opacity 160ms ease;
+  z-index: 5;
+}
+
+[data-tactile-pass][data-stamp="hover"] [data-tactile-pass-rubber] {
+  opacity: 1;
+  transform: translate(3px, -6px) scale(1) rotate(5deg);
+}
+
+[data-tactile-pass][data-stamp="press"] [data-tactile-pass-rubber] {
+  opacity: 1;
+  transform: translate(1px, 6px) scale(0.97, 0.94) rotate(0deg);
+  transition:
+    transform 120ms cubic-bezier(0.35, 0, 0.25, 1),
+    opacity 120ms ease;
+}
+
+[data-tactile-pass][data-stamp="lift"] [data-tactile-pass-rubber] {
+  opacity: 0;
+  transform: translate(14px, -22px) scale(0.9) rotate(8deg);
+  transition:
+    transform 240ms cubic-bezier(0.2, 0.8, 0.3, 1),
+    opacity 210ms ease;
+}
+
+/* B4: Node Map pushpin + ripple */
+[data-tactile-map-pin] {
+  transform-box: fill-box;
+  transform-origin: 35% 95%;
+}
+
+[data-tactile-map][data-dropping="true"] [data-tactile-map-pin] {
+  animation: tactile-pin-drop 620ms cubic-bezier(0.22, 0.85, 0.32, 1) forwards;
+}
+
+@keyframes tactile-pin-drop {
+  0% {
+    transform: translate(0px, 0px);
+  }
+  28% {
+    transform: translate(3.5px, -11px);
+  }
+  54% {
+    transform: translate(0px, 1px);
+  }
+  72% {
+    transform: translate(0.8px, -2.5px);
+  }
+  100% {
+    transform: translate(0px, 0px);
+  }
+}
+
+[data-tactile-map-ripple] {
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+}
+
+[data-tactile-map][data-dropping="true"] [data-tactile-map-ripple] {
+  animation: tactile-map-ripple 540ms ease-out 310ms forwards;
+}
+
+@keyframes tactile-map-ripple {
+  0% {
+    opacity: 0.92;
+    transform: scale(0.35);
+    stroke-width: 2.5px;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.85);
+    stroke-width: 0.7px;
+  }
+}
+
+/* B6: Activity Calendar */
+[data-tactile-cal-circle] {
+  stroke-dasharray: 86;
+  stroke-dashoffset: 0;
+}
+
+[data-tactile-cal][data-drawing="true"] [data-tactile-cal-circle] {
+  animation: tactile-draw-circle 540ms cubic-bezier(0.24, 0.88, 0.32, 1) forwards;
+}
+
+@keyframes tactile-draw-circle {
+  0% {
+    stroke-dashoffset: 86;
+    opacity: 0.7;
+  }
+  12% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+[data-tactile-cal-hit] {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+[data-tactile-cal][data-drawing="true"] [data-tactile-cal-hit] {
+  animation: tactile-date-pop 420ms ease-out 100ms;
+}
+
+@keyframes tactile-date-pop {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.22);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-tactile-resume-caret],
+  [data-tactile-q-bar],
+  [data-tactile-map][data-dropping="true"] [data-tactile-map-pin],
+  [data-tactile-map][data-dropping="true"] [data-tactile-map-ripple],
+  [data-tactile-cal][data-drawing="true"] [data-tactile-cal-circle],
+  [data-tactile-cal][data-drawing="true"] [data-tactile-cal-hit] {
+    animation: none !important;
+  }
+
+  [data-tactile-sticker],
+  [data-tactile-nb-leaf],
+  [data-tactile-pass-book],
+  [data-tactile-pass-leaf],
+  [data-tactile-pass-rubber] {
+    transition-duration: 100ms !important;
+  }
+}

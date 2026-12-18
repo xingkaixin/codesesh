@@ -238,3 +238,15 @@ it("updates preview selection when hovering or focusing another result", () => {
   );
   expect(within(preview).getByRole("heading", { level: 3, name: "Session s2" })).toBeTruthy();
 });
+
+it("applies quick filters from empty-state tactile stickers", () => {
+  const onChangeFilters = vi.fn();
+  renderPanel({ status: "loaded", results: [] }, { query: "", onChangeFilters });
+
+  fireEvent.click(screen.getByRole("button", { name: "File edits" }));
+  expect(onChangeFilters).toHaveBeenCalledOnce();
+  const updater = onChangeFilters.mock.calls[0]![0] as (
+    current: Record<string, unknown>,
+  ) => Record<string, unknown>;
+  expect(updater({ agent: "codex" })).toEqual({ agent: "codex", fileKind: "edit" });
+});
