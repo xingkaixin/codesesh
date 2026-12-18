@@ -22,7 +22,6 @@ export function NodeDialog({
   busy = false,
   wide = false,
   closeRequested = false,
-  headerAction,
 }: {
   title: string;
   description?: string;
@@ -31,7 +30,6 @@ export function NodeDialog({
   busy?: boolean;
   wide?: boolean;
   closeRequested?: boolean;
-  headerAction?: ReactNode;
 }) {
   const [open, setOpen] = useState(true);
   return (
@@ -59,7 +57,6 @@ export function NodeDialog({
               ) : null}
             </div>
             <div className="ml-auto flex items-center gap-2">
-              {headerAction}
               <Dialog.Close
                 disabled={busy}
                 aria-label={t("Close")}

@@ -119,14 +119,20 @@ export function CollectionSources({
           {t("Last reported state; Worker status may have changed.")}
         </p>
       )}
-      {visible.length > 0 && <ul className="divide-y divide-border">{visible.map(row)}</ul>}
+      {visible.length > 0 && (
+        <ul className="[&>li+li]:relative [&>li+li]:before:pointer-events-none [&>li+li]:before:absolute [&>li+li]:before:top-0 [&>li+li]:before:right-0 [&>li+li]:before:left-8 [&>li+li]:before:h-px [&>li+li]:before:bg-[var(--console-border)]">
+          {visible.map(row)}
+        </ul>
+      )}
       {absent.length > 0 && (
         <details className="mt-2 border-t border-border pt-3 text-xs text-muted-foreground">
           <summary className="cursor-pointer tabular-nums">
             {t("Not discovered · {0}", [absent.length])}
           </summary>
           <p className="mt-2">{t("No records found in the configured source locations.")}</p>
-          <ul className="mt-1 divide-y divide-border">{absent.map(row)}</ul>
+          <ul className="mt-1 [&>li+li]:relative [&>li+li]:before:pointer-events-none [&>li+li]:before:absolute [&>li+li]:before:top-0 [&>li+li]:before:right-0 [&>li+li]:before:left-8 [&>li+li]:before:h-px [&>li+li]:before:bg-[var(--console-border)]">
+            {absent.map(row)}
+          </ul>
         </details>
       )}
       {entries.length === 0 && (
