@@ -7,7 +7,7 @@ import { formatCompact, formatInt } from "../../lib/format";
 import { cn } from "../../lib/utils";
 import { AgentIcon } from "../AgentIcon";
 import { EmptyState } from "../ui/empty-state";
-import { CheckCircle2 } from "../ui/icons";
+import { TokenCoinIllustration } from "../ui/tactile-icons";
 import { StableSwapLabel } from "../ui/stable-button-label";
 import { PricingRuleEditor } from "./PricingRuleEditor";
 
@@ -35,7 +35,7 @@ export function PricingUnmatchedTab({
   if (unmatchedModels.length === 0) {
     return (
       <EmptyState
-        icon={<CheckCircle2 className="size-5" aria-hidden="true" />}
+        illustration={<TokenCoinIllustration />}
         title={t("All models in range are priced")}
       >
         <p className="text-[11px]">{emptySummary}</p>

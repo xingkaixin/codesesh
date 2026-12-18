@@ -13,7 +13,7 @@ import { cn } from "../../lib/utils";
 import { ChartKeyboardList } from "../ui/chart-keyboard-list";
 import { ChartTooltip, type ChartTooltipPointer } from "../ui/chart-tooltip";
 import { EmptyState } from "../ui/empty-state";
-import { Clock3 } from "../ui/icons";
+import { ActiveCalendarIllustration } from "../ui/tactile-icons";
 import { Panel } from "../ui/panel";
 
 const PLOT_HEIGHT = 240;
@@ -127,12 +127,11 @@ export function OverviewDailyTokens({
 
       <div className="px-[18px] pb-[18px]">
         {count === 0 ? (
-          <div className="py-10">
+          <div className="py-6">
             <EmptyState
-              variant="mini"
-              icon={<Clock3 aria-hidden="true" className="size-3.5" />}
+              illustration={<ActiveCalendarIllustration />}
               title={t("No usage data")}
-              className="mx-auto max-w-xs"
+              className="mx-auto max-w-sm"
             />
           </div>
         ) : (

@@ -8,7 +8,7 @@ import { useNodes } from "../../hooks/useNodes";
 import { SourceBadge, sourceName } from "../nodes/SourceBadge";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
-import type { Dispatch, SetStateAction } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import { Link } from "react-router-dom";
 import { formatCompact, formatInt, formatRelativeTime, formatUsd } from "../../lib/format";
 import { resolveProjectDisplayName } from "../../lib/projects";
@@ -20,7 +20,8 @@ import { cn } from "../../lib/utils";
 import { BUTTON_OUTLINE_CLASS, BUTTON_PRIMARY_CLASS } from "../ui/dialog-styles";
 import { Collapsible } from "../ui/collapsible";
 import { EmptyState } from "../ui/empty-state";
-import { RefreshCw, Search, XCircle } from "../ui/icons";
+import { RefreshCw, XCircle } from "../ui/icons";
+import { PairSticker, QuerySticker, ReplaySticker, ResumeSticker } from "../ui/tactile-icons";
 import { Kbd } from "../ui/kbd";
 import { Panel } from "../ui/panel";
 import { OverflowTooltip, OverflowTooltipGroup } from "../ui/overflow-tooltip";
@@ -37,7 +38,84 @@ const SEARCH_MESSAGES = {
     "可尝试其他关键词、调整筛选条件，或更改上方的时间范围。",
     "検索語やフィルターを調整するか、上部の期間を変更してください。",
   ],
+  "Shell runs": ["终端命令", "シェル実行"],
+  "File edits": ["代码编辑", "ファイル編集"],
+  "Bug fixes": ["缺陷修复", "バグ修正"],
+  "All sources": ["全部来源", "すべてのソース"],
+  "Quick filters": ["快捷筛选", "クイックフィルター"],
 } as const;
+
+function SearchStarterStickers({
+  hasMultipleSources,
+  onApplyFilter,
+}: {
+  hasMultipleSources: boolean;
+  onApplyFilter: (patch: SearchFilterState) => void;
+}) {
+  const locale = useLocale();
+  const [sparkSignal, setSparkSignal] = useState(0);
+  const triggerClass =
+    "group inline-flex flex-col items-center gap-2 rounded-lg px-2 py-1 text-xs font-medium text-[var(--console-text-secondary)] motion-hover hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none";
+
+  return (
+    <div
+      role="group"
+      aria-label={t("Quick filters", [], locale, SEARCH_MESSAGES)}
+      className="mt-2 flex flex-wrap items-start justify-center gap-5 sm:gap-7"
+    >
+      <button
+        type="button"
+        data-tactile-trigger=""
+        onClick={() => onApplyFilter({ tool: "bash" })}
+        className={triggerClass}
+      >
+        <span className="grid h-[64px] w-[84px] place-items-center">
+          <ResumeSticker />
+        </span>
+        <span>{t("Shell runs", [], locale, SEARCH_MESSAGES)}</span>
+      </button>
+      <button
+        type="button"
+        data-tactile-trigger=""
+        onClick={() => onApplyFilter({ fileKind: "edit" })}
+        className={triggerClass}
+      >
+        <span className="grid h-[64px] w-[84px] place-items-center">
+          <ReplaySticker />
+        </span>
+        <span>{t("File edits", [], locale, SEARCH_MESSAGES)}</span>
+      </button>
+      <button
+        type="button"
+        data-tactile-trigger=""
+        onClick={() => onApplyFilter({ tag: "bugfix" })}
+        className={triggerClass}
+      >
+        <span className="grid h-[64px] w-[84px] place-items-center">
+          <QuerySticker />
+        </span>
+        <span>{t("Bug fixes", [], locale, SEARCH_MESSAGES)}</span>
+      </button>
+      {hasMultipleSources ? (
+        <button
+          type="button"
+          data-tactile-trigger=""
+          onMouseEnter={() => setSparkSignal((n) => n + 1)}
+          onClick={() => {
+            setSparkSignal((n) => n + 1);
+            onApplyFilter({ sourceNodeId: undefined });
+          }}
+          className={triggerClass}
+        >
+          <span className="grid h-[64px] w-[84px] place-items-center">
+            <PairSticker sparkSignal={sparkSignal} />
+          </span>
+          <span>{t("All sources", [], locale, SEARCH_MESSAGES)}</span>
+        </button>
+      ) : null}
+    </div>
+  );
+}
 
 function SearchResultPreview({
   result,
@@ -278,13 +356,11 @@ export function SearchResultsPanel({
 
   if (results.length === 0) {
     const hasFilters = Object.values(filters).some(Boolean);
+    const hasMultipleSources = (nodes.data?.nodes.length ?? 0) > 1;
     return (
       <div className="flex flex-col gap-3">
         {filterBar}
-        <EmptyState
-          icon={<Search className="size-4" />}
-          title={query ? t("No matches") : t("No recent sessions")}
-        >
+        <EmptyState title={query ? t("No matches") : t("No recent sessions")}>
           {query ? (
             <p className="console-mono">
               {t("Query:")} {query}
@@ -298,6 +374,10 @@ export function SearchResultsPanel({
               SEARCH_MESSAGES,
             )}
           </p>
+          <SearchStarterStickers
+            hasMultipleSources={hasMultipleSources}
+            onApplyFilter={(patch) => onChangeFilters((current) => ({ ...current, ...patch }))}
+          />
           {hasFilters ? (
             <button
               type="button"

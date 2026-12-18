@@ -5,6 +5,7 @@ import { createPairingToken, fetchPairingStatus } from "../../lib/api";
 import { useNodeClock } from "../../hooks/useNodes";
 import { t } from "./pairing-messages";
 import { NativeSelect } from "../ui/native-select";
+import { WorkerPassportIllustration } from "../ui/tactile-icons";
 import { nodeButton } from "./NodeDialog";
 import { CopyButton } from "./CopyButton";
 import { pairingCommand, type ConnectionScope } from "./pairing-command";
@@ -58,11 +59,12 @@ export function NodePairing({
   };
   if (status.data?.nodeId)
     return (
-      <div className="mt-6 space-y-3" role="status">
+      <div className="mt-6 flex flex-col items-center space-y-2.5 text-center" role="status">
+        <WorkerPassportIllustration autoPlay />
         <p className="text-sm font-medium text-[var(--console-success)]">
           {t("Worker paired successfully")}
         </p>
-        <p className="break-all text-xs text-[var(--console-muted)]">
+        <p className="console-mono break-all text-xs text-[var(--console-muted)]">
           {t("Source node: {0}", [status.data.nodeId])}
         </p>
         <p className="text-sm">{t("Check collection and upload progress in Source nodes.")}</p>
