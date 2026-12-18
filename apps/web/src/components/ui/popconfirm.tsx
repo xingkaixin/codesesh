@@ -24,6 +24,8 @@ export interface PopconfirmProps {
   disabled?: boolean;
   onConfirm: () => void | Promise<void>;
   triggerClassName?: string;
+  triggerAriaLabel?: string;
+  triggerTitle?: string;
   children: ReactNode;
 }
 
@@ -34,6 +36,8 @@ export function Popconfirm({
   disabled = false,
   onConfirm,
   triggerClassName,
+  triggerAriaLabel,
+  triggerTitle,
   children,
 }: PopconfirmProps) {
   useLocale();
@@ -174,6 +178,8 @@ export function Popconfirm({
         ref={triggerRef}
         type="button"
         disabled={disabled || confirming}
+        aria-label={triggerAriaLabel}
+        title={triggerTitle}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? popupId : undefined}

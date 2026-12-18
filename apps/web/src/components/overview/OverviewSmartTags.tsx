@@ -61,7 +61,7 @@ export function OverviewSmartTags({
                 </span>
                 <span
                   aria-hidden="true"
-                  className="col-span-3 row-start-2 h-2 min-w-0 overflow-hidden rounded-full bg-[var(--console-surface-muted)] sm:col-span-1 sm:col-start-2 sm:row-start-1"
+                  className="col-span-3 row-start-2 h-2 min-w-0 self-center overflow-hidden rounded-full bg-[var(--console-surface-muted)] sm:col-span-1 sm:col-start-2 sm:row-start-1"
                 >
                   {widthPercent > 0 ? (
                     <span
@@ -79,7 +79,7 @@ export function OverviewSmartTags({
               </>
             );
             const rowGridClass =
-              "grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1.5 sm:grid-cols-[9rem_minmax(4rem,1fr)_minmax(5.5rem,auto)_minmax(4rem,auto)] sm:gap-x-3";
+              "grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-x-2 gap-y-1.5 sm:grid-cols-[9rem_minmax(4rem,1fr)_minmax(5.5rem,auto)_minmax(4rem,auto)] sm:gap-x-3";
 
             return (
               <li key={entry.tag} data-testid="overview-smart-tag-row">

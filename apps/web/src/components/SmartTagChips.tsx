@@ -20,7 +20,9 @@ export function SmartTagChips({
   if (!tags || tags.length === 0) return null;
 
   const visible = tags.slice(0, limit);
-  const remaining = tags.length - visible.length;
+  const hidden = tags.slice(limit);
+  const remaining = hidden.length;
+  const hiddenLabel = hidden.map((tag) => t(tag)).join(", ");
 
   return (
     <div className={`flex flex-wrap gap-1 ${className}`}>
@@ -36,7 +38,13 @@ export function SmartTagChips({
         </span>
       ))}
       {remaining > 0 ? (
-        <span className={cn(CHIP_CLASS, "text-[var(--console-muted)]")}>+{remaining}</span>
+        <span
+          title={hiddenLabel}
+          aria-label={hiddenLabel}
+          className={cn(CHIP_CLASS, "console-mono text-[var(--console-muted)]")}
+        >
+          +{remaining}
+        </span>
       ) : null}
     </div>
   );

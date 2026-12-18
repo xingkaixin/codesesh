@@ -42,6 +42,7 @@ export function DrawerDialog({
   title,
   variant,
   side = "right",
+  footer,
   children,
 }: {
   open: boolean;
@@ -49,6 +50,7 @@ export function DrawerDialog({
   title: string;
   variant: keyof typeof VARIANT_STYLES;
   side?: keyof typeof SIDE_STYLES;
+  footer?: ReactNode;
   children: ReactNode;
 }) {
   useLocale();
@@ -92,6 +94,11 @@ export function DrawerDialog({
           >
             {children}
           </div>
+          {footer ? (
+            <div className="shrink-0 border-t border-[var(--console-border)] bg-[var(--console-surface)] px-4 py-3">
+              {footer}
+            </div>
+          ) : null}
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

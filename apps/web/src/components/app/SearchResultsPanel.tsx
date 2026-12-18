@@ -39,9 +39,6 @@ const SEARCH_MESSAGES = {
   ],
 } as const;
 
-const AGENT_BOX_CLASS =
-  "inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-[var(--console-surface)] shadow-[0_0_0_1px_var(--console-border)]";
-
 function SearchResultPreview({
   result,
   query,
@@ -63,6 +60,8 @@ function SearchResultPreview({
   const { stats } = session;
   const title = getSessionDisplayTitle(session);
   const tokens = stats.total_tokens ?? stats.total_input_tokens + stats.total_output_tokens;
+  const projectLabel =
+    resolveProjectDisplayName(session.project_identity, projectDisplayNames) ?? session.directory;
 
   return (
     <aside
@@ -82,48 +81,67 @@ function SearchResultPreview({
           #{result.reference.sessionId.slice(0, 8)} · {agentLabel}
         </span>
       </div>
-      <div className="flex flex-col gap-4 px-4 py-[18px]">
-        <section>
-          <h3 className="text-base leading-snug font-semibold break-words text-[var(--console-text)]">
-            {title}
-          </h3>
-          <p className="mt-1 text-xs text-[var(--console-muted)]">
-            {formatRelativeTime(session.time_updated ?? session.time_created)} ·{" "}
-            {t("{0} messages", [formatInt(stats.message_count)])} · {formatUsd(stats.total_cost)}
-          </p>
-        </section>
+      <div className="flex flex-col gap-3.5 px-4 py-4">
+        <h3 className="text-[15px] leading-snug font-semibold break-words text-[var(--console-text)]">
+          {title}
+        </h3>
         {result.matchType !== "recent" && result.snippet ? (
-          <section className="flex flex-col gap-2">
-            <h4 className="text-xs font-semibold text-[var(--console-text)]">{t("Match")}</h4>
-            <div className="flex flex-col gap-1 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2.5 shadow-[var(--shadow-raised)]">
-              <span className="console-mono text-[11px] text-[var(--console-muted)]">
-                {t(SEARCH_MATCH_LABELS[result.matchType])}
-              </span>
-              <p
-                className={cn(
-                  "line-clamp-6 leading-[1.65] break-words text-[var(--console-text-secondary)]",
-                  MONO_MATCH_TYPES.has(result.matchType) ? "console-mono text-[11px]" : "text-xs",
-                )}
-              >
-                {renderHighlightedSnippet(result.snippet, result.snippetHighlights)}
-              </p>
-            </div>
-          </section>
+          <div className="flex flex-col gap-1 rounded-lg bg-[var(--console-surface-muted)] px-3 py-2.5">
+            <span className="console-mono text-[10.5px] text-[var(--console-muted)]">
+              {t(SEARCH_MATCH_LABELS[result.matchType])}
+            </span>
+            <p
+              className={cn(
+                "line-clamp-6 leading-[1.6] break-words text-[var(--console-text-secondary)]",
+                MONO_MATCH_TYPES.has(result.matchType) ? "console-mono text-[11px]" : "text-xs",
+              )}
+            >
+              {renderHighlightedSnippet(result.snippet, result.snippetHighlights)}
+            </p>
+          </div>
         ) : null}
-        <dl className="grid grid-cols-[64px_minmax(0,1fr)] gap-x-3 gap-y-2 border-t border-[var(--console-border)] pt-4 text-xs">
-          <dt className="text-[var(--console-muted)]">{t("Project")}</dt>
-          <dd className="console-mono truncate text-[var(--console-text)]">
-            {resolveProjectDisplayName(session.project_identity, projectDisplayNames) ??
-              session.directory}
-          </dd>
-          <dt className="text-[var(--console-muted)]">{t("Tokens")}</dt>
-          <dd className="console-mono text-[var(--console-text)]">{formatCompact(tokens)}</dd>
-          <dt className="text-[var(--console-muted)]">{t("Source")}</dt>
-          <dd className="text-[var(--console-text)]">
-            {sourceName(result.reference.sourceNodeId ?? "local", nodes)}
-          </dd>
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-2.5 rounded-lg bg-[var(--console-surface-muted)] p-3 text-xs">
+          <div className="min-w-0">
+            <dt className="text-[10.5px] text-[var(--console-muted)]">{t("Updated")}</dt>
+            <dd className="console-mono mt-0.5 truncate font-medium text-[var(--console-text)]">
+              {formatRelativeTime(session.time_updated ?? session.time_created)}
+            </dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-[10.5px] text-[var(--console-muted)]">{t("Cost")}</dt>
+            <dd className="console-mono mt-0.5 truncate font-medium text-[var(--console-text)]">
+              {formatUsd(stats.total_cost)}
+            </dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-[10.5px] text-[var(--console-muted)]">{t("Messages")}</dt>
+            <dd className="console-mono mt-0.5 truncate font-medium text-[var(--console-text)]">
+              {formatInt(stats.message_count)}
+            </dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-[10.5px] text-[var(--console-muted)]">{t("Tokens")}</dt>
+            <dd className="console-mono mt-0.5 truncate font-medium text-[var(--console-text)]">
+              {formatCompact(tokens)}
+            </dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-[10.5px] text-[var(--console-muted)]">{t("Project")}</dt>
+            <dd
+              title={session.directory || projectLabel}
+              className="console-mono mt-0.5 truncate font-medium text-[var(--console-text)]"
+            >
+              {projectLabel}
+            </dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-[10.5px] text-[var(--console-muted)]">{t("Source")}</dt>
+            <dd className="mt-0.5 truncate font-medium text-[var(--console-text)]">
+              {sourceName(result.reference.sourceNodeId ?? "local", nodes)}
+            </dd>
+          </div>
         </dl>
-        <SmartTagChips tags={session.smart_tags} limit={9} />
+        <SmartTagChips tags={session.smart_tags} limit={3} />
         <Link
           to={searchResultPath(result)}
           state={{ searchQuery: query }}
@@ -323,7 +341,10 @@ export function SearchResultsPanel({
           </p>
         ) : null}
         <OverflowTooltipGroup>
-          <Panel aria-label={t("Search results")} className="overflow-hidden">
+          <Panel
+            aria-label={t("Search results")}
+            className="overflow-hidden [&>a+a]:relative [&>a+a]:before:pointer-events-none [&>a+a]:before:absolute [&>a+a]:before:top-0 [&>a+a]:before:right-0 [&>a+a]:before:left-[44px] [&>a+a]:before:h-px [&>a+a]:before:bg-[var(--console-border)] [&>a[data-selected=true]+a]:before:left-0 [&>a[data-selected=true]]:before:left-0"
+          >
             {results.map((result, index) => {
               const agentKey = result.reference.agentName.toLowerCase();
               const agentLabel = agentNameMap.get(agentKey) ?? result.reference.agentName;
@@ -332,6 +353,9 @@ export function SearchResultsPanel({
               const isSelected = index === selectedIndex;
               const isUnmountedChild = Boolean(result.session.parent_reference) && !result.parent;
               const snippet = result.snippet || getSessionDisplayTitle(result.session);
+              const projectLabel =
+                resolveProjectDisplayName(result.session.project_identity, projectDisplayNames) ??
+                result.session.directory;
 
               return (
                 <Link
@@ -346,13 +370,13 @@ export function SearchResultsPanel({
                   onFocus={() => onSelectIndex?.(index)}
                   data-selected={isSelected ? "true" : undefined}
                   className={cn(
-                    "flex gap-3.5 border-b border-[var(--console-border)] px-[18px] py-3.5 last:border-b-0 motion-hover focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none focus-visible:ring-inset",
+                    "flex gap-2.5 px-[18px] py-3.5 motion-hover focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none focus-visible:ring-inset",
                     isSelected
                       ? "bg-[var(--brand-soft)] shadow-[inset_2px_0_0_var(--brand)]"
                       : "hover:bg-[var(--console-surface-muted)]",
                   )}
                 >
-                  <span className={AGENT_BOX_CLASS}>
+                  <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center">
                     {agent?.icon ? (
                       <AgentIcon
                         icon={agent.icon}
@@ -363,27 +387,34 @@ export function SearchResultsPanel({
                     ) : null}
                   </span>
                   <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                    <div className="flex min-w-0 items-baseline gap-1.5 text-[13px] leading-[1.4] font-semibold text-[var(--console-text)]">
-                      {result.parent ? (
-                        <>
-                          <span className="max-w-[40%] shrink-0 truncate font-normal text-[var(--console-muted)]">
-                            {result.parent.title}
-                          </span>
-                          <span
-                            aria-hidden="true"
-                            className="shrink-0 font-normal text-[var(--console-muted)]"
-                          >
-                            ›
-                          </span>
-                        </>
-                      ) : null}
-                      <h2 className="min-w-0 break-words [overflow-wrap:anywhere]">
-                        {getSessionDisplayTitle(result.session)}
-                      </h2>
+                    <div className="flex min-w-0 items-baseline justify-between gap-3">
+                      <div className="flex min-w-0 flex-1 items-baseline gap-1.5 text-[13px] leading-[1.4] font-semibold text-[var(--console-text)]">
+                        {result.parent ? (
+                          <>
+                            <span className="max-w-[40%] shrink-0 truncate font-normal text-[var(--console-muted)]">
+                              {result.parent.title}
+                            </span>
+                            <span
+                              aria-hidden="true"
+                              className="shrink-0 font-normal text-[var(--console-muted)]"
+                            >
+                              ›
+                            </span>
+                          </>
+                        ) : null}
+                        <h2 className="min-w-0 break-words [overflow-wrap:anywhere]">
+                          {getSessionDisplayTitle(result.session)}
+                        </h2>
+                      </div>
+                      <span className="console-mono shrink-0 text-[11px] text-[var(--console-muted)]">
+                        {formatRelativeTime(
+                          result.session.time_updated ?? result.session.time_created,
+                        )}
+                      </span>
                     </div>
                     <p
                       className={cn(
-                        "line-clamp-2 leading-[1.65] break-words text-[var(--console-text-secondary)] [overflow-wrap:anywhere]",
+                        "line-clamp-2 leading-[1.6] break-words text-[var(--console-text-secondary)] [overflow-wrap:anywhere]",
                         result.snippet && MONO_MATCH_TYPES.has(result.matchType)
                           ? "console-mono text-[11.5px]"
                           : "text-xs",
@@ -394,51 +425,41 @@ export function SearchResultsPanel({
                         result.snippet ? result.snippetHighlights : [],
                       )}
                     </p>
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--console-muted)]">
-                      <span className="inline-flex h-5 items-center rounded-full bg-[var(--console-surface-muted)] px-2 font-medium">
-                        {t(SEARCH_MATCH_LABELS[result.matchType])}
-                      </span>
-                      <span>{agentLabel}</span>
-                      <span aria-hidden="true">·</span>
-                      {(() => {
-                        const projectLabel =
-                          resolveProjectDisplayName(
-                            result.session.project_identity,
-                            projectDisplayNames,
-                          ) ?? result.session.directory;
-                        return (
-                          <OverflowTooltip
-                            text={result.session.directory}
-                            always={Boolean(
-                              result.session.directory && projectLabel !== result.session.directory,
-                            )}
-                            className="max-w-full"
-                          >
-                            <span className="console-mono block max-w-full truncate">
-                              {projectLabel}
-                            </span>
-                          </OverflowTooltip>
-                        );
-                      })()}
-                      <span aria-hidden="true">·</span>
-                      <span className="console-mono">
-                        {formatRelativeTime(
-                          result.session.time_updated ?? result.session.time_created,
-                        )}
-                      </span>
-                      {isUnmountedChild ? (
-                        <span className="inline-flex h-5 items-center rounded-full border border-[var(--console-border-strong)] px-2">
-                          {t("Unmounted")}
-                        </span>
-                      ) : null}
-                      {result.reference.sourceNodeId &&
-                      result.reference.sourceNodeId !== "local" ? (
-                        <SourceBadge
-                          sourceNodeId={result.reference.sourceNodeId}
-                          nodes={nodes.data?.nodes}
-                        />
-                      ) : null}
-                      <SmartTagChips tags={result.session.smart_tags} limit={3} />
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[11px] text-[var(--console-muted)]">
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+                        <span>{agentLabel}</span>
+                        <span aria-hidden="true">·</span>
+                        <OverflowTooltip
+                          text={result.session.directory}
+                          always={Boolean(
+                            result.session.directory && projectLabel !== result.session.directory,
+                          )}
+                          className="max-w-full"
+                        >
+                          <span className="console-mono block max-w-full truncate">
+                            {projectLabel}
+                          </span>
+                        </OverflowTooltip>
+                        <span aria-hidden="true">·</span>
+                        <span>{t(SEARCH_MATCH_LABELS[result.matchType])}</span>
+                        {isUnmountedChild ? (
+                          <span className="inline-flex h-5 items-center rounded-full border border-[var(--console-border-strong)] px-2">
+                            {t("Unmounted")}
+                          </span>
+                        ) : null}
+                        {result.reference.sourceNodeId &&
+                        result.reference.sourceNodeId !== "local" ? (
+                          <SourceBadge
+                            sourceNodeId={result.reference.sourceNodeId}
+                            nodes={nodes.data?.nodes}
+                          />
+                        ) : null}
+                      </div>
+                      <SmartTagChips
+                        tags={result.session.smart_tags}
+                        limit={2}
+                        className="ml-auto"
+                      />
                     </div>
                   </div>
                 </Link>

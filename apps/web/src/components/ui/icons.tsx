@@ -24,6 +24,7 @@ import {
   ComputerTerminal01Icon,
   CopyIcon,
   DashboardSquare01Icon,
+  Delete02Icon,
   Download01Icon,
   File01Icon,
   FileAddIcon,
@@ -124,6 +125,7 @@ export const Star = /*#__PURE__*/ toIcon(StarIcon);
 export const Sun = /*#__PURE__*/ toIcon(SunIcon);
 export const ChevronsUpDown = /*#__PURE__*/ toIcon(UnfoldMoreIcon);
 export const Target = /*#__PURE__*/ toIcon(GoalIcon);
+export const Trash2 = /*#__PURE__*/ toIcon(Delete02Icon);
 export const UserRound = /*#__PURE__*/ toIcon(UserIcon);
 export const Users = /*#__PURE__*/ toIcon(UserMultipleIcon);
 export const Wrench = /*#__PURE__*/ toIcon(WrenchIcon);

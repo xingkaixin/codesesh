@@ -331,9 +331,19 @@ export function PricingDrawer({
       title={t("Model pricing")}
       variant="panel"
       side="right"
-    >
-      <div className="mb-3 space-y-1.5">
-        <div className="flex items-center gap-2">
+      footer={
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p role="status" className="min-h-4 min-w-0 flex-1 text-xs text-[var(--console-muted)]">
+            {pricing.refreshStatus === "error" && t("Could not update models and prices.")}
+            {pricing.refreshStatus === "changed" && t("Models and prices updated.")}
+            {pricing.refreshStatus === "unchanged" && t("Models and prices are up to date.")}
+            {pricing.historyPhase === "failed" && (
+              <span className="block">{t("Could not recalculate session costs.")}</span>
+            )}
+            {pricing.historyPhase === "repricing" && (
+              <span className="block">{t("Recalculating session costs…")}</span>
+            )}
+          </p>
           <button
             type="button"
             disabled={pricing.refreshStatus === "pending"}
@@ -348,18 +358,8 @@ export function PricingDrawer({
             </BusyButtonLabel>
           </button>
         </div>
-        <p role="status" className="min-h-4 text-xs text-[var(--console-muted)]">
-          {pricing.refreshStatus === "error" && t("Could not update models and prices.")}
-          {pricing.refreshStatus === "changed" && t("Models and prices updated.")}
-          {pricing.refreshStatus === "unchanged" && t("Models and prices are up to date.")}
-          {pricing.historyPhase === "failed" && (
-            <span className="block">{t("Could not recalculate session costs.")}</span>
-          )}
-          {pricing.historyPhase === "repricing" && (
-            <span className="block">{t("Recalculating session costs…")}</span>
-          )}
-        </p>
-      </div>
+      }
+    >
       <div
         role="tablist"
         aria-label={t("Pricing sections")}

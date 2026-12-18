@@ -56,20 +56,20 @@ export function SessionFilterPanel({
   return (
     <section
       aria-label={t("Content filters")}
-      className="flex flex-col rounded-lg border border-[var(--console-border)] bg-[var(--console-bg)]"
+      className="flex flex-col overflow-hidden rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-raised)]"
     >
       <div className="flex min-h-[43px] items-center gap-3 border-b border-[var(--console-border)] py-1.5 pr-3 pl-4">
-        <h2 className="text-sm font-normal text-[var(--console-text)]">{t("Content filters")}</h2>
+        <h2 className="text-sm font-semibold text-[var(--console-text)]">{t("Content filters")}</h2>
         <button
           type="button"
           onClick={actions.resetAll}
-          className="console-mono motion-hover ml-auto rounded-sm px-1 text-[10.5px] text-[var(--brand)] hover:text-[var(--brand-hover)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+          className="console-mono motion-hover ml-auto rounded-sm px-1.5 py-0.5 text-[10.5px] text-[var(--brand-ink)] hover:bg-[var(--brand-soft)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
         >
           {t("Reset")}
         </button>
       </div>
 
-      <div className="flex flex-1 flex-col gap-2.5 p-3">
+      <div className="flex flex-1 flex-col gap-2 px-3 py-2.5">
         <div className="flex flex-col gap-0.5">
           {TOC_CONTENT_FILTER_IDS.filter((id) => toc.counts[id] > 0).map((id) => (
             <div key={id} className="flex items-center gap-2.5 rounded-sm px-1 py-1">
@@ -93,7 +93,7 @@ export function SessionFilterPanel({
 
         <Collapsible open={visibleUnitCount < toc.totalUnitCount} className="mt-auto">
           {() => (
-            <p className="rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] p-2.5 text-[11px] leading-relaxed text-[var(--console-text-secondary)]">
+            <p className="px-1 pt-0.5 text-[11px] leading-relaxed text-[var(--console-muted)]">
               {t("Showing")}{" "}
               <b className="console-mono text-[var(--console-text)]">{visibleUnitCount}</b> /{" "}
               <span className="console-mono">{toc.totalUnitCount}</span>
@@ -123,8 +123,8 @@ function ToolGroup({
   const visibleTools = deriveVisibleTools(toc, state);
 
   return (
-    <div className="overflow-hidden rounded-md border border-[var(--brand-line)]">
-      <div className="flex items-center gap-2.5 bg-[var(--brand-soft)] px-2.5 py-2">
+    <div className="-mx-3 border-y border-[var(--console-border)] bg-[var(--console-surface-muted)] px-3 py-2">
+      <div className="flex items-center gap-2.5 px-1 py-0.5">
         <TriStateCheckbox
           size={15}
           label={t("All tools")}
@@ -137,7 +137,9 @@ function ToolGroup({
           onClick={actions.toggleToolsExpanded}
           className="flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
         >
-          <span className="mr-auto text-[13px] text-[var(--console-text)]">{t("Tools")}</span>
+          <span className="mr-auto text-[13px] font-medium text-[var(--console-text)]">
+            {t("Tools")}
+          </span>
           {parentState === "partial" ? (
             <span className="console-mono text-[10.5px] text-[var(--console-muted)]">
               {countSelectedTools(toc, state)} / {toc.tools.length}
@@ -153,7 +155,7 @@ function ToolGroup({
 
       <Collapsible open={state.toolsExpanded}>
         {() => (
-          <div className="flex flex-col gap-1.5 bg-[var(--console-surface)] p-2.5">
+          <div className="mt-2 flex flex-col gap-1.5 pl-6">
             <input
               type="search"
               enterKeyHint="search"
@@ -161,11 +163,11 @@ function ToolGroup({
               aria-label={t("Filter tool names")}
               placeholder={t("Filter tools…")}
               onChange={(event) => actions.setToolQuery(event.target.value)}
-              className="console-mono w-full rounded-sm border border-[var(--console-border-strong)] bg-[var(--console-surface-muted)] px-2 py-1 text-[11px] text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+              className="console-mono w-full rounded-sm border border-[var(--console-border-strong)] bg-[var(--console-surface)] px-2 py-1 text-[11px] text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
             />
             <OverflowTooltipGroup>
               {visibleTools.map((tool) => (
-                <div key={tool.id} className="flex items-center gap-2 px-0.5">
+                <div key={tool.id} className="flex items-center gap-2 py-0.5">
                   <TriStateCheckbox
                     size={14}
                     label={tool.label}
@@ -183,7 +185,7 @@ function ToolGroup({
                 </div>
               ))}
             </OverflowTooltipGroup>
-            <div className="flex flex-wrap gap-1.5 pt-0.5">
+            <div className="flex flex-wrap gap-1 pt-0.5">
               <QuickAction onClick={() => actions.setAllTools(true)}>{t("Select all")}</QuickAction>
               <QuickAction onClick={() => actions.setAllTools(false)}>{t("Clear all")}</QuickAction>
               <QuickAction onClick={actions.selectWriteToolsOnly}>{t("Writes only")}</QuickAction>
@@ -202,7 +204,7 @@ function QuickAction({ onClick, children }: { onClick: () => void; children: Rea
     <button
       type="button"
       onClick={onClick}
-      className="console-mono motion-hover rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-muted)] px-2 py-[3px] text-[10px] text-[var(--console-text-secondary)] hover:border-[var(--brand-line)] hover:text-[var(--brand)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+      className="console-mono motion-hover rounded-sm px-1.5 py-0.5 text-[10px] text-[var(--console-text-secondary)] hover:bg-[var(--console-sidebar-accent)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
     >
       {children}
     </button>

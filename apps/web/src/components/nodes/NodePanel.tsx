@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useLocale } from "../../hooks/useLocale";
 import { isNodeOnline, useNodeClock, useNodes } from "../../hooks/useNodes";
 import { t } from "../../i18n/translate";
 import { createPairingToken, setSourceIgnored } from "../../lib/api";
 import { formatRelativeTime } from "../../lib/format";
-import { Plug, Pencil } from "../ui/icons";
+import { MoreHorizontal, Plug } from "../ui/icons";
+import { Menu } from "../ui/popup-menu";
 import { BusyButtonLabel } from "../ui/stable-button-label";
 import { NodeDialog, nodeButton, nodePrimary } from "./NodeDialog";
 import { NodeActions, type NodeAction } from "./NodeActions";
@@ -36,6 +37,7 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [action, setAction] = useState<NodeAction | null>(null);
   const [operation, setOperation] = useState<Operation>(IDLE);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const pairing = operation.status === "pairing";
   const working = pairing || operation.status === "ignoring";
   const failed = (failure: unknown): Operation => ({
@@ -71,26 +73,7 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
     }
   };
   return (
-    <NodeDialog
-      wide
-      title={t("Source nodes")}
-      onClose={onClose}
-      busy={pairing}
-      headerAction={
-        <button
-          className={nodePrimary}
-          disabled={working || query.isError}
-          onClick={() => {
-            void pair();
-          }}
-        >
-          <BusyButtonLabel busy={pairing} busyLabel={t("Working…")}>
-            <Plug aria-hidden="true" className="size-4" />
-            {t("Pair a Worker")}
-          </BusyButtonLabel>
-        </button>
-      }
-    >
+    <NodeDialog wide title={t("Source nodes")} onClose={onClose} busy={pairing}>
       {(operation.status === "failed" || query.isError) && (
         <p role="alert" className="mt-4 text-sm text-[var(--console-error)]">
           {operation.status === "failed"
@@ -127,11 +110,14 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
       {selected && (
         <div
           className={
-            nodes.length > 1 ? "mt-4 grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)]" : "mt-4"
+            nodes.length > 1 ? "mt-4 grid gap-5 lg:grid-cols-[232px_minmax(0,1fr)]" : "mt-4"
           }
         >
           {nodes.length > 1 && (
-            <ul aria-label={t("Source nodes")} className="space-y-1">
+            <ul
+              aria-label={t("Source nodes")}
+              className="space-y-1 self-start rounded-lg bg-[var(--console-sidebar-bg)] p-1.5"
+            >
               {nodes.map((node) => {
                 const online = isNodeOnline(node, now) && !query.isError;
                 const attention = nodeNeedsAttention(node);
@@ -143,7 +129,7 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
                         setSelectedId(node.id);
                         setOperation((current) => (current.status === "done" ? IDLE : current));
                       }}
-                      className={`motion-hover w-full rounded-md border px-3 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] ${selected.id === node.id ? "border-[var(--brand)] bg-[var(--brand-soft)]" : "border-transparent hover:bg-[var(--console-surface-muted)]"}`}
+                      className={`motion-hover w-full rounded-md px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] ${selected.id === node.id ? "bg-[var(--console-surface)] shadow-[var(--shadow-raised)]" : "hover:bg-[var(--console-surface)]/60"}`}
                     >
                       <span className="console-mono block truncate text-sm font-medium">
                         {node.name}
@@ -178,14 +164,11 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
               })}
             </ul>
           )}
-          <section
-            key={selected.id}
-            className="min-w-0 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] p-4 sm:p-5"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          <section key={selected.id} className="min-w-0">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
                 <h3 className="console-mono break-words text-lg font-semibold">{selected.name}</h3>
-                <p className="console-mono mt-1 break-all text-xs text-[var(--console-muted)]">
+                <p className="console-mono mt-0.5 break-all text-xs text-[var(--console-muted)]">
                   {[
                     selected.health?.host && hostSummary(selected.health.host, selected.name),
                     selected.id === "local" && t("Local source"),
@@ -195,60 +178,109 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
                     .join(" · ")}
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  className={nodeButton}
-                  onClick={() => setAction({ kind: "rename", node: selected })}
-                >
-                  <Pencil aria-hidden="true" className="size-3.5" />
-                  {t("Rename")}
-                </button>
-                <button
-                  className={nodeButton}
-                  disabled={query.isError}
-                  onClick={() => setAction({ kind: "replace", node: selected })}
-                >
-                  {t("Replace Worker")}
-                </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {!selected.revoked && (
+                  <button
+                    className={nodeButton}
+                    disabled={query.isError}
+                    onClick={() => setAction({ kind: "rescan", nodes: [selected], all: false })}
+                  >
+                    {t("Rescan")}
+                  </button>
+                )}
+                <Menu.Root modal={false}>
+                  <Menu.Trigger
+                    ref={menuTriggerRef}
+                    aria-label={t("Node options")}
+                    className="inline-flex size-8 items-center justify-center rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] text-[var(--console-muted)] motion-hover hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+                  >
+                    <MoreHorizontal aria-hidden="true" className="size-4" />
+                  </Menu.Trigger>
+                  <Menu.Portal>
+                    <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-[75]">
+                      <Menu.Popup
+                        finalFocus={menuTriggerRef}
+                        className="motion-menu w-48 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] p-1 shadow-[var(--shadow-overlay)] focus-visible:outline-none"
+                      >
+                        <Menu.Item
+                          onClick={() => setAction({ kind: "rename", node: selected })}
+                          className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--console-text)] outline-none data-[highlighted]:bg-[var(--console-surface-muted)]"
+                        >
+                          {t("Rename")}
+                        </Menu.Item>
+                        <Menu.Item
+                          disabled={query.isError}
+                          onClick={() => setAction({ kind: "replace", node: selected })}
+                          className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--console-text)] outline-none data-[highlighted]:bg-[var(--console-surface-muted)] disabled:opacity-50"
+                        >
+                          {t("Replace Worker")}
+                        </Menu.Item>
+                        {!selected.revoked ? (
+                          <>
+                            <div
+                              role="separator"
+                              className="my-1 h-px bg-[var(--console-border)]"
+                            />
+                            <Menu.Item
+                              disabled={query.isError}
+                              onClick={() => setAction({ kind: "revoke", node: selected })}
+                              className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--console-error)] outline-none data-[highlighted]:bg-[var(--console-error-bg)] disabled:opacity-50"
+                            >
+                              {t("Revoke access")}
+                            </Menu.Item>
+                          </>
+                        ) : null}
+                      </Menu.Popup>
+                    </Menu.Positioner>
+                  </Menu.Portal>
+                </Menu.Root>
               </div>
             </div>
-            <dl className="mt-5 grid gap-4 sm:grid-cols-3">
-              <div>
-                <dt className="text-xs text-muted-foreground">{t("Collection status")}</dt>
-                <dd className="mt-1 text-sm">
-                  {query.isError ? t("Node status unavailable") : collectionStatus(selected, now)}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted-foreground">{t("Last confirmed sync")}</dt>
-                <dd
-                  className="mt-1 text-sm"
-                  title={
-                    selected.lastConfirmedAt
-                      ? new Date(selected.lastConfirmedAt).toLocaleString()
-                      : undefined
-                  }
-                >
-                  {selected.lastConfirmedAt
-                    ? formatRelativeTime(selected.lastConfirmedAt)
-                    : t("Not reported yet")}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted-foreground">{t("Pending uploads")}</dt>
-                <dd className="mt-1 text-sm">
-                  {selected.queue
-                    ? t("{0} pending batches · {1} MB", [
-                        selected.queue.batches,
-                        (selected.queue.bytes / 1048576).toFixed(1),
-                      ])
-                    : t("Queue status unavailable")}
-                </dd>
-              </div>
-            </dl>
-            <p className="mt-3 text-xs text-muted-foreground">
-              {query.isError ? t("Node status unavailable") : nodeStatus(selected, now)}
-            </p>
+            <div className="mt-4 rounded-lg bg-[var(--console-surface-muted)] px-4 py-3">
+              <dl className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">{t("Collection status")}</dt>
+                  <dd className="mt-0.5 text-sm font-medium">
+                    {query.isError ? t("Node status unavailable") : collectionStatus(selected, now)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">{t("Last confirmed sync")}</dt>
+                  <dd
+                    className="console-mono mt-0.5 text-sm font-medium"
+                    title={
+                      selected.lastConfirmedAt
+                        ? new Date(selected.lastConfirmedAt).toLocaleString()
+                        : undefined
+                    }
+                  >
+                    {selected.lastConfirmedAt
+                      ? formatRelativeTime(selected.lastConfirmedAt)
+                      : t("Not reported yet")}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">{t("Pending uploads")}</dt>
+                  <dd className="console-mono mt-0.5 text-sm font-medium">
+                    {selected.queue
+                      ? t("{0} pending batches · {1} MB", [
+                          selected.queue.batches,
+                          (selected.queue.bytes / 1048576).toFixed(1),
+                        ])
+                      : t("Queue status unavailable")}
+                  </dd>
+                </div>
+              </dl>
+              <p className="mt-2.5 text-xs text-muted-foreground tabular-nums">
+                {query.isError ? t("Node status unavailable") : nodeStatus(selected, now)}
+                {selected.queue?.oldestAt ? (
+                  <>
+                    {" · "}
+                    {t("Oldest pending: {0}", [new Date(selected.queue.oldestAt).toLocaleString()])}
+                  </>
+                ) : null}
+              </p>
+            </div>
             {!query.isError &&
               missingSources(selected).map((agent) => (
                 <div
@@ -313,11 +345,6 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
                   <p className="mt-2 break-words">{error}</p>
                 </details>
               ))}
-            {selected.queue?.oldestAt && (
-              <p className="mt-2 text-xs text-[var(--console-muted)]">
-                {t("Oldest pending: {0}", [new Date(selected.queue.oldestAt).toLocaleString()])}
-              </p>
-            )}
             {selected.error && (
               <details className="mt-3 text-xs text-[var(--console-error)]">
                 <summary>{t("Error details")}</summary>
@@ -368,24 +395,6 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
               tasks={query.data?.tasks ?? []}
               unavailable={query.isError}
             />
-            {!selected.revoked && (
-              <div className="mt-5 flex flex-wrap justify-between gap-3 border-t border-[var(--console-border)] pt-4">
-                <button
-                  className={nodeButton}
-                  disabled={query.isError}
-                  onClick={() => setAction({ kind: "rescan", nodes: [selected], all: false })}
-                >
-                  {t("Rescan")}
-                </button>
-                <button
-                  className={`${nodeButton} text-[var(--console-muted)]`}
-                  disabled={query.isError}
-                  onClick={() => setAction({ kind: "revoke", node: selected })}
-                >
-                  {t("Revoke access")}
-                </button>
-              </div>
-            )}
           </section>
         </div>
       )}
@@ -400,7 +409,7 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
         </p>
       )}
       <footer className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--console-border)] pt-4 text-xs text-[var(--console-muted)]">
-        <div className="space-y-1">
+        <div className="space-y-0.5 tabular-nums">
           <p>
             {query.isError
               ? t("Node status unavailable")
@@ -416,13 +425,27 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
             ])}
           </p>
         </div>
-        <button
-          className={nodeButton}
-          disabled={!active.length || query.isError}
-          onClick={() => setAction({ kind: "rescan", nodes: active, all: true })}
-        >
-          {t("Rescan all Workers")}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            className={nodeButton}
+            disabled={!active.length || query.isError}
+            onClick={() => setAction({ kind: "rescan", nodes: active, all: true })}
+          >
+            {t("Rescan all Workers")}
+          </button>
+          <button
+            className={nodePrimary}
+            disabled={working || query.isError}
+            onClick={() => {
+              void pair();
+            }}
+          >
+            <BusyButtonLabel busy={pairing} busyLabel={t("Working…")}>
+              <Plug aria-hidden="true" className="size-4" />
+              {t("Pair a Worker")}
+            </BusyButtonLabel>
+          </button>
+        </div>
       </footer>
       {action && (
         <NodeActions

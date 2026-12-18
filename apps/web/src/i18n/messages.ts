@@ -77,6 +77,7 @@ export const messages = {
     "Worker を置き換えるとソース ID を保持したままアクセスを復元できます。",
   ],
   "Replace Worker": ["替换 Worker", "Worker を置き換え"],
+  "Node options": ["节点操作", "ノードの操作"],
   "Install compatible Hub and Worker versions, upgrading Hub first.": [
     "安装兼容的 Hub 和 Worker 版本，先升级 Hub。",
     "互換性のあるバージョンをインストールしてください。先に Hub を更新してください。",
