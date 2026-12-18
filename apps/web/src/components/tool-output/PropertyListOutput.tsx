@@ -128,6 +128,44 @@ function PropertyValue({
   return <span>{renderHighlightedText(String(value), highlightQuery)}</span>;
 }
 
+const COMPACT_SCALAR_MAX_LENGTH = 24;
+const COMPACT_LABEL_MAX_LENGTH = 20;
+
+function isCompactScalarItem(item: PropertyItem): boolean {
+  if (item.label.length > COMPACT_LABEL_MAX_LENGTH) return false;
+  const scalar = displayScalar(item.value);
+  return scalar !== null && scalar.length <= COMPACT_SCALAR_MAX_LENGTH && !scalar.includes("\n");
+}
+
+type PropertySegment =
+  | { kind: "compact"; items: PropertyItem[] }
+  | { kind: "row"; item: PropertyItem };
+
+function partitionPropertyItems(items: PropertyItem[]): PropertySegment[] {
+  const segments: PropertySegment[] = [];
+  let compactRun: PropertyItem[] = [];
+
+  const flushCompact = () => {
+    if (compactRun.length >= 2) {
+      segments.push({ kind: "compact", items: compactRun });
+    } else if (compactRun.length === 1) {
+      segments.push({ kind: "row", item: compactRun[0]! });
+    }
+    compactRun = [];
+  };
+
+  for (const item of items) {
+    if (isCompactScalarItem(item)) {
+      compactRun.push(item);
+    } else {
+      flushCompact();
+      segments.push({ kind: "row", item });
+    }
+  }
+  flushCompact();
+  return segments;
+}
+
 export function PropertyListOutput({
   items,
   highlightQuery,
@@ -137,21 +175,43 @@ export function PropertyListOutput({
 }) {
   useLocale();
 
+  const segments = partitionPropertyItems(items);
+
   return (
-    <dl className="overflow-hidden rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-sunken)]">
-      {items.map((item) => (
-        <div
-          key={item.label}
-          className="grid gap-1 border-b border-[var(--console-border)] px-3 py-2.5 last:border-b-0 sm:grid-cols-[130px_1fr] sm:gap-3"
-        >
-          <dt className="console-mono text-[10px] font-semibold uppercase tracking-wide text-[var(--console-muted)]">
-            {renderHighlightedText(item.label, highlightQuery)}
-          </dt>
-          <dd className="console-mono min-w-0 text-xs leading-relaxed text-[var(--console-text)]">
-            <PropertyValue value={item.value} highlightQuery={highlightQuery} />
-          </dd>
-        </div>
-      ))}
-    </dl>
+    <div className="@container/props overflow-hidden rounded-md border border-[var(--console-border)] bg-[var(--console-surface)]">
+      {segments.map((segment, index) =>
+        segment.kind === "compact" ? (
+          <dl
+            key={`compact:${segment.items.map((item) => item.label).join("|")}:${index}`}
+            data-property-layout="compact-grid"
+            className="grid grid-cols-1 gap-x-4 gap-y-2.5 border-b border-[var(--console-border)] bg-[var(--console-surface-muted)] px-3.5 py-3 last:border-b-0 @[260px]/props:grid-cols-2 @[420px]/props:grid-cols-3"
+          >
+            {segment.items.map((item) => (
+              <div key={item.label} className="min-w-0">
+                <dt className="console-mono text-[10px] font-semibold tracking-wide text-[var(--console-muted)] uppercase">
+                  {renderHighlightedText(item.label, highlightQuery)}
+                </dt>
+                <dd className="console-mono mt-0.5 min-w-0 text-xs leading-snug font-medium text-[var(--console-text)]">
+                  <PropertyValue value={item.value} highlightQuery={highlightQuery} />
+                </dd>
+              </div>
+            ))}
+          </dl>
+        ) : (
+          <dl
+            key={`${segment.item.label}:${index}`}
+            data-property-layout="full-row"
+            className="border-b border-[var(--console-border)] px-3.5 py-2.5 last:border-b-0"
+          >
+            <dt className="console-mono text-[10px] font-semibold tracking-wide text-[var(--console-muted)] uppercase">
+              {renderHighlightedText(segment.item.label, highlightQuery)}
+            </dt>
+            <dd className="console-mono mt-1 min-w-0 text-xs leading-relaxed text-[var(--console-text)]">
+              <PropertyValue value={segment.item.value} highlightQuery={highlightQuery} />
+            </dd>
+          </dl>
+        ),
+      )}
+    </div>
   );
 }

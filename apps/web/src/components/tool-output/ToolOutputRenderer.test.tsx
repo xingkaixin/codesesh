@@ -81,4 +81,31 @@ describe("ToolOutputRenderer", () => {
       Array.from(structured.container.querySelectorAll("mark"), (node) => node.textContent),
     ).toEqual(["retryToken", "retryToken"]);
   });
+
+  it("groups consecutive short scalar properties into a compact block and keeps long rows full-width", () => {
+    const view = renderOutput(
+      {
+        kind: "property-list",
+        items: [
+          { label: "status", value: "completed" },
+          { label: "exit_code", value: 0 },
+          { label: "duration", value: "1.42s" },
+          {
+            label: "command",
+            value: "cargo test -p codesesh-store sqlite_wal_checkpoint -- --nocapture",
+          },
+        ],
+      },
+      "completed",
+    );
+
+    const compactGrids = view.container.querySelectorAll('[data-property-layout="compact-grid"]');
+    const fullRows = view.container.querySelectorAll('[data-property-layout="full-row"]');
+    expect(compactGrids).toHaveLength(1);
+    expect(fullRows).toHaveLength(1);
+    expect(compactGrids[0]?.textContent).toContain("status");
+    expect(compactGrids[0]?.textContent).toContain("1.42s");
+    expect(fullRows[0]?.textContent).toContain("cargo test -p codesesh-store");
+    expect(view.getByText("completed").tagName).toBe("MARK");
+  });
 });

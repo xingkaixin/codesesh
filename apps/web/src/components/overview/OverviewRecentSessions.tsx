@@ -42,7 +42,7 @@ export function OverviewRecentSessions({
       <div className="flex min-h-11 items-center gap-3 border-b border-[var(--console-border)] px-[18px] py-2">
         <h3 className="text-sm font-semibold text-[var(--console-text)]">{t("Recent sessions")}</h3>
       </div>
-      <ul className="divide-y divide-[var(--console-border)]">
+      <ul className="[&>li+li]:relative [&>li+li]:before:pointer-events-none [&>li+li]:before:absolute [&>li+li]:before:top-0 [&>li+li]:before:right-0 [&>li+li]:before:left-[46px] [&>li+li]:before:h-px [&>li+li]:before:bg-[var(--console-border)]">
         {visible.map((entry) => {
           const { session, reference } = entry;
           const agent = findAgent(agentCatalog, reference.agentName);
@@ -79,7 +79,7 @@ export function OverviewRecentSessions({
                 {firstTag ? (
                   <SmartTagChips tags={[firstTag]} limit={1} className="hidden shrink-0 sm:flex" />
                 ) : null}
-                <div className="console-mono flex shrink-0 items-center gap-3 text-xs tabular-nums">
+                <div className="console-mono flex shrink-0 items-baseline gap-3 text-xs tabular-nums">
                   <span className="hidden text-[11px] text-[var(--console-muted)] md:inline">
                     {t("{0} messages", [formatInt(session.stats.message_count)])}
                   </span>
