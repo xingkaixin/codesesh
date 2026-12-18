@@ -142,7 +142,7 @@ export function PricingRuleEditor({
       onSubmit={(event) => {
         void handleSubmit(event);
       }}
-      className="mt-3 space-y-3 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface-muted)] p-3"
+      className="mt-3 space-y-3 border-t border-[var(--console-border)] pt-3"
     >
       <div className="flex items-center justify-between gap-2">
         <SegmentedControl
@@ -178,17 +178,17 @@ export function PricingRuleEditor({
             />
           </div>
 
-          <div className="console-scrollbar h-52 space-y-1 overflow-y-auto rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] p-1">
+          <div className="console-scrollbar -mx-3.5 h-52 divide-y divide-[var(--console-border)] overflow-y-auto border-y border-[var(--console-border)] bg-[var(--console-surface)]">
             {modelsQuery.isLoading ? (
-              <p className="flex h-full items-center justify-center px-2 text-center text-xs text-[var(--console-muted)]">
+              <p className="flex h-full items-center justify-center px-3.5 text-center text-xs text-[var(--console-muted)]">
                 {t("Loading official models...")}
               </p>
             ) : modelsQuery.isError ? (
-              <p className="flex h-full items-center justify-center px-2 text-center text-xs text-[var(--console-error)]">
+              <p className="flex h-full items-center justify-center px-3.5 text-center text-xs text-[var(--console-error)]">
                 {t("Could not load official models.")}
               </p>
             ) : candidates.length === 0 ? (
-              <p className="flex h-full items-center justify-center px-2 text-center text-xs text-[var(--console-muted)]">
+              <p className="flex h-full items-center justify-center px-3.5 text-center text-xs text-[var(--console-muted)]">
                 {t("No official models match this search.")}
               </p>
             ) : (
@@ -203,9 +203,9 @@ export function PricingRuleEditor({
                       setSelectedTarget(option.model);
                       setErrorMessage(null);
                     }}
-                    className={`w-full rounded-sm px-2 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none ${
+                    className={`w-full px-3.5 py-2 text-left transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)] focus-visible:outline-none ${
                       selected
-                        ? "bg-[var(--brand-soft)] text-[var(--console-text)] shadow-[inset_0_0_0_1px_var(--brand-line)]"
+                        ? "bg-[var(--brand-soft)] text-[var(--console-text)]"
                         : "hover:bg-[var(--console-surface-muted)]"
                     }`}
                   >
