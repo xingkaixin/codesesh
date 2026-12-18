@@ -51,15 +51,18 @@ export function FileChangeTracker({
 
   if (sections.length === 0) return null;
 
+  const totalItems = getFileTrackerItemCount(summary);
+
   return (
-    <div className="rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-raised)]">
-      <div className="flex items-center gap-2 border-b border-[var(--console-border)] px-4 py-3">
-        <FileText className="size-3.5 text-[var(--console-muted)]" />
-        <span className="text-xs font-semibold text-[var(--console-text)]">
+    <div className="overflow-hidden rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-raised)]">
+      <div className="flex min-h-[43px] items-center justify-between gap-2 border-b border-[var(--console-border)] px-4 py-2.5">
+        <span className="flex items-center gap-2 text-xs font-semibold text-[var(--console-text)]">
+          <FileText className="size-3.5 text-[var(--console-muted)]" />
           {t("File Tracker")}
         </span>
+        <span className="console-mono text-[10.5px] text-[var(--console-muted)]">{totalItems}</span>
       </div>
-      <div className="space-y-3 p-3">
+      <div className="divide-y divide-[var(--console-border)]">
         {sections.map(({ key, label, Icon, items }) => (
           <FileTrackerSection
             key={key}
@@ -93,17 +96,18 @@ function FileTrackerSection({
   const [expanded, setExpanded] = useState(false);
 
   return (
-    <div className="rounded-md border border-[var(--console-border)] bg-[var(--console-surface-sunken)]">
+    <div>
       <button
         type="button"
+        aria-expanded={expanded}
         onClick={() => setExpanded((value) => !value)}
-        className="motion-hover flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-[var(--console-surface-muted)]"
+        className="motion-hover flex w-full items-center gap-2 px-4 py-2.5 text-left hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none focus-visible:ring-inset"
       >
-        <Icon className="size-3.5 shrink-0 text-[var(--console-accent)]" />
-        <span className="console-mono min-w-0 flex-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--console-muted)]">
+        <Icon className="size-3.5 shrink-0 text-[var(--console-muted)]" />
+        <span className="console-mono min-w-0 flex-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--console-text-secondary)]">
           {label}
         </span>
-        <span className="console-mono shrink-0 text-[10px] text-[var(--console-muted)]">
+        <span className="console-mono shrink-0 text-[10.5px] text-[var(--console-muted)]">
           {items.length}
         </span>
         <ChevronDown
@@ -114,7 +118,7 @@ function FileTrackerSection({
       <Collapsible open={expanded}>
         {() => (
           <OverflowTooltipGroup>
-            <div className="space-y-1 border-t border-[var(--console-border)] p-2">
+            <div className="space-y-0.5 pb-2 pr-3 pl-7">
               {items.map((item) => (
                 <FileTrackerItem
                   key={`${item.path}:${item.latestAnchorId || item.latestTime}`}
@@ -179,14 +183,14 @@ function FileTrackerItem({
         </button>
       </OverflowTooltip>
       {item.anchors.length > 1 ? (
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             aria-label={t("Previous {0}", [item.path])}
             onClick={(event) =>
               jumpToIndex(currentIndex - 1, getActivationScrollBehavior(event.detail))
             }
-            className="rounded-sm border border-[var(--console-border)] p-1 text-[var(--console-muted)] motion-hover hover:bg-[var(--console-surface)]"
+            className="rounded-sm p-1 text-[var(--console-muted)] motion-hover hover:bg-[var(--console-sidebar-accent)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
           >
             <ChevronUp className="size-3" />
           </button>
@@ -202,7 +206,7 @@ function FileTrackerItem({
             onClick={(event) =>
               jumpToIndex(currentIndex + 1, getActivationScrollBehavior(event.detail))
             }
-            className="rounded-sm border border-[var(--console-border)] p-1 text-[var(--console-muted)] motion-hover hover:bg-[var(--console-surface)]"
+            className="rounded-sm p-1 text-[var(--console-muted)] motion-hover hover:bg-[var(--console-sidebar-accent)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
           >
             <ChevronDown className="size-3" />
           </button>

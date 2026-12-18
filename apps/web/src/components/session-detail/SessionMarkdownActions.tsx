@@ -4,10 +4,9 @@ import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
 import { cn } from "../../lib/utils";
 import { Copy, Download } from "../ui/icons";
-import { BusyButtonLabel } from "../ui/stable-button-label";
 
-const ACTION_BUTTON_CLASS =
-  "motion-hover motion-press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60";
+const ICON_ACTION_CLASS =
+  "motion-hover motion-press inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--console-muted)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60";
 
 export function SessionMarkdownActions({ session }: { session: SessionDetail }) {
   useLocale();
@@ -32,33 +31,26 @@ export function SessionMarkdownActions({ session }: { session: SessionDetail }) 
       >
         {sessionCopyNotice ?? ""}
       </span>
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-0.5">
         <button
           type="button"
           disabled={isCopying}
-          title={t("Copy as Markdown")}
+          aria-label={isCopying ? t("Copying…") : t("Copy as Markdown")}
+          title={isCopying ? t("Copying…") : t("Copy as Markdown")}
           onClick={() => void copySessionAsMarkdown(session)}
-          className={`${ACTION_BUTTON_CLASS} max-[380px]:px-2`}
+          className={ICON_ACTION_CLASS}
         >
-          <BusyButtonLabel busy={isCopying} busyLabel={t("Copying…")}>
-            <Copy className="size-3.5 shrink-0 text-[var(--console-muted)]" aria-hidden="true" />
-            <span className="max-[380px]:sr-only">{t("Copy as Markdown")}</span>
-          </BusyButtonLabel>
+          <Copy className="size-3.5 shrink-0" aria-hidden="true" />
         </button>
         <button
           type="button"
           disabled={isDownloading}
-          title={t("Download .md")}
+          aria-label={isDownloading ? t("Downloading…") : t("Download .md")}
+          title={isDownloading ? t("Downloading…") : t("Download .md")}
           onClick={() => void downloadSessionAsMarkdown(session)}
-          className={`${ACTION_BUTTON_CLASS} max-[380px]:px-2`}
+          className={ICON_ACTION_CLASS}
         >
-          <BusyButtonLabel busy={isDownloading} busyLabel={t("Downloading…")}>
-            <Download
-              className="size-3.5 shrink-0 text-[var(--console-muted)]"
-              aria-hidden="true"
-            />
-            <span className="max-[380px]:sr-only">{t("Download .md")}</span>
-          </BusyButtonLabel>
+          <Download className="size-3.5 shrink-0" aria-hidden="true" />
         </button>
       </div>
     </div>
