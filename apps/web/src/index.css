@@ -7,6 +7,7 @@
 
 @import "tailwindcss";
 @import "./lib/fluid-hover.css";
+@import "./styles/tactile-icons.css";
 
 @plugin "tailwindcss-animate";
 
