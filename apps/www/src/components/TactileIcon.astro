@@ -1,0 +1,1844 @@
+---
+export type TactileIconName =
+  | "vault"
+  | "active-cal"
+  | "token-coin"
+  | "alias-pen"
+  | "resume"
+  | "pair"
+  | "replay";
+
+interface Props {
+  name: TactileIconName;
+  idPrefix: string;
+}
+
+const { name, idPrefix } = Astro.props;
+const uid = (suffix: string) => `ti-${idPrefix}-${suffix}`;
+const coinEdges = [-2.1, -1.4, -0.7, 0, 0.7, 1.4, 2.1];
+const sparkAngles = [-152, -121, -90, -59, -28];
+const vaultTicks = Array.from({ length: 36 }, (_, index) => ({
+  deg: index * 10,
+  isEmber: index === 0,
+  isMajor: index % 3 === 0,
+}));
+---
+
+{name === "vault" && (
+  <span class="ti-obj" data-ti-kind="vault" aria-hidden="true">
+    <svg
+      class="ti-vault-svg"
+      viewBox="0 0 112 108"
+      width="112"
+      height="108"
+      fill="none"
+    >
+      <defs>
+        <linearGradient
+          id={uid("out")}
+          x1="20"
+          y1="18"
+          x2="92"
+          y2="90"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stop-color="#f7f5f0" />
+          <stop offset="48%" stop-color="#ddd9cf" />
+          <stop offset="100%" stop-color="#b7b2a8" />
+        </linearGradient>
+        <linearGradient
+          id={uid("in")}
+          x1="28"
+          y1="26"
+          x2="84"
+          y2="82"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stop-color="#ffffff" />
+          <stop offset="60%" stop-color="#efede6" />
+          <stop offset="100%" stop-color="#d4d0c6" />
+        </linearGradient>
+        <linearGradient
+          id={uid("bez")}
+          x1="36"
+          y1="34"
+          x2="76"
+          y2="74"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stop-color="#ffffff" />
+          <stop offset="52%" stop-color="#d5d2ca" />
+          <stop offset="100%" stop-color="#9e9a92" />
+        </linearGradient>
+        <radialGradient id={uid("dial")} cx="42%" cy="35%" r="68%">
+          <stop offset="0%" stop-color="#2e2d34" />
+          <stop offset="100%" stop-color="#141418" />
+        </radialGradient>
+        <radialGradient id={uid("den")} cx="40%" cy="32%" r="70%">
+          <stop offset="0%" stop-color="#ff7a45" />
+          <stop offset="56%" stop-color="#d94526" />
+          <stop offset="100%" stop-color="#9b2613" />
+        </radialGradient>
+        <linearGradient id={uid("hng")} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#a8a49c" />
+          <stop offset="45%" stop-color="#ffffff" />
+          <stop offset="100%" stop-color="#8d8981" />
+        </linearGradient>
+        <filter id={uid("sh")} x="-18%" y="-15%" width="140%" height="145%">
+          <feDropShadow
+            dx="0"
+            dy="4"
+            stdDeviation="3.4"
+            flood-color="#16161a"
+            flood-opacity="0.14"
+          />
+        </filter>
+        <filter id={uid("dsh")} x="-25%" y="-25%" width="150%" height="155%">
+          <feDropShadow
+            dx="0"
+            dy="2.2"
+            stdDeviation="2"
+            flood-color="#16161a"
+            flood-opacity="0.24"
+          />
+        </filter>
+      </defs>
+      <g filter={`url(#${uid("sh")})`}>
+        <rect
+          x="20"
+          y="18"
+          width="72"
+          height="72"
+          rx="12.5"
+          fill={`url(#${uid("out")})`}
+          stroke="#a6a298"
+          stroke-width="1.2"
+        />
+        <rect
+          x="21.4"
+          y="19.4"
+          width="69.2"
+          height="69.2"
+          rx="11.2"
+          stroke="#ffffff"
+          stroke-width="1"
+          opacity="0.72"
+        />
+        <rect
+          x="27.5"
+          y="25.5"
+          width="57"
+          height="57"
+          rx="7.5"
+          fill={`url(#${uid("in")})`}
+          stroke="#74706a"
+          stroke-width="1.2"
+        />
+        <rect
+          x="28.7"
+          y="26.7"
+          width="54.6"
+          height="54.6"
+          rx="6.4"
+          stroke="#ffffff"
+          stroke-width="0.9"
+          opacity="0.85"
+        />
+      </g>
+      <g>
+        <rect
+          x="23"
+          y="32"
+          width="5.5"
+          height="15"
+          rx="2.4"
+          fill={`url(#${uid("hng")})`}
+          stroke="#848078"
+          stroke-width="0.75"
+        />
+        <line
+          x1="23.4"
+          y1="36.5"
+          x2="28.1"
+          y2="36.5"
+          stroke="#848078"
+          stroke-width="0.7"
+        />
+        <line
+          x1="23.4"
+          y1="42.5"
+          x2="28.1"
+          y2="42.5"
+          stroke="#848078"
+          stroke-width="0.7"
+        />
+        <rect
+          x="23"
+          y="61"
+          width="5.5"
+          height="15"
+          rx="2.4"
+          fill={`url(#${uid("hng")})`}
+          stroke="#848078"
+          stroke-width="0.75"
+        />
+        <line
+          x1="23.4"
+          y1="65.5"
+          x2="28.1"
+          y2="65.5"
+          stroke="#848078"
+          stroke-width="0.7"
+        />
+        <line
+          x1="23.4"
+          y1="71.5"
+          x2="28.1"
+          y2="71.5"
+          stroke="#848078"
+          stroke-width="0.7"
+        />
+      </g>
+      <polygon points="56,31.5 53.5,28.2 58.5,28.2" fill="#e8622e" />
+      <g filter={`url(#${uid("dsh")})`}>
+        <circle
+          cx="56"
+          cy="54"
+          r="21.5"
+          fill={`url(#${uid("bez")})`}
+          stroke="#9b978e"
+          stroke-width="0.9"
+        />
+        <circle cx="56" cy="54" r="18.6" fill={`url(#${uid("dial")})`} />
+        <g class="ti-vault-ticks">
+          {vaultTicks.map((tick) => (
+            <line
+              x1="56"
+              y1={tick.isMajor ? "36.6" : "37.4"}
+              x2="56"
+              y2={tick.isMajor ? "40.4" : "39.8"}
+              stroke={
+                tick.isEmber ? "#ff7a45" : tick.isMajor ? "#e7e5df" : "#8b8a92"
+              }
+              stroke-width={
+                tick.isEmber ? "1.9" : tick.isMajor ? "1.3" : "0.85"
+              }
+              stroke-linecap="round"
+              transform={`rotate(${tick.deg} 56 54)`}
+            />
+          ))}
+        </g>
+        <g class="ti-vault-core">
+          <circle
+            class="ti-vault-ro-glow"
+            cx="56"
+            cy="54"
+            r="14.2"
+            fill="#e8622e"
+            opacity="0.3"
+          />
+          <circle
+            cx="56"
+            cy="54"
+            r="12.2"
+            fill={`url(#${uid("bez")})`}
+            stroke="#6b6862"
+            stroke-width="0.7"
+          />
+          <circle cx="56" cy="54" r="10.2" fill={`url(#${uid("dial")})`} />
+          <circle
+            class="ti-vault-ro-bg"
+            cx="56"
+            cy="54"
+            r="10.2"
+            fill={`url(#${uid("den")})`}
+          />
+          <g
+            class="ti-vault-lock"
+            stroke="#f3f2ef"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            fill="none"
+          >
+            <path d="M53.2 52.8 V50.6 C53.2 48.9 54.45 47.7 56 47.7 C57.55 47.7 58.8 48.9 58.8 50.6 V52.8" />
+            <rect x="51.8" y="52.8" width="8.4" height="6.4" rx="1.6" />
+            <circle cx="56" cy="55.9" r="0.85" fill="#f3f2ef" stroke="none" />
+          </g>
+          <g class="ti-vault-ro">
+            <text
+              x="56"
+              y="57.4"
+              text-anchor="middle"
+              fill="#ffffff"
+              font-family="var(--mono)"
+              font-size="8.6"
+              font-weight="700"
+            >
+              RO
+            </text>
+          </g>
+        </g>
+      </g>
+    </svg>
+  </span>
+)}
+
+{name === "active-cal" && (
+  <span class="ti-obj" data-ti-kind="active-cal" aria-hidden="true">
+    <svg
+      class="ti-cal-svg"
+      viewBox="0 0 112 108"
+      width="112"
+      height="108"
+      fill="none"
+    >
+      <defs>
+        <linearGradient
+          id={uid("b")}
+          x1="22"
+          y1="24"
+          x2="90"
+          y2="92"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stop-color="#ffffff" />
+          <stop offset="100%" stop-color="#f3efe7" />
+        </linearGradient>
+        <linearGradient
+          id={uid("h")}
+          x1="56"
+          y1="22"
+          x2="56"
+          y2="43"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stop-color="#f07845" />
+          <stop offset="100%" stop-color="#d4501d" />
+        </linearGradient>
+        <linearGradient id={uid("r")} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#9e9a92" />
+          <stop offset="38%" stop-color="#ffffff" />
+          <stop offset="72%" stop-color="#d5d2ca" />
+          <stop offset="100%" stop-color="#807d76" />
+        </linearGradient>
+        <filter id={uid("sh")} x="-20%" y="-15%" width="145%" height="145%">
+          <feDropShadow
+            dx="0"
+            dy="4"
+            stdDeviation="3.5"
+            flood-color="#16161a"
+            flood-opacity="0.11"
+          />
+        </filter>
+      </defs>
+      <g filter={`url(#${uid("sh")})`}>
+        <rect
+          x="21"
+          y="23"
+          width="70"
+          height="67"
+          rx="12"
+          fill={`url(#${uid("b")})`}
+          stroke="#d6d1c6"
+          stroke-width="1.2"
+        />
+        <path
+          d="M21.6 35 C21.6 28.5 26.8 23.6 33 23.6 H79 C85.2 23.6 90.4 28.5 90.4 35 V42.5 H21.6 Z"
+          fill={`url(#${uid("h")})`}
+        />
+        <line
+          x1="22"
+          y1="42.5"
+          x2="90"
+          y2="42.5"
+          stroke="#b4441a"
+          stroke-width="0.8"
+          opacity="0.5"
+        />
+      </g>
+      <g>
+        <circle cx="36" cy="31.5" r="3" fill="#9a3410" />
+        <rect
+          x="33.8"
+          y="16.5"
+          width="4.4"
+          height="15.5"
+          rx="2.2"
+          fill={`url(#${uid("r")})`}
+          stroke="#8e8a82"
+          stroke-width="0.6"
+        />
+        <circle cx="56" cy="31.5" r="3" fill="#9a3410" />
+        <rect
+          x="53.8"
+          y="16.5"
+          width="4.4"
+          height="15.5"
+          rx="2.2"
+          fill={`url(#${uid("r")})`}
+          stroke="#8e8a82"
+          stroke-width="0.6"
+        />
+        <circle cx="76" cy="31.5" r="3" fill="#9a3410" />
+        <rect
+          x="73.8"
+          y="16.5"
+          width="4.4"
+          height="15.5"
+          rx="2.2"
+          fill={`url(#${uid("r")})`}
+          stroke="#8e8a82"
+          stroke-width="0.6"
+        />
+      </g>
+      <g>
+        <rect x="31" y="51" width="5.8" height="5.8" rx="1.4" fill="#e5e1d8" />
+        <rect x="42" y="51" width="5.8" height="5.8" rx="1.4" fill="#f6c7ae" />
+        <rect x="53" y="51" width="5.8" height="5.8" rx="1.4" fill="#f2a877" />
+        <rect x="64" y="51" width="5.8" height="5.8" rx="1.4" fill="#e5e1d8" />
+        <rect x="75" y="51" width="5.8" height="5.8" rx="1.4" fill="#f6c7ae" />
+        <rect x="31" y="62" width="5.8" height="5.8" rx="1.4" fill="#f2a877" />
+        <rect x="42" y="62" width="5.8" height="5.8" rx="1.4" fill="#e07a3a" />
+        <rect x="53" y="62" width="5.8" height="5.8" rx="1.4" fill="#e5e1d8" />
+        <rect
+          class="ti-cal-hit"
+          x="64"
+          y="62"
+          width="5.8"
+          height="5.8"
+          rx="1.4"
+          fill="#e8622e"
+        />
+        <rect x="75" y="62" width="5.8" height="5.8" rx="1.4" fill="#f2a877" />
+        <rect x="31" y="73" width="5.8" height="5.8" rx="1.4" fill="#e5e1d8" />
+        <rect x="42" y="73" width="5.8" height="5.8" rx="1.4" fill="#f6c7ae" />
+        <rect x="53" y="73" width="5.8" height="5.8" rx="1.4" fill="#e07a3a" />
+        <rect x="64" y="73" width="5.8" height="5.8" rx="1.4" fill="#f6c7ae" />
+        <rect x="75" y="73" width="5.8" height="5.8" rx="1.4" fill="#e5e1d8" />
+      </g>
+      <path
+        class="ti-cal-circle"
+        d="M73.5 57.5 C66.5 53.6 56.2 58.2 55.6 66 C55.1 73.2 63.4 77.6 71.4 74.6 C78.6 71.9 81.2 63.4 76.2 58.1 C74.4 56.2 71.2 55.9 68.8 56.5"
+        stroke="#c94e1f"
+        stroke-width="2.15"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        fill="none"
+      />
+    </svg>
+  </span>
+)}
+
+{name === "token-coin" && (
+  <span class="ti-obj" data-ti-kind="token-coin" aria-hidden="true">
+    <svg class="ti-coin-doc" viewBox="0 0 112 108" fill="none">
+      <defs>
+        <linearGradient
+          id={uid("p")}
+          x1="20"
+          y1="12"
+          x2="72"
+          y2="88"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stop-color="#ffffff" />
+          <stop offset="100%" stop-color="#f3efe7" />
+        </linearGradient>
+        <filter id={uid("sh")} x="-20%" y="-15%" width="145%" height="145%">
+          <feDropShadow
+            dx="0"
+            dy="4"
+            stdDeviation="3.5"
+            flood-color="#16161a"
+            flood-opacity="0.11"
+          />
+        </filter>
+      </defs>
+      <g transform="rotate(-7.5 48 52)" filter={`url(#${uid("sh")})`}>
+        <rect
+          x="20"
+          y="15"
+          width="56"
+          height="72"
+          rx="7.5"
+          fill={`url(#${uid("p")})`}
+          stroke="#d6d1c6"
+          stroke-width="1.2"
+        />
+        <rect
+          x="21.2"
+          y="16.2"
+          width="53.6"
+          height="69.6"
+          rx="6.4"
+          stroke="#ffffff"
+          stroke-width="0.9"
+          opacity="0.9"
+        />
+        <rect x="28" y="24.5" width="22" height="4.2" rx="2.1" fill="#16161a" />
+        <rect x="28" y="32.5" width="32" height="2.4" rx="1.2" fill="#d8d3c9" />
+        <rect x="28" y="42" width="6" height="6" rx="1.5" fill="#7a3410" />
+        <rect x="35.5" y="42" width="9" height="6" rx="1.5" fill="#b4501c" />
+        <rect x="46" y="42" width="12" height="6" rx="1.5" fill="#e07a3a" />
+        <rect x="59.5" y="42" width="8.5" height="6" rx="1.5" fill="#f2a877" />
+        <path
+          d="M28.5 66 L40 56 L49 60.5 L62 50"
+          stroke="#e8622e"
+          stroke-width="2.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+        <path
+          d="M55.5 50 L62.5 49.5 L62 56.5"
+          stroke="#e8622e"
+          stroke-width="2.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+        <rect x="28" y="74" width="24" height="2.4" rx="1.2" fill="#d8d3c9" />
+      </g>
+    </svg>
+    <span class="ti-coin-shadow" />
+    <span class="ti-coin-scene">
+      <span class="ti-coin-3d">
+        {coinEdges.map((z) => (
+          <span class="ti-coin-edge" style={`transform:translateZ(${z}px)`} />
+        ))}
+        <svg
+          class="ti-coin-layer ti-coin-front"
+          viewBox="0 0 44 44"
+          fill="none"
+        >
+          <defs>
+            <linearGradient
+              id={uid("rim")}
+              x1="6"
+              y1="4"
+              x2="38"
+              y2="40"
+              gradientUnits="userSpaceOnUse"
+            >
+              <stop offset="0%" stop-color="#ffe1b8" />
+              <stop offset="48%" stop-color="#e8793b" />
+              <stop offset="100%" stop-color="#a84114" />
+            </linearGradient>
+            <radialGradient id={uid("face")} cx="38%" cy="32%" r="70%">
+              <stop offset="0%" stop-color="#ffebd2" />
+              <stop offset="52%" stop-color="#f29254" />
+              <stop offset="100%" stop-color="#cc521b" />
+            </radialGradient>
+          </defs>
+          <circle
+            cx="22"
+            cy="22"
+            r="20.5"
+            fill={`url(#${uid("rim")})`}
+            stroke="#9e3d12"
+            stroke-width="1"
+          />
+          <circle
+            cx="22"
+            cy="22"
+            r="16.8"
+            fill={`url(#${uid("face")})`}
+            stroke="#b84917"
+            stroke-width="1"
+          />
+          <circle
+            cx="22"
+            cy="22"
+            r="15.8"
+            stroke="#fff3e2"
+            stroke-width="0.8"
+            opacity="0.8"
+          />
+          <text
+            x="22.4"
+            y="29.4"
+            text-anchor="middle"
+            font-family="var(--mono)"
+            font-weight="700"
+            font-size="20"
+            fill="#ffebd2"
+            opacity="0.65"
+          >
+            $
+          </text>
+          <text
+            x="22"
+            y="29"
+            text-anchor="middle"
+            font-family="var(--mono)"
+            font-weight="700"
+            font-size="20"
+            fill="#7a2a08"
+          >
+            $
+          </text>
+        </svg>
+        <svg class="ti-coin-layer ti-coin-back" viewBox="0 0 44 44" fill="none">
+          <circle
+            cx="22"
+            cy="22"
+            r="20.5"
+            fill={`url(#${uid("rim")})`}
+            stroke="#9e3d12"
+            stroke-width="1"
+          />
+          <circle
+            cx="22"
+            cy="22"
+            r="16.8"
+            fill={`url(#${uid("face")})`}
+            stroke="#b84917"
+            stroke-width="1"
+          />
+          <circle
+            cx="22"
+            cy="22"
+            r="15.8"
+            stroke="#fff3e2"
+            stroke-width="0.8"
+            opacity="0.8"
+          />
+          <text
+            x="22"
+            y="25.5"
+            text-anchor="middle"
+            font-family="var(--mono)"
+            font-weight="700"
+            font-size="11.5"
+            fill="#7a2a08"
+          >
+            TOK
+          </text>
+        </svg>
+      </span>
+    </span>
+  </span>
+)}
+
+{name === "alias-pen" && (
+  <span class="ti-obj" data-ti-kind="alias-pen" aria-hidden="true">
+    <svg viewBox="0 0 112 108" width="112" height="108" fill="none">
+      <defs>
+        <linearGradient
+          id={uid("p")}
+          x1="20"
+          y1="14"
+          x2="72"
+          y2="88"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stop-color="#ffffff" />
+          <stop offset="100%" stop-color="#f3efe7" />
+        </linearGradient>
+        <linearGradient
+          id={uid("bar")}
+          x1="-3.5"
+          y1="0"
+          x2="3.5"
+          y2="0"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stop-color="#a5a198" />
+          <stop offset="34%" stop-color="#faf9f5" />
+          <stop offset="68%" stop-color="#d1cdc4" />
+          <stop offset="100%" stop-color="#7c7972" />
+        </linearGradient>
+        <linearGradient
+          id={uid("grp")}
+          x1="-3"
+          y1="0"
+          x2="3"
+          y2="0"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stop-color="#16161a" />
+          <stop offset="45%" stop-color="#3c3b44" />
+          <stop offset="100%" stop-color="#101013" />
+        </linearGradient>
+        <linearGradient
+          id={uid("nib")}
+          x1="-2.5"
+          y1="0"
+          x2="2.5"
+          y2="0"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stop-color="#b4441a" />
+          <stop offset="48%" stop-color="#ffbe96" />
+          <stop offset="100%" stop-color="#9a3a15" />
+        </linearGradient>
+        <filter id={uid("sh")} x="-20%" y="-15%" width="145%" height="145%">
+          <feDropShadow
+            dx="0"
+            dy="4"
+            stdDeviation="3.5"
+            flood-color="#16161a"
+            flood-opacity="0.12"
+          />
+        </filter>
+        <filter id={uid("psh")} x="-60%" y="-30%" width="220%" height="180%">
+          <feDropShadow
+            dx="1.5"
+            dy="3.5"
+            stdDeviation="2.4"
+            flood-color="#16161a"
+            flood-opacity="0.22"
+          />
+        </filter>
+      </defs>
+      <g transform="rotate(-7.5 48 53)">
+        <g filter={`url(#${uid("sh")})`}>
+          <rect
+            x="20"
+            y="16"
+            width="56"
+            height="72"
+            rx="7.5"
+            fill={`url(#${uid("p")})`}
+            stroke="#d6d1c6"
+            stroke-width="1.2"
+          />
+          <rect
+            x="21.2"
+            y="17.2"
+            width="53.6"
+            height="69.6"
+            rx="6.4"
+            stroke="#ffffff"
+            stroke-width="0.9"
+            opacity="0.9"
+          />
+        </g>
+        <circle cx="31" cy="27.5" r="2.8" fill="#e8622e" />
+        <rect x="36.5" y="25.5" width="22" height="4" rx="2" fill="#16161a" />
+        <rect x="28" y="35" width="37" height="2.4" rx="1.2" fill="#d8d3c9" />
+        <rect
+          x="28"
+          y="42"
+          width="24"
+          height="2.4"
+          rx="1.2"
+          fill="#218c77"
+          opacity="0.65"
+        />
+        <rect
+          x="54.5"
+          y="42"
+          width="10.5"
+          height="2.4"
+          rx="1.2"
+          fill="#d9384e"
+          opacity="0.55"
+        />
+        <rect x="28" y="49" width="29" height="2.4" rx="1.2" fill="#d8d3c9" />
+        <rect x="28" y="75" width="38" height="1.8" rx="0.9" fill="#d6d1c6" />
+        <path
+          class="ti-alias-ink"
+          d="M29.5 70.5 C34.5 68.5 41.5 57.5 40.5 54.5 C39.5 52.5 34.5 63.5 35.5 69.5 C36.2 72.8 41.8 68.2 46.2 61.5 C45.2 66.2 44.8 70.2 47.4 70.2 C49.6 70.2 52.2 65.4 55 65.6 C56.8 65.8 57.2 68.4 59.5 68 C61.8 67.6 63.6 66.4 65.4 66.2"
+          stroke="#c94e1f"
+          stroke-width="2.2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          fill="none"
+        />
+        <g
+          class="ti-alias-pen"
+          transform="translate(65.4 66.2) rotate(33)"
+          filter={`url(#${uid("psh")})`}
+        >
+          <path
+            d="M0 0 L-3 -9.5 L3 -9.5 Z"
+            fill={`url(#${uid("nib")})`}
+            stroke="#8e3514"
+            stroke-width="0.45"
+            stroke-linejoin="round"
+          />
+          <line
+            x1="0"
+            y1="0"
+            x2="0"
+            y2="-5.8"
+            stroke="#3a190a"
+            stroke-width="0.65"
+          />
+          <circle cx="0" cy="-6" r="0.8" fill="#3a190a" />
+          <rect
+            x="-3.1"
+            y="-10.8"
+            width="6.2"
+            height="1.8"
+            rx="0.6"
+            fill="#f2a877"
+          />
+          <path
+            d="M-3.2 -10.8 L-3.6 -22 L3.6 -22 L3.2 -10.8 Z"
+            fill={`url(#${uid("grp")})`}
+          />
+          <rect
+            x="-3.8"
+            y="-23.6"
+            width="7.6"
+            height="1.8"
+            rx="0.5"
+            fill="#e6e4de"
+            stroke="#8d8981"
+            stroke-width="0.35"
+          />
+          <path
+            d="M-3.7 -23.6 L-3.5 -55.5 Q0 -57 3.5 -55.5 L3.7 -23.6 Z"
+            fill={`url(#${uid("bar")})`}
+            stroke="#8d8981"
+            stroke-width="0.45"
+          />
+          <path
+            d="M3.7 -53.5 L5.2 -52 L4.9 -33.5 L3.7 -34.5 Z"
+            fill="#e8622e"
+          />
+          <path d="M-3.5 -55.5 C-3.5 -59 3.5 -59 3.5 -55.5 Z" fill="#16161a" />
+        </g>
+      </g>
+    </svg>
+  </span>
+)}
+
+{name === "resume" && (
+  <span
+    class="ti-sticker ti-st-resume"
+    data-ti-kind="resume"
+    aria-hidden="true"
+  >
+    <svg viewBox="0 0 118 82">
+      <defs>
+        <linearGradient id={uid("g")} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#27272c" />
+          <stop offset="100%" stop-color="#16161a" />
+        </linearGradient>
+        <path
+          id={uid("s")}
+          d="M 34,12 L 84,12 A 23,23 0 0 1 91.2,56.8 C 91.4,61.2 93.6,64.2 96.2,66.2 C 90.2,65.7 84.2,63.2 79.2,58 L 34,58 A 23,23 0 0 1 34,12 Z"
+        />
+      </defs>
+      <use
+        href={`#${uid("s")}`}
+        fill="var(--ti-cut)"
+        stroke="var(--ti-cut)"
+        stroke-width="9.5"
+        stroke-linejoin="round"
+        stroke-linecap="round"
+      />
+      <use href={`#${uid("s")}`} fill={`url(#${uid("g")})`} />
+      <rect
+        class="ti-res-caret"
+        x="21.5"
+        y="26.5"
+        width="2.3"
+        height="17"
+        rx="1.15"
+        fill="#ff7a45"
+      />
+      <text class="ti-res-text" x="56" y="40" text-anchor="middle">
+        <tspan fill="#ff7a45">$_</tspan>
+        <tspan fill="#f3f2ef"> start</tspan>
+      </text>
+      <g
+        class="ti-res-ret"
+        fill="none"
+        stroke="#8be6cf"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M 96,31 L 96,38 L 89.5,38" />
+        <path d="M 92,35.3 L 89.2,38 L 92,40.7" />
+      </g>
+    </svg>
+  </span>
+)}
+
+{name === "pair" && (
+  <span class="ti-pair-stage" data-ti-kind="pair" aria-hidden="true">
+    <span class="ti-sticker ti-st-pair">
+      <svg viewBox="0 0 116 96">
+        <defs>
+          <g id={uid("pl")} transform="translate(49, 55) rotate(-24)">
+            <rect x="-10" y="-31" width="6.5" height="14" rx="2.4" />
+            <rect x="3.5" y="-31" width="6.5" height="14" rx="2.4" />
+            <rect x="-17" y="-18" width="34" height="31" rx="8.5" />
+            <rect x="-7.5" y="13" width="15" height="13" rx="3.8" />
+            <path
+              d="M 0,26 C 0,34 -8,36 -14,34"
+              fill="none"
+              stroke-width="6.5"
+              stroke-linecap="round"
+            />
+          </g>
+          <g id={uid("pi")} transform="translate(83, 35) rotate(5)">
+            <rect x="-23" y="-11" width="46" height="22" rx="11" />
+          </g>
+        </defs>
+        <g
+          fill="var(--ti-cut)"
+          stroke="var(--ti-cut)"
+          stroke-width="11"
+          stroke-linejoin="round"
+          stroke-linecap="round"
+        >
+          <use href={`#${uid("pl")}`} />
+          <use href={`#${uid("pi")}`} />
+        </g>
+        <g transform="translate(49, 55) rotate(-24)">
+          <path
+            d="M 0,25 C 0,33 -8,35 -14,33"
+            fill="none"
+            stroke="#16161a"
+            stroke-width="5.2"
+            stroke-linecap="round"
+          />
+          <rect
+            x="-10"
+            y="-31"
+            width="6.5"
+            height="14"
+            rx="2.2"
+            fill="#e6e4de"
+            stroke="#16161a"
+            stroke-width="3.1"
+          />
+          <rect
+            x="3.5"
+            y="-31"
+            width="6.5"
+            height="14"
+            rx="2.2"
+            fill="#e6e4de"
+            stroke="#16161a"
+            stroke-width="3.1"
+          />
+          <rect
+            x="-7"
+            y="12.5"
+            width="14"
+            height="12.5"
+            rx="3.2"
+            fill="#27272c"
+            stroke="#16161a"
+            stroke-width="2.8"
+          />
+          <rect
+            x="-17"
+            y="-18"
+            width="34"
+            height="31"
+            rx="8.5"
+            fill="#ffffff"
+            stroke="#16161a"
+            stroke-width="3.4"
+          />
+          <line
+            x1="-10"
+            y1="-5"
+            x2="10"
+            y2="-5"
+            stroke="#d6d3cb"
+            stroke-width="2.6"
+            stroke-linecap="round"
+          />
+          <circle class="ti-pair-led" cx="0" cy="4" r="3.6" fill="#e8622e" />
+        </g>
+        <g transform="translate(83, 35) rotate(5)">
+          <rect x="-23" y="-11" width="46" height="22" rx="11" fill="#16161a" />
+          <text
+            x="0"
+            y="4"
+            text-anchor="middle"
+            fill="#ffffff"
+            font-family="var(--mono)"
+            font-size="11.2"
+            font-weight="700"
+            letter-spacing="0.06em"
+          >
+            HUB
+          </text>
+        </g>
+      </svg>
+    </span>
+    <svg class="ti-pair-sparks" viewBox="0 0 116 96">
+      <g transform="translate(49, 55) rotate(-24) translate(0, -33)">
+        {sparkAngles.map((angle) => (
+          <line
+            class="ti-spark-ray"
+            data-angle={angle}
+            x1="0"
+            y1="0"
+            x2="0"
+            y2="0"
+          />
+        ))}
+      </g>
+    </svg>
+  </span>
+)}
+
+{name === "replay" && (
+  <span
+    class="ti-sticker ti-st-replay"
+    data-ti-kind="replay"
+    aria-hidden="true"
+  >
+    <svg class="ti-nb-backing" viewBox="0 0 70 62">
+      <g
+        fill="var(--ti-cut)"
+        stroke="var(--ti-cut)"
+        stroke-width="8"
+        stroke-linejoin="round"
+        stroke-linecap="round"
+      >
+        <rect x="6" y="6" width="58" height="50" rx="9" />
+        <polygon points="32.6,54.5 37.4,54.5 37.4,60.5 35,59 32.6,60.5" />
+      </g>
+    </svg>
+    <span class="ti-nb-body">
+      <span class="ti-nb-ribbon" />
+      <span class="ti-nb-spread">
+        <span class="ti-nb-page ti-nb-l">
+          <svg width="100%" height="100%" viewBox="0 0 50 86">
+            <rect
+              x="9"
+              y="14"
+              width="22"
+              height="5"
+              rx="2.5"
+              fill="#a85f82"
+              opacity="0.85"
+            />
+            <rect
+              x="9"
+              y="25"
+              width="32"
+              height="3.5"
+              rx="1.75"
+              fill="#45403b"
+              opacity="0.7"
+            />
+            <rect
+              x="9"
+              y="33"
+              width="24"
+              height="3.5"
+              rx="1.75"
+              fill="#45403b"
+              opacity="0.5"
+            />
+            <rect
+              x="9"
+              y="47"
+              width="31"
+              height="8"
+              rx="3"
+              fill="#e4f5f0"
+              stroke="#478b7d"
+              stroke-width="1.4"
+            />
+            <rect
+              x="9"
+              y="63"
+              width="28"
+              height="3.5"
+              rx="1.75"
+              fill="#45403b"
+              opacity="0.65"
+            />
+          </svg>
+        </span>
+        <span class="ti-nb-page ti-nb-r">
+          <svg width="100%" height="100%" viewBox="0 0 50 86">
+            <rect x="7" y="13" width="22" height="6" rx="2.5" fill="#e8622e" />
+            <rect x="7" y="26" width="36" height="9" rx="2.5" fill="#dcfce7" />
+            <line
+              x1="11"
+              y1="30.5"
+              x2="36"
+              y2="30.5"
+              stroke="#15803d"
+              stroke-width="2.4"
+              stroke-linecap="round"
+            />
+            <rect x="7" y="39" width="36" height="9" rx="2.5" fill="#dcfce7" />
+            <line
+              x1="11"
+              y1="43.5"
+              x2="31"
+              y2="43.5"
+              stroke="#15803d"
+              stroke-width="2.4"
+              stroke-linecap="round"
+            />
+            <rect x="7" y="52" width="36" height="9" rx="2.5" fill="#fee2e2" />
+            <line
+              x1="11"
+              y1="56.5"
+              x2="29"
+              y2="56.5"
+              stroke="#b91c1c"
+              stroke-width="2.4"
+              stroke-linecap="round"
+            />
+          </svg>
+        </span>
+        <span class="ti-nb-leaf">
+          <span class="ti-nb-face ti-nb-f">
+            <svg width="100%" height="100%" viewBox="0 0 50 86">
+              <rect
+                x="9"
+                y="16"
+                width="26"
+                height="4"
+                rx="2"
+                fill="#5e86aa"
+                opacity="0.85"
+              />
+              <rect
+                x="9"
+                y="29"
+                width="31"
+                height="3.5"
+                rx="1.75"
+                fill="#45403b"
+                opacity="0.65"
+              />
+              <rect
+                x="9"
+                y="38"
+                width="27"
+                height="3.5"
+                rx="1.75"
+                fill="#45403b"
+                opacity="0.65"
+              />
+              <rect
+                x="9"
+                y="51"
+                width="31"
+                height="10"
+                rx="3"
+                fill="#fdede5"
+                stroke="#e8622e"
+                stroke-width="1.3"
+              />
+            </svg>
+          </span>
+          <span class="ti-nb-face ti-nb-b">
+            <svg width="100%" height="100%" viewBox="0 0 50 86">
+              <rect x="9" y="15" width="31" height="7" rx="3" fill="#edeae2" />
+              <rect x="11" y="17" width="6" height="3" rx="1" fill="#a85f82" />
+              <rect x="19" y="17" width="8" height="3" rx="1" fill="#478b7d" />
+              <rect x="29" y="17" width="9" height="3" rx="1" fill="#e8622e" />
+              <rect
+                x="9"
+                y="31"
+                width="30"
+                height="3.5"
+                rx="1.75"
+                fill="#5c5b63"
+                opacity="0.6"
+              />
+              <rect
+                x="9"
+                y="40"
+                width="24"
+                height="3.5"
+                rx="1.75"
+                fill="#5c5b63"
+                opacity="0.45"
+              />
+            </svg>
+          </span>
+        </span>
+        <span class="ti-nb-spine" />
+      </span>
+    </span>
+  </span>
+)}
+
+<script>
+  const reduced = () =>
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  document.querySelectorAll<HTMLElement>("[data-ti-kind]").forEach((el) => {
+    if (el.dataset.tiBound === "1") return;
+    el.dataset.tiBound = "1";
+    const kind = el.dataset.tiKind;
+    const host = el.closest<HTMLElement>("[data-tactile-host]") ?? el;
+
+    if (kind === "vault") {
+      const svg = el.querySelector<SVGSVGElement>(".ti-vault-svg");
+      const ticks = el.querySelector<SVGGElement>(".ti-vault-ticks");
+      if (!svg || !ticks) return;
+      let rafId = 0;
+      let current = 0;
+      let shakeTimer = 0;
+      const setAngle = (deg: number) => {
+        current = deg;
+        ticks.style.transform = `rotate(${deg.toFixed(2)}deg)`;
+      };
+      const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
+      const easeInOut = (t: number) =>
+        t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      const animTo = (
+        target: number,
+        dur: number,
+        ease: (t: number) => number,
+        done?: () => void,
+      ) => {
+        if (rafId) cancelAnimationFrame(rafId);
+        const start = current;
+        const t0 = performance.now();
+        const step = (now: number) => {
+          const u = Math.min(1, (now - t0) / dur);
+          setAngle(start + (target - start) * ease(u));
+          if (u < 1) rafId = requestAnimationFrame(step);
+          else {
+            rafId = 0;
+            done?.();
+          }
+        };
+        rafId = requestAnimationFrame(step);
+      };
+      const play = () => {
+        window.clearTimeout(shakeTimer);
+        svg.classList.remove("is-denied", "is-shaking");
+        if (reduced()) {
+          svg.classList.add("is-denied");
+          return;
+        }
+        animTo(145, 290, easeInOut, () => {
+          animTo(-52, 280, easeInOut, () => {
+            svg.classList.add("is-denied", "is-shaking");
+            shakeTimer = window.setTimeout(
+              () => svg.classList.remove("is-shaking"),
+              350,
+            );
+          });
+        });
+      };
+      const reset = () => {
+        window.clearTimeout(shakeTimer);
+        svg.classList.remove("is-denied", "is-shaking");
+        animTo(0, 260, easeOut);
+      };
+      host.addEventListener("mouseenter", play);
+      host.addEventListener("mouseleave", reset);
+    }
+
+    if (kind === "active-cal") {
+      const svg = el.querySelector<SVGSVGElement>(".ti-cal-svg");
+      if (!svg) return;
+      let timer = 0;
+      const play = () => {
+        if (reduced()) return;
+        window.clearTimeout(timer);
+        svg.classList.remove("is-drawing");
+        void svg.getBoundingClientRect();
+        svg.classList.add("is-drawing");
+        timer = window.setTimeout(
+          () => svg.classList.remove("is-drawing"),
+          640,
+        );
+      };
+      host.addEventListener("mouseenter", play);
+    }
+
+    if (kind === "token-coin") {
+      const coin = el.querySelector<HTMLElement>(".ti-coin-3d");
+      const shadow = el.querySelector<HTMLElement>(".ti-coin-shadow");
+      if (!coin || !shadow) return;
+      let angle = 0;
+      let hovering = false;
+      let target: number | null = null;
+      let rafId = 0;
+      let last = 0;
+      const apply = (deg: number) => {
+        coin.style.transform = `rotateY(${deg}deg)`;
+        const c = Math.abs(Math.cos((deg * Math.PI) / 180));
+        shadow.style.transform = `scaleX(${0.38 + 0.62 * c})`;
+      };
+      const tick = (now: number) => {
+        const dt = last ? Math.min(0.05, (now - last) / 1000) : 0.016;
+        last = now;
+        if (hovering) {
+          angle += 248 * dt;
+          apply(angle);
+          rafId = requestAnimationFrame(tick);
+          return;
+        }
+        if (target !== null) {
+          const rem = target - angle;
+          if (rem <= 0.6) {
+            angle = 0;
+            target = null;
+            apply(0);
+            rafId = 0;
+            return;
+          }
+          angle += Math.max(rem * 9.5, 115) * dt;
+          if (angle >= target) {
+            angle = 0;
+            target = null;
+            apply(0);
+            rafId = 0;
+            return;
+          }
+          apply(angle);
+          rafId = requestAnimationFrame(tick);
+          return;
+        }
+        rafId = 0;
+      };
+      const kick = () => {
+        if (!rafId) {
+          last = 0;
+          rafId = requestAnimationFrame(tick);
+        }
+      };
+      host.addEventListener("mouseenter", () => {
+        if (reduced()) return;
+        hovering = true;
+        target = null;
+        kick();
+      });
+      host.addEventListener("mouseleave", () => {
+        hovering = false;
+        const mod = ((angle % 360) + 360) % 360;
+        if (mod > 1) {
+          target = angle + (360 - mod);
+          kick();
+        }
+      });
+    }
+
+    if (kind === "alias-pen") {
+      const path = el.querySelector<SVGPathElement>(".ti-alias-ink");
+      const pen = el.querySelector<SVGGElement>(".ti-alias-pen");
+      if (!path || !pen) return;
+      const totalLen = path.getTotalLength();
+      const startPt = path.getPointAtLength(0);
+      const endPt = path.getPointAtLength(totalLen);
+      path.style.strokeDasharray = `${totalLen}`;
+      path.style.strokeDashoffset = "0";
+      let rafId = 0;
+      const place = (x: number, y: number, rot: number) =>
+        pen.setAttribute(
+          "transform",
+          `translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${rot.toFixed(1)})`,
+        );
+      place(endPt.x, endPt.y, 33);
+      const easeInOutSine = (t: number) => -(Math.cos(Math.PI * t) - 1) / 2;
+      const play = () => {
+        if (reduced()) return;
+        if (rafId) cancelAnimationFrame(rafId);
+        const moveMs = 110;
+        const writeMs = 760;
+        const t0 = performance.now();
+        path.style.strokeDashoffset = `${totalLen}`;
+        const step = (now: number) => {
+          const elapsed = now - t0;
+          if (elapsed < moveMs) {
+            const u = easeInOutSine(elapsed / moveMs);
+            const x = endPt.x + (startPt.x - endPt.x) * u;
+            const y =
+              endPt.y + (startPt.y - endPt.y) * u - Math.sin(u * Math.PI) * 7;
+            place(x, y, 33 + Math.sin(u * Math.PI) * 6);
+            rafId = requestAnimationFrame(step);
+            return;
+          }
+          const raw = Math.min(1, (elapsed - moveMs) / writeMs);
+          const p =
+            raw < 0.5 ? 2 * raw * raw : 1 - Math.pow(-2 * raw + 2, 2) / 2;
+          const pt = path.getPointAtLength(totalLen * p);
+          path.style.strokeDashoffset = `${(totalLen * (1 - p)).toFixed(2)}`;
+          place(pt.x, pt.y, 33 + Math.sin(raw * Math.PI * 5) * 3.2);
+          if (raw < 1) rafId = requestAnimationFrame(step);
+          else {
+            path.style.strokeDashoffset = "0";
+            place(endPt.x, endPt.y, 33);
+            rafId = 0;
+          }
+        };
+        rafId = requestAnimationFrame(step);
+      };
+      host.addEventListener("mouseenter", play);
+    }
+
+    if (kind === "pair") {
+      const rays = Array.from(
+        el.querySelectorAll<SVGLineElement>(".ti-spark-ray"),
+      );
+      let rafId = 0;
+      const fire = () => {
+        if (reduced()) return;
+        if (rafId) cancelAnimationFrame(rafId);
+        const t0 = performance.now();
+        const dur = 430;
+        const step = (now: number) => {
+          const t = Math.min(1, (now - t0) / dur);
+          const eOut = 1 - Math.pow(1 - t, 3);
+          const eIn = t * t;
+          const inner = 3 + 12 * eIn;
+          const outer = 6 + 15 * eOut;
+          const op = t < 0.2 ? t / 0.2 : Math.max(0, 1 - (t - 0.2) / 0.8);
+          rays.forEach((ray) => {
+            const rad = (Number(ray.dataset.angle) * Math.PI) / 180;
+            const cos = Math.cos(rad);
+            const sin = Math.sin(rad);
+            ray.setAttribute("x1", (cos * inner).toFixed(2));
+            ray.setAttribute("y1", (sin * inner).toFixed(2));
+            ray.setAttribute("x2", (cos * outer).toFixed(2));
+            ray.setAttribute("y2", (sin * outer).toFixed(2));
+            ray.style.opacity = op.toFixed(2);
+          });
+          if (t < 1) rafId = requestAnimationFrame(step);
+          else {
+            rays.forEach((r) => (r.style.opacity = "0"));
+            rafId = 0;
+          }
+        };
+        rafId = requestAnimationFrame(step);
+      };
+      host.addEventListener("mouseenter", fire);
+    }
+  });
+</script>
+
+<style>
+  :global(:root) {
+    --ti-cut: #ffffff;
+    --ti-sh: drop-shadow(0 2px 3.5px rgba(22, 22, 26, 0.1))
+      drop-shadow(0 5px 11px rgba(22, 22, 26, 0.055));
+    --ti-sh-hover: drop-shadow(0 5px 9px rgba(22, 22, 26, 0.14))
+      drop-shadow(0 12px 20px rgba(22, 22, 26, 0.08));
+  }
+  :global(.dark) {
+    --ti-cut: #ebe9e2;
+    --ti-sh: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.55))
+      drop-shadow(0 8px 18px rgba(0, 0, 0, 0.35));
+    --ti-sh-hover: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.68))
+      drop-shadow(0 16px 28px rgba(0, 0, 0, 0.48));
+  }
+
+  .ti-obj {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 112px;
+    height: 108px;
+    flex-shrink: 0;
+  }
+  .ti-obj svg {
+    display: block;
+    overflow: visible;
+  }
+
+  /* Vault */
+  .ti-vault-ticks,
+  .ti-vault-core {
+    transform-origin: 56px 54px;
+  }
+  .ti-vault-ro-bg,
+  .ti-vault-ro-glow,
+  .ti-vault-ro {
+    opacity: 0;
+    transition: opacity 150ms ease;
+  }
+  .ti-vault-lock {
+    opacity: 1;
+    transition: opacity 140ms ease;
+  }
+  .ti-vault-svg.is-denied .ti-vault-ro-bg,
+  .ti-vault-svg.is-denied .ti-vault-ro-glow,
+  .ti-vault-svg.is-denied .ti-vault-ro {
+    opacity: 1;
+  }
+  .ti-vault-svg.is-denied .ti-vault-lock {
+    opacity: 0;
+  }
+  .ti-vault-svg.is-shaking .ti-vault-core {
+    animation: ti-vault-shake 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+  }
+  @keyframes ti-vault-shake {
+    0%,
+    100% {
+      transform: translateX(0);
+    }
+    18% {
+      transform: translateX(-2.8px);
+    }
+    38% {
+      transform: translateX(2.6px);
+    }
+    58% {
+      transform: translateX(-1.8px);
+    }
+    78% {
+      transform: translateX(1.3px);
+    }
+  }
+
+  /* Calendar */
+  .ti-cal-circle {
+    stroke-dasharray: 86;
+    stroke-dashoffset: 0;
+  }
+  .ti-cal-svg.is-drawing .ti-cal-circle {
+    animation: ti-draw-circle 540ms cubic-bezier(0.24, 0.88, 0.32, 1) forwards;
+  }
+  @keyframes ti-draw-circle {
+    0% {
+      stroke-dashoffset: 86;
+      opacity: 0.7;
+    }
+    12% {
+      opacity: 1;
+    }
+    100% {
+      stroke-dashoffset: 0;
+      opacity: 1;
+    }
+  }
+  .ti-cal-hit {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+  .ti-cal-svg.is-drawing .ti-cal-hit {
+    animation: ti-date-pop 420ms ease-out 100ms;
+  }
+  @keyframes ti-date-pop {
+    0%,
+    100% {
+      transform: scale(1);
+    }
+    45% {
+      transform: scale(1.22);
+    }
+  }
+
+  /* Coin */
+  .ti-coin-doc {
+    position: absolute;
+    inset: 0;
+    width: 112px;
+    height: 108px;
+  }
+  .ti-coin-shadow {
+    position: absolute;
+    top: 87px;
+    left: 59px;
+    width: 36px;
+    height: 8px;
+    border-radius: 50%;
+    background: radial-gradient(
+      ellipse at center,
+      rgba(138, 72, 22, 0.28) 0%,
+      rgba(138, 72, 22, 0) 72%
+    );
+    transform-origin: center;
+    pointer-events: none;
+  }
+  .ti-coin-scene {
+    position: absolute;
+    top: 46px;
+    left: 55px;
+    width: 44px;
+    height: 44px;
+    perspective: 360px;
+    pointer-events: none;
+  }
+  .ti-coin-3d {
+    position: relative;
+    display: block;
+    width: 44px;
+    height: 44px;
+    transform-style: preserve-3d;
+    will-change: transform;
+  }
+  .ti-coin-layer {
+    position: absolute;
+    inset: 0;
+    width: 44px;
+    height: 44px;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+  }
+  .ti-coin-edge {
+    position: absolute;
+    top: 1.5px;
+    left: 1.5px;
+    width: 41px;
+    height: 41px;
+    border-radius: 50%;
+    background: linear-gradient(
+      180deg,
+      #ffd1a6 0%,
+      #d4692b 42%,
+      #f9c896 72%,
+      #9a3f14 100%
+    );
+  }
+  .ti-coin-front {
+    transform: translateZ(2.4px);
+  }
+  .ti-coin-back {
+    transform: rotateY(180deg) translateZ(2.4px);
+  }
+
+  /* Stickers */
+  .ti-sticker {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    will-change: transform;
+    filter: var(--ti-sh);
+    transition:
+      transform 260ms cubic-bezier(0.22, 1.28, 0.36, 1),
+      filter 240ms var(--ease-out);
+  }
+  .ti-sticker svg {
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+
+  /* Resume sticker */
+  .ti-st-resume {
+    width: 82px;
+    height: 58px;
+    transform: rotate(5.5deg);
+  }
+  .ti-res-text {
+    font-family: var(--mono);
+    font-size: 14.5px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    transition:
+      transform 220ms var(--ease-out),
+      opacity 180ms ease;
+  }
+  .ti-res-caret {
+    opacity: 0;
+    transform: translateX(-3px);
+    transition:
+      opacity 140ms ease,
+      transform 200ms var(--ease-out);
+  }
+  .ti-res-ret {
+    opacity: 0;
+    transform: translateX(-4px);
+    transition:
+      opacity 180ms ease,
+      transform 220ms var(--ease-out);
+  }
+  @keyframes ti-caret-blink {
+    0%,
+    38%,
+    100% {
+      opacity: 1;
+    }
+    58%,
+    78% {
+      opacity: 0.16;
+    }
+  }
+  :global([data-tactile-host]:hover) .ti-st-resume {
+    transform: translateY(-2px) scale(1.13) rotate(3.6deg);
+    filter: var(--ti-sh-hover);
+  }
+  :global([data-tactile-host]:hover) .ti-res-text {
+    transform: translateX(3.5px);
+    opacity: 0.62;
+  }
+  :global([data-tactile-host]:hover) .ti-res-caret {
+    opacity: 1;
+    transform: translateX(0);
+    animation: ti-caret-blink 1.05s ease-in-out 130ms infinite;
+  }
+  :global([data-tactile-host]:hover) .ti-res-ret {
+    opacity: 1;
+    transform: translateX(0);
+  }
+
+  /* Pair sticker */
+  .ti-pair-stage {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    width: 82px;
+    height: 62px;
+  }
+  .ti-st-pair {
+    width: 82px;
+    height: 62px;
+  }
+  .ti-pair-sparks {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+    transition: transform 260ms cubic-bezier(0.22, 1.28, 0.36, 1);
+  }
+  .ti-spark-ray {
+    stroke: var(--brand);
+    stroke-width: 2.9;
+    stroke-linecap: round;
+    opacity: 0;
+  }
+  .ti-pair-led {
+    transition: fill 180ms ease;
+  }
+  :global([data-tactile-host]:hover) .ti-st-pair {
+    transform: translateY(-2px) scale(1.13) rotate(-2deg);
+    filter: var(--ti-sh-hover);
+  }
+  :global([data-tactile-host]:hover) .ti-pair-sparks {
+    transform: translateY(-2px) scale(1.13) rotate(-2deg);
+  }
+  :global([data-tactile-host]:hover) .ti-pair-led {
+    fill: var(--pos);
+  }
+
+  /* Replay sticker */
+  .ti-st-replay {
+    width: 68px;
+    height: 60px;
+  }
+  .ti-nb-backing {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .ti-nb-body {
+    position: relative;
+    display: block;
+    width: 56px;
+    height: 48px;
+    padding: 2px 2px 3px 2px;
+    border-radius: 8.5px;
+    background: linear-gradient(180deg, #352e2a 0%, #221d1a 100%);
+    box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
+  }
+  .ti-nb-ribbon {
+    position: absolute;
+    bottom: -4px;
+    left: 50%;
+    z-index: 1;
+    display: block;
+    width: 4.5px;
+    height: 6px;
+    background: linear-gradient(180deg, #e8622e 0%, #b4441a 100%);
+    transform: translateX(-50%);
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 76%, 0 100%);
+  }
+  .ti-nb-spread {
+    position: relative;
+    z-index: 2;
+    display: block;
+    width: 100%;
+    height: 100%;
+    perspective: 220px;
+    transform-style: preserve-3d;
+  }
+  .ti-nb-page {
+    position: absolute;
+    top: 0;
+    display: block;
+    width: 50%;
+    height: 100%;
+    overflow: hidden;
+    background-color: #f9f7f2;
+  }
+  .ti-nb-l {
+    left: 0;
+    border-radius: 5.5px 3px 2.5px 5.5px;
+    box-shadow: inset -4px 0 5px -2px rgba(56, 44, 34, 0.15);
+  }
+  .ti-nb-r {
+    right: 0;
+    border-radius: 3px 5.5px 5.5px 2.5px;
+    box-shadow: inset 4px 0 5px -2px rgba(56, 44, 34, 0.15);
+  }
+  .ti-nb-leaf {
+    position: absolute;
+    top: 0;
+    right: 0;
+    z-index: 5;
+    display: block;
+    width: 50%;
+    height: 100%;
+    transform: rotateY(0deg);
+    transform-origin: left center;
+    transform-style: preserve-3d;
+    transition: transform 320ms cubic-bezier(0.32, 0.72, 0.22, 1);
+    will-change: transform;
+  }
+  .ti-nb-face {
+    position: absolute;
+    inset: 0;
+    display: block;
+    overflow: hidden;
+    background-color: #f9f7f2;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+  }
+  .ti-nb-f {
+    border-radius: 3px 5.5px 5.5px 2.5px;
+    box-shadow: inset 4px 0 5px -2px rgba(56, 44, 34, 0.15);
+  }
+  .ti-nb-b {
+    border-radius: 5.5px 3px 2.5px 5.5px;
+    box-shadow: inset -4px 0 5px -2px rgba(56, 44, 34, 0.15);
+    transform: rotateY(180deg);
+  }
+  .ti-nb-spine {
+    position: absolute;
+    top: 1px;
+    bottom: 1px;
+    left: 50%;
+    z-index: 6;
+    display: block;
+    width: 1px;
+    background: linear-gradient(
+      180deg,
+      rgba(52, 44, 36, 0.24) 0%,
+      rgba(52, 44, 36, 0.12) 50%,
+      rgba(52, 44, 36, 0.26) 100%
+    );
+    transform: translateX(-0.5px);
+  }
+  :global([data-tactile-host]:hover) .ti-st-replay {
+    transform: translateY(-2px) scale(1.14) rotate(-1.8deg);
+    filter: var(--ti-sh-hover);
+  }
+  :global([data-tactile-host]:hover) .ti-nb-leaf {
+    transform: rotateY(-180deg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ti-res-caret,
+    .ti-vault-svg.is-shaking .ti-vault-core,
+    .ti-cal-svg.is-drawing .ti-cal-circle,
+    .ti-cal-svg.is-drawing .ti-cal-hit {
+      animation: none !important;
+    }
+    .ti-sticker,
+    .ti-nb-leaf,
+    .ti-pair-sparks {
+      transition-duration: 100ms !important;
+    }
+  }
+</style>

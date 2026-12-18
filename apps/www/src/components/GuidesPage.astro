@@ -2,6 +2,7 @@
 import Header from "./Header.astro";
 import Footer from "./Footer.astro";
 import Icon from "./Icon.astro";
+import TactileIcon, { type TactileIconName } from "./TactileIcon.astro";
 import LandingLayout from "../layouts/LandingLayout.astro";
 import { experience } from "../data/experience";
 import {
@@ -23,8 +24,14 @@ const t = guideCopy[locale];
 const labels = copy[locale].hero;
 const startGuide = guides.find((guide) => guide.slug === "getting-started")!;
 const startCommand = "npx codesesh@latest";
+const categoryStickers: Record<string, TactileIconName> = {
+  start: "resume",
+  connect: "pair",
+  understand: "replay",
+};
 const categories = guideCategories.map((category, index) => ({
   ...category,
+  sticker: categoryStickers[category.key] ?? "replay",
   number: String(index + 1).padStart(2, "0"),
   items: guides.filter((guide) => guide.category === category.key),
 }));
@@ -117,9 +124,12 @@ const categories = guideCategories.map((category, index) => ({
           aria-labelledby={`cat-${category.key}`}
         >
           <div class="shell gx-cat-in">
-            <div>
+            <div data-tactile-host>
               <span class="cat-ic">
-                <Icon name={category.icon} class="size-5" />
+                <TactileIcon
+                  name={category.sticker}
+                  idPrefix={`guide-${category.key}`}
+                />
               </span>
               <p class="cat-n">{category.number}</p>
               <h2 class="cat-t" id={`cat-${category.key}`}>
@@ -277,13 +287,10 @@ const categories = guideCategories.map((category, index) => ({
     gap: 64px;
   }
   .cat-ic {
-    display: grid;
+    display: inline-grid;
     place-items: center;
-    width: 46px;
-    height: 46px;
-    border-radius: 14px;
-    background: var(--brand-soft);
-    color: var(--brand-ink);
+    min-width: 82px;
+    height: 66px;
   }
   .cat-n {
     margin: 24px 0 0;
