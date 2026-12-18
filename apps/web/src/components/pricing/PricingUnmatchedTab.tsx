@@ -53,9 +53,7 @@ export function PricingUnmatchedTab({
           return { key: agentKey, info, label: info?.displayName ?? agentKey };
         });
         const compactStack = agentItems.length > COMPACT_AGENT_LIMIT;
-        const visibleAgents = compactStack
-          ? agentItems.slice(0, COMPACT_AGENT_LIMIT)
-          : agentItems;
+        const visibleAgents = compactStack ? agentItems.slice(0, COMPACT_AGENT_LIMIT) : agentItems;
         const hiddenAgents = compactStack ? agentItems.slice(COMPACT_AGENT_LIMIT) : [];
         const allAgentNames = agentItems.map((item) => item.label).join(", ");
 

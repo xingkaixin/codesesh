@@ -89,7 +89,10 @@ function RateComparisonTable({
       </thead>
       <tbody className="divide-y divide-[var(--console-warning-border)]/50">
         <tr>
-          <th scope="row" className="py-1 text-left font-medium text-[var(--console-text-secondary)]">
+          <th
+            scope="row"
+            className="py-1 text-left font-medium text-[var(--console-text-secondary)]"
+          >
             {t("Your rule")}
           </th>
           {current ? (
@@ -120,7 +123,10 @@ function RateComparisonTable({
           {official ? (
             <>
               <td
-                className={cn("console-mono py-1 text-right", diffClass(current?.input, official.input))}
+                className={cn(
+                  "console-mono py-1 text-right",
+                  diffClass(current?.input, official.input),
+                )}
               >
                 {official.input}
               </td>

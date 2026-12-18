@@ -217,7 +217,10 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
                         </Menu.Item>
                         {!selected.revoked ? (
                           <>
-                            <Menu.Separator className="my-1 h-px bg-[var(--console-border)]" />
+                            <div
+                              role="separator"
+                              className="my-1 h-px bg-[var(--console-border)]"
+                            />
                             <Menu.Item
                               disabled={query.isError}
                               onClick={() => setAction({ kind: "revoke", node: selected })}
@@ -273,9 +276,7 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
                 {selected.queue?.oldestAt ? (
                   <>
                     {" · "}
-                    {t("Oldest pending: {0}", [
-                      new Date(selected.queue.oldestAt).toLocaleString(),
-                    ])}
+                    {t("Oldest pending: {0}", [new Date(selected.queue.oldestAt).toLocaleString()])}
                   </>
                 ) : null}
               </p>

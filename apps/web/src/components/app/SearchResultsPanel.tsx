@@ -455,7 +455,11 @@ export function SearchResultsPanel({
                           />
                         ) : null}
                       </div>
-                      <SmartTagChips tags={result.session.smart_tags} limit={2} className="ml-auto" />
+                      <SmartTagChips
+                        tags={result.session.smart_tags}
+                        limit={2}
+                        className="ml-auto"
+                      />
                     </div>
                   </div>
                 </Link>
