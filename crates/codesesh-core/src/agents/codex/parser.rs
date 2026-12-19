@@ -2,7 +2,11 @@ use super::{
     clean, clean_in_place, content, exec, message, patch, rollout, tool_events, usage::Usage,
 };
 use crate::{
-    agents::{file_activity, jsonl::timestamp, tool_calls},
+    agents::{
+        file_activity,
+        jsonl::{OptStr, RawTime, timestamp},
+        tool_calls,
+    },
     model::*,
     pricing::Pricing,
     projects::path_identity,
@@ -999,124 +1003,6 @@ pub(super) fn title(text: &str) -> Option<String> {
             .trim()
             .to_owned(),
     )
-}
-
-#[derive(Default)]
-struct OptStr<'a>(Option<Cow<'a, str>>);
-
-impl<'de: 'a, 'a> serde::Deserialize<'de> for OptStr<'a> {
-    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct StrVisitor;
-        impl<'de> Visitor<'de> for StrVisitor {
-            type Value = OptStr<'de>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
-            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
-                Ok(OptStr(Some(Cow::Borrowed(v))))
-            }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(OptStr(Some(Cow::Owned(v.to_owned()))))
-            }
-            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
-                Ok(OptStr(Some(Cow::Owned(v))))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(OptStr(None))
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(OptStr(None))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(OptStr(None))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(OptStr(None))
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(OptStr(None))
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(OptStr(None))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(OptStr(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(OptStr(None))
-            }
-        }
-        deserializer.deserialize_any(StrVisitor)
-    }
-}
-
-fn parse_timestamp_str(value: &str) -> f64 {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return 0.0;
-    }
-    if !trimmed.contains(' ')
-        && let Ok(date) = chrono::DateTime::parse_from_rfc3339(trimmed)
-    {
-        return date.timestamp_millis() as f64;
-    }
-    let mut owned = trimmed.replacen(' ', "T", 1);
-    static SUFFIX: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)(?:Z|[+-]\d{2}:?\d{2})$").unwrap());
-    if !SUFFIX.is_match(&owned) {
-        owned.push('Z');
-    }
-    chrono::DateTime::parse_from_rfc3339(&owned)
-        .or_else(|_| chrono::DateTime::parse_from_str(&owned, "%Y-%m-%dT%H:%M:%S%.f%z"))
-        .map(|date| date.timestamp_millis() as f64)
-        .unwrap_or(0.0)
-}
-
-#[derive(Default)]
-struct RawTime(f64);
-
-impl<'de> serde::Deserialize<'de> for RawTime {
-    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct TimeVisitor;
-        impl<'de> Visitor<'de> for TimeVisitor {
-            type Value = RawTime;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("timestamp number or string")
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                Ok(RawTime(if v.is_finite() { v } else { 0.0 }))
-            }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
-                Ok(RawTime(v as f64))
-            }
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
-                Ok(RawTime(v as f64))
-            }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(RawTime(parse_timestamp_str(v)))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(RawTime(0.0))
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(RawTime(0.0))
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(RawTime(0.0))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(RawTime(0.0))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(RawTime(0.0))
-            }
-        }
-        deserializer.deserialize_any(TimeVisitor)
-    }
 }
 
 #[derive(Default)]

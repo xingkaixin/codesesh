@@ -1,7 +1,11 @@
 pub(super) mod common;
 mod incremental;
 mod transcript;
-use super::{ParsedSession, parallel};
+use super::{
+    ParsedSession,
+    jsonl::{OptStr, RawTime},
+    parallel,
+};
 use crate::{
     model::*,
     pricing::{Pricing, priced_model},
@@ -11,7 +15,6 @@ use common::*;
 #[cfg(test)]
 pub use incremental::scan_changed;
 pub use incremental::{Checkpoints, scan_changed_as};
-use regex::Regex;
 use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, value::RawValue};
 use std::{
@@ -20,7 +23,6 @@ use std::{
     fmt,
     fs::{self, File},
     path::{Path, PathBuf},
-    sync::LazyLock,
 };
 use transcript::Transcript;
 use walkdir::WalkDir;
@@ -270,57 +272,6 @@ pub(super) struct ClaudeRecord<'a> {
 }
 
 #[derive(Default)]
-struct OptStr<'a>(Option<Cow<'a, str>>);
-
-impl<'de> serde::Deserialize<'de> for OptStr<'de> {
-    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct StrVisitor;
-        impl<'de> Visitor<'de> for StrVisitor {
-            type Value = OptStr<'de>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("optional string")
-            }
-            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
-                Ok(OptStr(Some(Cow::Borrowed(v))))
-            }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(OptStr(Some(Cow::Owned(v.to_owned()))))
-            }
-            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
-                Ok(OptStr(Some(Cow::Owned(v))))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(OptStr(None))
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(OptStr(None))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(OptStr(None))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(OptStr(None))
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(OptStr(None))
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(OptStr(None))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(OptStr(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(OptStr(None))
-            }
-        }
-        deserializer.deserialize_any(StrVisitor)
-    }
-}
-
-#[derive(Default)]
 struct OptText<'a> {
     text: Cow<'a, str>,
     is_str: bool,
@@ -405,94 +356,56 @@ impl<'de> serde::Deserialize<'de> for OptText<'de> {
 }
 
 #[derive(Default)]
-struct IsTrue(bool);
+struct LenientBool<const EXPECTED: bool>(bool);
 
-impl<'de> serde::Deserialize<'de> for IsTrue {
+impl<'de, const EXPECTED: bool> serde::Deserialize<'de> for LenientBool<EXPECTED> {
     fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct BoolVisitor;
-        impl<'de> Visitor<'de> for BoolVisitor {
-            type Value = IsTrue;
+        struct BoolVisitor<const EXPECTED: bool>;
+        impl<'de, const EXPECTED: bool> Visitor<'de> for BoolVisitor<EXPECTED> {
+            type Value = LenientBool<EXPECTED>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("bool check")
+                if EXPECTED {
+                    f.write_str("bool check")
+                } else {
+                    f.write_str("bool false check")
+                }
             }
             fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
-                Ok(IsTrue(v))
+                Ok(LenientBool(v == EXPECTED))
             }
             fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(IsTrue(false))
+                Ok(LenientBool(false))
             }
             fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(IsTrue(false))
+                Ok(LenientBool(false))
             }
             fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(IsTrue(false))
+                Ok(LenientBool(false))
             }
             fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(IsTrue(false))
+                Ok(LenientBool(false))
             }
             fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(IsTrue(false))
+                Ok(LenientBool(false))
             }
             fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(IsTrue(false))
+                Ok(LenientBool(false))
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(IsTrue(false))
+                Ok(LenientBool(false))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(IsTrue(false))
+                Ok(LenientBool(false))
             }
         }
-        deserializer.deserialize_any(BoolVisitor)
+        deserializer.deserialize_any(BoolVisitor::<EXPECTED>)
     }
 }
 
-#[derive(Default)]
-struct IsFalse(bool);
-
-impl<'de> serde::Deserialize<'de> for IsFalse {
-    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct BoolVisitor;
-        impl<'de> Visitor<'de> for BoolVisitor {
-            type Value = IsFalse;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("bool false check")
-            }
-            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
-                Ok(IsFalse(!v))
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(IsFalse(false))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(IsFalse(false))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(IsFalse(false))
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(IsFalse(false))
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(IsFalse(false))
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(IsFalse(false))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(IsFalse(false))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(IsFalse(false))
-            }
-        }
-        deserializer.deserialize_any(BoolVisitor)
-    }
-}
+type IsTrue = LenientBool<true>;
+type IsFalse = LenientBool<false>;
 
 impl<'de> serde::Deserialize<'de> for ToolUseResultMeta {
     fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -547,73 +460,6 @@ impl<'de> serde::Deserialize<'de> for ToolUseResultMeta {
             }
         }
         deserializer.deserialize_any(MetaVisitor)
-    }
-}
-
-fn parse_timestamp_str(value: &str) -> f64 {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return 0.0;
-    }
-    if !trimmed.contains(' ')
-        && let Ok(date) = chrono::DateTime::parse_from_rfc3339(trimmed)
-    {
-        return date.timestamp_millis() as f64;
-    }
-    let mut owned = trimmed.replacen(' ', "T", 1);
-    static SUFFIX: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)(?:Z|[+-]\d{2}:?\d{2})$").unwrap());
-    if !SUFFIX.is_match(&owned) {
-        owned.push('Z');
-    }
-    chrono::DateTime::parse_from_rfc3339(&owned)
-        .or_else(|_| chrono::DateTime::parse_from_str(&owned, "%Y-%m-%dT%H:%M:%S%.f%z"))
-        .map(|date| date.timestamp_millis() as f64)
-        .unwrap_or(0.0)
-}
-
-#[derive(Default)]
-struct RawTime(f64);
-
-impl<'de> serde::Deserialize<'de> for RawTime {
-    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct TimeVisitor;
-        impl<'de> Visitor<'de> for TimeVisitor {
-            type Value = RawTime;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("timestamp")
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                Ok(RawTime(if v.is_finite() { v } else { 0.0 }))
-            }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
-                Ok(RawTime(v as f64))
-            }
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
-                Ok(RawTime(v as f64))
-            }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(RawTime(parse_timestamp_str(v)))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(RawTime(0.0))
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(RawTime(0.0))
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(RawTime(0.0))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(RawTime(0.0))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(RawTime(0.0))
-            }
-        }
-        deserializer.deserialize_any(TimeVisitor)
     }
 }
 
