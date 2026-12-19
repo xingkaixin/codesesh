@@ -6,7 +6,6 @@ export {
   toPublicReferencedSessionHead,
   toPublicSessionHead,
 } from "./session.js";
-export * from "./message-part.js";
 export type * from "./agent.js";
 export * from "./agent-catalog.js";
 export * from "./file-activity.js";
