@@ -18,6 +18,7 @@ import {
 } from "../lib/projects";
 import { getSessionHeadReferenceKey } from "../lib/session-indexes";
 import { getSessionDisplayTitle } from "../lib/session-title";
+import { playSound } from "../lib/sound";
 import { cn } from "../lib/utils";
 import { isRenderProfilerEnabled, recordRenderProfileEntry } from "./RenderProfiler";
 import { SessionActionMenuItems } from "./SessionActionsMenu";
@@ -478,8 +479,10 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
   const toggleExpanded = useCallback((id: string) => {
     setExpandedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      const willExpand = !next.has(id);
+      if (willExpand) next.add(id);
+      else next.delete(id);
+      playSound(willExpand ? "fold.open" : "fold.close");
       return next;
     });
   }, []);
@@ -490,6 +493,7 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
       const next = new Set(prev);
       if (expanded) next.add(id);
       else next.delete(id);
+      playSound(expanded ? "fold.open" : "fold.close");
       return next;
     });
   }, []);

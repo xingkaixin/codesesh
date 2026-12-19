@@ -6,6 +6,7 @@
 import { useLayoutEffect, useRef } from "react";
 
 import { Check, Minus } from "./icons";
+import { playSound } from "../../lib/sound";
 import { cn } from "../../lib/utils";
 
 export type CheckState = "checked" | "unchecked" | "indeterminate";
@@ -36,7 +37,10 @@ export function TriStateCheckbox({
         checked={state === "checked"}
         aria-checked={indeterminate ? "mixed" : state === "checked"}
         aria-label={label}
-        onChange={onToggle}
+        onChange={() => {
+          playSound(state === "unchecked" ? "toggle.on" : "toggle.off");
+          onToggle();
+        }}
         className="absolute inset-0 z-10 size-full cursor-pointer opacity-0"
       />
       <span

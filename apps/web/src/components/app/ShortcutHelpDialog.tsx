@@ -1,7 +1,8 @@
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
+import { playSound } from "../../lib/sound";
 import { Dialog } from "@base-ui/react/dialog";
-import { Fragment } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import { Kbd } from "../ui/kbd";
 import {
   BUTTON_GHOST_CLASS,
@@ -34,6 +35,13 @@ const SHORTCUT_GROUPS = [
 
 export function ShortcutHelpDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   useLocale();
+  const prevOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (open === prevOpenRef.current) return;
+    prevOpenRef.current = open;
+    playSound(open ? "overlay.open" : "overlay.close");
+  }, [open]);
 
   return (
     <Dialog.Root open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>

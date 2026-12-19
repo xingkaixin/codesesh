@@ -1,5 +1,8 @@
 // English source messages map to [Simplified Chinese, Japanese].
 export const messages = {
+  Sound: ["音效", "効果音"],
+  On: ["开启", "オン"],
+  Off: ["关闭", "オフ"],
   "Agent source details unavailable. Upgrade the collector to report them.": [
     "Agent 来源详情未提供，请升级采集端。",
     "Agent のソース詳細がありません。収集側を更新してください。",

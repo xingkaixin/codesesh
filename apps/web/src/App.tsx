@@ -72,6 +72,7 @@ import { useSessionAliasDialog } from "./hooks/useSessionAliasDialog";
 import { APP_ROUTE_IDS } from "./lib/app-routes";
 import { buildLocalRecentResults, readSearchUrlState } from "./lib/search";
 import { formatTimeWindowLabel } from "./lib/scan-format";
+import { playSound } from "./lib/sound";
 import { cn } from "./lib/utils";
 
 const MOBILE_MEDIA_QUERY = "(max-width: 1024px)";
@@ -252,7 +253,8 @@ export default function App() {
     [location.pathname],
   );
   const closeQuickNav = useCallback(() => setQuickNavPath(null), []);
-  const { sidebarCollapsed, theme, setSidebarCollapsed, setTheme } = useUiPreferences();
+  const { sidebarCollapsed, theme, soundEnabled, setSidebarCollapsed, setTheme, setSoundEnabled } =
+    useUiPreferences();
   const resolvedTheme = useTheme(theme);
   const { copySessionAsMarkdown, sessionCopyNotice } = useCopySessionAsMarkdown();
 
@@ -965,9 +967,13 @@ export default function App() {
               pricingAttentionCount: pricingPending ? null : pricingAttentionCount,
               pricingError,
               theme,
+              soundEnabled,
             }}
             actions={{
-              onCollapse: () => setSidebarCollapsed(true),
+              onCollapse: () => {
+                setSidebarCollapsed(true);
+                playSound("toggle.off");
+              },
               onToggleBookmark: handleToggleBookmarkWithUndo,
               onSelectFlatSidebarSession: handleSelectFlatSidebarSession,
               onCopySessionAsMarkdown: handleCopySessionAsMarkdown,
@@ -980,6 +986,7 @@ export default function App() {
               onOpenPricing: () => openPricingDrawer(sidebarPricingTab),
               onManageNodes: () => setNodesPanelOpen(true),
               onChangeTheme: setTheme,
+              onChangeSoundEnabled: setSoundEnabled,
               onShowShortcuts: showShortcutHelp,
             }}
           />
@@ -995,7 +1002,10 @@ export default function App() {
             <AppPageHeader
               route={routeHeader}
               sidebarCollapsed={sidebarCollapsed}
-              onExpandSidebar={() => setSidebarCollapsed(false)}
+              onExpandSidebar={() => {
+                setSidebarCollapsed(false);
+                playSound("toggle.on");
+              }}
               mobileLeft={mobileSessionBackLink}
               actions={headerActions}
               mobileUtility={
@@ -1010,6 +1020,8 @@ export default function App() {
                       onManageNodes={() => setNodesPanelOpen(true)}
                       theme={theme}
                       onChangeTheme={setTheme}
+                      soundEnabled={soundEnabled}
+                      onChangeSoundEnabled={setSoundEnabled}
                     />
                   </Suspense>
                 ) : undefined

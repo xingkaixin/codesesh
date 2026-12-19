@@ -3,6 +3,7 @@ import { lazy, Suspense, useRef, useState } from "react";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
 import type { TimeWindow, TimeWindowPreset } from "../../lib/time-window";
+import { playSound } from "../../lib/sound";
 import { cn } from "../../lib/utils";
 import { CalendarRange, Check, ChevronDown } from "../ui/icons";
 
@@ -88,14 +89,18 @@ export function TimeRangeControl({
                     {monthDay(window.from!)} → {monthDay(window.to!)}
                   </div>
                 ) : null}
-                {PRESETS.map((option) => {
+                {PRESETS.map((option, index) => {
                   const selected = option.value === preset;
                   return (
                     <Menu.Item
                       key={option.value}
                       onClick={() => {
-                        if (option.value === "custom") setCustomOpen(true);
-                        else onSelectPreset(option.value);
+                        if (option.value === "custom") {
+                          setCustomOpen(true);
+                        } else if (!selected) {
+                          playSound("segment.tick", { index });
+                          onSelectPreset(option.value);
+                        }
                       }}
                       className={cn(
                         "flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs outline-none data-[highlighted]:bg-[var(--brand-soft)]",
@@ -120,7 +125,7 @@ export function TimeRangeControl({
         aria-label={t("Session time range")}
         className="hidden gap-0.5 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px] sm:inline-flex"
       >
-        {PRESETS.map((option) => {
+        {PRESETS.map((option, index) => {
           const selected = option.value === preset;
           return (
             <button
@@ -129,8 +134,12 @@ export function TimeRangeControl({
               aria-pressed={selected}
               aria-haspopup={option.value === "custom" ? "dialog" : undefined}
               onClick={() => {
-                if (option.value === "custom") setCustomOpen(true);
-                else onSelectPreset(option.value);
+                if (option.value === "custom") {
+                  setCustomOpen(true);
+                } else if (!selected) {
+                  playSound("segment.tick", { index });
+                  onSelectPreset(option.value);
+                }
               }}
               className={cn(
                 "motion-hover h-[26px] rounded-[7px] px-2.5 text-xs font-medium whitespace-nowrap focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none sm:px-3",

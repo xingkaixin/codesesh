@@ -23,6 +23,7 @@ import { formatCompact, formatInt, formatRelativeTime, formatUsd } from "../../l
 import { resolveProjectDisplayName } from "../../lib/projects";
 import { searchResultPath } from "../../lib/search";
 import { getSessionDisplayTitle } from "../../lib/session-title";
+import { playSound } from "../../lib/sound";
 import { cn } from "../../lib/utils";
 import { AgentIcon } from "../AgentIcon";
 import { SmartTagChips } from "../SmartTagChips";
@@ -149,9 +150,15 @@ export function CommandPalette({
     }
   }
 
+  const prevOpenRef = useRef(false);
+
   useEffect(() => {
     if (open) {
       suppressFinalFocusRef.current = false;
+    }
+    if (open !== prevOpenRef.current) {
+      prevOpenRef.current = open;
+      playSound(open ? "overlay.open" : "overlay.close");
     }
   }, [open]);
 

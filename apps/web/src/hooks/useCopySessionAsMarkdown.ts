@@ -8,6 +8,7 @@ import { downloadTextFile } from "../lib/download";
 import { queryKeys } from "../lib/query-keys";
 import { pruneSessionDetailCache } from "../lib/session-detail-cache";
 import { buildSessionMarkdownFilename, formatSessionAsMarkdown } from "../lib/session-markdown";
+import { playSound } from "../lib/sound";
 
 const COPY_NOTICE_DURATION_MS = 2_500;
 
@@ -78,6 +79,7 @@ export function useCopySessionAsMarkdown() {
             await navigator.clipboard.write([new ClipboardItem({ "text/plain": blobPromise })]);
             await markdownPromise;
             copied = true;
+            playSound("copy.confirm");
           } catch {
             // Fall through to writeToClipboard below if ClipboardItem/write is unsupported or rejected.
           }
@@ -92,6 +94,7 @@ export function useCopySessionAsMarkdown() {
         setNotice({ message: "Session copied as Markdown." });
         logClientEvent("session.markdown_copy.done", { agent: agentName, session: sessionId });
       } catch (error) {
+        playSound("feedback.error");
         setNotice({ message: "Couldn’t copy session as Markdown." });
         logClientEvent("session.markdown_copy.error", {
           agent: agentName,
@@ -116,6 +119,7 @@ export function useCopySessionAsMarkdown() {
         const filename = buildSessionMarkdownFilename(detail);
         const downloaded = downloadTextFile(filename, markdown);
         if (!downloaded) throw new Error("Markdown download failed");
+        playSound("action.success");
         setNotice({ message: "Session downloaded as Markdown." });
         logClientEvent("session.markdown_download.done", { agent: agentName, session: sessionId });
       } catch (error) {

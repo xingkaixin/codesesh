@@ -154,6 +154,7 @@ export interface AppSidebarViewModel {
   pricingAttentionCount?: number | null;
   pricingError?: boolean;
   theme: Theme;
+  soundEnabled?: boolean;
 }
 
 export interface AppSidebarActions {
@@ -170,6 +171,7 @@ export interface AppSidebarActions {
   onOpenPricing?: () => void;
   onManageNodes?: () => void;
   onChangeTheme: (theme: Theme) => void;
+  onChangeSoundEnabled?: (enabled: boolean) => void;
   onShowShortcuts: () => void;
 }
 
@@ -211,6 +213,7 @@ export function AppSidebar({
     pricingAttentionCount,
     pricingError,
     theme,
+    soundEnabled,
   },
   actions: {
     onCollapse,
@@ -226,6 +229,7 @@ export function AppSidebar({
     onOpenPricing,
     onManageNodes,
     onChangeTheme,
+    onChangeSoundEnabled,
     onShowShortcuts,
   },
 }: {
@@ -574,6 +578,8 @@ export function AppSidebar({
         onManageNodes={onManageNodes}
         theme={theme}
         onChangeTheme={onChangeTheme}
+        soundEnabled={soundEnabled}
+        onChangeSoundEnabled={onChangeSoundEnabled}
         onShowShortcuts={onShowShortcuts}
       />
     </SidebarFrame>

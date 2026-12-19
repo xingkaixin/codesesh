@@ -3,6 +3,7 @@ import { t } from "../i18n/translate";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { SessionDetail } from "@codesesh/contract";
 import { formatMessageDateTime, formatMessageIsoTime } from "../lib/format";
+import { playSound } from "../lib/sound";
 import { createReceiptPayload, receiptHeight } from "./receipt-data";
 import {
   createInteractiveReceiptSimulation,
@@ -47,8 +48,14 @@ export function InteractiveReceipt({
       hitSurface,
       payload: payloadRef.current,
       minWidthQuery,
-      onReady: () => setReady(true),
-      onError: () => setExportError(true),
+      onReady: () => {
+        setReady(true);
+        playSound("receipt.feed");
+      },
+      onError: () => {
+        setExportError(true);
+        playSound("feedback.error");
+      },
     });
     simulationRef.current = simulation;
 
@@ -76,9 +83,11 @@ export function InteractiveReceipt({
       const id = session.reference.sessionId.replace(/[^a-zA-Z0-9_-]/g, "-");
       link.download = `codesesh-receipt-${id}.png`;
       link.click();
+      playSound("action.success");
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch {
       setExportError(true);
+      playSound("feedback.error");
     } finally {
       setSaving(false);
     }

@@ -16,6 +16,7 @@ import {
   matchesHighlightPattern,
   valueMatchesHighlight,
 } from "../../lib/search-highlight";
+import { playSound } from "../../lib/sound";
 
 const MAX_NON_TARGET_AUTO_EXPAND = 20;
 
@@ -232,8 +233,17 @@ export function useExpandedItem(itemKey: string): [boolean, () => void] {
   const storeExpanded = useSyncExternalStore(subscribe, getSnapshot, () => false);
 
   const toggle = useCallback(() => {
-    if (registry) registry.toggle(itemKey);
-    else setLocalExpanded((expanded) => !expanded);
+    if (registry) {
+      const next = !registry.isExpanded(itemKey);
+      registry.toggle(itemKey);
+      playSound(next ? "fold.open" : "fold.close");
+    } else {
+      setLocalExpanded((expanded) => {
+        const next = !expanded;
+        playSound(next ? "fold.open" : "fold.close");
+        return next;
+      });
+    }
   }, [itemKey, registry]);
 
   return [registry ? storeExpanded : localExpanded, toggle];

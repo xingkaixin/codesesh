@@ -1,7 +1,8 @@
 import { useLocale } from "../hooks/useLocale";
 import { t } from "../i18n/translate";
+import { playSound } from "../lib/sound";
 import { Dialog } from "@base-ui/react/dialog";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatIsoDate } from "../lib/scan-format";
 import type { TimeWindow } from "../lib/time-window";
 import {
@@ -33,6 +34,13 @@ export function CustomTimeWindowDialog({
   onSelectCustom: (from: string, to: string) => void;
 }) {
   useLocale();
+  const prevOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (open === prevOpenRef.current) return;
+    prevOpenRef.current = open;
+    playSound(open ? "overlay.open" : "overlay.close");
+  }, [open]);
 
   const initialFrom = customFrom ?? (window?.from != null ? formatIsoDate(window.from) : "");
   const initialTo = customTo ?? (window?.to != null ? formatIsoDate(window.to) : null);
