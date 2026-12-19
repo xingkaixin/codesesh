@@ -698,7 +698,6 @@
     white-space: nowrap;
     box-shadow: var(--shadow-overlay);
     opacity: 0;
-    pointer-events: none;
     /* Default rule controls the LEAVE state. transition-delay
        stays unset so leaving plays without delay. */
     transition:
@@ -789,14 +788,14 @@
   }
 
   .session-timeline-floating-tooltip {
-    position: fixed;
+    position: static;
     bottom: auto;
-    z-index: 50;
+    left: auto;
     max-width: calc(100vw - 16px);
     overflow: hidden;
     text-overflow: ellipsis;
     opacity: 1;
-    transform: translate(-50%, 0) scale(1);
+    transform: none;
     transform-origin: 50% 0;
     border: 1px solid var(--console-border);
     border-radius: 2px;

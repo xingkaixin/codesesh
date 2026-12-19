@@ -4,7 +4,7 @@ import { t } from "../../i18n/translate";
  * Tokens per calendar day, stacked by kind, with the day's API value drawn as a
  * line on its own right-hand axis.
  */
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DashboardDailyBucket } from "@codesesh/contract";
 import { niceMax, smoothPath, type ChartPoint } from "../../lib/chart-scale";
 import { formatCompact, formatInt, formatMonthDay, formatUsd } from "../../lib/format";
@@ -45,6 +45,8 @@ function dateTicks(count: number): Map<number, number> {
   return new Map(indexes.map((index, order) => [index, order]));
 }
 
+const TOOLTIP_CLOSE_DELAY_MS = 150;
+
 export function OverviewDailyTokens({
   daily,
   onSelectDay,
@@ -61,6 +63,52 @@ export function OverviewDailyTokens({
   const [active, setActive] = useState<number | null>(null);
   const [pointer, setPointer] = useState<ChartTooltipPointer | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const isTooltipHoveredRef = useRef(false);
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const closeTooltip = useCallback(() => {
+    clearCloseTimer();
+    isTooltipHoveredRef.current = false;
+    setActive(null);
+    setPointer(null);
+  }, [clearCloseTimer]);
+
+  const scheduleClose = useCallback(() => {
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      if (!isTooltipHoveredRef.current) {
+        setActive(null);
+        setPointer(null);
+      }
+    }, TOOLTIP_CLOSE_DELAY_MS);
+  }, [clearCloseTimer]);
+
+  useEffect(() => {
+    return () => {
+      clearCloseTimer();
+    };
+  }, [clearCloseTimer]);
+
+  useEffect(() => {
+    if (active === null) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        closeTooltip();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [active, closeTooltip]);
 
   const chart = useMemo(() => {
     const totals = daily.map((bucket) => bucketTokens(bucket));
@@ -166,7 +214,7 @@ export function OverviewDailyTokens({
                   backgroundSize: `100% ${PLOT_HEIGHT / (TICKS.length - 1)}px`,
                 }}
                 onPointerMove={(event) => {
-                  if (event.pointerType !== "mouse") return;
+                  if (event.pointerType !== "mouse" || isTooltipHoveredRef.current) return;
                   const rect = event.currentTarget.getBoundingClientRect();
                   if (rect.width <= 0 || rect.height <= 0) return;
                   const scrollRect = scrollContainerRef.current?.getBoundingClientRect();
@@ -185,7 +233,7 @@ export function OverviewDailyTokens({
                 }}
                 onPointerLeave={(event) => {
                   if (event.pointerType === "mouse") {
-                    setPointer(null);
+                    scheduleClose();
                   }
                 }}
               >
@@ -204,15 +252,21 @@ export function OverviewDailyTokens({
                             : null,
                       )}
                       onPointerEnter={(event) => {
-                        if (event.pointerType === "mouse") setActive(index);
+                        if (event.pointerType === "mouse") {
+                          clearCloseTimer();
+                          setActive(index);
+                        }
                       }}
                       onPointerMove={(event) => {
                         if (event.pointerType === "mouse") {
+                          clearCloseTimer();
                           setActive((current) => (current === index ? current : index));
                         }
                       }}
                       onPointerLeave={(event) => {
-                        if (event.pointerType === "mouse") setActive(null);
+                        if (event.pointerType === "mouse") {
+                          scheduleClose();
+                        }
                       }}
                       onClick={
                         onSelectDay && hasActivity(bucket)
@@ -317,7 +371,23 @@ export function OverviewDailyTokens({
                 />
 
                 {hovered && active !== null ? (
-                  <ChartTooltip index={active} count={count} pointer={pointer}>
+                  <ChartTooltip
+                    index={active}
+                    count={count}
+                    pointer={pointer}
+                    onPointerEnter={(event) => {
+                      if (event.pointerType === "mouse") {
+                        clearCloseTimer();
+                        isTooltipHoveredRef.current = true;
+                      }
+                    }}
+                    onPointerLeave={(event) => {
+                      if (event.pointerType === "mouse") {
+                        isTooltipHoveredRef.current = false;
+                        scheduleClose();
+                      }
+                    }}
+                  >
                     <div className="flex justify-between gap-6 font-semibold">
                       <span>
                         {chart.days[active]!.label} {chart.days[active]!.weekday}

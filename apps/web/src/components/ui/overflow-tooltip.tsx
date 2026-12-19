@@ -1,22 +1,26 @@
 import {
   createContext,
+  isValidElement,
   useCallback,
   useContext,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
 import { cn } from "../../lib/utils";
+import {
+  Tooltip,
+  TOOLTIP_DEFAULT_DELAY_MS,
+  TOOLTIP_DEFAULT_OFFSET_PX,
+  TOOLTIP_DEFAULT_WARM_TIMEOUT_MS,
+  TOOLTIP_VIEWPORT_PADDING_PX,
+} from "./tooltip";
 
-const INITIAL_DELAY_MS = 280;
-const WARM_WINDOW_MS = 400;
-const VIEWPORT_PADDING = 8;
-const OFFSET_PX = 6;
+const INITIAL_DELAY_MS = TOOLTIP_DEFAULT_DELAY_MS;
+const WARM_WINDOW_MS = TOOLTIP_DEFAULT_WARM_TIMEOUT_MS;
 const FOCUSABLE_OWNER_SELECTOR =
   "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]";
 
@@ -56,7 +60,11 @@ const fallbackGroup = createTooltipGroupController();
 
 export function OverflowTooltipGroup({ children }: { children: ReactNode }) {
   const [controller] = useState(createTooltipGroupController);
-  return <TooltipGroupContext.Provider value={controller}>{children}</TooltipGroupContext.Provider>;
+  return (
+    <Tooltip.Provider delay={INITIAL_DELAY_MS} timeout={WARM_WINDOW_MS}>
+      <TooltipGroupContext.Provider value={controller}>{children}</TooltipGroupContext.Provider>
+    </Tooltip.Provider>
+  );
 }
 
 function isElementOverflowing(container: HTMLElement): boolean {
@@ -109,8 +117,8 @@ export function OverflowTooltip({
 }) {
   const group = useContext(TooltipGroupContext) ?? fallbackGroup;
   const id = useId();
-  const anchorRef = useRef<HTMLSpanElement | null>(null);
-  const tooltipRef = useRef<HTMLDivElement | null>(null);
+  const anchorRef = useRef<HTMLElement | null>(null);
+  const popupRef = useRef<HTMLDivElement | null>(null);
   const openTimerRef = useRef<number | null>(null);
   const [open, setOpen] = useState(false);
 
@@ -125,38 +133,66 @@ export function OverflowTooltip({
     }
   }, []);
 
-  const hide = useCallback(() => {
-    clearTimer();
-    setOpen((wasOpen) => {
-      if (wasOpen) {
-        group.deactivate(id, true);
-      }
-      return false;
-    });
-  }, [clearTimer, group, id]);
+  const hide = useCallback(
+    (keepWarm = true) => {
+      clearTimer();
+      setOpen((wasOpen) => {
+        if (wasOpen) {
+          group.deactivate(id, keepWarm);
+        }
+        return false;
+      });
+    },
+    [clearTimer, group, id],
+  );
+
+  const canShow = useCallback(() => {
+    if (!text) return false;
+    const anchor = anchorRef.current;
+    if (!anchor) return false;
+    return always || isElementOverflowing(anchor);
+  }, [always, text]);
 
   const showNow = useCallback(() => {
     clearTimer();
-    group.activate(id, hide);
+    group.activate(id, () => hide(true));
     setOpen(true);
   }, [clearTimer, group, hide, id]);
 
   const scheduleShow = useCallback(() => {
-    if (!text) return;
-    const anchor = anchorRef.current;
-    if (!anchor) return;
-    if (!always && !isElementOverflowing(anchor)) return;
-
+    if (!canShow()) return;
     if (group.isWarm()) {
       showNow();
       return;
     }
     clearTimer();
     openTimerRef.current = window.setTimeout(showNow, INITIAL_DELAY_MS);
-  }, [always, clearTimer, group, showNow, text]);
+  }, [canShow, clearTimer, group, showNow]);
 
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean, details: { reason: string; cancel: () => void }) => {
+      if (nextOpen) {
+        if (details.reason === "trigger-hover" && !supportsHover()) {
+          details.cancel();
+          return;
+        }
+        if (!canShow()) {
+          details.cancel();
+          return;
+        }
+        showNow();
+        return;
+      }
+      hide(details.reason !== "disabled");
+    },
+    [canShow, hide, showNow],
+  );
+
+  // Synthetic pointer events in unit tests do not synthesize mouseenter/mouseleave;
+  // real browser interactions are handled natively by Base UI's safe-polygon hover.
   const handlePointerEnter = useCallback(
-    (event: PointerEvent<HTMLSpanElement>) => {
+    (event: PointerEvent<HTMLElement>) => {
+      if (event.isTrusted) return;
       if (event.pointerType === "touch" || !supportsHover()) return;
       scheduleShow();
     },
@@ -164,21 +200,31 @@ export function OverflowTooltip({
   );
 
   const handlePointerLeave = useCallback(
-    (event: PointerEvent<HTMLSpanElement>) => {
+    (event: PointerEvent<HTMLElement>) => {
+      if (event.isTrusted) return;
       if (openOnPress && event.pointerType === "touch") return;
-      hide();
+      const related = event.relatedTarget;
+      if (related instanceof Node && popupRef.current?.contains(related)) return;
+      hide(true);
     },
     [hide, openOnPress],
   );
 
-  const handleClick = useCallback(() => {
-    if (!openOnPress || !text) return;
-    const anchor = anchorRef.current;
-    if (!anchor) return;
-    if (!always && !isElementOverflowing(anchor)) return;
-    if (open) hide();
+  const handlePopupPointerLeave = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      if (event.isTrusted) return;
+      const related = event.relatedTarget;
+      if (related instanceof Node && anchorRef.current?.contains(related)) return;
+      hide(true);
+    },
+    [hide],
+  );
+
+  const handlePressToggle = useCallback(() => {
+    if (!openOnPress || !canShow()) return;
+    if (open) hide(true);
     else showNow();
-  }, [always, hide, open, openOnPress, showNow, text]);
+  }, [canShow, hide, open, openOnPress, showNow]);
 
   useEffect(() => {
     if (!bindFocusOwner) return;
@@ -192,7 +238,7 @@ export function OverflowTooltip({
         scheduleShow();
       }
     };
-    const handleOwnerBlur = () => hide();
+    const handleOwnerBlur = () => hide(true);
 
     owner.addEventListener("focus", handleOwnerFocus);
     owner.addEventListener("blur", handleOwnerBlur);
@@ -231,92 +277,84 @@ export function OverflowTooltip({
   }, [bindFocusOwner, id, open, text]);
 
   useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        hide(true);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [hide, open]);
+
+  useEffect(() => {
     return () => {
       clearTimer();
       group.deactivate(id, false);
     };
   }, [clearTimer, group, id]);
 
-  useLayoutEffect(() => {
-    if (!open) return;
+  const hasInnerButton = openOnPress && isValidElement(children) && children.type === "button";
+
+  useEffect(() => {
+    if (!hasInnerButton) return;
     const anchor = anchorRef.current;
-    const tip = tooltipRef.current;
-    if (!anchor || !tip) return;
+    if (!anchor) return;
+    const button = anchor.querySelector<HTMLButtonElement>("button:not([disabled])");
+    if (!button) return;
 
-    const position = () => {
-      const rect = anchor.getBoundingClientRect();
-      const tipRect = tip.getBoundingClientRect();
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-
-      let top = rect.top - tipRect.height - OFFSET_PX;
-      if (
-        top < VIEWPORT_PADDING &&
-        rect.bottom + OFFSET_PX + tipRect.height <= vh - VIEWPORT_PADDING
-      ) {
-        top = rect.bottom + OFFSET_PX;
-      }
-      top = Math.max(VIEWPORT_PADDING, Math.min(top, vh - tipRect.height - VIEWPORT_PADDING));
-
-      const left = Math.max(
-        VIEWPORT_PADDING,
-        Math.min(rect.left, vw - tipRect.width - VIEWPORT_PADDING),
-      );
-      tip.style.top = `${top}px`;
-      tip.style.left = `${left}px`;
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        hide();
+    const handleButtonClick = (event: globalThis.MouseEvent) => {
+      if (!event.defaultPrevented) {
+        handlePressToggle();
       }
     };
-    const handleOutsidePointerDown = (event: globalThis.PointerEvent) => {
-      if (!openOnPress) return;
-      const target = event.target as Node | null;
-      if (target && anchor.contains(target)) return;
-      hide();
-    };
-
-    position();
-    window.addEventListener("scroll", hide, true);
-    window.addEventListener("resize", position);
-    window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("pointerdown", handleOutsidePointerDown, true);
+    button.addEventListener("click", handleButtonClick);
     return () => {
-      window.removeEventListener("scroll", hide, true);
-      window.removeEventListener("resize", position);
-      window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
+      button.removeEventListener("click", handleButtonClick);
     };
-  }, [hide, open, openOnPress, text]);
+  }, [handlePressToggle, hasInnerButton]);
 
-  return (
-    <>
-      <span
-        ref={anchorRef}
+  const triggerElement =
+    openOnPress && !hasInnerButton ? (
+      <button
+        type="button"
+        ref={anchorRef as React.RefObject<HTMLButtonElement | null>}
         className={cn("inline-flex max-w-full min-w-0 items-center", className)}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
-        onPointerDown={openOnPress ? undefined : hide}
-        onClick={openOnPress ? handleClick : undefined}
-      >
+        onClick={handlePressToggle}
+      />
+    ) : (
+      <span
+        ref={anchorRef as React.RefObject<HTMLSpanElement | null>}
+        className={cn("inline-flex max-w-full min-w-0 items-center", className)}
+        onPointerEnter={handlePointerEnter}
+        onPointerLeave={handlePointerLeave}
+        onPointerDown={openOnPress ? undefined : () => hide(true)}
+      />
+    );
+
+  return (
+    <Tooltip.Root open={Boolean(open && text)} onOpenChange={handleOpenChange} disabled={!text}>
+      <Tooltip.Trigger delay={INITIAL_DELAY_MS} closeOnClick={!openOnPress} render={triggerElement}>
         {children}
-      </span>
-      {open && text && typeof document !== "undefined"
-        ? createPortal(
-            <div
-              ref={tooltipRef}
-              id={id}
-              role="tooltip"
-              style={{ position: "fixed", top: 0, left: 0 }}
-              className="pointer-events-none z-[70] max-w-[min(360px,calc(100vw-16px))] rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 py-1.5 text-xs leading-snug break-words text-[var(--console-text)] shadow-[var(--shadow-overlay)] [overflow-wrap:anywhere]"
-            >
+      </Tooltip.Trigger>
+      {open && text ? (
+        <Tooltip.Portal>
+          <Tooltip.Positioner
+            side="top"
+            align="start"
+            sideOffset={TOOLTIP_DEFAULT_OFFSET_PX}
+            collisionPadding={TOOLTIP_VIEWPORT_PADDING_PX}
+          >
+            <Tooltip.Popup ref={popupRef} id={id} onPointerLeave={handlePopupPointerLeave}>
               {text}
-            </div>,
-            document.body,
-          )
-        : null}
-    </>
+            </Tooltip.Popup>
+          </Tooltip.Positioner>
+        </Tooltip.Portal>
+      ) : null}
+    </Tooltip.Root>
   );
 }

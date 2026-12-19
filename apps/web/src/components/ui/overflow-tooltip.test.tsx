@@ -122,4 +122,57 @@ describe("OverflowTooltip", () => {
     );
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
+
+  it("keeps the tooltip open when moving the pointer onto the popup and omits pointer-events-none", () => {
+    render(
+      <OverflowTooltip text="Full truncated tooltip text" always>
+        <span data-testid="label">Truncated...</span>
+      </OverflowTooltip>,
+    );
+
+    const trigger = screen.getByTestId("label").parentElement!;
+    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.textContent).toBe("Full truncated tooltip text");
+    expect(tooltip.className).not.toContain("pointer-events-none");
+
+    fireEvent.pointerLeave(trigger, { relatedTarget: tooltip });
+    fireEvent.pointerEnter(tooltip, { pointerType: "mouse" });
+    expect(screen.getByRole("tooltip")).toBe(tooltip);
+
+    fireEvent.pointerLeave(tooltip, { relatedTarget: document.body });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("does not nest button elements inside an outer button and attaches openOnPress to a real button", () => {
+    render(
+      <>
+        <button type="button" data-testid="outer-wrapper">
+          <OverflowTooltip text="Outer button tooltip" always>
+            <span>Outer label</span>
+          </OverflowTooltip>
+        </button>
+        <OverflowTooltip text="Press tooltip for span" always openOnPress>
+          <span data-testid="press-span">Tap me</span>
+        </OverflowTooltip>
+      </>,
+    );
+
+    const outerWrapper = screen.getByTestId("outer-wrapper");
+    expect(outerWrapper.querySelector("button")).toBeNull();
+
+    const pressButton = screen.getByTestId("press-span").closest("button")!;
+    expect(pressButton).toBeTruthy();
+    expect(pressButton.tagName).toBe("BUTTON");
+
+    fireEvent.click(pressButton);
+    expect(screen.getByRole("tooltip").textContent).toBe("Press tooltip for span");
+
+    fireEvent.click(pressButton);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
 });

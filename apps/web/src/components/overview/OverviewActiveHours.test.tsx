@@ -45,4 +45,26 @@ describe("active hours chart", () => {
 
     expect(screen.getByRole("tooltip").textContent).toContain("4 user messages");
   });
+
+  it("keeps the slot tooltip open when hovering the popup and dismisses on Escape without moving focus", () => {
+    render(<OverviewActiveHours activity={activity} />);
+    const cell = screen.getByRole("button", { name: "Sun · 00:00–02:00 · 4 user messages" });
+
+    fireEvent.pointerEnter(cell, { pointerType: "mouse" });
+    fireEvent.mouseEnter(cell);
+
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.textContent).toContain("4 user messages");
+    expect(tooltip.className).not.toContain("pointer-events-none");
+    expect(cell.getAttribute("aria-describedby")).toBe(tooltip.id);
+
+    fireEvent.mouseLeave(cell, { relatedTarget: tooltip });
+    fireEvent.mouseEnter(tooltip);
+    expect(screen.getByRole("tooltip")).toBe(tooltip);
+
+    cell.focus();
+    fireEvent.keyDown(cell, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(document.activeElement).toBe(cell);
+  });
 });

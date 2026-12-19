@@ -64,4 +64,47 @@ describe("SessionMessageTimeline", () => {
     expect(onNavigate).toHaveBeenCalledOnce();
     expect(onNavigate).toHaveBeenCalledWith(entries[2], "smooth");
   });
+
+  it("keeps the timeline tooltip open while hovering the popup and exposes aria-describedby", () => {
+    const { getAllByRole, getByRole, queryByRole } = renderTimeline();
+    const firstSegment = getAllByRole("button")[0]!;
+
+    fireEvent.pointerEnter(firstSegment, { pointerType: "mouse" });
+    fireEvent.mouseEnter(firstSegment);
+
+    const tooltip = getByRole("tooltip");
+    expect(tooltip.textContent).toBe("User · First");
+    expect(tooltip.className).not.toContain("pointer-events-none");
+    expect(firstSegment.getAttribute("aria-describedby")).toBe(tooltip.id);
+
+    fireEvent.mouseLeave(firstSegment, { relatedTarget: tooltip });
+    fireEvent.mouseEnter(tooltip);
+    expect(getByRole("tooltip")).toBe(tooltip);
+
+    fireEvent(
+      tooltip.parentElement!,
+      new MouseEvent("mouseleave", {
+        bubbles: false,
+        clientX: 500,
+        clientY: 500,
+        relatedTarget: document.body,
+      }),
+    );
+    expect(queryByRole("tooltip")).toBeNull();
+    expect(firstSegment.getAttribute("aria-describedby")).toBeNull();
+  });
+
+  it("dismisses an open timeline tooltip on Escape without moving keyboard focus", () => {
+    const { getAllByRole, getByRole, queryByRole } = renderTimeline();
+    const secondSegment = getAllByRole("button")[1]!;
+
+    secondSegment.focus();
+    fireEvent.focus(secondSegment);
+    expect(getByRole("tooltip").textContent).toBe("Agent · Second");
+    expect(document.activeElement).toBe(secondSegment);
+
+    fireEvent.keyDown(secondSegment, { key: "Escape" });
+    expect(queryByRole("tooltip")).toBeNull();
+    expect(document.activeElement).toBe(secondSegment);
+  });
 });

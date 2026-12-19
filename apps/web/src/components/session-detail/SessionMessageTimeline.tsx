@@ -1,8 +1,9 @@
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
-import { memo, useCallback, useMemo, useRef } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { Collapsible } from "../ui/collapsible";
 import { ChevronLeft, ChevronRight } from "../ui/icons";
+import { Tooltip, type TooltipHandle } from "../ui/tooltip";
 import type { SessionAnchorScrollBehavior } from "./scroll-behavior";
 import type { SessionTimelineEntry, SessionTimelineEntryKind } from "./timeline";
 import type { TimelineAnchorRegistry } from "./TimelineAnchorRegistry";
@@ -13,9 +14,8 @@ import {
 } from "./session-message-timeline-layout";
 import { SessionMessageTimelineMinimap } from "./SessionMessageTimelineMinimap";
 import {
+  getTimelineTooltipId,
   SessionMessageTimelineTooltip,
-  type TimelineTooltip,
-  useSessionMessageTimelineTooltip,
 } from "./SessionMessageTimelineTooltip";
 import { useActiveTimelineIndex } from "./useActiveTimelineIndex";
 import { useSessionMessageTimelineNavigation } from "./useSessionMessageTimelineNavigation";
@@ -45,12 +45,7 @@ interface TimelineSegmentProps {
   virtualized: boolean;
   entryCount: number;
   gapWidth: number;
-  onShowTooltip: (
-    entry: SessionTimelineEntry,
-    trigger: HTMLElement,
-    source: TimelineTooltip["source"],
-  ) => void;
-  onHideTooltip: (entryId: string) => void;
+  tooltipHandle: TooltipHandle<SessionTimelineEntry>;
 }
 
 const TimelineSegment = memo(function TimelineSegment({
@@ -61,29 +56,32 @@ const TimelineSegment = memo(function TimelineSegment({
   virtualized,
   entryCount,
   gapWidth,
-  onShowTooltip,
-  onHideTooltip,
+  tooltipHandle,
 }: TimelineSegmentProps) {
   useLocale();
 
-  const tooltipId = `timeline-tooltip-${entry.id}`;
+  const tooltipId = getTimelineTooltipId(entry.id);
   return (
     <span
       className="session-timeline-item min-w-0"
       style={virtualized ? getVirtualizedSegmentStyle(index, entryCount, gapWidth) : undefined}
     >
-      <button
-        type="button"
-        data-timeline-index={index}
-        data-timeline-kind={entry.kind}
-        aria-current={isActive ? "location" : undefined}
-        aria-describedby={isTooltipVisible ? tooltipId : undefined}
-        aria-label={t("Go to {0}", [entry.tooltip])}
-        className={`t-tt-trigger session-timeline-segment h-full w-full rounded-[2px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] ${KIND_CLASS[entry.kind]}`}
-        onPointerEnter={(event) => onShowTooltip(entry, event.currentTarget, "pointer")}
-        onPointerLeave={() => onHideTooltip(entry.id)}
-        onFocus={(event) => onShowTooltip(entry, event.currentTarget, "focus")}
-        onBlur={() => onHideTooltip(entry.id)}
+      <Tooltip.Trigger
+        handle={tooltipHandle}
+        payload={entry}
+        delay={0}
+        render={
+          <button
+            type="button"
+            data-timeline-index={index}
+            data-timeline-entry-id={entry.id}
+            data-timeline-kind={entry.kind}
+            aria-current={isActive ? "location" : undefined}
+            aria-describedby={isTooltipVisible ? tooltipId : undefined}
+            aria-label={t("Go to {0}", [entry.tooltip])}
+            className={`t-tt-trigger session-timeline-segment h-full w-full rounded-[2px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] ${KIND_CLASS[entry.kind]}`}
+          />
+        }
       />
     </span>
   );
@@ -97,6 +95,8 @@ export function SessionMessageTimeline({
   useLocale();
 
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const [tooltipHandle] = useState(() => Tooltip.createHandle<SessionTimelineEntry>());
+  const [openTooltipEntryId, setOpenTooltipEntryId] = useState<string | null>(null);
   const activeIndex = useActiveTimelineIndex({ rootRef, entries, anchorRegistry });
   const trackLayout = getTrackLayout(entries.length);
   const {
@@ -115,13 +115,6 @@ export function SessionMessageTimeline({
     entryCount: entries.length,
     gapWidth: trackLayout.gapWidth,
   });
-  const {
-    tooltip,
-    tooltipRef,
-    show: showTooltip,
-    hide: hideTooltip,
-    handleScroll: handleTooltipScroll,
-  } = useSessionMessageTimelineTooltip();
   const {
     handleKeyDown,
     handlePointerDown,
@@ -145,11 +138,10 @@ export function SessionMessageTimeline({
 
   const handleTimelineScroll = useCallback(() => {
     updateViewport();
-    handleTooltipScroll();
-  }, [handleTooltipScroll, updateViewport]);
+  }, [updateViewport]);
 
   return (
-    <>
+    <Tooltip.Provider delay={0} closeDelay={0} timeout={400}>
       <div
         ref={rootRef}
         className="session-message-timeline relative rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2.5 shadow-[var(--shadow-raised)]"
@@ -189,12 +181,11 @@ export function SessionMessageTimeline({
                   entry={entry}
                   index={index}
                   isActive={index === activeIndex}
-                  isTooltipVisible={tooltip?.entryId === entry.id}
+                  isTooltipVisible={openTooltipEntryId === entry.id}
                   virtualized={virtualized}
                   entryCount={entries.length}
                   gapWidth={trackLayout.gapWidth}
-                  onShowTooltip={showTooltip}
-                  onHideTooltip={hideTooltip}
+                  tooltipHandle={tooltipHandle}
                 />
               ))}
             </div>
@@ -231,8 +222,12 @@ export function SessionMessageTimeline({
             ) : null
           }
         </Collapsible>
-        <SessionMessageTimelineTooltip tooltip={tooltip} tooltipRef={tooltipRef} />
+        <SessionMessageTimelineTooltip
+          handle={tooltipHandle}
+          openEntryId={openTooltipEntryId}
+          onOpenEntryIdChange={setOpenTooltipEntryId}
+        />
       </div>
-    </>
+    </Tooltip.Provider>
   );
 }

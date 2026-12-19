@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type PointerEventHandler, type ReactNode } from "react";
 
 const CURSOR_OFFSET = 14;
 const EDGE_PADDING = 8;
@@ -18,12 +18,16 @@ export function ChartTooltip({
   count,
   position = ((index + 0.5) / count) * 100,
   pointer = null,
+  onPointerEnter,
+  onPointerLeave,
   children,
 }: {
   index: number;
   count: number;
   position?: number;
   pointer?: ChartTooltipPointer | null;
+  onPointerEnter?: PointerEventHandler<HTMLDivElement>;
+  onPointerLeave?: PointerEventHandler<HTMLDivElement>;
   children: ReactNode;
 }) {
   const tipRef = useRef<HTMLDivElement | null>(null);
@@ -72,8 +76,10 @@ export function ChartTooltip({
     <div
       ref={tipRef}
       role="tooltip"
-      className="console-mono pointer-events-none absolute z-10 w-max max-w-full rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 py-2 text-[10.5px] break-words text-[var(--console-text)] shadow-[var(--shadow-overlay)]"
+      className="console-mono absolute z-10 w-max max-w-full rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 py-2 text-[10.5px] break-words text-[var(--console-text)] shadow-[var(--shadow-overlay)]"
       style={fallbackStyle}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
     >
       {children}
     </div>
