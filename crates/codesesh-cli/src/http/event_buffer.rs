@@ -33,6 +33,11 @@ impl Buffer {
             self.append(name, data, true);
         }
     }
+    pub fn event_raw(&mut self, name: &str, data: &str) {
+        if self.freeze() {
+            self.append_raw(name, data, true);
+        }
+    }
     pub fn status(&mut self, data: &Value) {
         if self.closed {
             return;
@@ -56,6 +61,9 @@ impl Buffer {
         }
     }
     fn append(&mut self, name: &str, data: &Value, critical: bool) {
+        self.append_raw(name, &data.to_string(), critical);
+    }
+    fn append_raw(&mut self, name: &str, data: &str, critical: bool) {
         if self.closed {
             return;
         }
@@ -64,7 +72,7 @@ impl Buffer {
             return;
         }
         self.frames.push_back(Frame {
-            event: frame(name, data),
+            event: frame_raw(name, data),
             critical,
         });
         self.critical += usize::from(critical);
@@ -104,7 +112,10 @@ impl Buffer {
     }
 }
 fn frame(name: &str, data: &Value) -> Event {
-    Event::default().event(name).data(data.to_string())
+    frame_raw(name, &data.to_string())
+}
+fn frame_raw(name: &str, data: &str) -> Event {
+    Event::default().event(name).data(data)
 }
 fn milestone(status: &Value) -> Value {
     let sorted = |value: &Value, fields: &[&str]| {
@@ -152,4 +163,37 @@ fn milestone(status: &Value) -> Value {
             &["completeness", "sourceFailureCount", "sourceFailureSummary"]
         )
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::sync::Semaphore;
+
+    #[test]
+    fn event_raw_freezes_replaceable_status_and_enforces_critical_limit() {
+        let streams = Arc::new(Semaphore::new(1));
+        let permit = streams.clone().try_acquire_owned().unwrap();
+        let mut buffer = Buffer::new(permit);
+
+        let status = json!({ "active": true });
+        buffer.status(&status);
+        buffer.status(&status);
+        buffer.event_raw("sessions-updated", r#"{"type":"sessions-updated"}"#);
+
+        // First status (milestone), second status (frozen by event_raw), then event_raw.
+        assert!(buffer.pop().is_some());
+        assert!(buffer.pop().is_some());
+        assert!(buffer.pop().is_some());
+        assert!(buffer.pop().is_none());
+
+        for _ in 0..64 {
+            buffer.event_raw("sessions-updated", "{}");
+        }
+        assert!(!buffer.overflow);
+        buffer.event_raw("sessions-updated", "{}");
+        assert!(buffer.overflow);
+        assert!(buffer.closed);
+    }
 }
