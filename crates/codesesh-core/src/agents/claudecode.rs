@@ -1,7 +1,7 @@
 pub(super) mod common;
 mod incremental;
 mod transcript;
-use super::ParsedSession;
+use super::{ParsedSession, parallel};
 use crate::{
     model::*,
     pricing::{Pricing, priced_model},
@@ -20,10 +20,7 @@ use std::{
     fmt,
     fs::{self, File},
     path::{Path, PathBuf},
-    sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::LazyLock,
 };
 use transcript::Transcript;
 use walkdir::WalkDir;
@@ -90,17 +87,6 @@ fn child(path: &Path) -> Option<Child> {
     })
 }
 
-pub(super) fn worker_count(items: usize) -> usize {
-    if items < 2 {
-        return 1;
-    }
-    std::thread::available_parallelism()
-        .map(usize::from)
-        .unwrap_or(1)
-        .clamp(1, 8)
-        .min(items)
-}
-
 #[cfg(test)]
 pub fn scan(root: &Path, pricing: &Pricing) -> Result<Vec<ParsedSession>> {
     scan_as(root, "claudecode", pricing)
@@ -153,7 +139,7 @@ pub(super) fn scan_as(root: &Path, agent: &str, pricing: &Pricing) -> Result<Vec
                 .unwrap_or(Value::Null)
         });
     }
-    let workers = worker_count(paths.len());
+    let workers = parallel::worker_count(paths.len());
     let mut sessions = Vec::new();
     if workers <= 1 {
         for path in paths {
@@ -183,81 +169,42 @@ pub(super) fn scan_as(root: &Path, agent: &str, pricing: &Pricing) -> Result<Vec
             }
         }
     } else {
-        let total = paths.len();
-        let queue = Mutex::new(paths.into_iter().enumerate());
-        let failed = AtomicBool::new(false);
         let children_ref = &children;
         let indexes_ref = &indexes;
         let tool_children_ref = &tool_children;
-        let worker_outputs: Vec<_> = std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(workers);
-            for _ in 0..workers {
-                handles.push(scope.spawn(|| {
-                    crate::pricing::capture_dependencies(|| {
-                        let mut local = Vec::new();
-                        while !failed.load(Ordering::Relaxed) {
-                            let next = {
-                                let mut guard = queue.lock().unwrap();
-                                guard.next()
-                            };
-                            let Some((index_pos, path)) = next else {
-                                break;
-                            };
-                            let context = children_ref.get(&path);
-                            let project = context
-                                .map(|c| c.project.as_path())
-                                .unwrap_or_else(|| path.parent().unwrap());
-                            let index = &indexes_ref[project];
-                            let parsed = match parse(
-                                &path,
-                                agent,
-                                context,
-                                project,
-                                index,
-                                tool_children_ref,
-                                pricing,
-                            ) {
-                                Err(error) if error.is::<InvalidSession>() => Ok(None),
-                                Err(error) => {
-                                    failed.store(true, Ordering::Relaxed);
-                                    Err(error)
-                                }
-                                Ok(parsed) => Ok(parsed),
-                            };
-                            local.push((index_pos, path, parsed));
-                        }
-                        local
-                    })
-                }));
-            }
-            handles
-                .into_iter()
-                .map(|handle| handle.join().expect("claude scan worker panicked"))
-                .collect()
-        });
-        type ScanSlot = Option<(PathBuf, Result<Option<(SessionHead, SessionDetail)>>)>;
         let mut seen_models = HashSet::new();
-        let mut ordered: Vec<ScanSlot> = (0..total).map(|_| None).collect();
-        for (local, dependencies) in worker_outputs {
-            for model in dependencies.into_keys() {
-                if seen_models.insert(model.clone()) {
-                    let _ = pricing.resolve(&model);
-                }
-            }
-            for (pos, path, parsed) in local {
-                ordered[pos] = Some((path, parsed));
-            }
-        }
-        for slot in ordered.into_iter().flatten() {
-            let (path, parsed) = slot;
-            if let Some((head, detail)) = parsed? {
-                sessions.push(ParsedSession {
+        let parsed = parallel::run_ordered(
+            paths,
+            workers,
+            pricing,
+            &mut seen_models,
+            "claude scan worker panicked",
+            |path| {
+                let context = children_ref.get(&path);
+                let project = context
+                    .map(|c| c.project.as_path())
+                    .unwrap_or_else(|| path.parent().unwrap());
+                let index = &indexes_ref[project];
+                let parsed = match parse(
+                    &path,
+                    agent,
+                    context,
+                    project,
+                    index,
+                    tool_children_ref,
+                    pricing,
+                ) {
+                    Err(error) if error.is::<InvalidSession>() => Ok(None),
+                    result => result,
+                }?;
+                Ok(parsed.map(|(head, detail)| ParsedSession {
                     source: path,
                     head,
                     detail,
-                });
-            }
-        }
+                }))
+            },
+        )?;
+        sessions.extend(parsed.into_iter().flatten());
     }
     sessions.sort_by(|a, b| {
         b.detail

@@ -1,6 +1,6 @@
-use super::{Child, Parser, child, common::changed_sources, parse, subagents_dir, worker_count};
+use super::{Child, Parser, child, common::changed_sources, parse, subagents_dir};
 use crate::{
-    agents::{ParsedSession, ScanDelta},
+    agents::{ParsedSession, ScanDelta, parallel},
     pricing::Pricing,
 };
 use anyhow::{Context, Result};
@@ -10,10 +10,6 @@ use std::{
     fs::{self, File},
     io::{BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
 };
 
 #[cfg(not(test))]
@@ -304,7 +300,7 @@ pub fn scan_changed_as(
     }
     let mut upserts = Vec::new();
     let mut removed = HashSet::new();
-    let workers = worker_count(sources.len());
+    let workers = parallel::worker_count(sources.len());
     if workers <= 1 {
         for source in sources {
             let old = previous_by_source.get(source.as_path());
@@ -358,80 +354,38 @@ pub fn scan_changed_as(
                     (source.clone(), prev)
                 })
                 .collect();
-            let chunk_len = jobs.len();
-            let queue = Mutex::new(jobs.into_iter().enumerate());
-            let failed = AtomicBool::new(false);
-            let wave_workers = workers.min(chunk_len);
-            let worker_outputs: Vec<_> = std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(wave_workers);
-                for _ in 0..wave_workers {
-                    handles.push(scope.spawn(|| {
-                        crate::pricing::capture_dependencies(|| {
-                            let mut local = Vec::new();
-                            while !failed.load(Ordering::Relaxed) {
-                                let next = {
-                                    let mut guard = queue.lock().unwrap();
-                                    guard.next()
-                                };
-                                let Some((pos, (source, prev))) = next else {
-                                    break;
-                                };
-                                let result: ParsedClaudeResult = match fs::metadata(&source) {
-                                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                                        Ok((None, None))
-                                    }
-                                    Err(error) => Err(error.into()),
-                                    Ok(_) => {
-                                        let context = contexts_ref.get(&source);
-                                        let project = context
-                                            .map(|c| c.project.as_path())
-                                            .unwrap_or_else(|| source.parent().unwrap());
-                                        let index = &indexes_ref[project];
-                                        Checkpoints::parse_one(
-                                            &source,
-                                            prev,
-                                            agent,
-                                            context,
-                                            project,
-                                            index,
-                                            tool_children_ref,
-                                            pricing,
-                                        )
-                                    }
-                                };
-                                if result.is_err() {
-                                    failed.store(true, Ordering::Relaxed);
-                                }
-                                local.push((pos, source, result));
-                            }
-                            local
-                        })
-                    }));
-                }
-                handles
-                    .into_iter()
-                    .map(|handle| {
-                        handle
-                            .join()
-                            .expect("claude incremental scan worker panicked")
-                    })
-                    .collect()
-            });
-            let mut ordered: Vec<Option<(PathBuf, ParsedClaudeResult)>> =
-                (0..chunk_len).map(|_| None).collect();
-            for (local, dependencies) in worker_outputs {
-                for model in dependencies.into_keys() {
-                    if seen_models.insert(model.clone()) {
-                        let _ = pricing.resolve(&model);
-                    }
-                }
-                for (pos, source, result) in local {
-                    ordered[pos] = Some((source, result));
-                }
-            }
-            for slot in ordered.into_iter().flatten() {
-                let (source, result) = slot;
-                let (parsed, next_cp) = result?;
+            let wave_results = parallel::run_ordered(
+                jobs,
+                workers,
+                pricing,
+                &mut seen_models,
+                "claude incremental scan worker panicked",
+                |(source, prev)| {
+                    let (parsed, next_cp) = match fs::metadata(&source) {
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None),
+                        Err(error) => return Err(error.into()),
+                        Ok(_) => {
+                            let context = contexts_ref.get(&source);
+                            let project = context
+                                .map(|c| c.project.as_path())
+                                .unwrap_or_else(|| source.parent().unwrap());
+                            let index = &indexes_ref[project];
+                            Checkpoints::parse_one(
+                                &source,
+                                prev,
+                                agent,
+                                context,
+                                project,
+                                index,
+                                tool_children_ref,
+                                pricing,
+                            )?
+                        }
+                    };
+                    Ok((source, parsed, next_cp))
+                },
+            )?;
+            for (source, parsed, next_cp) in wave_results {
                 if let Some(cp) = next_cp {
                     checkpoints.push(source.clone(), cp);
                 }

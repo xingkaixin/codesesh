@@ -36,6 +36,7 @@ mod message_text;
 pub(crate) mod minimax_code;
 pub(crate) mod omp;
 pub(crate) mod opencode;
+pub(crate) mod parallel;
 pub(crate) mod pi;
 mod tool_calls;
 pub(crate) mod zcode;
