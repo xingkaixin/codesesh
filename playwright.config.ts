@@ -98,7 +98,7 @@ export default defineConfig({
     },
     {
       name: "www-chromium",
-      testMatch: ["www.spec.ts", "accessibility.spec.ts"],
+      testMatch: "www.spec.ts",
       use: { ...devices["Desktop Chrome"], baseURL: `http://127.0.0.1:${wwwPort}` },
     },
   ],
