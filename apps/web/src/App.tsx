@@ -63,7 +63,7 @@ import {
   agentRoutePath,
   buildSessionIndexes,
   getSessionAgentKey,
-  getSessionRouteKey,
+  getSessionReferenceKey,
   sessionRoutePath,
 } from "./lib/session-indexes";
 import { useCopySessionAsMarkdown } from "./hooks/useCopySessionAsMarkdown";
@@ -541,13 +541,7 @@ export default function App() {
   const parentSessionReference =
     viewState.mode === "session" ? (session?.parent_reference ?? null) : null;
   const parentSession = parentSessionReference
-    ? (sessionIndexes.byRouteKey.get(
-        getSessionRouteKey(
-          parentSessionReference.agentName,
-          parentSessionReference.sessionId,
-          parentSessionReference.sourceNodeId,
-        ),
-      ) ?? null)
+    ? (sessionIndexes.byRouteKey.get(getSessionReferenceKey(parentSessionReference)) ?? null)
     : null;
   const parentSessionPath = parentSession ? sessionRoutePath(parentSession.reference) : null;
   const routeHeader = buildRouteHeaderModel({

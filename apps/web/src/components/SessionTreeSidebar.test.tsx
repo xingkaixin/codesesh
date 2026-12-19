@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionHead } from "@codesesh/contract";
-import { getSessionReferenceKey } from "../lib/session-indexes";
+import { getSessionHeadReferenceKey } from "../lib/session-indexes";
 import {
   buildSessionTreeModel,
   MAX_SESSION_TREE_NESTING,
@@ -59,7 +59,7 @@ describe("buildSessionTreeModel group sorting", () => {
     expect(allSessions).toHaveLength(2);
     expect(new Set(allSessions)).toEqual(new Set([a, b]));
     for (const session of [a, b]) {
-      expect(model.ancestorIdsBySessionReference.get(getSessionReferenceKey(session))).toEqual([
+      expect(model.ancestorIdsBySessionReference.get(getSessionHeadReferenceKey(session))).toEqual([
         "group:__unmounted__",
       ]);
     }
@@ -71,8 +71,12 @@ describe("buildSessionTreeModel group sorting", () => {
 
     const model = buildSessionTreeModel([codex, claude]);
 
-    expect(model.itemBySessionReference.get(getSessionReferenceKey(codex))?.session).toBe(codex);
-    expect(model.itemBySessionReference.get(getSessionReferenceKey(claude))?.session).toBe(claude);
+    expect(model.itemBySessionReference.get(getSessionHeadReferenceKey(codex))?.session).toBe(
+      codex,
+    );
+    expect(model.itemBySessionReference.get(getSessionHeadReferenceKey(claude))?.session).toBe(
+      claude,
+    );
   });
 
   it("mounts child sessions below their parent item", () => {
@@ -84,12 +88,12 @@ describe("buildSessionTreeModel group sorting", () => {
     });
 
     const model = buildSessionTreeModel([parent, child]);
-    const parentItem = model.itemBySessionReference.get(getSessionReferenceKey(parent))!;
-    const childItem = model.itemBySessionReference.get(getSessionReferenceKey(child))!;
+    const parentItem = model.itemBySessionReference.get(getSessionHeadReferenceKey(parent))!;
+    const childItem = model.itemBySessionReference.get(getSessionHeadReferenceKey(child))!;
 
     expect(parentItem.children).toEqual([childItem]);
     expect(parentItem.count).toBe(1);
-    expect(model.ancestorIdsBySessionReference.get(getSessionReferenceKey(child))).toContain(
+    expect(model.ancestorIdsBySessionReference.get(getSessionHeadReferenceKey(child))).toContain(
       parentItem.id,
     );
   });
@@ -118,8 +122,10 @@ describe("buildSessionTreeModel group sorting", () => {
     });
 
     const model = buildSessionTreeModel([orphan, grandchild]);
-    const orphanItem = model.itemBySessionReference.get(getSessionReferenceKey(orphan))!;
-    const grandchildItem = model.itemBySessionReference.get(getSessionReferenceKey(grandchild))!;
+    const orphanItem = model.itemBySessionReference.get(getSessionHeadReferenceKey(orphan))!;
+    const grandchildItem = model.itemBySessionReference.get(
+      getSessionHeadReferenceKey(grandchild),
+    )!;
 
     expect(orphanItem.children).toEqual([grandchildItem]);
   });
@@ -136,7 +142,7 @@ describe("buildSessionTreeModel group sorting", () => {
     const model = buildSessionTreeModel(chain, { groupByProject: false });
     const deepestSession = chain.at(-1)!;
     const ancestors = model.ancestorIdsBySessionReference.get(
-      getSessionReferenceKey(deepestSession),
+      getSessionHeadReferenceKey(deepestSession),
     )!;
 
     expect(ancestors.some((id) => id.startsWith("overflow:"))).toBe(true);
@@ -160,7 +166,7 @@ describe("buildSessionTreeModel allocation and naming", () => {
     expect(items).toHaveLength(sessions.length);
     expect(new Set(items.map((item) => item.id)).size).toBe(sessions.length);
     for (const session of sessions) {
-      const item = model.itemBySessionReference.get(getSessionReferenceKey(session));
+      const item = model.itemBySessionReference.get(getSessionHeadReferenceKey(session));
       expect(item?.session).toBe(session);
     }
   });
@@ -205,7 +211,7 @@ describe("SessionTreeSidebar interaction and live updates", () => {
   it("CS-275: renders HTML metacharacters in titles as text, not markup", () => {
     const hostileTitle = '<img src=x onerror="globalThis.__cs275 = true"> <b>bold';
     const session = makeSession({ sessionId: "hostile", title: hostileTitle });
-    const reference = getSessionReferenceKey(session);
+    const reference = getSessionHeadReferenceKey(session);
 
     render(
       <SessionTreeSidebar
@@ -242,7 +248,7 @@ describe("SessionTreeSidebar interaction and live updates", () => {
     const scrollIntoView = vi.fn();
     Element.prototype.scrollIntoView = scrollIntoView;
 
-    const alphaRef = getSessionReferenceKey(alpha);
+    const alphaRef = getSessionHeadReferenceKey(alpha);
     const props = {
       activeSessionReference: alphaRef,
       selection: { reference: alphaRef },
@@ -329,7 +335,7 @@ describe("SessionTreeSidebar interaction and live updates", () => {
     rerender(
       <SessionTreeSidebar
         {...baseProps}
-        selection={{ reference: getSessionReferenceKey(child) }}
+        selection={{ reference: getSessionHeadReferenceKey(child) }}
       />,
     );
 
@@ -342,7 +348,7 @@ describe("SessionTreeSidebar interaction and live updates", () => {
     rerender(
       <SessionTreeSidebar
         {...baseProps}
-        selection={{ reference: getSessionReferenceKey(second) }}
+        selection={{ reference: getSessionHeadReferenceKey(second) }}
       />,
     );
 

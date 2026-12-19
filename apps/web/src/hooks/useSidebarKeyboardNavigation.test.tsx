@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSessionIdentity, type SessionHead } from "@codesesh/contract";
-import { buildSidebarSessionLookup, getSessionReferenceKey } from "../lib/session-indexes";
+import { buildSidebarSessionLookup, getSessionHeadReferenceKey } from "../lib/session-indexes";
 import type { ViewState } from "../lib/view-state";
 import { useSidebarKeyboardNavigation } from "./useSidebarKeyboardNavigation";
 
@@ -62,7 +62,7 @@ describe("useSidebarKeyboardNavigation", () => {
     });
     const { result } = renderHook(() => useSidebarKeyboardNavigation(deps));
 
-    expect(result.current.selectedSessionReference).toBe(getSessionReferenceKey(claude));
+    expect(result.current.selectedSessionReference).toBe(getSessionHeadReferenceKey(claude));
     dispatchKey("Enter");
     expect(deps.onOpenSession).toHaveBeenCalledWith(claude);
   });

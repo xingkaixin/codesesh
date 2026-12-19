@@ -22,7 +22,7 @@ import type {
   SessionHead,
   SmartTag,
 } from "@codesesh/contract";
-import { getSessionRouteKey, type IndexedSession } from "../../lib/session-indexes";
+import { getSessionReferenceKey, type IndexedSession } from "../../lib/session-indexes";
 import type { TimeWindowPreset } from "../../lib/time-window";
 import type { ViewState } from "../../lib/view-state";
 import type { LandingAgentItem } from "../DetailLanding";
@@ -417,7 +417,11 @@ function SessionRouteContent({ route }: { route: SessionRouteModel }) {
     if (!currentSessionAgentName || !currentSessionId) return [];
     return (
       route.childSessionsByParentRouteKey.get(
-        getSessionRouteKey(currentSessionAgentName, currentSessionId, currentSessionSourceNodeId),
+        getSessionReferenceKey({
+          agentName: currentSessionAgentName,
+          sessionId: currentSessionId,
+          sourceNodeId: currentSessionSourceNodeId,
+        }),
       ) ?? []
     );
   }, [
@@ -475,11 +479,7 @@ function SessionRouteContent({ route }: { route: SessionRouteModel }) {
     >
       <LazySurface fallback={<SessionDetailSkeleton />}>
         <SessionDetailView
-          key={getSessionRouteKey(
-            phase.session.reference.agentName,
-            phase.session.reference.sessionId,
-            phase.session.reference.sourceNodeId,
-          )}
+          key={getSessionReferenceKey(phase.session.reference)}
           session={phase.session}
           messagePaging={phase.messagePaging}
           agentCatalog={route.agentCatalog}

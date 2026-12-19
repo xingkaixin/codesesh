@@ -4,7 +4,7 @@ import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
 import { findAgent, type AgentCatalog } from "../../lib/agents";
 import { formatInt, formatRelativeTime, formatUsd } from "../../lib/format";
-import { getSessionReferenceKey, sessionRoutePath } from "../../lib/session-indexes";
+import { getSessionHeadReferenceKey, sessionRoutePath } from "../../lib/session-indexes";
 import { getSessionDisplayTitle } from "../../lib/session-title";
 import { AgentIcon } from "../AgentIcon";
 import { SmartTagChips } from "../SmartTagChips";
@@ -52,7 +52,7 @@ export function OverviewRecentSessions({
           const firstTag = session.smart_tags?.[0];
 
           return (
-            <li key={getSessionReferenceKey(entry)}>
+            <li key={getSessionHeadReferenceKey(entry)}>
               <Link
                 to={sessionRoutePath(reference)}
                 data-testid="overview-recent-session-row"

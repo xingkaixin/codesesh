@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AgentInfo, SessionDetail, SessionHead } from "@codesesh/contract";
 import { createAgentCatalog } from "../../lib/agents";
-import { getSessionRouteKey, type IndexedSession } from "../../lib/session-indexes";
+import { getSessionReferenceKey, type IndexedSession } from "../../lib/session-indexes";
 import { createQueryWrapper } from "../../test/query-wrapper";
 import { AppRouteContent } from "./AppRouteContent";
 
@@ -230,8 +230,15 @@ describe("AppRouteContent", () => {
     };
 
     const childSessionsByParentRouteKey = new Map<string, SessionHead[]>([
-      [getSessionRouteKey("codex", "shared-parent"), [localChild]],
-      [getSessionRouteKey("codex", "shared-parent", "worker-a"), [remoteChild]],
+      [getSessionReferenceKey({ agentName: "codex", sessionId: "shared-parent" }), [localChild]],
+      [
+        getSessionReferenceKey({
+          agentName: "codex",
+          sessionId: "shared-parent",
+          sourceNodeId: "worker-a",
+        }),
+        [remoteChild],
+      ],
     ]);
 
     const makeParentDetail = (sourceNodeId?: string): SessionDetail => ({

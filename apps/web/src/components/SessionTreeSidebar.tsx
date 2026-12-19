@@ -16,7 +16,7 @@ import {
   isGitRemoteFallbackDisplayName,
   resolveProjectDisplayName,
 } from "../lib/projects";
-import { getSessionReferenceKey } from "../lib/session-indexes";
+import { getSessionHeadReferenceKey } from "../lib/session-indexes";
 import { getSessionDisplayTitle } from "../lib/session-title";
 import { cn } from "../lib/utils";
 import { isRenderProfilerEnabled, recordRenderProfileEntry } from "./RenderProfiler";
@@ -248,7 +248,7 @@ export function buildSessionTreeModel(
       siblingTitleCounts.set(baseTitle, nextCount);
       const label =
         nextCount > 1 ? `${baseTitle} #${session.reference.sessionId.slice(0, 8)}` : baseTitle;
-      const reference = getSessionReferenceKey(session);
+      const reference = getSessionHeadReferenceKey(session);
       const id = `session:${reference}`;
       const hasNestedChildren = !frame.flattened && node.children.length > 0;
 
@@ -496,11 +496,11 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
 
   const openSessionMenu = useCallback(
     (session: SessionHead, anchor: HTMLElement, trigger: HTMLElement, keyboard = false) => {
-      const reference = getSessionReferenceKey(session);
+      const reference = getSessionHeadReferenceKey(session);
       if (
         menuState.open &&
         menuState.session &&
-        getSessionReferenceKey(menuState.session) === reference
+        getSessionHeadReferenceKey(menuState.session) === reference
       ) {
         setMenuState((prev) => ({ ...prev, open: false }));
         return;
@@ -642,7 +642,7 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
   const hasPendingSessionSelection =
     selectedSessionReference !== null && selectedSessionReference !== activeSessionReference;
   const openMenuSessionReference =
-    menuState.open && menuState.session ? getSessionReferenceKey(menuState.session) : null;
+    menuState.open && menuState.session ? getSessionHeadReferenceKey(menuState.session) : null;
 
   const handleRowKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>, row: VisibleTreeRow) => {
@@ -912,7 +912,7 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
                 {menuState.session ? (
                   <SessionActionMenuItems
                     bookmarked={bookmarkedSessionReferences.has(
-                      getSessionReferenceKey(menuState.session),
+                      getSessionHeadReferenceKey(menuState.session),
                     )}
                     onCopyAsMarkdown={() => onCopySessionAsMarkdown(menuState.session!)}
                     onRename={() => onRenameSession(menuState.session!)}

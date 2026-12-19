@@ -2,8 +2,8 @@ import { useCallback, useEffect, useEffectEvent, useState } from "react";
 import type { SessionHead } from "@codesesh/contract";
 import { isEditableTarget, isInteractiveTarget } from "../lib/keyboard";
 import {
+  getSessionHeadReferenceKey,
   getSessionReferenceKey,
-  getSessionRouteKey,
   type SidebarSessionLookup,
 } from "../lib/session-indexes";
 import type { ViewState } from "../lib/view-state";
@@ -27,11 +27,11 @@ export function useSidebarKeyboardNavigation({
 }: SidebarKeyboardNavigationOptions) {
   const routeSessionReference =
     viewState.mode === "session"
-      ? getSessionRouteKey(
-          viewState.activeAgentKey,
-          viewState.activeSessionId,
-          viewState.sourceNodeId,
-        )
+      ? getSessionReferenceKey({
+          agentName: viewState.activeAgentKey,
+          sessionId: viewState.activeSessionId,
+          sourceNodeId: viewState.sourceNodeId,
+        })
       : null;
   const selectionScope = routeSessionReference ?? viewState.mode;
   const [selection, setSelection] = useState<{ scope: string; reference: string } | null>(null);
@@ -40,7 +40,7 @@ export function useSidebarKeyboardNavigation({
 
   const selectSession = useCallback(
     (session: SessionHead) => {
-      setSelection({ scope: selectionScope, reference: getSessionReferenceKey(session) });
+      setSelection({ scope: selectionScope, reference: getSessionHeadReferenceKey(session) });
     },
     [selectionScope],
   );
@@ -59,7 +59,7 @@ export function useSidebarKeyboardNavigation({
       const nextIndex = Math.max(0, Math.min(baseIndex + offset, sessions.length - 1));
       const nextSession = sessions[nextIndex];
       if (nextSession) {
-        setSelection({ scope: selectionScope, reference: getSessionReferenceKey(nextSession) });
+        setSelection({ scope: selectionScope, reference: getSessionHeadReferenceKey(nextSession) });
       }
     };
 
@@ -77,7 +77,7 @@ export function useSidebarKeyboardNavigation({
       event.preventDefault();
       const first = sessions[0];
       if (first) {
-        setSelection({ scope: selectionScope, reference: getSessionReferenceKey(first) });
+        setSelection({ scope: selectionScope, reference: getSessionHeadReferenceKey(first) });
       }
       return;
     }
@@ -85,7 +85,7 @@ export function useSidebarKeyboardNavigation({
       event.preventDefault();
       const last = sessions.at(-1);
       if (last) {
-        setSelection({ scope: selectionScope, reference: getSessionReferenceKey(last) });
+        setSelection({ scope: selectionScope, reference: getSessionHeadReferenceKey(last) });
       }
       return;
     }
