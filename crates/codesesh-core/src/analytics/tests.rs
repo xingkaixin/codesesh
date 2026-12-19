@@ -755,3 +755,372 @@ fn smart_tag_distribution_aggregates_and_sorts_by_cost_then_sessions() {
         ]
     );
 }
+
+struct TraceResetGuard(*mut rusqlite::ffi::sqlite3);
+
+impl Drop for TraceResetGuard {
+    fn drop(&mut self) {
+        unsafe {
+            rusqlite::ffi::sqlite3_trace_v2(self.0, 0, None, std::ptr::null_mut());
+        }
+    }
+}
+
+fn count_select_statements<T>(
+    connection: &rusqlite::Connection,
+    run: impl FnOnce() -> T,
+) -> (T, usize) {
+    use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    unsafe extern "C" fn trace_cb(
+        mask: c_uint,
+        ctx: *mut c_void,
+        _p: *mut c_void,
+        x: *mut c_void,
+    ) -> c_int {
+        if mask == rusqlite::ffi::SQLITE_TRACE_STMT && !ctx.is_null() && !x.is_null() {
+            let sql = unsafe { CStr::from_ptr(x.cast::<c_char>()) }.to_string_lossy();
+            if sql.trim_start().to_ascii_uppercase().starts_with("SELECT") {
+                let counter = unsafe { &*(ctx.cast::<AtomicUsize>()) };
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        0
+    }
+
+    let count = AtomicUsize::new(0);
+    let handle = unsafe { connection.handle() };
+    let _guard = TraceResetGuard(handle);
+    unsafe {
+        rusqlite::ffi::sqlite3_trace_v2(
+            handle,
+            rusqlite::ffi::SQLITE_TRACE_STMT,
+            Some(trace_cb),
+            (&raw const count).cast_mut().cast::<c_void>(),
+        );
+    }
+    let result = run();
+    drop(_guard);
+    (result, count.load(Ordering::Relaxed))
+}
+
+fn parsed_session_with_messages(
+    session: SessionHead,
+    messages: Vec<Value>,
+) -> crate::agents::ParsedSession {
+    let detail = serde_json::from_value(json!({
+        "reference": session.reference,
+        "title": session.title,
+        "directory": session.directory,
+        "project_identity": session.project_identity,
+        "time_created": session.time_created,
+        "time_updated": session.time_updated,
+        "stats": session.stats,
+        "smart_tags": [],
+        "messages": messages,
+        "detail_freshness": "fresh",
+        "file_activity": []
+    }))
+    .unwrap();
+    crate::agents::ParsedSession {
+        head: session,
+        source: "/fixture/not-required".into(),
+        detail,
+    }
+}
+
+fn assert_compact_matches_scoped(
+    compact: &CompactCostFacts,
+    sessions: &[SessionHead],
+    scoped: &DashboardCostFacts,
+    include_model_costs: bool,
+    expect_fallback_models: impl Fn(&SessionHead) -> bool,
+) {
+    assert_eq!(compact.has_model_costs, include_model_costs);
+    if !include_model_costs {
+        assert!(compact.models.is_empty());
+    }
+    let index = CostFactsIndex::from(scoped.clone());
+    assert_eq!(compact.sessions.len(), sessions.len());
+    for (idx, session) in sessions.iter().enumerate() {
+        let actual = &compact.sessions[idx];
+        assert!(
+            actual.messages.is_sorted_by(|a, b| a.time <= b.time),
+            "session {} messages must be sorted by ascending time",
+            session.reference.session_id
+        );
+        let expected = index.sessions.get(&session.reference);
+        match (&actual.summary, expected.and_then(|e| e.summary.as_ref())) {
+            (Some(a), Some(e)) => {
+                assert_eq!(a.message_count, e.message_count);
+                assert_eq!(a.untimed_message_count, e.untimed_message_count);
+                assert!((a.input_tokens - e.input_tokens).abs() < 1e-9);
+                assert!((a.output_tokens - e.output_tokens).abs() < 1e-9);
+                assert!((a.reasoning_tokens - e.reasoning_tokens).abs() < 1e-9);
+                assert!((a.cache_read_tokens - e.cache_read_tokens).abs() < 1e-9);
+                assert!((a.cache_create_tokens - e.cache_create_tokens).abs() < 1e-9);
+                assert!((a.message_cost - e.message_cost).abs() < 1e-9);
+                assert!((a.untimed_message_cost - e.untimed_message_cost).abs() < 1e-9);
+                if include_model_costs && expect_fallback_models(session) {
+                    assert_eq!(a.model_costs.len(), e.model_costs.len());
+                    for (am, em) in a.model_costs.iter().zip(&e.model_costs) {
+                        assert_eq!(am.model, em.model);
+                        assert!((am.cost - em.cost).abs() < 1e-9);
+                        assert!((am.cost_recorded - em.cost_recorded).abs() < 1e-9);
+                    }
+                } else {
+                    assert!(a.model_costs.is_empty());
+                }
+            }
+            (None, None) => {}
+            (a, e) => panic!(
+                "summary mismatch for {}: actual={a:?}, expected={e:?}",
+                session.reference.session_id
+            ),
+        }
+
+        let expected_msgs = expected.map_or(&[][..], |e| e.messages.as_slice());
+        assert_eq!(
+            actual.messages.len(),
+            expected_msgs.len(),
+            "bucket count mismatch for {}",
+            session.reference.session_id
+        );
+        for (a, e) in actual.messages.iter().zip(expected_msgs) {
+            assert!((a.time - e.time).abs() < 1e-9);
+            assert_eq!(a.message_count, e.message_count);
+            assert!((a.input_tokens - e.input_tokens).abs() < 1e-9);
+            assert!((a.output_tokens - e.output_tokens).abs() < 1e-9);
+            assert!((a.cost - e.cost).abs() < 1e-9);
+            assert_eq!(a.cost_source, e.cost_source);
+            if include_model_costs {
+                assert_eq!(compact.model(a.model_id), e.model.as_deref());
+            } else {
+                assert_eq!(a.model_id, NO_MODEL_ID);
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_scope_compact_facts_match_scoped_facts_across_modes() {
+    let t0 = chrono::DateTime::parse_from_rfc3339("2026-03-08T06:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let t1 = t0 + 900_000;
+    let t2 = t0 + 1_800_000;
+
+    // Reconciled session with multiple buckets in reverse insertion order to verify ascending order.
+    let mut reconciled = head("reconciled", None, t2);
+    reconciled.stats.message_count = 3;
+    reconciled.stats.total_cost = 3.0;
+    let reconciled_msgs = vec![
+        json!({"id":"m3","role":"assistant","time_created":t2,"model":"gpt-5","tokens":{"input":30,"output":6},"cost":1.5,"parts":[]}),
+        json!({"id":"m1","role":"assistant","time_created":t0,"model":"gpt-5","tokens":{"input":10,"output":2},"cost":0.5,"parts":[]}),
+        json!({"id":"m2","role":"assistant","time_created":t1,"model":"gpt-5-mini","tokens":{"input":20,"output":4},"cost":1.0,"parts":[]}),
+    ];
+
+    // Fallback session: head total_cost differs from message_cost so session_model_cost is needed.
+    let mut fallback = head("fallback", None, t1);
+    fallback.reference.agent_name = "claudecode".into();
+    fallback.stats.message_count = 2;
+    fallback.stats.total_cost = 5.0;
+    let fallback_msgs = vec![
+        json!({"id":"f1","role":"assistant","time_created":t0,"model":"claude-sonnet","tokens":{"input":15,"output":5},"cost":1.0,"parts":[]}),
+        json!({"id":"f2","role":"assistant","time_created":t1,"model":"claude-opus","tokens":{"input":25,"output":10},"cost":2.0,"parts":[]}),
+    ];
+
+    // Empty-model bucket session.
+    let mut unmodeled = head("unmodeled", None, t0);
+    unmodeled.stats.message_count = 1;
+    unmodeled.stats.total_cost = 0.25;
+    let unmodeled_msgs = vec![
+        json!({"id":"u1","role":"assistant","time_created":t0,"model":null,"tokens":{"input":5,"output":1},"cost":0.25,"parts":[]}),
+    ];
+
+    let mut parsed = vec![
+        parsed_session_with_messages(reconciled.clone(), reconciled_msgs),
+        parsed_session_with_messages(fallback.clone(), fallback_msgs),
+        parsed_session_with_messages(unmodeled.clone(), unmodeled_msgs),
+    ];
+    let mut cache = crate::storage::Cache::open(None).unwrap();
+    cache.publish(&mut parsed).unwrap();
+
+    let sessions = vec![reconciled.clone(), fallback.clone(), unmodeled.clone()];
+    let tree = SessionTree::new(&sessions);
+    let view = tree.view();
+    let unfiltered = DashboardScope::default();
+    let claude_scope = DashboardScope {
+        agent: Some("claudecode".into()),
+        ..DashboardScope::default()
+    };
+
+    // Unfiltered, include_model_costs = true & false, and time-windowed cases.
+    let cases = [
+        (&unfiltered, None, None, true),
+        (&unfiltered, None, None, false),
+        (&unfiltered, Some(t1 as f64), None, true),
+        (&unfiltered, None, Some(t1 as f64), true),
+        (&unfiltered, Some(t0 as f64), Some(t1 as f64), true),
+        (&claude_scope, None, None, true),
+    ];
+    for (scope, from, to, include_model_costs) in cases {
+        let compact = load_compact_cost_facts_for_tree(
+            cache.connection(),
+            &view,
+            scope,
+            from,
+            to,
+            include_model_costs,
+        )
+        .unwrap();
+        let scoped =
+            load_scoped_cost_facts(cache.connection(), &sessions, scope, from, to, true).unwrap();
+        assert_compact_matches_scoped(&compact, &sessions, &scoped, include_model_costs, |s| {
+            s.reference.session_id == "fallback"
+                && crate::session_list::in_window(s.time_updated, from, to)
+        });
+    }
+
+    // Window outside all buckets returns empty messages while preserving summaries.
+    let outside = load_compact_cost_facts_for_tree(
+        cache.connection(),
+        &view,
+        &unfiltered,
+        Some((t2 + 900_000) as f64),
+        Some((t2 + 1_800_000) as f64),
+        true,
+    )
+    .unwrap();
+    for entry in &outside.sessions {
+        assert!(entry.summary.is_some());
+        assert!(entry.messages.is_empty());
+    }
+
+    // Non-matching scope and empty tree both return empty CompactCostFacts.
+    let missing_scope = DashboardScope {
+        agent: Some("missing".into()),
+        ..DashboardScope::default()
+    };
+    let no_match = load_compact_cost_facts_for_tree(
+        cache.connection(),
+        &view,
+        &missing_scope,
+        None,
+        None,
+        true,
+    )
+    .unwrap();
+    assert!(no_match.sessions.is_empty());
+    assert!(no_match.models.is_empty());
+
+    let empty_tree = SessionTree::new(&[]);
+    let empty_view = empty_tree.view();
+    let empty_facts = load_compact_cost_facts_for_tree(
+        cache.connection(),
+        &empty_view,
+        &unfiltered,
+        None,
+        None,
+        true,
+    )
+    .unwrap();
+    assert!(empty_facts.sessions.is_empty());
+    assert!(empty_facts.models.is_empty());
+}
+
+#[test]
+fn narrow_scope_256_sessions_batches_sqlite_selects_and_preserves_order() {
+    let t0 = chrono::DateTime::parse_from_rfc3339("2026-03-08T06:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let t1 = t0 + 900_000;
+    let t2 = t0 + 1_800_000;
+
+    let mut parsed = Vec::with_capacity(256);
+    let mut reconciled_heads = Vec::with_capacity(256);
+    for i in 0..256 {
+        let mut s = head(&format!("s-{i:03}"), None, t2);
+        s.stats.message_count = 3;
+        s.stats.total_cost = 3.0;
+        let msgs = vec![
+            json!({"id":"b3","role":"assistant","time_created":t2,"model":"gpt-5","tokens":{"input":30,"output":6},"cost":1.5,"parts":[]}),
+            json!({"id":"b1","role":"assistant","time_created":t0,"model":"gpt-5","tokens":{"input":10,"output":2},"cost":0.5,"parts":[]}),
+            json!({"id":"b2","role":"assistant","time_created":t1,"model":"gpt-5-mini","tokens":{"input":20,"output":4},"cost":1.0,"parts":[]}),
+        ];
+        reconciled_heads.push(std::sync::Arc::new(s.clone()));
+        parsed.push(parsed_session_with_messages(s, msgs));
+    }
+
+    let mut cache = crate::storage::Cache::open(None).unwrap();
+    cache.publish(&mut parsed).unwrap();
+
+    // Reconciled path: 256 sessions -> 3 summary chunks + 0 fallback + 3 bucket chunks = 6 SELECTs.
+    let tree_index = crate::session_list::SessionTreeIndex::build(&reconciled_heads);
+    let (reconciled_facts, reconciled_selects) =
+        count_select_statements(cache.connection(), || {
+            load_compact_all_cost_facts(cache.connection(), &reconciled_heads, &tree_index).unwrap()
+        });
+    assert!(
+        reconciled_selects <= 6,
+        "expected <= 6 SELECT statements on 256-session reconciled path, got {reconciled_selects}"
+    );
+    assert_eq!(reconciled_facts.sessions.len(), 256);
+    for entry in &reconciled_facts.sessions {
+        let summary = entry.summary.as_ref().expect("summary loaded");
+        assert!(summary.model_costs.is_empty());
+        assert_eq!(entry.messages.len(), 3);
+        assert!(entry.messages.is_sorted_by(|a, b| a.time <= b.time));
+        assert_eq!(entry.messages_in(Some(t1 as f64), t2 as f64).len(), 2);
+    }
+
+    // Fallback path: force all 256 sessions to need fallback model costs -> <= 9 SELECTs.
+    let fallback_heads: Vec<std::sync::Arc<SessionHead>> = reconciled_heads
+        .iter()
+        .map(|h| {
+            let mut copy = (**h).clone();
+            copy.stats.total_cost = 9.0;
+            std::sync::Arc::new(copy)
+        })
+        .collect();
+    let fallback_index = crate::session_list::SessionTreeIndex::build(&fallback_heads);
+    let (fallback_facts, fallback_selects) = count_select_statements(cache.connection(), || {
+        load_compact_all_cost_facts(cache.connection(), &fallback_heads, &fallback_index).unwrap()
+    });
+    assert!(
+        fallback_selects <= 9,
+        "expected <= 9 SELECT statements on 256-session fallback path, got {fallback_selects}"
+    );
+    assert_eq!(fallback_facts.sessions.len(), 256);
+    for entry in &fallback_facts.sessions {
+        let summary = entry.summary.as_ref().expect("summary loaded");
+        assert_eq!(summary.model_costs.len(), 2);
+        assert_eq!(entry.messages.len(), 3);
+        assert!(entry.messages.is_sorted_by(|a, b| a.time <= b.time));
+    }
+
+    // Time-windowed narrow scope on 256 sessions stays <= 9 SELECTs and filters buckets accurately.
+    let view = fallback_index.view(&fallback_heads);
+    let (windowed_facts, windowed_selects) = count_select_statements(cache.connection(), || {
+        load_compact_cost_facts_for_tree(
+            cache.connection(),
+            &view,
+            &DashboardScope::default(),
+            Some(t1 as f64),
+            Some(t2 as f64),
+            true,
+        )
+        .unwrap()
+    });
+    assert!(
+        windowed_selects <= 9,
+        "expected <= 9 SELECT statements on 256-session windowed path, got {windowed_selects}"
+    );
+    for entry in &windowed_facts.sessions {
+        assert_eq!(entry.messages.len(), 2);
+        assert!(entry.messages.is_sorted_by(|a, b| a.time <= b.time));
+        assert!((entry.messages[0].time - t1 as f64).abs() < 1e-9);
+        assert!((entry.messages[1].time - t2 as f64).abs() < 1e-9);
+    }
+}
