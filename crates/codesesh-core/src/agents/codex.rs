@@ -6,7 +6,7 @@ pub(crate) mod rollout;
 mod tool_events;
 mod usage;
 
-use super::ParsedSession;
+use super::{ParsedSession, parallel};
 use crate::{model::*, pricing::Pricing};
 use anyhow::Result;
 pub use checkpoints::Checkpoints;
@@ -16,36 +16,9 @@ use std::{
     collections::{HashMap, HashSet},
     fs::File,
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
 };
 use usage::Usage;
 use walkdir::WalkDir;
-
-fn worker_count(items: usize) -> usize {
-    if items < 2 {
-        return 1;
-    }
-    std::thread::available_parallelism()
-        .map(usize::from)
-        .unwrap_or(1)
-        .clamp(1, 8)
-        .min(items)
-}
-
-fn replay_price_dependencies(
-    pricing: &Pricing,
-    seen: &mut HashSet<String>,
-    dependencies: crate::pricing::PriceDependencies,
-) {
-    for model in dependencies.into_keys() {
-        if seen.insert(model.clone()) {
-            let _ = pricing.resolve(&model);
-        }
-    }
-}
 
 fn parse_batch_with_checkpoints(
     paths: Vec<PathBuf>,
@@ -53,7 +26,7 @@ fn parse_batch_with_checkpoints(
     pricing: &Pricing,
     checkpoints: &mut Checkpoints,
 ) -> Result<Vec<(PathBuf, bool, Option<SessionDetail>)>> {
-    let workers = worker_count(paths.len());
+    let workers = parallel::worker_count(paths.len());
     if workers <= 1 {
         let mut results = Vec::with_capacity(paths.len());
         for path in paths {
@@ -67,7 +40,6 @@ fn parse_batch_with_checkpoints(
         }
         return Ok(results);
     }
-    type SlotResult = Result<(bool, Option<SessionDetail>, Option<checkpoints::Checkpoint>)>;
     let mut results = Vec::with_capacity(paths.len());
     let mut seen_models = HashSet::new();
     // Process in bounded waves so evicted checkpoints are reclaimed instead of accumulating across the batch.
@@ -81,55 +53,23 @@ fn parse_batch_with_checkpoints(
                 (path.clone(), logical, prev)
             })
             .collect();
-        let chunk_len = jobs.len();
-        let queue = Mutex::new(jobs.into_iter().enumerate());
-        let failed = AtomicBool::new(false);
-        let wave_workers = workers.min(chunk_len);
-        let worker_outputs: Vec<_> = std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(wave_workers);
-            for _ in 0..wave_workers {
-                handles.push(scope.spawn(|| {
-                    crate::pricing::capture_dependencies(|| {
-                        let mut local = Vec::new();
-                        while !failed.load(Ordering::Relaxed) {
-                            let next = {
-                                let mut guard = queue.lock().unwrap();
-                                guard.next()
-                            };
-                            let Some((pos, (path, logical, prev))) = next else {
-                                break;
-                            };
-                            let result: SlotResult = match rollout::physical_path(&path) {
-                                Ok(Some(_)) => Checkpoints::parse_one(&path, prev, titles, pricing)
-                                    .map(|(detail, next_cp)| (true, detail, next_cp)),
-                                Ok(None) => Ok((false, None, None)),
-                                Err(error) => Err(error.into()),
-                            };
-                            if result.is_err() {
-                                failed.store(true, Ordering::Relaxed);
-                            }
-                            local.push((pos, path, logical, result));
-                        }
-                        local
-                    })
-                }));
-            }
-            handles
-                .into_iter()
-                .map(|handle| handle.join().expect("codex batch worker panicked"))
-                .collect()
-        });
-        let mut ordered: Vec<Option<(PathBuf, PathBuf, SlotResult)>> =
-            (0..chunk_len).map(|_| None).collect();
-        for (local, dependencies) in worker_outputs {
-            replay_price_dependencies(pricing, &mut seen_models, dependencies);
-            for (pos, path, logical, result) in local {
-                ordered[pos] = Some((path, logical, result));
-            }
-        }
-        for slot in ordered.into_iter().flatten() {
-            let (path, logical, result) = slot;
-            let (exists, detail, next_cp) = result?;
+        let wave_results = parallel::run_ordered(
+            jobs,
+            workers,
+            pricing,
+            &mut seen_models,
+            "codex batch worker panicked",
+            |(path, logical, prev)| {
+                let (exists, detail, next_cp) = match rollout::physical_path(&path) {
+                    Ok(Some(_)) => Checkpoints::parse_one(&path, prev, titles, pricing)
+                        .map(|(detail, next_cp)| (true, detail, next_cp))?,
+                    Ok(None) => (false, None, None),
+                    Err(error) => return Err(error.into()),
+                };
+                Ok((path, logical, exists, detail, next_cp))
+            },
+        )?;
+        for (path, logical, exists, detail, next_cp) in wave_results {
             if let Some(cp) = next_cp {
                 checkpoints.push(logical, cp);
             }
@@ -167,7 +107,7 @@ fn read_titles(root: &Path, strict: bool) -> Result<HashMap<String, String>> {
 pub fn scan(root: &Path, pricing: &Pricing) -> Result<Vec<ParsedSession>> {
     let titles = read_titles(root, false)?;
     let paths = rollout::paths(root)?;
-    let workers = worker_count(paths.len());
+    let workers = parallel::worker_count(paths.len());
     let mut sessions = Vec::new();
     if workers <= 1 {
         for path in paths {
@@ -180,58 +120,24 @@ pub fn scan(root: &Path, pricing: &Pricing) -> Result<Vec<ParsedSession>> {
             }
         }
     } else {
-        let total = paths.len();
-        let queue = Mutex::new(paths.into_iter().enumerate());
-        let failed = AtomicBool::new(false);
         let titles_ref = &titles;
-        let worker_outputs: Vec<_> = std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(workers);
-            for _ in 0..workers {
-                handles.push(scope.spawn(|| {
-                    crate::pricing::capture_dependencies(|| {
-                        let mut local = Vec::new();
-                        while !failed.load(Ordering::Relaxed) {
-                            let next = {
-                                let mut guard = queue.lock().unwrap();
-                                guard.next()
-                            };
-                            let Some((pos, path)) = next else {
-                                break;
-                            };
-                            let parsed = parse(&path, titles_ref, pricing);
-                            if parsed.is_err() {
-                                failed.store(true, Ordering::Relaxed);
-                            }
-                            local.push((pos, path, parsed));
-                        }
-                        local
-                    })
-                }));
-            }
-            handles
-                .into_iter()
-                .map(|handle| handle.join().expect("codex scan worker panicked"))
-                .collect()
-        });
         let mut seen_models = HashSet::new();
-        let mut ordered: Vec<Option<(PathBuf, Result<Option<SessionDetail>>)>> =
-            (0..total).map(|_| None).collect();
-        for (local, dependencies) in worker_outputs {
-            replay_price_dependencies(pricing, &mut seen_models, dependencies);
-            for (pos, path, parsed) in local {
-                ordered[pos] = Some((path, parsed));
-            }
-        }
-        for slot in ordered.into_iter().flatten() {
-            let (path, parsed) = slot;
-            if let Some(detail) = parsed? {
-                sessions.push(ParsedSession {
+        let parsed = parallel::run_ordered(
+            paths,
+            workers,
+            pricing,
+            &mut seen_models,
+            "codex scan worker panicked",
+            |path| {
+                let detail = parse(&path, titles_ref, pricing)?;
+                Ok(detail.map(|detail| ParsedSession {
                     source: path,
                     head: detail.head.clone(),
                     detail,
-                });
-            }
-        }
+                }))
+            },
+        )?;
+        sessions.extend(parsed.into_iter().flatten());
     }
     merge_children(&mut sessions, pricing, None, &[], None)?;
     sessions.sort_by(|a, b| {
@@ -424,57 +330,27 @@ fn merge_children(
             children.entry(parent_id).or_default().push(summary);
         }
     } else {
-        let workers = worker_count(pending_children.len());
+        let workers = parallel::worker_count(pending_children.len());
         if workers <= 1 {
             for (parent_id, head, source) in pending_children {
                 let summary = child_summary(head, source, pricing)?;
                 children.entry(parent_id).or_default().push(summary);
             }
         } else {
-            let total = pending_children.len();
-            let queue = Mutex::new(pending_children.into_iter().enumerate());
-            let failed = AtomicBool::new(false);
-            let worker_outputs: Vec<_> = std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(workers);
-                for _ in 0..workers {
-                    handles.push(scope.spawn(|| {
-                        crate::pricing::capture_dependencies(|| {
-                            let mut local = Vec::new();
-                            while !failed.load(Ordering::Relaxed) {
-                                let next = {
-                                    let mut guard = queue.lock().unwrap();
-                                    guard.next()
-                                };
-                                let Some((pos, (parent_id, head, source))) = next else {
-                                    break;
-                                };
-                                let summary = child_summary(head, source, pricing);
-                                if summary.is_err() {
-                                    failed.store(true, Ordering::Relaxed);
-                                }
-                                local.push((pos, parent_id, summary));
-                            }
-                            local
-                        })
-                    }));
-                }
-                handles
-                    .into_iter()
-                    .map(|handle| handle.join().expect("codex child summary worker panicked"))
-                    .collect()
-            });
-            type ChildSummarySlot = Option<(String, Result<(SessionStats, Option<Message>)>)>;
             let mut seen_models = HashSet::new();
-            let mut ordered: Vec<ChildSummarySlot> = (0..total).map(|_| None).collect();
-            for (local, dependencies) in worker_outputs {
-                replay_price_dependencies(pricing, &mut seen_models, dependencies);
-                for (pos, parent_id, summary) in local {
-                    ordered[pos] = Some((parent_id, summary));
-                }
-            }
-            for slot in ordered.into_iter().flatten() {
-                let (parent_id, summary) = slot;
-                children.entry(parent_id).or_default().push(summary?);
+            let summaries = parallel::run_ordered(
+                pending_children,
+                workers,
+                pricing,
+                &mut seen_models,
+                "codex child summary worker panicked",
+                |(parent_id, head, source)| {
+                    let summary = child_summary(head, source, pricing)?;
+                    Ok((parent_id, summary))
+                },
+            )?;
+            for (parent_id, summary) in summaries {
+                children.entry(parent_id).or_default().push(summary);
             }
         }
     }
