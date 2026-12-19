@@ -164,13 +164,12 @@
     --console-accent-fg: #ffffff;
 
     /* Brand */
-    --brand: #e8622e;
-    --brand-hover: #c94e1f;
+    --brand: #c94e1f;
+    --brand-hover: #b4441a;
     --brand-soft: #fdede5;
     --brand-line: #f6c7ae;
     --brand-fg: #ffffff;
-    /* Brand-hued text: #e8622e is 3.4:1 on white, so links and selected labels
-       use this deeper step (5.5:1). */
+    /* Brand-hued text: deeper step (5.55:1 on white) for links and selected labels. */
     --brand-ink: #b4441a;
 
     /* Sidebar status card: a deep ember gradient with light text on top. */
@@ -186,17 +185,17 @@
     --ember-offline: rgb(255 255 255 / 0.45);
 
     /* Positive */
-    --positive: #218c77;
+    --positive: #1a7262;
     --positive-soft: #e4f5f0;
 
     /* Status */
-    --console-success: #218c77;
+    --console-success: #1a7262;
     --console-success-bg: #e4f5f0;
     --console-success-border: #bfe4da;
-    --console-warning: #b06a12;
+    --console-warning: #96590d;
     --console-warning-bg: #fdf3e2;
     --console-warning-border: #f2d9ab;
-    --console-error: #e5484d;
+    --console-error: #b42318;
     --console-error-bg: #fdeced;
     --console-error-border: #f7c3c5;
 
@@ -258,15 +257,15 @@
     /* Code highlighting (consumed by the CodeSesh Prism theme) */
     --code-bg: transparent;
     --code-fg: #16161a;
-    --code-comment: #8e8d95;
+    --code-comment: #62616a;
     --code-keyword: #a3336b;
-    --code-string: #2f7d5c;
-    --code-number: #b06a12;
+    --code-string: #216b4c;
+    --code-number: #8c520a;
     --code-function: #2b62b8;
     --code-variable: #16161a;
-    --code-punctuation: #71707a;
+    --code-punctuation: #5c5b63;
     --code-deleted: #b91c1c;
-    --code-inserted: #15803d;
+    --code-inserted: #147538;
 
     --tag-bugfix-bar: #f04438;
     --tag-refactoring-bar: #7a5af8;
