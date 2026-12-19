@@ -77,11 +77,41 @@ impl<R: Read> JsonLines<R> {
     }
 }
 
+pub(super) const MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
+
+fn read_line_bytes(
+    reader: &mut impl BufRead,
+    bytes: &mut Vec<u8>,
+    max_line_bytes: usize,
+) -> io::Result<usize> {
+    let start = bytes.len();
+    let read = reader
+        .by_ref()
+        .take(max_line_bytes as u64 + 1)
+        .read_until(b'\n', bytes)?;
+    if read > max_line_bytes {
+        bytes.truncate(start);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("JSONL line exceeds {max_line_bytes} byte limit"),
+        ));
+    }
+    Ok(read)
+}
+
 /// `BufRead::read_line` that replaces invalid UTF-8 instead of failing the whole source.
 /// The count is in source bytes, which can differ from the replaced line's length.
 pub(super) fn read_line(reader: &mut impl BufRead, line: &mut String) -> io::Result<usize> {
+    read_line_limited(reader, line, MAX_LINE_BYTES)
+}
+
+fn read_line_limited(
+    reader: &mut impl BufRead,
+    line: &mut String,
+    max_line_bytes: usize,
+) -> io::Result<usize> {
     let mut bytes = std::mem::take(line).into_bytes();
-    let read = reader.read_until(b'\n', &mut bytes)?;
+    let read = read_line_bytes(reader, &mut bytes, max_line_bytes)?;
     *line = String::from_utf8(bytes)
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
     Ok(read)
@@ -94,8 +124,18 @@ pub(super) fn read_line_with_tail(
     tail: &mut Vec<u8>,
     tail_limit: usize,
 ) -> io::Result<usize> {
+    read_line_with_tail_limited(reader, line, tail, tail_limit, MAX_LINE_BYTES)
+}
+
+fn read_line_with_tail_limited(
+    reader: &mut impl BufRead,
+    line: &mut String,
+    tail: &mut Vec<u8>,
+    tail_limit: usize,
+    max_line_bytes: usize,
+) -> io::Result<usize> {
     let mut bytes = std::mem::take(line).into_bytes();
-    let read = reader.read_until(b'\n', &mut bytes)?;
+    let read = read_line_bytes(reader, &mut bytes, max_line_bytes)?;
     if read > 0 && bytes.ends_with(b"\n") {
         let start = bytes.len().saturating_sub(tail_limit);
         tail.clear();
@@ -134,4 +174,38 @@ pub(super) fn timestamp(record: &Value) -> f64 {
         .or_else(|_| DateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M:%S%.f%z"))
         .map(|date| date.timestamp_millis() as f64)
         .unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn read_line_and_read_line_with_tail_enforce_byte_limit() {
+        let mut reader = BufReader::new(Cursor::new(b"1234\n12345\n"));
+        let mut line = String::new();
+        assert_eq!(read_line_limited(&mut reader, &mut line, 5).unwrap(), 5);
+        assert_eq!(line, "1234\n");
+
+        line.clear();
+        let err = read_line_limited(&mut reader, &mut line, 5).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(line.is_empty());
+
+        let mut reader = BufReader::new(Cursor::new(b"1234\n123456"));
+        let mut line = String::new();
+        let mut tail = Vec::new();
+        assert_eq!(
+            read_line_with_tail_limited(&mut reader, &mut line, &mut tail, 4, 5).unwrap(),
+            5
+        );
+        assert_eq!(line, "1234\n");
+        assert_eq!(tail, b"234\n");
+
+        line.clear();
+        let err = read_line_with_tail_limited(&mut reader, &mut line, &mut tail, 4, 5).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(line.is_empty());
+    }
 }

@@ -384,3 +384,67 @@ fn corrupt_or_in_flight_cached_session_errors_instead_of_removing() {
     assert!(deleted.upserts.is_empty());
     assert_eq!(deleted.removed, vec![previous[0].head.reference.clone()]);
 }
+
+fn zstd_rle_bomb(blocks: usize, fill: u8) -> Vec<u8> {
+    // Valid RFC 8878 Zstd frame with `blocks` RLE blocks of 128 KiB each.
+    let mut out = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x50];
+    for i in 0..blocks {
+        let last = u32::from(i + 1 == blocks);
+        let header: u32 = (131_072 << 3) | (1 << 1) | last;
+        out.extend_from_slice(&header.to_le_bytes()[..3]);
+        out.push(fill);
+    }
+    out
+}
+
+#[test]
+fn skips_zstd_decompression_bomb_and_enforces_cumulative_session_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let pricing = Pricing::bundled();
+    let good = fixture(temp.path(), true, json!({}), &[user(0, "valid session")]);
+
+    // 2048 * 128 KiB = 256 MiB uncompressed from an 8198-byte Zstd RLE frame.
+    let bomb = zstd_rle_bomb(2048, b' ');
+    assert_eq!(bomb.len(), 8198);
+    let bomb_dir = temp.path().join("sessions/--tmp-project--/bomb");
+    fs::create_dir_all(&bomb_dir).unwrap();
+    let bomb_path = bomb_dir.join("session.jsonl.zstd");
+    fs::write(&bomb_path, &bomb).unwrap();
+
+    // Uncached scan skips the oversized session safely and still returns valid sessions.
+    let parsed = scan(temp.path(), &pricing).unwrap();
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].source, good);
+
+    // A cached session that grows past the limit surfaces an error rather than being silently deleted.
+    let previous: Vec<_> = parsed
+        .iter()
+        .map(crate::agents::SessionRecord::from)
+        .collect();
+    fs::write(&good, &bomb).unwrap();
+    let err = scan_changed(
+        temp.path(),
+        &pricing,
+        std::slice::from_ref(&good),
+        &previous,
+    )
+    .expect_err("cached DSH session exceeding decompression limit must error");
+    assert!(err.is::<InvalidSession>());
+
+    // Multi-frame cumulative limit: each individual frame is below max_frame_bytes,
+    // but their combined decompressed size exceeds max_session_bytes.
+    let header_line = format!(
+        "{}\n",
+        json!({"type":"session","version":0,"id":"multi","cwd":"/tmp/project","createdAt":100,"delegationDepth":0})
+    );
+    let event_a = format!("{}\n", user(0, &"a".repeat(200)));
+    let event_b = format!("{}\n", user(1, &"b".repeat(200)));
+    let mut multi = Vec::new();
+    for line in [&header_line, &event_a, &event_b] {
+        multi.extend(zstd::stream::encode_all(line.as_bytes(), 1).unwrap());
+    }
+    let total_bytes = (header_line.len() + event_a.len() + event_b.len()) as u64;
+    let max_frame = event_a.len().max(event_b.len()) as u64 + 16;
+    assert!(log::decode_with_limits(&bomb_path, &multi, true, max_frame, total_bytes).is_ok());
+    assert!(log::decode_with_limits(&bomb_path, &multi, true, max_frame, total_bytes - 1).is_err());
+}

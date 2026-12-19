@@ -962,3 +962,75 @@ fn checkpoints_match_full_parse_across_item_completed_and_async_cells() {
         );
     }
 }
+
+fn zstd_rle_bomb(blocks: usize, fill: u8) -> Vec<u8> {
+    // Valid RFC 8878 Zstd frame with `blocks` RLE blocks of 128 KiB each.
+    let mut out = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x50];
+    for i in 0..blocks {
+        let last = u32::from(i + 1 == blocks);
+        let header: u32 = (131_072 << 3) | (1 << 1) | last;
+        out.extend_from_slice(&header.to_le_bytes()[..3]);
+        out.push(fill);
+    }
+    out
+}
+
+#[test]
+fn rejects_zstd_decompression_bombs_and_enforces_bounded_reader() {
+    use std::io::Read;
+
+    // Unit-check BoundedReader exact boundary vs limit + 1.
+    let mut exact = rollout::BoundedReader::new(std::io::Cursor::new(b"hello".to_vec()), 5);
+    let mut buf = Vec::new();
+    exact.read_to_end(&mut buf).unwrap();
+    assert_eq!(buf, b"hello");
+
+    let mut over = rollout::BoundedReader::new(std::io::Cursor::new(b"hello!".to_vec()), 5);
+    let mut over_buf = Vec::new();
+    let err = over.read_to_end(&mut over_buf).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+    let root = tempfile::tempdir().unwrap();
+    let pricing = Pricing::bundled();
+
+    // 1. Single-line RLE bomb (2048 * 128 KiB = 256 MiB of spaces, 8198 bytes on disk):
+    // rejected by jsonl::read_line single-line byte cap.
+    let space_bomb = zstd_rle_bomb(2048, b' ');
+    assert_eq!(space_bomb.len(), 8198);
+    let space_path = root
+        .path()
+        .join("rollout-2026-09-01T00-00-00-00000000-0000-0000-0000-000000000098.jsonl.zst");
+    std::fs::write(&space_path, &space_bomb).unwrap();
+    let space_err = parse(&space_path, &HashMap::new(), &pricing)
+        .expect_err("newline-free Zstd bomb must be rejected");
+    assert!(
+        space_err.to_string().contains("byte limit"),
+        "unexpected error: {space_err}"
+    );
+
+    // 2. Multi-line RLE bomb (valid session_meta + 17 lines of 16 MiB each = 272 MiB):
+    // every line is under MAX_LINE_BYTES (32 MiB), so line limit does not trigger;
+    // rejected by BoundedReader once total decompressed bytes exceed 256 MiB.
+    let mut multi_line_bomb = zstd::stream::encode_all(
+        b"{\"type\":\"session_meta\",\"timestamp\":1000,\"payload\":{\"cwd\":\"/work\"}}\n"
+            .as_slice(),
+        1,
+    )
+    .unwrap();
+    let line_chunk = zstd_rle_bomb(128, b' '); // 16 MiB
+    let newline_frame = zstd::stream::encode_all(b"\n".as_slice(), 1).unwrap();
+    for _ in 0..17 {
+        multi_line_bomb.extend_from_slice(&line_chunk);
+        multi_line_bomb.extend_from_slice(&newline_frame);
+    }
+    let newline_path = root
+        .path()
+        .join("rollout-2026-09-01T00-00-00-00000000-0000-0000-0000-000000000099.jsonl.zst");
+    std::fs::write(&newline_path, &multi_line_bomb).unwrap();
+    let newline_err = parse(&newline_path, &HashMap::new(), &pricing)
+        .expect_err("multi-line Zstd bomb exceeding 256 MiB must be rejected");
+    assert!(
+        newline_err.to_string().contains("decompressed limit"),
+        "unexpected error: {newline_err}"
+    );
+}
