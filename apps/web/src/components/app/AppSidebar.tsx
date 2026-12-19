@@ -245,8 +245,18 @@ export function AppSidebar({
       : null;
   const isOverviewSelected = viewState.mode === "root";
   const isProjectsSelected = viewState.mode === "projects";
-  const multipleSources =
-    new Set(sidebarSessions.map((session) => session.reference.sourceNodeId ?? "local")).size > 1;
+  const multipleSources = useMemo(() => {
+    const firstSession = sidebarSessions[0];
+    if (!firstSession) return false;
+    const firstSource = firstSession.reference.sourceNodeId ?? "local";
+    for (let index = 1; index < sidebarSessions.length; index += 1) {
+      const session = sidebarSessions[index];
+      if (session && (session.reference.sourceNodeId ?? "local") !== firstSource) {
+        return true;
+      }
+    }
+    return false;
+  }, [sidebarSessions]);
   const sessionSourceLabel = useMemo(
     () =>
       multipleSources

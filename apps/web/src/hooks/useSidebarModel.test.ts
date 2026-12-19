@@ -3,6 +3,7 @@ import {
   createSessionIdentity,
   type AgentInfo,
   type ApiProjectGroup,
+  type SessionDetail,
   type SessionHead,
 } from "@codesesh/contract";
 import { cleanup, renderHook } from "@testing-library/react";
@@ -61,16 +62,20 @@ const projectView = {
 
 afterEach(cleanup);
 
-function renderModel(initialViewState: ViewState = rootView, indexes = sessionIndexes) {
+function renderModel(
+  initialViewState: ViewState = rootView,
+  indexes = sessionIndexes,
+  initialSession: SessionDetail | null = null,
+) {
   const isSessionBookmarked = vi.fn((agentKey, sessionId) => {
     return agentKey === "codex" && sessionId === codexSession.reference.sessionId;
   });
   return renderHook(
-    ({ viewState, selectedProjectAgent }) =>
+    ({ viewState, selectedProjectAgent, session }) =>
       useSidebarModel({
         viewState,
         sessionIndexes: indexes,
-        session: null,
+        session,
         agents,
         projects,
         selectedProjectAgent,
@@ -80,6 +85,7 @@ function renderModel(initialViewState: ViewState = rootView, indexes = sessionIn
       initialProps: {
         viewState: initialViewState,
         selectedProjectAgent: undefined as string | undefined,
+        session: initialSession,
       },
     },
   );
@@ -89,7 +95,7 @@ describe("useSidebarModel", () => {
   it("filters project sessions by the selected agent", () => {
     const { result, rerender } = renderModel(projectView);
 
-    rerender({ viewState: projectView, selectedProjectAgent: "codex" });
+    rerender({ viewState: projectView, selectedProjectAgent: "codex", session: null });
 
     expect(result.current.sidebarSessions).toEqual([codexSession]);
     const reference = getSessionHeadReferenceKey(codexSession);
@@ -127,5 +133,81 @@ describe("useSidebarModel", () => {
     expect(result.current.sidebarSessions).toEqual([codexSession]);
     const codexReference = getSessionHeadReferenceKey(codexSession);
     expect(result.current.sidebarSessionLookup.byReference.get(codexReference)).toBe(codexSession);
+  });
+
+  it("keeps sidebarSessionLookup and sidebarSessions stable across streaming message appends", () => {
+    const sessionView = {
+      mode: "session",
+      activeAgentKey: "codex",
+      activeSessionId: codexSession.reference.sessionId,
+    } satisfies ViewState;
+    const initialSession = {
+      ...codexSession,
+      project_identity: { ...projectIdentity },
+      messages: [
+        {
+          id: "msg-1",
+          role: "user",
+          time_created: 1,
+          parts: [{ type: "text", text: "Hello" }],
+        },
+      ],
+    } as SessionDetail;
+
+    const { result, rerender } = renderModel(sessionView, sessionIndexes, initialSession);
+    const initialSidebarSessions = result.current.sidebarSessions;
+    const initialSidebarSessionLookup = result.current.sidebarSessionLookup;
+
+    const streamedSession = {
+      ...initialSession,
+      project_identity: { ...projectIdentity },
+      messages: [
+        ...initialSession.messages,
+        {
+          id: "msg-2",
+          role: "assistant",
+          time_created: 2,
+          parts: [{ type: "text", text: "Streaming update" }],
+        },
+      ],
+    } as SessionDetail;
+
+    rerender({
+      viewState: sessionView,
+      selectedProjectAgent: undefined,
+      session: streamedSession,
+    });
+
+    expect(result.current.sidebarSessions).toBe(initialSidebarSessions);
+    expect(result.current.sidebarSessionLookup).toBe(initialSidebarSessionLookup);
+  });
+
+  it("recomputes openedSessionProjectIdentity when a loaded session populates richer identity fields", () => {
+    const sessionView = {
+      mode: "session",
+      activeAgentKey: "codex",
+      activeSessionId: codexSession.reference.sessionId,
+    } satisfies ViewState;
+
+    const { result, rerender } = renderModel(sessionView, sessionIndexes, null);
+    expect(result.current.openedSessionProjectIdentity).toEqual(projectIdentity);
+
+    const updatedIdentity = {
+      ...projectIdentity,
+      displayName: "acme/app (main)",
+    };
+    const loadedSession = {
+      ...codexSession,
+      project_identity: updatedIdentity,
+      messages: [],
+    } as SessionDetail;
+
+    rerender({
+      viewState: sessionView,
+      selectedProjectAgent: undefined,
+      session: loadedSession,
+    });
+
+    expect(result.current.openedSessionProjectIdentity).toEqual(updatedIdentity);
   });
 });

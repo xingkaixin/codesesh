@@ -527,6 +527,13 @@ export default function App() {
     [handleToggleSessionBookmarkWithUndo],
   );
 
+  const handleCopySessionAsMarkdown = useCallback(
+    (sessionHead: SessionHead) => {
+      void copySessionAsMarkdown(sessionHead);
+    },
+    [copySessionAsMarkdown],
+  );
+
   const { liveNotice } = useLiveSync({
     applyLiveEvent,
     resyncLiveState,
@@ -963,7 +970,7 @@ export default function App() {
               onCollapse: () => setSidebarCollapsed(true),
               onToggleBookmark: handleToggleBookmarkWithUndo,
               onSelectFlatSidebarSession: handleSelectFlatSidebarSession,
-              onCopySessionAsMarkdown: (sessionHead) => void copySessionAsMarkdown(sessionHead),
+              onCopySessionAsMarkdown: handleCopySessionAsMarkdown,
               onToggleSidebarSessionBookmark: handleToggleSidebarSessionBookmark,
               onRenameSession: sessionAliases.openSession,
               onRenameBookmarkedSession: sessionAliases.openBookmark,
