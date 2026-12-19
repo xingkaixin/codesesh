@@ -1289,3 +1289,322 @@ fn delta_fast_path_preserves_prefix_and_matches_full_upload_on_append_truncate_a
         .unwrap();
     assert_eq!(db_summary_cost.to_bits(), sql_sum.to_bits());
 }
+
+#[test]
+fn snapshot_chunk_enforces_decoded_and_transfer_limits_with_idempotent_retry() {
+    use super::super::receive::{MAX_SNAPSHOT_CHUNK_BYTES, MAX_SNAPSHOT_CHUNKS};
+
+    let mut cache = Cache::open(None).unwrap();
+    cache.initialize_hub("hub-fixture").unwrap();
+    let token = cache.create_pairing_token().unwrap();
+    let stream = uuid::Uuid::new_v4().to_string();
+    let grant = cache
+        .pair_worker(&token, "Laptop", "1.5.5", &stream)
+        .unwrap();
+
+    let make_upload = |sequence: i64, operation: Operation| Upload {
+        epoch: grant.epoch.clone(),
+        stream_id: stream.clone(),
+        sequence,
+        payload_version: PAYLOAD_VERSION,
+        digest: digest(&serde_json::to_vec(&operation).unwrap()),
+        operation,
+    };
+
+    // Decoded payload of CHUNK_BYTES + 1 fits within 350,000 base64 chars but must be rejected.
+    let transfer_id = uuid::Uuid::new_v4().to_string();
+    let oversized_chunk = STANDARD.encode(vec![b'a'; MAX_SNAPSHOT_CHUNK_BYTES + 1]);
+    assert!(oversized_chunk.len() <= 350_000);
+    let err = cache
+        .receive_upload(
+            &grant.node_id,
+            &make_upload(
+                1,
+                Operation::SnapshotChunk {
+                    transfer_id: transfer_id.clone(),
+                    index: 0,
+                    data: oversized_chunk,
+                },
+            ),
+            &Pricing::bundled(),
+        )
+        .unwrap_err();
+    assert_eq!(err.to_string(), "Snapshot chunk exceeds transport limit");
+    let stored: i64 = cache
+        .connection
+        .query_row("SELECT COUNT(*) FROM hub_chunks", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, 0);
+
+    // Fill one transfer to MAX_SNAPSHOT_CHUNKS full chunks (64 MiB).
+    let full_chunk = STANDARD.encode(vec![b'A'; MAX_SNAPSHOT_CHUNK_BYTES]);
+    let mut last_upload = None;
+    for index in 0..MAX_SNAPSHOT_CHUNKS {
+        let upload = make_upload(
+            index + 1,
+            Operation::SnapshotChunk {
+                transfer_id: transfer_id.clone(),
+                index: u32::try_from(index).unwrap(),
+                data: full_chunk.clone(),
+            },
+        );
+        cache
+            .receive_upload(&grant.node_id, &upload, &Pricing::bundled())
+            .unwrap();
+        last_upload = Some(upload);
+    }
+
+    // Idempotent retry of the last confirmed sequence must still succeed at the quota boundary.
+    let retry = last_upload.unwrap();
+    let receipt = cache
+        .receive_upload(&grant.node_id, &retry, &Pricing::bundled())
+        .unwrap();
+    assert_eq!(receipt.sequence, MAX_SNAPSHOT_CHUNKS);
+    assert_eq!(receipt.digest, retry.digest);
+
+    // The next chunk in the same transfer exceeds MAX_SNAPSHOT_CHUNKS and is rejected.
+    let err = cache
+        .receive_upload(
+            &grant.node_id,
+            &make_upload(
+                MAX_SNAPSHOT_CHUNKS + 1,
+                Operation::SnapshotChunk {
+                    transfer_id,
+                    index: u32::try_from(MAX_SNAPSHOT_CHUNKS).unwrap(),
+                    data: full_chunk,
+                },
+            ),
+            &Pricing::bundled(),
+        )
+        .unwrap_err();
+    assert_eq!(err.to_string(), "Snapshot transfer exceeds chunk limit");
+    let stored: i64 = cache
+        .connection
+        .query_row("SELECT COUNT(*) FROM hub_chunks", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, MAX_SNAPSHOT_CHUNKS);
+}
+
+#[test]
+fn snapshot_chunks_enforce_per_node_transfer_and_pending_byte_quotas() {
+    use super::super::receive::{
+        MAX_PENDING_BYTES_PER_NODE, MAX_PENDING_TRANSFERS_PER_NODE, MAX_SNAPSHOT_CHUNK_BYTES,
+    };
+
+    let mut cache = Cache::open(None).unwrap();
+    cache.initialize_hub("hub-fixture").unwrap();
+
+    let token_a = cache.create_pairing_token().unwrap();
+    let stream_a = uuid::Uuid::new_v4().to_string();
+    let grant_a = cache
+        .pair_worker(&token_a, "Worker A", "1.5.5", &stream_a)
+        .unwrap();
+
+    let token_b = cache.create_pairing_token().unwrap();
+    let stream_b = uuid::Uuid::new_v4().to_string();
+    let grant_b = cache
+        .pair_worker(&token_b, "Worker B", "1.5.5", &stream_b)
+        .unwrap();
+
+    let make_upload =
+        |grant: &PairingGrant, stream: &str, sequence: i64, operation: Operation| Upload {
+            epoch: grant.epoch.clone(),
+            stream_id: stream.to_owned(),
+            sequence,
+            payload_version: PAYLOAD_VERSION,
+            digest: digest(&serde_json::to_vec(&operation).unwrap()),
+            operation,
+        };
+
+    // Abandoned transfers on Worker A hit MAX_PENDING_TRANSFERS_PER_NODE.
+    let small_chunk = STANDARD.encode(b"x");
+    for seq in 1..=MAX_PENDING_TRANSFERS_PER_NODE {
+        let upload = make_upload(
+            &grant_a,
+            &stream_a,
+            seq,
+            Operation::SnapshotChunk {
+                transfer_id: uuid::Uuid::new_v4().to_string(),
+                index: 0,
+                data: small_chunk.clone(),
+            },
+        );
+        cache
+            .receive_upload(&grant_a.node_id, &upload, &Pricing::bundled())
+            .unwrap();
+    }
+    let err = cache
+        .receive_upload(
+            &grant_a.node_id,
+            &make_upload(
+                &grant_a,
+                &stream_a,
+                MAX_PENDING_TRANSFERS_PER_NODE + 1,
+                Operation::SnapshotChunk {
+                    transfer_id: uuid::Uuid::new_v4().to_string(),
+                    index: 0,
+                    data: small_chunk.clone(),
+                },
+            ),
+            &Pricing::bundled(),
+        )
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Worker has too many pending snapshot transfers"
+    );
+
+    // Worker B has its own quota and can fill MAX_PENDING_BYTES_PER_NODE across two transfers.
+    let full_chunk = STANDARD.encode(vec![b'B'; MAX_SNAPSHOT_CHUNK_BYTES]);
+    let chunks_per_half =
+        (MAX_PENDING_BYTES_PER_NODE / i64::try_from(MAX_SNAPSHOT_CHUNK_BYTES).unwrap()) / 2;
+    let mut seq_b = 0_i64;
+    let mut second_transfer = String::new();
+    for half in 0..2 {
+        let transfer_id = uuid::Uuid::new_v4().to_string();
+        if half == 1 {
+            second_transfer = transfer_id.clone();
+        }
+        for index in 0..chunks_per_half {
+            seq_b += 1;
+            let upload = make_upload(
+                &grant_b,
+                &stream_b,
+                seq_b,
+                Operation::SnapshotChunk {
+                    transfer_id: transfer_id.clone(),
+                    index: u32::try_from(index).unwrap(),
+                    data: full_chunk.clone(),
+                },
+            );
+            cache
+                .receive_upload(&grant_b.node_id, &upload, &Pricing::bundled())
+                .unwrap();
+        }
+    }
+
+    // One more byte on either an existing or new transfer exceeds MAX_PENDING_BYTES_PER_NODE.
+    for (transfer_id, index) in [
+        (second_transfer, u32::try_from(chunks_per_half).unwrap()),
+        (uuid::Uuid::new_v4().to_string(), 0),
+    ] {
+        let err = cache
+            .receive_upload(
+                &grant_b.node_id,
+                &make_upload(
+                    &grant_b,
+                    &stream_b,
+                    seq_b + 1,
+                    Operation::SnapshotChunk {
+                        transfer_id,
+                        index,
+                        data: small_chunk.clone(),
+                    },
+                ),
+                &Pricing::bundled(),
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Worker pending snapshot storage exceeds limit"
+        );
+    }
+}
+
+#[test]
+fn snapshot_commit_rejects_oversized_stored_transfers_before_allocation() {
+    use super::super::receive::{MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_CHUNKS};
+
+    let mut cache = Cache::open(None).unwrap();
+    cache.initialize_hub("hub-fixture").unwrap();
+    let token = cache.create_pairing_token().unwrap();
+    let stream = uuid::Uuid::new_v4().to_string();
+    let grant = cache
+        .pair_worker(&token, "Laptop", "1.5.5", &stream)
+        .unwrap();
+
+    let make_upload = |sequence: i64, operation: Operation| Upload {
+        epoch: grant.epoch.clone(),
+        stream_id: stream.clone(),
+        sequence,
+        payload_version: PAYLOAD_VERSION,
+        digest: digest(&serde_json::to_vec(&operation).unwrap()),
+        operation,
+    };
+
+    // Case 1: Stored chunk count exceeds MAX_SNAPSHOT_CHUNKS.
+    let too_many_chunks_id = uuid::Uuid::new_v4().to_string();
+    let extra_chunks = MAX_SNAPSHOT_CHUNKS + 1;
+    for index in 0..extra_chunks {
+        cache
+            .connection
+            .execute(
+                "INSERT INTO hub_chunks VALUES(?,?,?,?,?)",
+                params![
+                    grant.node_id,
+                    stream,
+                    too_many_chunks_id,
+                    index,
+                    b"a".as_slice()
+                ],
+            )
+            .unwrap();
+    }
+    let err = cache
+        .receive_upload(
+            &grant.node_id,
+            &make_upload(
+                1,
+                Operation::SnapshotCommit {
+                    transfer_id: too_many_chunks_id,
+                    chunks: u32::try_from(extra_chunks).unwrap(),
+                    bytes: u64::try_from(extra_chunks).unwrap(),
+                    digest: "0".repeat(64),
+                    data: None,
+                    base: None,
+                    messages: None,
+                },
+            ),
+            &Pricing::bundled(),
+        )
+        .unwrap_err();
+    assert_eq!(err.to_string(), "Snapshot transfer exceeds chunk limit");
+
+    // Case 2: Stored byte count exceeds MAX_SNAPSHOT_BYTES across <= MAX_SNAPSHOT_CHUNKS rows.
+    let too_many_bytes_id = uuid::Uuid::new_v4().to_string();
+    let half_plus_one = MAX_SNAPSHOT_BYTES / 2 + 1;
+    for index in 0..2_i64 {
+        cache
+            .connection
+            .execute(
+                "INSERT INTO hub_chunks VALUES(?,?,?,?,zeroblob(?))",
+                params![
+                    grant.node_id,
+                    stream,
+                    too_many_bytes_id,
+                    index,
+                    half_plus_one
+                ],
+            )
+            .unwrap();
+    }
+    let err = cache
+        .receive_upload(
+            &grant.node_id,
+            &make_upload(
+                1,
+                Operation::SnapshotCommit {
+                    transfer_id: too_many_bytes_id,
+                    chunks: 2,
+                    bytes: u64::try_from(half_plus_one * 2).unwrap(),
+                    digest: "0".repeat(64),
+                    data: None,
+                    base: None,
+                    messages: None,
+                },
+            ),
+            &Pricing::bundled(),
+        )
+        .unwrap_err();
+    assert_eq!(err.to_string(), "Snapshot transfer exceeds size limit");
+}

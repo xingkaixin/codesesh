@@ -1,5 +1,12 @@
 use super::*;
 
+pub(super) const MAX_SNAPSHOT_CHUNK_BASE64_LEN: usize = 350_000;
+pub(super) const MAX_SNAPSHOT_CHUNK_BYTES: usize = crate::sync::worker_store::CHUNK_BYTES;
+pub(super) const MAX_SNAPSHOT_CHUNKS: i64 = 256;
+pub(super) const MAX_SNAPSHOT_BYTES: i64 = 64 * 1024 * 1024;
+pub(super) const MAX_PENDING_TRANSFERS_PER_NODE: i64 = 4;
+pub(super) const MAX_PENDING_BYTES_PER_NODE: i64 = 64 * 1024 * 1024;
+
 #[cfg(test)]
 thread_local! {
     pub(super) static DELTA_FAST_PATH_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -137,16 +144,51 @@ fn apply_operation(
         } => {
             uuid::Uuid::parse_str(transfer_id).context("Invalid transfer ID")?;
             ensure!(
-                data.len() <= 350_000,
+                data.len() <= MAX_SNAPSHOT_CHUNK_BASE64_LEN,
                 "Snapshot chunk exceeds transport limit"
             );
             let bytes = STANDARD.decode(data)?;
-            let expected: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM hub_chunks WHERE node_id=? AND stream_id=? AND transfer_id=?",
+            ensure!(
+                bytes.len() <= MAX_SNAPSHOT_CHUNK_BYTES,
+                "Snapshot chunk exceeds transport limit"
+            );
+            let (stored_chunks, stored_bytes): (i64, i64) = tx.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(length(data)), 0) FROM hub_chunks WHERE node_id=? AND stream_id=? AND transfer_id=?",
                 params![node, stream, transfer_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            ensure!(i64::from(*index) == expected, "SNAPSHOT_CHUNK_GAP");
+            ensure!(i64::from(*index) == stored_chunks, "SNAPSHOT_CHUNK_GAP");
+            let chunk_bytes = i64::try_from(bytes.len())?;
+            ensure!(
+                stored_chunks < MAX_SNAPSHOT_CHUNKS,
+                "Snapshot transfer exceeds chunk limit"
+            );
+            ensure!(
+                stored_bytes
+                    .checked_add(chunk_bytes)
+                    .is_some_and(|total| total <= MAX_SNAPSHOT_BYTES),
+                "Snapshot transfer exceeds size limit"
+            );
+            let (active_transfers, pending_bytes): (i64, i64) = tx.query_row(
+                "SELECT COUNT(DISTINCT transfer_id), COALESCE(SUM(length(data)), 0) FROM hub_chunks WHERE node_id=?",
+                [node],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let next_transfers = if stored_chunks == 0 {
+                active_transfers.saturating_add(1)
+            } else {
+                active_transfers
+            };
+            ensure!(
+                next_transfers <= MAX_PENDING_TRANSFERS_PER_NODE,
+                "Worker has too many pending snapshot transfers"
+            );
+            ensure!(
+                pending_bytes
+                    .checked_add(chunk_bytes)
+                    .is_some_and(|total| total <= MAX_PENDING_BYTES_PER_NODE),
+                "Worker pending snapshot storage exceeds limit"
+            );
             tx.execute(
                 "INSERT INTO hub_chunks VALUES(?,?,?,?,?)",
                 params![node, stream, transfer_id, index, bytes],
@@ -166,12 +208,12 @@ fn apply_operation(
                 uuid::Uuid::parse_str(transfer_id).context("Invalid transfer ID")?;
                 ensure!(*chunks == 0, "SNAPSHOT_INCOMPLETE");
                 ensure!(
-                    encoded.len() <= 350_000,
+                    encoded.len() <= MAX_SNAPSHOT_CHUNK_BASE64_LEN,
                     "Snapshot chunk exceeds transport limit"
                 );
                 let payload = STANDARD.decode(encoded)?;
                 ensure!(
-                    payload.len() <= crate::sync::worker_store::CHUNK_BYTES,
+                    payload.len() <= MAX_SNAPSHOT_CHUNK_BYTES,
                     "Snapshot chunk exceeds transport limit"
                 );
                 ensure!(!payload.is_empty(), "SNAPSHOT_INCOMPLETE");
@@ -186,6 +228,14 @@ fn apply_operation(
                 ensure!(
                     stored_chunks > 0 && stored_chunks == i64::from(*chunks),
                     "SNAPSHOT_INCOMPLETE"
+                );
+                ensure!(
+                    stored_chunks <= MAX_SNAPSHOT_CHUNKS,
+                    "Snapshot transfer exceeds chunk limit"
+                );
+                ensure!(
+                    (0..=MAX_SNAPSHOT_BYTES).contains(&stored_bytes),
+                    "Snapshot transfer exceeds size limit"
                 );
                 ensure!(stored_bytes as u64 == *bytes, "SNAPSHOT_CHECKSUM_MISMATCH");
                 let mut payload = Vec::new();
