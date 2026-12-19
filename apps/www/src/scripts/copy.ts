@@ -1,4 +1,5 @@
 import { trackEvent } from "./analytics";
+import { playSound } from "./sound";
 
 const INSTALL_COMMAND_RE = /\b(codesesh|install\.sh|brew\s+install|scoop\s+install)\b/;
 
@@ -55,6 +56,7 @@ export function bindCopyButtons() {
         errorToast.classList.toggle("copy-error-toast", !copied);
       }
       showIcon(copied ? "done" : "idle");
+      playSound(copied ? "copy.confirm" : "feedback.error");
       if (copied) {
         const kind = button.dataset.copyKind;
         const isInstall = kind === "install" || (!kind && INSTALL_COMMAND_RE.test(value));

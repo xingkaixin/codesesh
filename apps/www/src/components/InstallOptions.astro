@@ -147,6 +147,7 @@ const methods = [
 
 <script>
   import { trackEvent } from "../scripts/analytics";
+  import { playSound } from "../scripts/sound";
 
   document
     .querySelectorAll<HTMLElement>("[data-install-options]")
@@ -172,6 +173,7 @@ const methods = [
           panel.inert = !active;
         });
         if (changed && method) {
+          playSound("segment.tick", { index: tabs.indexOf(selected) });
           void trackEvent("install-tab", {
             method,
             placement: window.location.pathname,

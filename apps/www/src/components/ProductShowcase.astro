@@ -928,6 +928,7 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
 
 <script>
   import { trackEvent } from "../scripts/analytics";
+  import { playSound } from "../scripts/sound";
 
   document.querySelectorAll<HTMLElement>("[data-tour]").forEach((tour) => {
     const tabs = [
@@ -952,6 +953,7 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
       });
       if (focus) tabs[index]!.focus();
       if (manual && changed) {
+        playSound("segment.tick", { index });
         void trackEvent("tour-interact", {
           control: "tab",
           value: tabs[index]?.dataset.tourTab ?? String(index),
@@ -1039,7 +1041,7 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
     const overview = tour.querySelector<HTMLElement>("[data-overview]");
     overview
       ?.querySelectorAll<HTMLButtonElement>("[data-range]")
-      .forEach((button, _, buttons) => {
+      .forEach((button, index, buttons) => {
         button.addEventListener("click", () => {
           const changed = button.getAttribute("aria-pressed") !== "true";
           buttons.forEach((item) =>
@@ -1051,6 +1053,7 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
               view.hidden = view.dataset.rangeView !== button.dataset.range;
             });
           if (changed && button.dataset.range) {
+            playSound("segment.tick", { index });
             void trackEvent("tour-interact", {
               control: "range",
               value: button.dataset.range,
@@ -1085,17 +1088,19 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
         toggle.addEventListener("click", () => {
           const next = toggle.getAttribute("aria-expanded") !== "true";
           setExpanded(next);
+          playSound(next ? "fold.open" : "fold.close");
           void trackEvent("tour-interact", {
             control: "sub-sessions",
             value: next ? "expand" : "collapse",
           });
         }),
       );
-      setButtons.forEach((button) =>
+      setButtons.forEach((button, index) =>
         button.addEventListener("click", () => {
           const next = button.dataset.subSet === "true";
           if (button.getAttribute("aria-pressed") === "true") return;
           setExpanded(next);
+          playSound("segment.tick", { index });
           void trackEvent("tour-interact", {
             control: "sub-sessions",
             value: next ? "expand" : "collapse",
@@ -1132,6 +1137,7 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
             });
           if (status) status.textContent = String(count);
           if (button.dataset.filter) {
+            playSound(active ? "toggle.on" : "toggle.off");
             void trackEvent("tour-interact", {
               control: "filter",
               value: `${button.dataset.filter}:${active ? "on" : "off"}`,
@@ -1148,6 +1154,7 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
         const open = toolToggle.getAttribute("aria-expanded") !== "true";
         toolToggle.setAttribute("aria-expanded", String(open));
         if (toolOutput) toolOutput.hidden = !open;
+        playSound(open ? "fold.open" : "fold.close");
         void trackEvent("tour-interact", {
           control: "tool-output",
           value: open ? "open" : "close",
