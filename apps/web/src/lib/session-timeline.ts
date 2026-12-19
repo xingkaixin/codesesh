@@ -8,7 +8,7 @@ import type { SessionHead, SessionReference, SessionTreeNode, SmartTag } from "@
 import {
   addCalendarDays,
   buildSessionTree,
-  getSessionRouteKey,
+  getSessionReferenceKey,
   groupSessionsByCalendarDay,
   isSmartTag,
   startOfCalendarDay,
@@ -125,7 +125,7 @@ function toChildRow(node: SessionTreeNode): TimelineChildRow {
   const { session } = node;
   const reference = referenceOf(session);
   return {
-    routeKey: getSessionRouteKey(reference.agentName, reference.sessionId, reference.sourceNodeId),
+    routeKey: getSessionReferenceKey(reference),
     reference,
     time: activityTime(session),
     title: getSessionDisplayTitle(session),
@@ -174,7 +174,7 @@ function toRow(node: SessionTreeNode, isOrphan: boolean): TimelineRow {
   const reference = referenceOf(session);
 
   return {
-    routeKey: getSessionRouteKey(reference.agentName, reference.sessionId, reference.sourceNodeId),
+    routeKey: getSessionReferenceKey(reference),
     reference,
     time: activityTime(session),
     title: getSessionDisplayTitle(session),

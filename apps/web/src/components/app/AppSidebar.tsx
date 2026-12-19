@@ -9,8 +9,8 @@ import { useSidebarKeyboardNavigation } from "../../hooks/useSidebarKeyboardNavi
 import { findAgent, type AgentCatalog } from "../../lib/agents";
 import { getSessionBookmarkKey } from "../../lib/bookmarks";
 import {
+  getSessionReferenceKey,
   getSessionRoutePath,
-  getSessionRouteKey,
   type SidebarSessionLookup,
 } from "../../lib/session-indexes";
 import { getSessionDisplayTitle } from "../../lib/session-title";
@@ -237,11 +237,11 @@ export function AppSidebar({
 
   const activeSessionReference =
     viewState.mode === "session"
-      ? getSessionRouteKey(
-          viewState.activeAgentKey,
-          viewState.activeSessionId,
-          viewState.sourceNodeId,
-        )
+      ? getSessionReferenceKey({
+          agentName: viewState.activeAgentKey,
+          sessionId: viewState.activeSessionId,
+          sourceNodeId: viewState.sourceNodeId,
+        })
       : null;
   const isOverviewSelected = viewState.mode === "root";
   const isProjectsSelected = viewState.mode === "projects";

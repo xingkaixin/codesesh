@@ -3,9 +3,8 @@ import {
   createSessionIndex,
   getProjectAgentKey,
   getSessionAgentKey,
-  getSessionReferenceKey as referenceKey,
+  getSessionReferenceKey,
   getSessionRoutePath,
-  getSessionRouteKey,
   sessionRoutePath,
   type AgentInfo,
   type ApiProjectGroup,
@@ -52,13 +51,13 @@ export {
   agentRoutePath,
   getProjectAgentKey,
   getSessionAgentKey,
+  getSessionReferenceKey,
   getSessionRoutePath,
-  getSessionRouteKey,
   sessionRoutePath,
 };
 
-export function getSessionReferenceKey(session: Pick<SessionHead, "reference">): string {
-  return referenceKey(session.reference);
+export function getSessionHeadReferenceKey(session: Pick<SessionHead, "reference">): string {
+  return getSessionReferenceKey(session.reference);
 }
 
 function pushMapValue<K, V>(map: Map<K, V[]>, key: K, value: V): void {
@@ -155,7 +154,7 @@ export function buildSidebarSessionLookup(sessions: SessionHead[]): SidebarSessi
 
   for (let index = 0; index < sessions.length; index += 1) {
     const session = sessions[index]!;
-    const reference = getSessionReferenceKey(session);
+    const reference = getSessionHeadReferenceKey(session);
     if (byReference.has(reference)) continue;
     byReference.set(reference, session);
     indexByReference.set(reference, index);

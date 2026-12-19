@@ -4,8 +4,8 @@ import {
   buildSessionIndexes,
   buildSidebarSessionLookup,
   getProjectAgentKey,
+  getSessionHeadReferenceKey,
   getSessionReferenceKey,
-  getSessionRouteKey,
 } from "./session-indexes";
 
 const agents: AgentInfo[] = [
@@ -77,7 +77,9 @@ describe("session indexes", () => {
 
     const indexes = buildSessionIndexes([oldCodex, claude, newCodex, otherCodex], agents);
 
-    expect(indexes.byRouteKey.get(getSessionRouteKey("CoDeX", "old"))).toBe(oldCodex);
+    expect(
+      indexes.byRouteKey.get(getSessionReferenceKey({ agentName: "CoDeX", sessionId: "old" })),
+    ).toBe(oldCodex);
     expect(indexes.byAgent.get("codex")?.map((session) => session.reference.sessionId)).toEqual([
       "other",
       "new",
@@ -142,12 +144,12 @@ describe("session indexes", () => {
 
     const lookup = buildSidebarSessionLookup([first, duplicate, next]);
 
-    expect(lookup.byReference.get(getSessionReferenceKey(first))).toBe(first);
-    expect(lookup.indexByReference.get(getSessionReferenceKey(first))).toBe(0);
-    expect(lookup.byReference.get(getSessionReferenceKey(duplicate))).toBe(duplicate);
-    expect(lookup.indexByReference.get(getSessionReferenceKey(duplicate))).toBe(1);
-    expect(lookup.byReference.get(getSessionReferenceKey(next))).toBe(next);
-    expect(lookup.indexByReference.get(getSessionReferenceKey(next))).toBe(2);
+    expect(lookup.byReference.get(getSessionHeadReferenceKey(first))).toBe(first);
+    expect(lookup.indexByReference.get(getSessionHeadReferenceKey(first))).toBe(0);
+    expect(lookup.byReference.get(getSessionHeadReferenceKey(duplicate))).toBe(duplicate);
+    expect(lookup.indexByReference.get(getSessionHeadReferenceKey(duplicate))).toBe(1);
+    expect(lookup.byReference.get(getSessionHeadReferenceKey(next))).toBe(next);
+    expect(lookup.indexByReference.get(getSessionHeadReferenceKey(next))).toBe(2);
   });
 
   it("prefers ProjectGroup displayName and upgrades tail fallbacks for project options", () => {

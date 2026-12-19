@@ -8,8 +8,8 @@ import {
 import {
   buildSidebarSessionLookup,
   getProjectAgentKey,
+  getSessionHeadReferenceKey,
   getSessionReferenceKey,
-  getSessionRouteKey,
   type SessionIndexes,
 } from "../lib/session-indexes";
 import type { ViewState } from "../lib/view-state";
@@ -89,11 +89,11 @@ export function useSidebarModel({
     const openedSessionHead =
       viewState.mode === "session"
         ? (sessionIndexes.byRouteKey.get(
-            getSessionRouteKey(
-              viewState.activeAgentKey,
-              viewState.activeSessionId,
-              viewState.sourceNodeId,
-            ),
+            getSessionReferenceKey({
+              agentName: viewState.activeAgentKey,
+              sessionId: viewState.activeSessionId,
+              sourceNodeId: viewState.sourceNodeId,
+            }),
           ) ?? null)
         : null;
     const openedSessionData =
@@ -154,7 +154,7 @@ export function useSidebarModel({
               sessionItem.reference.sourceNodeId,
             ),
           )
-          .map(getSessionReferenceKey),
+          .map(getSessionHeadReferenceKey),
       ),
     [isSessionBookmarked, model.sidebarSessions],
   );

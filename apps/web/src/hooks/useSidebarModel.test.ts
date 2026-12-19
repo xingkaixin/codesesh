@@ -7,7 +7,7 @@ import {
 } from "@codesesh/contract";
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildSessionIndexes, getSessionReferenceKey } from "../lib/session-indexes";
+import { buildSessionIndexes, getSessionHeadReferenceKey } from "../lib/session-indexes";
 import type { ViewState } from "../lib/view-state";
 import { useSidebarModel } from "./useSidebarModel";
 
@@ -92,7 +92,7 @@ describe("useSidebarModel", () => {
     rerender({ viewState: projectView, selectedProjectAgent: "codex" });
 
     expect(result.current.sidebarSessions).toEqual([codexSession]);
-    const reference = getSessionReferenceKey(codexSession);
+    const reference = getSessionHeadReferenceKey(codexSession);
     expect(result.current.bookmarkedSidebarSessionReferences).toEqual(new Set([reference]));
     expect(result.current.sidebarSessionLookup.byReference.get(reference)).toBe(codexSession);
   });
@@ -107,8 +107,8 @@ describe("useSidebarModel", () => {
     };
     const indexes = buildSessionIndexes([codexSession, sameIdClaude], agents);
     const { result } = renderModel(projectView, indexes);
-    const codexReference = getSessionReferenceKey(codexSession);
-    const claudeReference = getSessionReferenceKey(sameIdClaude);
+    const codexReference = getSessionHeadReferenceKey(codexSession);
+    const claudeReference = getSessionHeadReferenceKey(sameIdClaude);
 
     expect(result.current.bookmarkedSidebarSessionReferences).toEqual(new Set([codexReference]));
     expect(result.current.sidebarSessionLookup.byReference.get(codexReference)).toBe(codexSession);
@@ -125,7 +125,7 @@ describe("useSidebarModel", () => {
     const { result } = renderModel(agentView);
 
     expect(result.current.sidebarSessions).toEqual([codexSession]);
-    const codexReference = getSessionReferenceKey(codexSession);
+    const codexReference = getSessionHeadReferenceKey(codexSession);
     expect(result.current.sidebarSessionLookup.byReference.get(codexReference)).toBe(codexSession);
   });
 });

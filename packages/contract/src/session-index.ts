@@ -65,15 +65,6 @@ export function mergeSortedSessions<T extends SessionHead>(shards: T[][]): T[] {
   return merged;
 }
 
-/** @deprecated Pass a SessionReference to getSessionReferenceKey instead. */
-export function getSessionRouteKey(
-  agentName: string,
-  sessionId: string,
-  sourceNodeId?: string,
-): string {
-  return getSessionReferenceKey({ agentName, sessionId, sourceNodeId });
-}
-
 function pushMapValue<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   const current = map.get(key);
   if (current) {

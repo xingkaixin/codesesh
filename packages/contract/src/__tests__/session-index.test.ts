@@ -4,12 +4,11 @@ import { getProjectAgentKey } from "../project-identity.js";
 import {
   applySessionChanges,
   createSessionIndex,
-  getSessionRouteKey,
   mergeSortedSessions,
   sortSessionsByActivity,
   updateSessionIndex,
 } from "../session-index.js";
-import { getSessionAgentKey } from "../session-reference.js";
+import { getSessionAgentKey, getSessionReferenceKey } from "../session-reference.js";
 
 function createSession(
   id: string,
@@ -81,10 +80,14 @@ describe("canonical session index", () => {
     const index = createSessionIndex([codexChild, claudeChild]);
 
     expect(
-      index.childrenByParentRouteKey.get(getSessionRouteKey("codex", "shared-parent")),
+      index.childrenByParentRouteKey.get(
+        getSessionReferenceKey({ agentName: "codex", sessionId: "shared-parent" }),
+      ),
     ).toEqual([codexChild]);
     expect(
-      index.childrenByParentRouteKey.get(getSessionRouteKey("claude", "shared-parent")),
+      index.childrenByParentRouteKey.get(
+        getSessionReferenceKey({ agentName: "claude", sessionId: "shared-parent" }),
+      ),
     ).toEqual([claudeChild]);
   });
 

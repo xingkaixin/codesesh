@@ -4,7 +4,7 @@ import type { SessionHead } from "@codesesh/contract";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
 import { formatInt, formatRelativeTime } from "../../lib/format";
-import { getSessionReferenceKey, getSessionRoutePath } from "../../lib/session-indexes";
+import { getSessionHeadReferenceKey, getSessionRoutePath } from "../../lib/session-indexes";
 import { getSessionDisplayTitle } from "../../lib/session-title";
 import { Collapsible } from "../ui/collapsible";
 import { ArrowUpRight, ChevronDown, GitBranch } from "../ui/icons";
@@ -45,7 +45,7 @@ export function SessionSubSessions({ childSessions }: { childSessions: SessionHe
             {childSessions.map((child) => {
               const updated = child.time_updated || child.time_created;
               return (
-                <li key={getSessionReferenceKey(child)}>
+                <li key={getSessionHeadReferenceKey(child)}>
                   <Link
                     to={getSessionRoutePath(child)}
                     className="motion-hover flex items-center justify-between gap-4 px-[18px] py-2.5 text-sm text-[var(--console-text)] hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none focus-visible:ring-inset"
