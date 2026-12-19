@@ -9,8 +9,5 @@ export default defineConfig({
     passWithNoTests: true,
     include: ["src/**/*.test.{ts,tsx}"],
     environment: "happy-dom",
-    css: {
-      include: [/\.css\?raw$/],
-    },
   },
 });
