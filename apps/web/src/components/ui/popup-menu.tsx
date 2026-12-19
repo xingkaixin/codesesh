@@ -16,6 +16,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
+import { cn } from "../../lib/utils";
 
 type OpenFocusTarget = "menu" | "first" | "last";
 
@@ -505,6 +506,8 @@ function Popup({
   );
 }
 
+const MENU_ITEM_FOCUS_CLASS = "focus-ring-inset";
+
 function Item({
   onClick,
   closeOnClick = true,
@@ -522,7 +525,13 @@ function Item({
   };
 
   return (
-    <button type="button" role="menuitem" {...rest} className={className} onClick={handleClick}>
+    <button
+      type="button"
+      role="menuitem"
+      {...rest}
+      className={cn(MENU_ITEM_FOCUS_CLASS, className)}
+      onClick={handleClick}
+    >
       {children}
     </button>
   );
@@ -585,7 +594,7 @@ function RadioItem<T extends string>({
       role="menuitemradio"
       aria-checked={checked}
       {...rest}
-      className={className}
+      className={cn(MENU_ITEM_FOCUS_CLASS, className)}
       onClick={handleClick}
     >
       {children}

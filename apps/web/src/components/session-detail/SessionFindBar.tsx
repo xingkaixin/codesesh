@@ -4,7 +4,7 @@ import { t } from "../../i18n/translate";
 import { ChevronDown, ChevronUp, LoaderCircle, Search, X } from "../ui/icons";
 
 const NAV_BUTTON_CLASS =
-  "motion-hover inline-flex size-6 items-center justify-center rounded text-[var(--console-muted)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40";
+  "motion-hover focus-ring inline-flex size-6 items-center justify-center rounded text-[var(--console-muted)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] disabled:pointer-events-none disabled:opacity-40";
 
 interface SessionFindBarProps {
   query: string;
@@ -42,7 +42,7 @@ export function SessionFindBar({
     <div
       role="search"
       aria-label={t("Find in session")}
-      className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-[var(--console-border-strong)] bg-[var(--console-surface)] px-2.5 py-1.5 shadow-[var(--shadow-raised)]"
+      className="focus-ring-within flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-[var(--console-border-strong)] bg-[var(--console-surface)] px-2.5 py-1.5 shadow-[var(--shadow-raised)]"
     >
       <Search aria-hidden="true" className="size-3.5 shrink-0 text-[var(--console-muted)]" />
       <input
@@ -64,7 +64,7 @@ export function SessionFindBar({
         }}
         placeholder={t("Find in session…")}
         aria-label={t("Find in session")}
-        className="min-w-[140px] flex-1 bg-transparent text-xs text-[var(--console-text)] placeholder:text-[var(--console-muted)] focus:outline-none"
+        className="focus-ring-input min-w-[140px] flex-1 bg-transparent text-xs text-[var(--console-text)] placeholder:text-[var(--console-muted)]"
       />
       {hasQuery ? (
         <span

@@ -39,7 +39,7 @@ export const THEME_OPTIONS: { value: Theme; label: string }[] = [
 ];
 
 const MENU_ITEM_CLASS =
-  "flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs text-[var(--console-text)] outline-none data-[highlighted]:bg-[var(--brand-soft)]";
+  "focus-ring-inset flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs text-[var(--console-text)] hover:bg-[var(--brand-soft)] focus-visible:bg-[var(--brand-soft)]";
 
 export function PricingTriggerButton({
   pricingAttentionCount = 0,
@@ -67,7 +67,7 @@ export function PricingTriggerButton({
             : undefined
       }
       className={cn(
-        "motion-hover inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text)] shadow-[var(--shadow-raised)] hover:bg-[var(--console-bg)] focus-visible:ring-2 focus-visible:ring-[var(--brand-line)] focus-visible:outline-none",
+        "motion-hover focus-ring inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text)] shadow-[var(--shadow-raised)] hover:bg-[var(--console-bg)]",
         className,
       )}
     >
@@ -208,7 +208,7 @@ export function PreferencesMenu({
     <Menu.Root modal={false}>
       <Menu.Trigger
         ref={triggerRef}
-        className="motion-hover flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-2 text-left text-[var(--console-text)] shadow-[var(--shadow-raised)] hover:bg-[var(--console-bg)] focus-visible:ring-2 focus-visible:ring-[var(--brand-line)] focus-visible:outline-none data-[popup-open]:ring-2 data-[popup-open]:ring-[var(--brand-line)]"
+        className="motion-hover focus-ring flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-2 text-left text-[var(--console-text)] shadow-[var(--shadow-raised)] hover:bg-[var(--console-bg)] data-[popup-open]:ring-2 data-[popup-open]:ring-[var(--brand-line)]"
       >
         <Globe aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate text-xs">
@@ -256,7 +256,7 @@ export function PreferencesMenu({
                     key={option.value}
                     value={option.value}
                     className={cn(
-                      "flex h-[26px] flex-1 items-center justify-center rounded-[7px] text-xs font-medium outline-none data-[highlighted]:text-[var(--console-text)]",
+                      "focus-ring-inset flex h-[26px] flex-1 items-center justify-center rounded-[7px] text-xs font-medium hover:text-[var(--console-text)] focus-visible:text-[var(--console-text)]",
                       theme === option.value
                         ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
                         : "text-[var(--console-muted)]",

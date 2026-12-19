@@ -64,7 +64,7 @@
   --color-destructive-foreground: var(--console-surface);
   --color-border: var(--console-border);
   --color-input: var(--console-border-strong);
-  --color-ring: var(--brand);
+  --color-ring: var(--focus-ring);
 
   /* ---- Brand + positive (addressable as bg-brand / text-positive) --- */
   --color-brand: var(--brand);
@@ -171,6 +171,9 @@
     --brand-fg: #ffffff;
     /* Brand-hued text: deeper step (5.55:1 on white) for links and selected labels. */
     --brand-ink: #b4441a;
+    /* Dedicated keyboard focus ring: #c94e1f achieves 4.57:1 on --console-surface
+       (#ffffff), 4.35:1 on --console-bg (#f9f8f5), and 4.01:1 on --console-sidebar-bg (#f1f0ec). */
+    --focus-ring: #c94e1f;
 
     /* Sidebar status card: a deep ember gradient with light text on top. */
     --ember-from: #7a3a1d;
@@ -321,6 +324,8 @@
     --brand-line: #5a2e19;
     --brand-fg: #101012;
     --brand-ink: #ff7a45;
+    /* 6.85:1 on --console-surface (#18181b), 7.35:1 on --console-bg (#111113), 7.61:1 on --console-sidebar-bg (#0b0b0d). */
+    --focus-ring: #ff7a45;
 
     --ember-from: #3d1c0d;
     --ember-to: #5e2f18;
@@ -438,9 +443,55 @@
     -webkit-user-select: none;
     -webkit-touch-callout: none;
   }
+
+  :where(
+    a[href],
+    button,
+    input,
+    textarea,
+    select,
+    summary,
+    [tabindex]:not([tabindex="-1"]),
+    [role="button"],
+    [role="menuitem"],
+    [role="menuitemradio"]
+  ):focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
 }
 
 @layer utilities {
+  /* Two-color focus cutout (WCAG C40) using CSS outline so forced-colors: active
+     preserves native system outlines while normal themes keep >= 4:1 contrast
+     across light, dark, and frosted dock surfaces. */
+  .focus-ring:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px var(--console-surface);
+  }
+
+  /* Inset outline for menu items and tight segmented controls inside popups
+     so focus rings never clip against scrollable or overflow-hidden parents. */
+  .focus-ring-inset:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
+
+  /* Inset focus ring for composite search wrappers (e.g. inside
+     overflow-hidden Collapsible containers or frosted mobile docks). */
+  .focus-ring-within:focus-within {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
+
+  /* Suppresses duplicate inner outline on inputs wrapped by .focus-ring-within
+     while keeping a transparent outline that forced-colors: active renders. */
+  .focus-ring-input:focus,
+  .focus-ring-input:focus-visible {
+    outline: 2px solid transparent;
+    outline-offset: 0;
+  }
   .console-ui {
     font-family: var(--font-sans);
     text-autospace: normal;
