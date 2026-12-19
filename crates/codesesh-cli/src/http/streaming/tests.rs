@@ -61,14 +61,19 @@ async fn sqlite_detail_stream_preserves_alias_cursor_and_large_transcript() {
         .await
         .unwrap();
     let semaphore = Arc::new(tokio::sync::Semaphore::new(1));
-    let aliases = std::collections::HashMap::from([(reference.clone(), "Local Alias".into())]);
-    let response = detail(
+    let aliases = Arc::new(std::collections::HashMap::from([(
+        reference.clone(),
+        "Local Alias".into(),
+    )]));
+    let response = detail_with_etag(
         runtime.clone(),
         codesesh_core::pricing::Pricing::bundled(),
         reference.clone(),
         None,
         None,
         aliases.clone(),
+        HeaderMap::new(),
+        uuid::Uuid::new_v4(),
         semaphore.clone().acquire_owned().await.unwrap(),
     )
     .await;
@@ -92,13 +97,15 @@ async fn sqlite_detail_stream_preserves_alias_cursor_and_large_transcript() {
     let mut paged_messages: Vec<codesesh_core::wire::WireMessage> = Vec::new();
     let mut page_cursor = None;
     while paged_messages.len() < 300 {
-        let response = detail(
+        let response = detail_with_etag(
             runtime.clone(),
             codesesh_core::pricing::Pricing::bundled(),
             reference.clone(),
             page_cursor,
             Some(64),
             aliases.clone(),
+            HeaderMap::new(),
+            uuid::Uuid::new_v4(),
             semaphore.clone().acquire_owned().await.unwrap(),
         )
         .await;
@@ -122,13 +129,15 @@ async fn sqlite_detail_stream_preserves_alias_cursor_and_large_transcript() {
     }
     assert_eq!(paged_messages, expected.messages);
     assert_eq!(page_cursor, cursor);
-    let response = detail(
+    let response = detail_with_etag(
         runtime.clone(),
         codesesh_core::pricing::Pricing::bundled(),
         reference,
         cursor,
         None,
-        Default::default(),
+        Arc::new(HashMap::new()),
+        HeaderMap::new(),
+        uuid::Uuid::new_v4(),
         semaphore.clone().acquire_owned().await.unwrap(),
     )
     .await;
@@ -188,13 +197,15 @@ async fn slow_detail_stream_does_not_hold_sqlite_reader_across_backpressure() {
         .await
         .unwrap();
     let semaphore = Arc::new(tokio::sync::Semaphore::new(1));
-    let response = detail(
+    let response = detail_with_etag(
         runtime.clone(),
         codesesh_core::pricing::Pricing::bundled(),
         reference,
         None,
         None,
-        Default::default(),
+        Arc::new(HashMap::new()),
+        HeaderMap::new(),
+        uuid::Uuid::new_v4(),
         semaphore.clone().acquire_owned().await.unwrap(),
     )
     .await;

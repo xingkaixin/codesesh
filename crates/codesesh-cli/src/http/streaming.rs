@@ -137,29 +137,6 @@ enum DetailOutcome {
     },
 }
 
-#[allow(dead_code)]
-pub async fn detail(
-    runtime: codesesh_core::runtime::Runtime,
-    pricing: codesesh_core::pricing::Pricing,
-    reference: codesesh_core::model::SessionReference,
-    cursor: Option<String>,
-    message_limit: Option<usize>,
-    aliases: HashMap<codesesh_core::model::SessionReference, String>,
-    guard: tokio::sync::OwnedSemaphorePermit,
-) -> Response {
-    detail_inner(
-        runtime,
-        pricing,
-        reference,
-        cursor,
-        message_limit,
-        Arc::new(aliases),
-        None,
-        guard,
-    )
-    .await
-}
-
 #[allow(clippy::too_many_arguments)]
 pub async fn detail_with_etag(
     runtime: codesesh_core::runtime::Runtime,
@@ -170,30 +147,6 @@ pub async fn detail_with_etag(
     aliases: Arc<HashMap<codesesh_core::model::SessionReference, String>>,
     headers: HeaderMap,
     etag_namespace: uuid::Uuid,
-    guard: tokio::sync::OwnedSemaphorePermit,
-) -> Response {
-    detail_inner(
-        runtime,
-        pricing,
-        reference,
-        cursor,
-        message_limit,
-        aliases,
-        Some((headers, etag_namespace)),
-        guard,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn detail_inner(
-    runtime: codesesh_core::runtime::Runtime,
-    pricing: codesesh_core::pricing::Pricing,
-    reference: codesesh_core::model::SessionReference,
-    cursor: Option<String>,
-    message_limit: Option<usize>,
-    aliases: Arc<HashMap<codesesh_core::model::SessionReference, String>>,
-    etag_ctx: Option<(HeaderMap, uuid::Uuid)>,
     guard: tokio::sync::OwnedSemaphorePermit,
 ) -> Response {
     let result = runtime
@@ -215,12 +168,9 @@ async fn detail_inner(
             let check_etag = |head: &codesesh_core::model::SessionHead,
                               inputs: &codesesh_core::storage::DetailEtagInputs|
              -> bool {
-                let Some((headers, ns)) = etag_ctx.as_ref() else {
-                    return false;
-                };
                 let alias = aliases.get(&head.reference).map(String::as_str);
                 let tag = super::etag::weak_etag(
-                    *ns,
+                    etag_namespace,
                     &serde_json::json!([
                         "session-detail",
                         head,
@@ -237,7 +187,7 @@ async fn detail_inner(
                         alias
                     ]),
                 );
-                let matched = super::etag::matches_if_none_match(headers, &tag);
+                let matched = super::etag::matches_if_none_match(&headers, &tag);
                 computed_etag = Some(tag);
                 matched
             };
