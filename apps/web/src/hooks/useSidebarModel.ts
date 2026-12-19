@@ -64,6 +64,17 @@ export function useSidebarModel({
   selectedProjectAgent,
   isSessionBookmarked,
 }: UseSidebarModelOptions) {
+  const openedSessionData =
+    viewState.mode === "session" &&
+    session?.reference.agentName === viewState.activeAgentKey &&
+    session.reference.sessionId === viewState.activeSessionId &&
+    (session.reference.sourceNodeId ?? "local") === (viewState.sourceNodeId ?? "local")
+      ? session
+      : null;
+  const openedSessionProjectKind = openedSessionData?.project_identity?.kind;
+  const openedSessionProjectKey = openedSessionData?.project_identity?.key;
+  const openedSessionProjectDisplayName = openedSessionData?.project_identity?.displayName;
+
   const model = useMemo(() => {
     const activeAgentKey = viewState.activeAgentKey;
     const activeAgent = agents.find((agent) => agent.name.toLowerCase() === activeAgentKey) ?? null;
@@ -96,15 +107,18 @@ export function useSidebarModel({
             ),
           ) ?? null)
         : null;
-    const openedSessionData =
-      viewState.mode === "session" &&
-      session?.reference.agentName === viewState.activeAgentKey &&
-      session.reference.sessionId === viewState.activeSessionId &&
-      (session.reference.sourceNodeId ?? "local") === (viewState.sourceNodeId ?? "local")
-        ? session
+    const openedSessionDataProjectIdentity =
+      openedSessionProjectKind !== undefined &&
+      openedSessionProjectKey !== undefined &&
+      openedSessionProjectDisplayName !== undefined
+        ? {
+            kind: openedSessionProjectKind,
+            key: openedSessionProjectKey,
+            displayName: openedSessionProjectDisplayName,
+          }
         : null;
     const openedSessionProjectIdentity =
-      openedSessionData?.project_identity ?? openedSessionHead?.project_identity ?? null;
+      openedSessionDataProjectIdentity ?? openedSessionHead?.project_identity ?? null;
     const selectedProjectIdentity =
       viewState.mode === "project"
         ? activeProjectIdentity
@@ -141,7 +155,16 @@ export function useSidebarModel({
       sidebarSessions,
       sidebarSessionLookup,
     };
-  }, [agents, projects, selectedProjectAgent, session, sessionIndexes, viewState]);
+  }, [
+    agents,
+    openedSessionProjectDisplayName,
+    openedSessionProjectKey,
+    openedSessionProjectKind,
+    projects,
+    selectedProjectAgent,
+    sessionIndexes,
+    viewState,
+  ]);
 
   const bookmarkedSidebarSessionReferences = useMemo(
     () =>
