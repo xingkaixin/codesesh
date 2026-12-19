@@ -34,7 +34,9 @@ function Preview() {
 }
 
 function chooseLanguage(preferencesLabel: string, language: string) {
-  fireEvent.click(screen.getByRole("button", { name: preferencesLabel }));
+  fireEvent.click(
+    screen.getByRole("button", { name: new RegExp(`^.+ · .+, ${preferencesLabel}$`) }),
+  );
   fireEvent.click(screen.getByRole("menuitemradio", { name: language }));
 }
 

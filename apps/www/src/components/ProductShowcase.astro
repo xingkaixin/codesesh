@@ -363,8 +363,6 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
             id={`tour-tab-${scene}`}
             aria-controls={`tour-panel-${scene}`}
             aria-selected={index === 0 ? "true" : "false"}
-            aria-labelledby={`tour-name-${scene}`}
-            aria-describedby={`tour-desc-${scene}`}
             tabindex={index === 0 ? 0 : -1}
             data-tour-tab={scene}
           >
@@ -372,11 +370,9 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
               <span class="tab-n" aria-hidden="true">
                 0{index + 1}
               </span>
-              <span class="tab-name" id={`tour-name-${scene}`}>
-                {t.tabs[index]}
-              </span>
+              <span class="tab-name">{t.tabs[index]}</span>
             </span>
-            <span class="tab-t" id={`tour-desc-${scene}`}>
+            <span class="tab-t">
               {scenes[index]!.title}
               <span class="tab-more">
                 <span class="tab-d">{scenes[index]!.description}</span>

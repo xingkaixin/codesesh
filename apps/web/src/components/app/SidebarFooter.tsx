@@ -208,13 +208,13 @@ export function PreferencesMenu({
     <Menu.Root modal={false}>
       <Menu.Trigger
         ref={triggerRef}
-        aria-label={t("Preferences")}
         className="motion-hover flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-2 text-left text-[var(--console-text)] shadow-[var(--shadow-raised)] hover:bg-[var(--console-bg)] focus-visible:ring-2 focus-visible:ring-[var(--brand-line)] focus-visible:outline-none data-[popup-open]:ring-2 data-[popup-open]:ring-[var(--brand-line)]"
       >
         <Globe aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate text-xs">
           {languageLabel} · {t(resolvedTheme === "dark" ? "Dark" : "Light")}
         </span>
+        <span className="sr-only">, {t("Preferences")}</span>
         <ChevronsUpDown
           aria-hidden="true"
           className="size-3.5 shrink-0 text-[var(--console-muted)]"
