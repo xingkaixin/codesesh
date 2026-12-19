@@ -7,6 +7,17 @@ function setDimensions(element: HTMLElement, clientWidth: number, scrollWidth: n
   Object.defineProperty(element, "scrollWidth", { configurable: true, value: scrollWidth });
 }
 
+function hoverMouse(element: HTMLElement) {
+  fireEvent.pointerEnter(element, { pointerType: "mouse" });
+  fireEvent.mouseEnter(element);
+  fireEvent.mouseMove(element);
+}
+
+function leaveMouse(element: HTMLElement, relatedTarget: EventTarget | null = document.body) {
+  fireEvent.mouseLeave(element, { relatedTarget });
+  fireEvent.pointerLeave(element, { pointerType: "mouse", relatedTarget });
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
 });
@@ -39,7 +50,7 @@ describe("OverflowTooltip", () => {
     const shortTrigger = screen.getByTestId("short").parentElement!;
     setDimensions(shortTrigger, 120, 80);
 
-    fireEvent.pointerEnter(shortTrigger, { pointerType: "mouse" });
+    hoverMouse(shortTrigger);
     act(() => {
       vi.advanceTimersByTime(400);
     });
@@ -49,21 +60,21 @@ describe("OverflowTooltip", () => {
     const firstTrigger = firstTarget.parentElement!;
     setDimensions(firstTarget, 100, 220);
 
-    fireEvent.pointerEnter(firstTrigger, { pointerType: "mouse" });
+    hoverMouse(firstTrigger);
     expect(screen.queryByRole("tooltip")).toBeNull();
     act(() => {
       vi.advanceTimersByTime(300);
     });
     expect(screen.getByRole("tooltip").textContent).toBe("First very long label");
 
-    fireEvent.pointerLeave(firstTrigger);
+    leaveMouse(firstTrigger);
     expect(screen.queryByRole("tooltip")).toBeNull();
 
     const secondTarget = screen.getByTestId("second");
     const secondTrigger = secondTarget.parentElement!;
     setDimensions(secondTarget, 100, 240);
 
-    fireEvent.pointerEnter(secondTrigger, { pointerType: "mouse" });
+    hoverMouse(secondTrigger);
     expect(screen.getByRole("tooltip").textContent).toBe("Second very long label");
   });
 
@@ -79,15 +90,13 @@ describe("OverflowTooltip", () => {
     const outerButton = screen.getByTestId("outer-btn");
     vi.spyOn(outerButton, "matches").mockReturnValue(true);
 
+    outerButton.focus();
     fireEvent.focus(outerButton);
-    act(() => {
-      vi.advanceTimersByTime(300);
-    });
     const tooltip = screen.getByRole("tooltip");
     expect(tooltip.textContent).toBe("Outer button long label");
     expect(outerButton.getAttribute("aria-describedby")).toBe(tooltip.id);
 
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(outerButton, { key: "Escape" });
     expect(screen.queryByRole("tooltip")).toBeNull();
     expect(outerButton.getAttribute("aria-describedby")).toBeNull();
   });
@@ -100,7 +109,7 @@ describe("OverflowTooltip", () => {
     );
 
     const trigger = screen.getByTestId("val").parentElement!;
-    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+    hoverMouse(trigger);
     act(() => {
       vi.advanceTimersByTime(300);
     });
@@ -131,7 +140,7 @@ describe("OverflowTooltip", () => {
     );
 
     const trigger = screen.getByTestId("label").parentElement!;
-    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+    hoverMouse(trigger);
     act(() => {
       vi.advanceTimersByTime(300);
     });
@@ -140,11 +149,19 @@ describe("OverflowTooltip", () => {
     expect(tooltip.textContent).toBe("Full truncated tooltip text");
     expect(tooltip.className).not.toContain("pointer-events-none");
 
-    fireEvent.pointerLeave(trigger, { relatedTarget: tooltip });
-    fireEvent.pointerEnter(tooltip, { pointerType: "mouse" });
+    fireEvent.mouseLeave(trigger, { relatedTarget: tooltip });
+    fireEvent.mouseEnter(tooltip);
     expect(screen.getByRole("tooltip")).toBe(tooltip);
 
-    fireEvent.pointerLeave(tooltip, { relatedTarget: document.body });
+    fireEvent(
+      tooltip.parentElement!,
+      new MouseEvent("mouseleave", {
+        bubbles: false,
+        clientX: 500,
+        clientY: 500,
+        relatedTarget: document.body,
+      }),
+    );
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 

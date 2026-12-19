@@ -75,11 +75,14 @@ describe("SessionStats", () => {
 
     const messagesButton = screen.getByText("(6/22)").closest("button")!;
     fireEvent.pointerEnter(messagesButton.parentElement!, { pointerType: "mouse" });
+    fireEvent.mouseEnter(messagesButton.parentElement!);
+    fireEvent.mouseMove(messagesButton.parentElement!);
     act(() => {
       vi.advanceTimersByTime(300);
     });
     expect(screen.getByRole("tooltip").textContent).toBe("You 6 · Agent 22");
 
+    fireEvent.mouseLeave(messagesButton.parentElement!, { relatedTarget: document.body });
     fireEvent.pointerLeave(messagesButton.parentElement!, { pointerType: "mouse" });
     const toolsButton = screen.getByText("16").closest("button")!;
     fireEvent.click(toolsButton);
@@ -98,9 +101,10 @@ describe("SessionStats", () => {
 
     const tokensButton = screen.getByText("· 86%").closest("button")!;
     fireEvent.pointerEnter(tokensButton.parentElement!, { pointerType: "mouse" });
+    fireEvent.mouseEnter(tokensButton.parentElement!);
     expect(screen.getByRole("tooltip").textContent).toBe("Cache hit 86%");
 
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 

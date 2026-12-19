@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { Tooltip, type TooltipHandle } from "../ui/tooltip";
 import type { SessionTimelineEntry } from "./timeline";
 
@@ -15,19 +14,6 @@ export function SessionMessageTimelineTooltip({
   openEntryId: string | null;
   onOpenEntryIdChange: (entryId: string | null) => void;
 }) {
-  useEffect(() => {
-    if (!openEntryId) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        handle.close();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [handle, openEntryId]);
-
   return (
     <Tooltip.Root
       handle={handle}

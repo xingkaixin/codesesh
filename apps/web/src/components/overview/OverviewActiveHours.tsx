@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { DashboardActiveHours } from "@codesesh/contract";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
@@ -63,19 +63,6 @@ export function OverviewActiveHours({ activity }: { activity: DashboardActiveHou
   const [tooltipHandle] = useState(() => Tooltip.createHandle<ActiveHoursTooltipPayload>());
   const [openTriggerId, setOpenTriggerId] = useState<string | null>(null);
   const pendingTriggerIdRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (!openTriggerId) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        tooltipHandle.close();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [openTriggerId, tooltipHandle]);
   const weekdays = locale === "zh-CN" ? [1, 2, 3, 4, 5, 6, 0] : [0, 1, 2, 3, 4, 5, 6];
   const formatter = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
   const labels = weekdays.map((day) => formatter.format(Date.UTC(2026, 8, 6 + day)));

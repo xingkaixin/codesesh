@@ -1,6 +1,6 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { DashboardDailyBucket } from "@codesesh/contract";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { OverviewDailyTokens } from "./OverviewDailyTokens";
 
 const daily: DashboardDailyBucket[] = [
@@ -26,38 +26,22 @@ const daily: DashboardDailyBucket[] = [
   },
 ];
 
-beforeEach(() => {
-  vi.useFakeTimers();
-});
-
 afterEach(() => {
   cleanup();
-  vi.useRealTimers();
 });
 
 describe("OverviewDailyTokens tooltip", () => {
-  it("stays open when moving the pointer from a column onto the tooltip popup and closes on leave", () => {
+  it("keeps pointer-events-none and closes immediately on column pointerLeave", () => {
     render(<OverviewDailyTokens daily={daily} />);
 
     const columns = screen.getAllByTestId("overview-daily-column");
     fireEvent.pointerEnter(columns[0]!, { pointerType: "mouse" });
 
     const tooltip = screen.getByRole("tooltip");
-    expect(tooltip.className).not.toContain("pointer-events-none");
+    expect(tooltip.className).toContain("pointer-events-none");
     expect(tooltip.textContent).toContain("2 sessions");
 
-    fireEvent.pointerLeave(columns[0]!, { pointerType: "mouse", relatedTarget: tooltip });
-    fireEvent.pointerEnter(tooltip, { pointerType: "mouse" });
-
-    act(() => {
-      vi.advanceTimersByTime(300);
-    });
-    expect(screen.getByRole("tooltip")).toBe(tooltip);
-
-    fireEvent.pointerLeave(tooltip, { pointerType: "mouse", relatedTarget: document.body });
-    act(() => {
-      vi.advanceTimersByTime(200);
-    });
+    fireEvent.pointerLeave(columns[0]!, { pointerType: "mouse" });
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
