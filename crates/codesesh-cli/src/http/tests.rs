@@ -2653,3 +2653,182 @@ async fn not_modified_snapshot_endpoints_include_revision_header() {
 
     runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn state_store_reads_do_not_stall_tokio_worker_while_saved_mutex_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = codesesh_core::runtime::Runtime::start(dir.path().join("cache.db"), vec![], 1)
+        .await
+        .unwrap();
+    let options = Options {
+        token: Some("secret".into()),
+        hosts: vec!["127.0.0.1".into()],
+        port: 4521,
+        tls: false,
+        trust_proxy: false,
+        public_origin: None,
+        loopback_authority: true,
+        default_from: None,
+        default_to: None,
+        default_days: Some(0),
+        enabled_agents: vec!["codex".into()],
+        cwd: None,
+    };
+    let state = Arc::new(State::new(
+        runtime.clone(),
+        codesesh_core::pricing::PricingController::load(dir.path()),
+        Some(StateStore::memory().unwrap()),
+        options,
+    ));
+    let app = router(Arc::clone(&state));
+    let reference = SessionReference {
+        source_node_id: codesesh_core::model::LOCAL_SOURCE_NODE_ID.into(),
+        agent_name: "codex".into(),
+        session_id: "concurrency-test".into(),
+    };
+
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let holder_saved = Arc::clone(&state.saved);
+    let holder_ref = reference.clone();
+    let holder = std::thread::spawn(move || {
+        let guard = holder_saved.lock().unwrap();
+        let _ = locked_tx.send(());
+        release_rx.recv().unwrap();
+        guard
+            .as_ref()
+            .unwrap()
+            .upsert_alias(&holder_ref, "After unlock")
+            .unwrap();
+    });
+
+    locked_rx.await.unwrap();
+
+    let aliases_task = {
+        let state = Arc::clone(&state);
+        tokio::spawn(async move { state.aliases_with_fingerprint().await })
+    };
+    let stamp_task = {
+        let state = Arc::clone(&state);
+        tokio::spawn(async move { state.state_change_stamp().await })
+    };
+    let combined_task = {
+        let state = Arc::clone(&state);
+        tokio::spawn(async move { state.state_stamp_and_aliases().await })
+    };
+
+    // Yield so the spawned tasks enter spawn_blocking and contend on `state.saved`.
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+
+    // While `state.saved` is still held on the background OS thread, unrelated async work
+    // on this single-threaded runtime must continue making progress.
+    let (unrelated_status, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        request(
+            &app,
+            Method::GET,
+            "/api/config",
+            &[("authorization", "Bearer secret")],
+            "",
+        ),
+    )
+    .await
+    .expect("unrelated async task stalled while state.saved was held");
+    assert_eq!(unrelated_status, StatusCode::OK);
+    assert!(!aliases_task.is_finished());
+    assert!(!stamp_task.is_finished());
+    assert!(!combined_task.is_finished());
+
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+
+    let (aliases, fp) = tokio::time::timeout(std::time::Duration::from_secs(2), aliases_task)
+        .await
+        .expect("aliases_with_fingerprint timed out after unlock")
+        .unwrap();
+    let stamp = tokio::time::timeout(std::time::Duration::from_secs(2), stamp_task)
+        .await
+        .expect("state_change_stamp timed out after unlock")
+        .unwrap();
+    let (combined_stamp, (combined_aliases, combined_fp)) =
+        tokio::time::timeout(std::time::Duration::from_secs(2), combined_task)
+            .await
+            .expect("state_stamp_and_aliases timed out after unlock")
+            .unwrap();
+
+    assert_eq!(
+        aliases.get(&reference).map(String::as_str),
+        Some("After unlock")
+    );
+    assert!(!fp.is_empty());
+    assert!(stamp.is_some());
+    assert_eq!(combined_stamp, stamp);
+    assert_eq!(combined_aliases.get(&reference), aliases.get(&reference));
+    assert_eq!(combined_fp, fp);
+
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn state_store_read_fallbacks_when_unavailable_or_poisoned() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = codesesh_core::runtime::Runtime::start(dir.path().join("cache.db"), vec![], 1)
+        .await
+        .unwrap();
+    let options = Options {
+        token: Some("secret".into()),
+        hosts: vec!["127.0.0.1".into()],
+        port: 4521,
+        tls: false,
+        trust_proxy: false,
+        public_origin: None,
+        loopback_authority: true,
+        default_from: None,
+        default_to: None,
+        default_days: Some(0),
+        enabled_agents: vec!["codex".into()],
+        cwd: None,
+    };
+
+    // Case 1: saved is None
+    let state_none = Arc::new(State::new(
+        runtime.clone(),
+        codesesh_core::pricing::PricingController::load(dir.path()),
+        None,
+        options.clone(),
+    ));
+    let (aliases, fp) = state_none.aliases_with_fingerprint().await;
+    assert!(aliases.is_empty());
+    assert!(fp.is_empty());
+    assert_eq!(state_none.state_change_stamp().await, None);
+    let (stamp, (combined_aliases, combined_fp)) = state_none.state_stamp_and_aliases().await;
+    assert_eq!(stamp, None);
+    assert!(combined_aliases.is_empty());
+    assert!(combined_fp.is_empty());
+
+    // Case 2: saved mutex is poisoned
+    let state_poisoned = Arc::new(State::new(
+        runtime.clone(),
+        codesesh_core::pricing::PricingController::load(dir.path()),
+        Some(StateStore::memory().unwrap()),
+        options,
+    ));
+    let poison_saved = Arc::clone(&state_poisoned.saved);
+    let _ = std::thread::spawn(move || {
+        let _guard = poison_saved.lock().unwrap();
+        panic!("intentional poison for fallback test");
+    })
+    .join();
+    let (aliases, fp) = state_poisoned.aliases_with_fingerprint().await;
+    assert!(aliases.is_empty());
+    assert!(fp.is_empty());
+    assert_eq!(state_poisoned.state_change_stamp().await, None);
+    let (stamp, (combined_aliases, combined_fp)) = state_poisoned.state_stamp_and_aliases().await;
+    assert_eq!(stamp, None);
+    assert!(combined_aliases.is_empty());
+    assert!(combined_fp.is_empty());
+
+    runtime.shutdown().await.unwrap();
+}

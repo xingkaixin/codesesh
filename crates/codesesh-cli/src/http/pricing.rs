@@ -234,7 +234,7 @@ pub async fn refresh(AxumState(state): AxumState<Arc<State>>) -> Response {
 
 pub async fn overrides(AxumState(state): AxumState<Arc<State>>, headers: HeaderMap) -> Response {
     let generation = state.pricing.snapshot().ok().map(|s| s.generation());
-    let stamp = state.state_change_stamp();
+    let stamp = state.state_change_stamp().await;
     let tag = generation.zip(stamp).map(|(generation, stamp)| {
         etag::weak_etag(
             state.etag_namespace,

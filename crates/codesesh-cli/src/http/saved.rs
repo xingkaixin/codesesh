@@ -116,8 +116,7 @@ async fn materialize(state: &State, records: Vec<BookmarkRecord>) -> anyhow::Res
 }
 pub async fn list(AxumState(state): AxumState<Arc<State>>, headers: HeaderMap) -> Response {
     let snapshot_rev = state.runtime.snapshot_view().revision;
-    let stamp = state.state_change_stamp();
-    let (_, aliases_fp) = state.aliases_with_fingerprint().await;
+    let (stamp, (_, aliases_fp)) = state.state_stamp_and_aliases().await;
     let tag = stamp.map(|stamp| {
         etag::weak_etag(
             state.etag_namespace,

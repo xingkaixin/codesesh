@@ -193,30 +193,36 @@ impl State {
             pricing_write_lock: Arc::new(AsyncMutex::new(())),
         }
     }
-    async fn aliases_with_fingerprint(&self) -> CachedAliases {
+    async fn state_stamp_and_aliases(&self) -> (Option<(i64, u64)>, CachedAliases) {
         let saved = self.saved.clone();
         let cache = self.aliases_cache.clone();
         // Check SQLite data_version via StateStore or reuse cached map when unchanged;
         // state.db is tiny (~36KB) so a quick check catches external mutations while avoiding
         // re-reading rows and recomputing SHA-256 on every request.
-        if let Ok(store_guard) = saved.lock() {
-            let Some(store) = store_guard.as_ref() else {
-                return (Arc::new(HashMap::new()), Arc::new(String::new()));
+        tokio::task::spawn_blocking(move || {
+            let (current_version, map) = {
+                let Ok(store_guard) = saved.lock() else {
+                    return (None, (Arc::new(HashMap::new()), Arc::new(String::new())));
+                };
+                let Some(store) = store_guard.as_ref() else {
+                    return (None, (Arc::new(HashMap::new()), Arc::new(String::new())));
+                };
+                let current_version = store.change_stamp().ok();
+                if let Some(version) = current_version
+                    && let Ok(cached_guard) = cache.read()
+                    && let Some((cached_version, map, fp)) = cached_guard.as_ref()
+                    && *cached_version == version
+                {
+                    return (Some(version), (Arc::clone(map), Arc::clone(fp)));
+                }
+                let map: HashMap<SessionReference, String> = store
+                    .list_aliases()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|a| (a.reference, a.alias))
+                    .collect();
+                (current_version, map)
             };
-            let current_version = store.change_stamp().ok();
-            if let Some(version) = current_version
-                && let Ok(cached_guard) = cache.read()
-                && let Some((cached_version, map, fp)) = cached_guard.as_ref()
-                && *cached_version == version
-            {
-                return (Arc::clone(map), Arc::clone(fp));
-            }
-            let map: HashMap<SessionReference, String> = store
-                .list_aliases()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|a| (a.reference, a.alias))
-                .collect();
             let fp = etag::aliases_fingerprint(&map);
             let map = Arc::new(map);
             let fp = Arc::new(fp);
@@ -225,9 +231,13 @@ impl State {
             {
                 *cached_guard = Some((version, Arc::clone(&map), Arc::clone(&fp)));
             }
-            return (map, fp);
-        }
-        (Arc::new(HashMap::new()), Arc::new(String::new()))
+            (current_version, (map, fp))
+        })
+        .await
+        .unwrap_or_else(|_| (None, (Arc::new(HashMap::new()), Arc::new(String::new()))))
+    }
+    async fn aliases_with_fingerprint(&self) -> CachedAliases {
+        self.state_stamp_and_aliases().await.1
     }
     async fn aliases(&self) -> Arc<HashMap<SessionReference, String>> {
         self.aliases_with_fingerprint().await.0
@@ -243,11 +253,17 @@ impl State {
             ..self.query_scope.clone()
         }
     }
-    fn state_change_stamp(&self) -> Option<(i64, u64)> {
-        self.saved
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().and_then(|s| s.change_stamp().ok()))
+    async fn state_change_stamp(&self) -> Option<(i64, u64)> {
+        let saved = self.saved.clone();
+        tokio::task::spawn_blocking(move || {
+            saved
+                .lock()
+                .ok()
+                .and_then(|guard| guard.as_ref().and_then(|s| s.change_stamp().ok()))
+        })
+        .await
+        .ok()
+        .flatten()
     }
     fn known(&self, agent: &str) -> bool {
         codesesh_core::agents::catalog(0)
