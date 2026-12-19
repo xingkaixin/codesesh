@@ -65,6 +65,49 @@ pub(crate) fn files(root: &Path) -> Result<BTreeMap<PathBuf, PathBuf>> {
     Ok(files)
 }
 
+pub(crate) const MAX_ZSTD_DECOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
+
+pub(crate) struct BoundedReader<R> {
+    inner: R,
+    remaining: u64,
+    limit: u64,
+}
+
+impl<R> BoundedReader<R> {
+    pub(crate) fn new(inner: R, limit: u64) -> Self {
+        Self {
+            inner,
+            remaining: limit,
+            limit,
+        }
+    }
+}
+
+impl<R: Read> Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            let mut probe = [0u8; 1];
+            if self.inner.read(&mut probe)? > 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "Codex zstd rollout exceeds {} byte decompressed limit",
+                        self.limit
+                    ),
+                ));
+            }
+            return Ok(0);
+        }
+        let max_read = (buf.len() as u64).min(self.remaining) as usize;
+        let read = self.inner.read(&mut buf[..max_read])?;
+        self.remaining -= read as u64;
+        Ok(read)
+    }
+}
+
 pub(crate) fn open(path: &Path) -> Result<(Box<dyn Read>, PathBuf)> {
     // Compression and resume replace the physical file while retaining the logical source.
     for attempt in 0..3 {
@@ -73,7 +116,10 @@ pub(crate) fn open(path: &Path) -> Result<(Box<dyn Read>, PathBuf)> {
             Ok(file) => {
                 let reader: Box<dyn Read> = if physical.extension().is_some_and(|ext| ext == "zst")
                 {
-                    Box::new(zstd::stream::read::Decoder::new(file)?)
+                    Box::new(BoundedReader::new(
+                        zstd::stream::read::Decoder::new(file)?,
+                        MAX_ZSTD_DECOMPRESSED_BYTES,
+                    ))
                 } else {
                     Box::new(file)
                 };

@@ -1,7 +1,10 @@
 use crate::agents::claudecode::common::InvalidSession;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{fs, io::Read, path::Path};
+
+pub(super) const MAX_ZSTD_FRAME_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_ZSTD_SESSION_BYTES: u64 = 256 * 1024 * 1024;
 
 pub fn encode(raw: &str) -> Result<String> {
     ensure!(!raw.is_empty(), "empty DSH path segment");
@@ -218,14 +221,51 @@ pub fn read(path: &Path, compressed: bool) -> Result<(Value, Vec<Value>)> {
     decode(path, &bytes, compressed).context(InvalidSession("invalid DSH session log"))
 }
 fn decode(path: &Path, bytes: &[u8], compressed: bool) -> Result<(Value, Vec<Value>)> {
+    decode_with_limits(
+        path,
+        bytes,
+        compressed,
+        MAX_ZSTD_FRAME_BYTES,
+        MAX_ZSTD_SESSION_BYTES,
+    )
+}
+
+fn decode_frame(frame: &[u8], limit: u64) -> Result<Vec<u8>> {
+    let mut decoder = zstd::stream::read::Decoder::new(frame)?.take(limit.saturating_add(1));
+    let mut decoded = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let read = decoder.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        ensure!(
+            (decoded.len() as u64).saturating_add(read as u64) <= limit,
+            "DSH zstd frame exceeds decompressed size limit"
+        );
+        decoded.extend_from_slice(&chunk[..read]);
+    }
+    Ok(decoded)
+}
+
+pub(super) fn decode_with_limits(
+    path: &Path,
+    bytes: &[u8],
+    compressed: bool,
+    max_frame_bytes: u64,
+    max_session_bytes: u64,
+) -> Result<(Value, Vec<Value>)> {
     let mut lines = Vec::new();
     if compressed {
         let complete = frames(bytes)?;
         if complete.iter().map(|frame| frame.len()).sum::<usize>() < bytes.len() {
             warn_tail(path, "zstd");
         }
+        let mut remaining = max_session_bytes;
         for (index, frame) in complete.into_iter().enumerate() {
-            let decoded = zstd::stream::decode_all(frame)?;
+            let limit = remaining.min(max_frame_bytes);
+            let decoded = decode_frame(frame, limit)?;
+            remaining -= decoded.len() as u64;
             let text = String::from_utf8_lossy(&decoded);
             ensure!(
                 text.ends_with('\n'),
