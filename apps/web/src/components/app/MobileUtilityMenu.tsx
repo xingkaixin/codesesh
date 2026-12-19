@@ -13,6 +13,7 @@ import {
 } from "../../i18n/language";
 import { t } from "../../i18n/translate";
 import { hasScanStatusIssue } from "../../lib/scan-format";
+import { playSound } from "../../lib/sound";
 import { cn } from "../../lib/utils";
 import { summarizeHubNodes, type HubNodesHealth } from "../nodes/node-status";
 import { Globe, X } from "../ui/icons";
@@ -21,6 +22,7 @@ import {
   LocalSummary,
   NodeSummary,
   PricingTriggerButton,
+  SOUND_OPTIONS,
   THEME_OPTIONS,
 } from "./SidebarFooter";
 
@@ -48,6 +50,8 @@ export function MobileUtilityMenu({
   onManageNodes,
   theme,
   onChangeTheme,
+  soundEnabled = true,
+  onChangeSoundEnabled,
 }: {
   hubEnabled: boolean;
   sessionCount: number;
@@ -57,6 +61,8 @@ export function MobileUtilityMenu({
   onManageNodes?: () => void;
   theme: Theme;
   onChangeTheme: (theme: Theme) => void;
+  soundEnabled?: boolean;
+  onChangeSoundEnabled?: (enabled: boolean) => void;
 }) {
   useLocale();
   const [open, setOpen] = useState(false);
@@ -66,7 +72,10 @@ export function MobileUtilityMenu({
   const popupId = useId();
 
   const closeMenu = useCallback((restoreFocus = false) => {
-    setOpen(false);
+    setOpen((previous) => {
+      if (previous) playSound("overlay.close");
+      return false;
+    });
     if (restoreFocus) {
       queueMicrotask(() => triggerRef.current?.focus());
     }
@@ -74,14 +83,16 @@ export function MobileUtilityMenu({
 
   const toggleMenu = useCallback(() => {
     setOpen((previous) => {
-      if (!previous && triggerRef.current) {
+      const next = !previous;
+      if (next && triggerRef.current) {
         const rect = triggerRef.current.getBoundingClientRect();
         setAnchor({
           top: Math.round(rect.bottom + 8),
           right: Math.max(12, Math.round(window.innerWidth - rect.right)),
         });
       }
-      return !previous;
+      playSound(next ? "overlay.open" : "overlay.close");
+      return next;
     });
   }, []);
 
@@ -229,7 +240,17 @@ export function MobileUtilityMenu({
                             type="button"
                             role="radio"
                             aria-checked={selected}
-                            onClick={() => onChangeTheme(option.value)}
+                            onClick={() => {
+                              onChangeTheme(option.value);
+                              const prefersDark =
+                                typeof window !== "undefined" &&
+                                typeof window.matchMedia === "function" &&
+                                window.matchMedia("(prefers-color-scheme: dark)").matches;
+                              const resolvedDark =
+                                option.value === "dark" ||
+                                (option.value === "system" && prefersDark);
+                              playSound(resolvedDark ? "theme.dark" : "theme.light");
+                            }}
                             className={cn(
                               "h-7 rounded-md text-xs font-medium motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
                               selected
@@ -243,6 +264,44 @@ export function MobileUtilityMenu({
                       })}
                     </div>
                   </div>
+
+                  {onChangeSoundEnabled ? (
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[11px] font-medium text-[var(--console-muted)]">
+                        {t("Sound")}
+                      </span>
+                      <div
+                        role="radiogroup"
+                        aria-label={t("Sound")}
+                        className="grid grid-cols-2 gap-1 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]"
+                      >
+                        {SOUND_OPTIONS.map((option) => {
+                          const selected = option.value === (soundEnabled ? "on" : "off");
+                          return (
+                            <button
+                              key={option.value}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              onClick={() => {
+                                const next = option.value === "on";
+                                onChangeSoundEnabled(next);
+                                if (next) playSound("toggle.on", { force: true });
+                              }}
+                              className={cn(
+                                "h-7 rounded-md text-xs font-medium motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
+                                selected
+                                  ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
+                                  : "text-[var(--console-muted)]",
+                              )}
+                            >
+                              {t(option.label)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
 
                   <div className="flex flex-col gap-1">
                     <span className="text-[11px] font-medium text-[var(--console-muted)]">

@@ -4,6 +4,7 @@ import type { ModelPricingState, UnmatchedPricing } from "../../hooks/useModelPr
 import { t } from "../../i18n/translate";
 import type { AgentCatalog } from "../../lib/agents";
 import { formatInt } from "../../lib/format";
+import { playSound } from "../../lib/sound";
 import { DrawerDialog } from "../DrawerDialog";
 import { Collapsible } from "../ui/collapsible";
 import { EmptyState } from "../ui/empty-state";
@@ -365,7 +366,13 @@ export function PricingDrawer({
         aria-label={t("Pricing sections")}
         className="mb-3 grid grid-cols-2 gap-1 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface-muted)] p-1"
       >
-        <TabButton selected={activeTab === "unmatched"} onSelect={() => setActiveTab("unmatched")}>
+        <TabButton
+          selected={activeTab === "unmatched"}
+          onSelect={() => {
+            if (activeTab !== "unmatched") playSound("segment.tick", { index: 0 });
+            setActiveTab("unmatched");
+          }}
+        >
           <span>{t("Unmatched")}</span>
           <TabCount
             state={unmatched.status}
@@ -373,7 +380,13 @@ export function PricingDrawer({
             refreshing={unmatched.status === "ready" && unmatched.refreshing}
           />
         </TabButton>
-        <TabButton selected={activeTab === "overrides"} onSelect={() => setActiveTab("overrides")}>
+        <TabButton
+          selected={activeTab === "overrides"}
+          onSelect={() => {
+            if (activeTab !== "overrides") playSound("segment.tick", { index: 1 });
+            setActiveTab("overrides");
+          }}
+        >
           <span>{t("Overrides")}</span>
           <TabCount state={overridesState} value={overrides?.length ?? 0} />
           {overrideAttentionCount > 0 ? (

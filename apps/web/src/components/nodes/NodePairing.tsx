@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AppConfig } from "@codesesh/contract";
 import { createPairingToken, fetchPairingStatus } from "../../lib/api";
+import { playSound } from "../../lib/sound";
 import { useNodeClock } from "../../hooks/useNodes";
 import { t } from "./pairing-messages";
 import { NativeSelect } from "../ui/native-select";
@@ -44,6 +45,13 @@ export function NodePairing({
     refetchInterval: (query) => (query.state.data?.nodeId ? false : 5000),
     retry: false,
   });
+  const pairedNotifiedRef = useRef(false);
+  useEffect(() => {
+    if (status.data?.nodeId && !pairedNotifiedRef.current) {
+      pairedNotifiedRef.current = true;
+      playSound("action.success");
+    }
+  }, [status.data?.nodeId]);
   const command = pairingCommand(address, scope, background);
   const renew = async () => {
     setRenewing(true);
@@ -52,6 +60,7 @@ export function NodePairing({
       const value = await createPairingToken(replacementNodeId);
       setPairing({ token: value.token, expires: Date.now() + value.expiresInSeconds * 1000 });
     } catch {
+      playSound("feedback.error");
       setError(t("Unable to create a new token. Try again."));
     } finally {
       setRenewing(false);

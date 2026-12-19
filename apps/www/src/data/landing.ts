@@ -62,6 +62,10 @@ interface LandingCopy {
     themeDark: string;
     themeSystem: string;
     themeSwitchTo: string;
+    soundLabel: string;
+    soundOn: string;
+    soundOff: string;
+    soundSwitchTo: string;
   };
   hero: {
     eyebrow: string;
@@ -204,6 +208,10 @@ export const copy = {
       themeDark: "深色",
       themeSystem: "跟随系统",
       themeSwitchTo: "，点击切换到{next}",
+      soundLabel: "音效",
+      soundOn: "开启",
+      soundOff: "关闭",
+      soundSwitchTo: "，点击{next}",
     },
     hero: {
       eyebrow: `本地运行 / 零配置 / ${agentCount} 个 Agent`,
@@ -414,6 +422,10 @@ export const copy = {
       themeDark: "Dark",
       themeSystem: "System",
       themeSwitchTo: ". Switch to {next}.",
+      soundLabel: "Sound",
+      soundOn: "On",
+      soundOff: "Off",
+      soundSwitchTo: ". Turn {next}.",
     },
     hero: {
       eyebrow: `Local / Zero config / ${agentCount} agents`,
@@ -627,6 +639,10 @@ export const copy = {
       themeDark: "ダーク",
       themeSystem: "システム",
       themeSwitchTo: "。クリックして{next}に切り替えます。",
+      soundLabel: "効果音",
+      soundOn: "オン",
+      soundOff: "オフ",
+      soundSwitchTo: "。クリックして{next}にします。",
     },
     hero: {
       eyebrow: `ローカル実行 / 設定不要 / ${agentCount}エージェント`,

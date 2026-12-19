@@ -1165,6 +1165,8 @@ const vaultTicks = Array.from({ length: 36 }, (_, index) => ({
 )}
 
 <script>
+  import { playSound } from "../scripts/sound";
+
   const reduced = () =>
     typeof window !== "undefined" &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1231,7 +1233,14 @@ const vaultTicks = Array.from({ length: 36 }, (_, index) => ({
         svg.classList.remove("is-denied", "is-shaking");
         animTo(0, 260, easeOut);
       };
-      host.addEventListener("mouseenter", play);
+      host.addEventListener("mouseenter", () => {
+        play();
+        playSound("tactile.vault", { requireUnlocked: true });
+      });
+      host.addEventListener("click", () => {
+        play();
+        playSound("tactile.vault");
+      });
       host.addEventListener("mouseleave", reset);
     }
 
@@ -1310,6 +1319,10 @@ const vaultTicks = Array.from({ length: 36 }, (_, index) => ({
         hovering = true;
         target = null;
         kick();
+        playSound("tactile.coin", { requireUnlocked: true });
+      });
+      host.addEventListener("click", () => {
+        playSound("tactile.coin");
       });
       host.addEventListener("mouseleave", () => {
         hovering = false;

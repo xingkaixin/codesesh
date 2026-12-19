@@ -78,6 +78,30 @@ const themes = [
       </div>
       <button
         type="button"
+        data-sound-toggle
+        data-sound-label={t.soundLabel}
+        data-sound-on={t.soundOn}
+        data-sound-off={t.soundOff}
+        data-sound-switch-to={t.soundSwitchTo}
+        aria-pressed="true"
+        class="icon-btn"
+      >
+        <span class="copy-icon-stack">
+          <span data-sound-icon="on" data-active="true">
+            <Icon name="volume-high" />
+          </span>
+          <span data-sound-icon="off">
+            <Icon name="volume-off" />
+          </span>
+        </span>
+        <span
+          class="sr-only"
+          aria-live="polite"
+          data-sound-status
+        >{`${t.soundLabel}: ${t.soundOn}${t.soundSwitchTo.replace("{next}", t.soundOff)}`}</span>
+      </button>
+      <button
+        type="button"
         data-theme-toggle
         data-theme-label={t.themeLabel}
         data-theme-switch-to={t.themeSwitchTo}
@@ -349,8 +373,13 @@ const themes = [
 </style>
 
 <script>
+  import { isSoundEnabled, playSound, setSoundEnabled } from "../scripts/sound";
+
   const menu = document.querySelector<HTMLDetailsElement>("[data-mobile-menu]");
   if (menu) {
+    menu.addEventListener("toggle", () => {
+      playSound(menu.open ? "overlay.open" : "overlay.close");
+    });
     document.addEventListener("click", (event) => {
       if (!(event.target instanceof Node)) return;
       if (
@@ -365,6 +394,42 @@ const themes = [
       menu.querySelector("summary")?.focus();
     });
   }
+
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-sound-toggle]")
+    .forEach((button) => {
+      const label = button.dataset.soundLabel ?? "";
+      const onText = button.dataset.soundOn ?? "";
+      const offText = button.dataset.soundOff ?? "";
+      const switchToTemplate = button.dataset.soundSwitchTo ?? "";
+      const status = button.querySelector<HTMLElement>("[data-sound-status]");
+      const onIcon = button.querySelector<HTMLElement>(
+        '[data-sound-icon="on"]',
+      );
+      const offIcon = button.querySelector<HTMLElement>(
+        '[data-sound-icon="off"]',
+      );
+
+      function renderSound(enabled: boolean) {
+        button.setAttribute("aria-pressed", String(enabled));
+        if (onIcon) onIcon.dataset.active = String(enabled);
+        if (offIcon) offIcon.dataset.active = String(!enabled);
+        const currentText = enabled ? onText : offText;
+        const nextText = enabled ? offText : onText;
+        const switchToText = switchToTemplate.replace("{next}", nextText);
+        if (status)
+          status.textContent = `${label}: ${currentText}${switchToText}`;
+      }
+
+      renderSound(isSoundEnabled());
+
+      button.addEventListener("click", () => {
+        const next = !isSoundEnabled();
+        setSoundEnabled(next);
+        renderSound(next);
+        if (next) playSound("toggle.on", { force: true });
+      });
+    });
 
   const THEMES = ["light", "dark", "system"] as const;
 
@@ -418,6 +483,11 @@ const themes = [
         const nextTheme = NEXT_THEME[current];
         window.__wwwTheme?.set(nextTheme);
         render(nextTheme);
+        const resolvedDark =
+          nextTheme === "dark" ||
+          (nextTheme === "system" &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches);
+        playSound(resolvedDark ? "theme.dark" : "theme.light");
       });
     });
 </script>

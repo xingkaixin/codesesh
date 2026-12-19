@@ -17,6 +17,7 @@ import {
 } from "../lib/api";
 import { clearLegacyBookmarks, getSessionBookmarkKey, loadLegacyBookmarks } from "../lib/bookmarks";
 import { queryKeys } from "../lib/query-keys";
+import { playSound } from "../lib/sound";
 
 interface ToggleBookmarkVariables {
   bookmark: BookmarkView;
@@ -105,6 +106,7 @@ export function useBookmarks() {
       return upsertBookmark(bookmark.reference);
     },
     onMutate: ({ bookmark, isBookmarked }) => {
+      playSound(isBookmarked ? "bookmark.remove" : "bookmark.add");
       logClientEvent(isBookmarked ? "bookmark.delete" : "bookmark.add", {
         agent: bookmark.reference.agentName,
         session: bookmark.reference.sessionId,

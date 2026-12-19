@@ -45,6 +45,8 @@ import {
   TerminalIcon,
   TimerIcon,
   UserIcon,
+  VolumeHighIcon,
+  VolumeOffIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconName } from "../data/landing";
 
@@ -81,7 +83,9 @@ export type UiIconName =
   | "server"
   | "shield-check"
   | "sun"
-  | "user";
+  | "user"
+  | "volume-high"
+  | "volume-off";
 
 interface Props {
   name: UiIconName;
@@ -136,6 +140,8 @@ const icons = {
   terminal: TerminalIcon,
   timer: TimerIcon,
   user: UserIcon,
+  "volume-high": VolumeHighIcon,
+  "volume-off": VolumeOffIcon,
 } satisfies Record<UiIconName, unknown>;
 
 // Hugeicons 的图形数据用 React 风格的 camelCase 属性，渲染原生 SVG 需转成 kebab-case。

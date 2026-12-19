@@ -7,6 +7,7 @@ import { useRef } from "react";
 import type * as React from "react";
 
 import { useFluidHover } from "../../hooks/useFluidHover";
+import { playSound } from "../../lib/sound";
 
 import { cn } from "../../lib/utils";
 
@@ -38,9 +39,16 @@ export function SegmentedControl<T extends string>({
   const selectedIndex = options.findIndex((option) => option.value === value);
   const focusIndex = selectedIndex < 0 ? 0 : selectedIndex;
 
+  const selectOption = (index: number) => {
+    const nextOption = options[index];
+    if (!nextOption || nextOption.value === value) return;
+    playSound("segment.tick", { index });
+    onChange(nextOption.value);
+  };
+
   const move = (from: number, step: number) => {
     const next = (from + step + options.length) % options.length;
-    onChange(options[next]!.value);
+    selectOption(next);
     buttons.current[next]?.focus();
   };
 
@@ -65,7 +73,7 @@ export function SegmentedControl<T extends string>({
             role="radio"
             aria-checked={selected}
             tabIndex={index === focusIndex ? 0 : -1}
-            onClick={() => onChange(option.value)}
+            onClick={() => selectOption(index)}
             onKeyDown={(event) => {
               if (event.key === "ArrowRight" || event.key === "ArrowDown") {
                 event.preventDefault();

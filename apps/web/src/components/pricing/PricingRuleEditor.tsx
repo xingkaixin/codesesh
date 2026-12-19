@@ -8,6 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
+import { playSound } from "../../lib/sound";
 import { fetchOfficialPricingModels } from "../../lib/api";
 import { queryKeys } from "../../lib/query-keys";
 import { SegmentedControl } from "../ui/segmented-control";
@@ -100,6 +101,7 @@ export function PricingRuleEditor({
 
     if (mode === "remap") {
       if (!selectedTarget) {
+        playSound("feedback.error");
         setErrorMessage(t("Select an official model first."));
         return;
       }
@@ -109,7 +111,9 @@ export function PricingRuleEditor({
           kind: "remap",
           targetModel: selectedTarget,
         });
+        playSound("action.success");
       } catch (error) {
+        playSound("feedback.error");
         setErrorMessage(error instanceof Error ? error.message : t("Failed to save pricing rule."));
       }
       return;
@@ -120,6 +124,7 @@ export function PricingRuleEditor({
     const cacheRead = parseRateField(cacheReadRate);
     const cacheWrite = parseRateField(cacheWriteRate);
     if (input === null || output === null || cacheRead === null || cacheWrite === null) {
+      playSound("feedback.error");
       setErrorMessage(t("Enter valid non-negative USD/1M rates."));
       return;
     }
@@ -130,7 +135,9 @@ export function PricingRuleEditor({
         kind: "manual",
         rates: { input, output, cacheRead, cacheWrite },
       });
+      playSound("action.success");
     } catch (error) {
+      playSound("feedback.error");
       setErrorMessage(error instanceof Error ? error.message : t("Failed to save pricing rule."));
     }
   };

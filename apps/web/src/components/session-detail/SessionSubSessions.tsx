@@ -6,6 +6,7 @@ import { t } from "../../i18n/translate";
 import { formatInt, formatRelativeTime } from "../../lib/format";
 import { getSessionHeadReferenceKey, getSessionRoutePath } from "../../lib/session-indexes";
 import { getSessionDisplayTitle } from "../../lib/session-title";
+import { playSound } from "../../lib/sound";
 import { Collapsible } from "../ui/collapsible";
 import { ArrowUpRight, ChevronDown, GitBranch } from "../ui/icons";
 
@@ -23,7 +24,11 @@ export function SessionSubSessions({ childSessions }: { childSessions: SessionHe
       <button
         type="button"
         aria-expanded={expanded}
-        onClick={() => setExpanded((value) => !value)}
+        onClick={() => {
+          const next = !expanded;
+          setExpanded(next);
+          playSound(next ? "fold.open" : "fold.close");
+        }}
         className="flex min-h-11 w-full items-center justify-between gap-3 px-[18px] py-2 text-left focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none focus-visible:ring-inset"
       >
         <span className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--console-text)]">

@@ -14,6 +14,7 @@ import {
 import { t } from "../../i18n/translate";
 import { formatInt } from "../../lib/format";
 import { hasScanStatusIssue } from "../../lib/scan-format";
+import { playSound } from "../../lib/sound";
 import { cn } from "../../lib/utils";
 import { summarizeHubNodes, type HubNodesHealth } from "../nodes/node-status";
 import { ChevronsUpDown, Globe } from "../ui/icons";
@@ -37,6 +38,20 @@ export const THEME_OPTIONS: { value: Theme; label: string }[] = [
   { value: "dark", label: "Dark" },
   { value: "system", label: "System" },
 ];
+
+export const SOUND_OPTIONS: { value: "on" | "off"; label: string }[] = [
+  { value: "on", label: "On" },
+  { value: "off", label: "Off" },
+];
+
+function playThemeFeedback(nextTheme: Theme): void {
+  const prefersDark =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const resolvedDark = nextTheme === "dark" || (nextTheme === "system" && prefersDark);
+  playSound(resolvedDark ? "theme.dark" : "theme.light");
+}
 
 const MENU_ITEM_CLASS =
   "focus-ring-inset flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs text-[var(--console-text)] hover:bg-[var(--brand-soft)] focus-visible:bg-[var(--brand-soft)]";
@@ -188,10 +203,14 @@ export function LocalSummary({ sessionCount }: { sessionCount: number }) {
 export function PreferencesMenu({
   theme,
   onChangeTheme,
+  soundEnabled = true,
+  onChangeSoundEnabled,
   onShowShortcuts,
 }: {
   theme: Theme;
   onChangeTheme: (theme: Theme) => void;
+  soundEnabled?: boolean;
+  onChangeSoundEnabled?: (enabled: boolean) => void;
   onShowShortcuts: () => void;
 }) {
   useLocale();
@@ -246,7 +265,13 @@ export function PreferencesMenu({
               ))}
             </Menu.RadioGroup>
             <div role="separator" className="mx-0.5 my-1 h-px bg-[var(--console-border)]" />
-            <Menu.RadioGroup value={theme} onValueChange={(value: Theme) => onChangeTheme(value)}>
+            <Menu.RadioGroup
+              value={theme}
+              onValueChange={(value: Theme) => {
+                onChangeTheme(value);
+                playThemeFeedback(value);
+              }}
+            >
               <Menu.GroupLabel className="px-2 pt-1.5 pb-1 text-[11px] text-[var(--console-muted)]">
                 {t("Theme")}
               </Menu.GroupLabel>
@@ -267,6 +292,42 @@ export function PreferencesMenu({
                 ))}
               </div>
             </Menu.RadioGroup>
+            {onChangeSoundEnabled ? (
+              <>
+                <div role="separator" className="mx-0.5 my-1 h-px bg-[var(--console-border)]" />
+                <Menu.RadioGroup
+                  value={soundEnabled ? "on" : "off"}
+                  onValueChange={(value: "on" | "off") => {
+                    const next = value === "on";
+                    onChangeSoundEnabled(next);
+                    if (next) playSound("toggle.on", { force: true });
+                  }}
+                >
+                  <Menu.GroupLabel className="px-2 pt-1.5 pb-1 text-[11px] text-[var(--console-muted)]">
+                    {t("Sound")}
+                  </Menu.GroupLabel>
+                  <div className="mx-1 mt-0.5 mb-1 flex gap-0.5 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]">
+                    {SOUND_OPTIONS.map((option) => {
+                      const selected = option.value === (soundEnabled ? "on" : "off");
+                      return (
+                        <Menu.RadioItem
+                          key={option.value}
+                          value={option.value}
+                          className={cn(
+                            "focus-ring-inset flex h-[26px] flex-1 items-center justify-center rounded-[7px] text-xs font-medium hover:text-[var(--console-text)] focus-visible:text-[var(--console-text)]",
+                            selected
+                              ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
+                              : "text-[var(--console-muted)]",
+                          )}
+                        >
+                          {t(option.label)}
+                        </Menu.RadioItem>
+                      );
+                    })}
+                  </div>
+                </Menu.RadioGroup>
+              </>
+            ) : null}
             <div role="separator" className="mx-0.5 my-1 h-px bg-[var(--console-border)]" />
             <Menu.Item onClick={onShowShortcuts} className={MENU_ITEM_CLASS}>
               <Kbd>?</Kbd>
@@ -310,6 +371,8 @@ export function SidebarFooter({
   onManageNodes,
   theme,
   onChangeTheme,
+  soundEnabled,
+  onChangeSoundEnabled,
   onShowShortcuts,
 }: {
   hubEnabled: boolean;
@@ -320,6 +383,8 @@ export function SidebarFooter({
   onManageNodes?: () => void;
   theme: Theme;
   onChangeTheme: (theme: Theme) => void;
+  soundEnabled?: boolean;
+  onChangeSoundEnabled?: (enabled: boolean) => void;
   onShowShortcuts: () => void;
 }) {
   const [nodesOpen, setNodesOpen] = useState(false);
@@ -339,6 +404,8 @@ export function SidebarFooter({
         <PreferencesMenu
           theme={theme}
           onChangeTheme={onChangeTheme}
+          soundEnabled={soundEnabled}
+          onChangeSoundEnabled={onChangeSoundEnabled}
           onShowShortcuts={onShowShortcuts}
         />
         {onOpenPricing ? (

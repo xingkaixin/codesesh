@@ -1,5 +1,6 @@
 import { useLocale } from "../hooks/useLocale";
 import { t } from "../i18n/translate";
+import { playSound } from "../lib/sound";
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -73,10 +74,12 @@ function SessionAliasDialogState({ target, onClose, onSave, onRemove }: SessionA
       if (activeRequest.current !== request) return;
       activeRequest.current = null;
       setSubmission({ status: "editing" });
+      playSound("action.success");
       onClose();
     } catch (operationError) {
       if (activeRequest.current !== request) return;
       activeRequest.current = null;
+      playSound("feedback.error");
       setSubmission({
         status: "failed",
         message: operationError instanceof Error ? operationError.message : fallbackError,

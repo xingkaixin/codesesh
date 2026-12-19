@@ -46,6 +46,18 @@ const items: FAQItem[] = t.items;
   </div>
 </section>
 
+<script>
+  import { playSound } from "../scripts/sound";
+
+  document
+    .querySelectorAll<HTMLDetailsElement>("#faq details.qa")
+    .forEach((item) => {
+      item.addEventListener("toggle", () => {
+        playSound(item.open ? "fold.open" : "fold.close");
+      });
+    });
+</script>
+
 <style>
   .faq {
     display: grid;
