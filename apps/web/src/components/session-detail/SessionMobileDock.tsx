@@ -136,7 +136,7 @@ export function SessionMobileDockBridge({
       <div
         role="search"
         aria-label={t("Find in session")}
-        className="flex h-full items-center gap-1.5 px-2.5"
+        className="focus-ring-within flex h-full items-center gap-1.5 rounded-full px-2.5"
       >
         <Search aria-hidden="true" className="size-4 shrink-0 text-[var(--brand-ink)]" />
         <input
@@ -158,7 +158,7 @@ export function SessionMobileDockBridge({
           }}
           placeholder={t("Find in session…")}
           aria-label={t("Find in session")}
-          className="min-w-0 flex-1 bg-transparent text-base text-[var(--console-text)] placeholder:text-[var(--console-muted)] focus:outline-none"
+          className="focus-ring-input min-w-0 flex-1 bg-transparent text-base text-[var(--console-text)] placeholder:text-[var(--console-muted)]"
         />
         {hasFindQuery ? (
           <span
@@ -183,7 +183,7 @@ export function SessionMobileDockBridge({
             onClick={onFindPrev}
             disabled={findMatchCount === 0}
             aria-label={t("Previous match")}
-            className="inline-flex size-8 items-center justify-center rounded-full text-[var(--console-text)] motion-press disabled:opacity-40"
+            className="focus-ring inline-flex size-8 items-center justify-center rounded-full text-[var(--console-text)] motion-press disabled:opacity-40"
           >
             <ChevronUp aria-hidden="true" className="size-4" />
           </button>
@@ -192,7 +192,7 @@ export function SessionMobileDockBridge({
             onClick={onFindNext}
             disabled={findMatchCount === 0}
             aria-label={t("Next match")}
-            className="inline-flex size-8 items-center justify-center rounded-full text-[var(--console-text)] motion-press disabled:opacity-40"
+            className="focus-ring inline-flex size-8 items-center justify-center rounded-full text-[var(--console-text)] motion-press disabled:opacity-40"
           >
             <ChevronDown aria-hidden="true" className="size-4" />
           </button>
@@ -200,7 +200,7 @@ export function SessionMobileDockBridge({
             type="button"
             onClick={onFindClose}
             aria-label={t("Close find")}
-            className="inline-flex size-8 items-center justify-center rounded-full bg-[var(--console-surface-muted)] text-[var(--console-text)] motion-press"
+            className="focus-ring inline-flex size-8 items-center justify-center rounded-full bg-[var(--console-surface-muted)] text-[var(--console-text)] motion-press"
           >
             <X aria-hidden="true" className="size-4" />
           </button>
