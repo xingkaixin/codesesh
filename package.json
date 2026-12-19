@@ -41,6 +41,8 @@
     "bench:rust": "node scripts/rust/benchmark.mjs"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@codesesh/contract": "workspace:*",
     "@oxlint/plugins": "1.98.0",
     "@shadcn/lint": "0.2.5",
     "@types/node": "catalog:",
@@ -50,8 +52,7 @@
     "playwright": "^1.66.0",
     "turbo": "^2.11.14",
     "typescript": "catalog:",
-    "vitest": "^5.1.2",
-    "@codesesh/contract": "workspace:*"
+    "vitest": "^5.1.2"
   },
   "packageManager": "pnpm@12.29.0",
   "engines": {

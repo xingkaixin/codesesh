@@ -285,17 +285,19 @@ export function AppSidebar({
   return (
     <SidebarFrame collapsed={sidebarCollapsed}>
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 pr-3 pl-3">
-        <Link
-          to="/"
-          aria-label={t("CodeSesh overview")}
-          className="inline-flex min-w-0 items-center gap-2 rounded-sm text-[15px] font-bold text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-        >
-          <img src="/logo.svg?v=3" alt="" className="size-[22px] rounded-sm" />
-          <span className="console-display">CodeSesh</span>
+        <div className="inline-flex min-w-0 items-center gap-2">
+          <Link
+            to="/"
+            aria-label={t("CodeSesh overview")}
+            className="inline-flex min-w-0 items-center gap-2 rounded-sm text-[15px] font-bold text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+          >
+            <img src="/logo.svg?v=3" alt="" className="size-[22px] rounded-sm" />
+            <span className="console-display">CodeSesh</span>
+          </Link>
           <small className="console-mono text-[10px] font-medium text-[var(--console-muted)]">
             v{__APP_VERSION__}
           </small>
-        </Link>
+        </div>
         <button
           type="button"
           aria-expanded="true"
