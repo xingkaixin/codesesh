@@ -105,6 +105,86 @@ impl<'a> From<&'a CompactSessionSummary> for SummaryMetrics<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SessionTokenTotals {
+    pub input_tokens: f64,
+    pub output_tokens: f64,
+    pub total_tokens: Option<f64>,
+    pub cache_read_tokens: Option<f64>,
+    pub cache_create_tokens: Option<f64>,
+}
+
+impl SessionTokenTotals {
+    pub(crate) fn normalized(self) -> (f64, f64, f64, f64, f64) {
+        let input = self.input_tokens.max(0.0);
+        let out = self.output_tokens.max(0.0);
+        let tokens = self.total_tokens.unwrap_or(input + out).max(0.0);
+        let cache_read = self.cache_read_tokens.unwrap_or(0.0).max(0.0);
+        let cache_create = self.cache_create_tokens.unwrap_or(0.0).max(0.0);
+        (input, out, tokens, cache_read, cache_create)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SummaryTokenTotals {
+    pub input_tokens: f64,
+    pub output_tokens: f64,
+    pub reasoning_tokens: f64,
+    pub cache_read_tokens: f64,
+    pub cache_create_tokens: f64,
+    pub untimed_input_tokens: f64,
+    pub untimed_output_tokens: f64,
+    pub untimed_reasoning_tokens: f64,
+    pub untimed_cache_read_tokens: f64,
+    pub untimed_cache_create_tokens: f64,
+}
+
+impl SummaryMetrics<'_> {
+    fn token_totals(&self) -> SummaryTokenTotals {
+        SummaryTokenTotals {
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            reasoning_tokens: self.reasoning_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_create_tokens: self.cache_create_tokens,
+            untimed_input_tokens: self.untimed_input_tokens,
+            untimed_output_tokens: self.untimed_output_tokens,
+            untimed_reasoning_tokens: self.untimed_reasoning_tokens,
+            untimed_cache_read_tokens: self.untimed_cache_read_tokens,
+            untimed_cache_create_tokens: self.untimed_cache_create_tokens,
+        }
+    }
+}
+
+/// Returns `Some(includes_reasoning)` when the session cost summary reconciles
+/// with the session head's token totals, or `None` when fallback `model_usage`
+/// accounting should be used instead.
+pub(crate) fn reconcile_tokens(
+    session: SessionTokenTotals,
+    summary: Option<SummaryTokenTotals>,
+) -> Option<bool> {
+    let (input, out, tokens, cache_read, cache_create) = session.normalized();
+    summary.and_then(|s| {
+        let matches = s.output_tokens == out;
+        let with_reasoning = s.output_tokens + s.reasoning_tokens == out;
+        if !(matches || with_reasoning)
+            || s.input_tokens != input
+            || s.cache_read_tokens != cache_read
+            || s.cache_create_tokens != cache_create
+            || s.input_tokens + out != tokens
+            || s.untimed_input_tokens > 0.0
+            || s.untimed_output_tokens > 0.0
+            || s.untimed_reasoning_tokens > 0.0
+            || s.untimed_cache_read_tokens > 0.0
+            || s.untimed_cache_create_tokens > 0.0
+        {
+            None
+        } else {
+            Some(!matches && with_reasoning)
+        }
+    })
+}
+
 fn reconcile(left: f64, right: f64) -> bool {
     (left - right).abs() <= 1e-8_f64.max(left.abs().max(right.abs()) * 1e-6)
 }
@@ -225,30 +305,18 @@ pub(crate) fn visit_contributions(
             let detailed_messages = summary.as_ref().is_some_and(|s| {
                 s.untimed_message_count == 0 && s.message_count == stats.message_count
             });
-            let input = stats.total_input_tokens.max(0.0);
-            let out = stats.total_output_tokens.max(0.0);
-            let tokens = stats.total_tokens.unwrap_or(input + out).max(0.0);
-            let cache_read = stats.total_cache_read_tokens.unwrap_or(0.0).max(0.0);
-            let cache_create = stats.total_cache_create_tokens.unwrap_or(0.0).max(0.0);
-            let reasoning = summary.as_ref().and_then(|s| {
-                let matches = s.output_tokens == out;
-                let with_reasoning = s.output_tokens + s.reasoning_tokens == out;
-                if !(matches || with_reasoning)
-                    || s.input_tokens != input
-                    || s.cache_read_tokens != cache_read
-                    || s.cache_create_tokens != cache_create
-                    || s.input_tokens + out != tokens
-                    || s.untimed_input_tokens > 0.0
-                    || s.untimed_output_tokens > 0.0
-                    || s.untimed_reasoning_tokens > 0.0
-                    || s.untimed_cache_read_tokens > 0.0
-                    || s.untimed_cache_create_tokens > 0.0
-                {
-                    None
-                } else {
-                    Some(!matches && with_reasoning)
-                }
-            });
+            let session_tokens = SessionTokenTotals {
+                input_tokens: stats.total_input_tokens,
+                output_tokens: stats.total_output_tokens,
+                total_tokens: stats.total_tokens,
+                cache_read_tokens: stats.total_cache_read_tokens,
+                cache_create_tokens: stats.total_cache_create_tokens,
+            };
+            let (input, out, tokens, cache_read, cache_create) = session_tokens.normalized();
+            let reasoning = reconcile_tokens(
+                session_tokens,
+                summary.as_ref().map(SummaryMetrics::token_totals),
+            );
             match facts {
                 FactsSource::None => {}
                 FactsSource::Index(idx) => {

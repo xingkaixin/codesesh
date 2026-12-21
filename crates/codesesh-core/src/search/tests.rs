@@ -1216,3 +1216,33 @@ fn direct_scan_fast_path_preserves_fts_token_and_diacritic_semantics() {
     .collect();
     assert_eq!(top3, vec!["p-han-adj", "p-cross-camel", "p-camel"]);
 }
+
+#[test]
+fn model_search_short_circuits_impossible_parts_on_empty_matches() {
+    let db = database();
+    let options = SearchOptions {
+        model: Some("nonexistent-model".into()),
+        ..Default::default()
+    };
+    let parts = sql::build_parts(&db, &options).unwrap();
+    assert!(parts.impossible);
+    assert!(
+        execute_with_snapshot(
+            &db,
+            "model:nonexistent-model",
+            &SearchOptions::default(),
+            &[]
+        )
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+        execute(
+            &db,
+            "hello model:nonexistent-model",
+            &SearchOptions::default()
+        )
+        .unwrap()
+        .is_empty()
+    );
+}

@@ -127,7 +127,7 @@ fn migrate(
         }
         // A full table migration drops the indexes installed by this patch and resets derived flags.
         db.execute(
-            "DELETE FROM cache_meta WHERE key IN ('covering_read_indexes_v1','visible_sessions_index_v1','unmatched_pricing_meta_index_v1','unmatched_pricing_meta_v1','unmatched_pricing_meta_v1_cursor','message_locator_v1','unpriced_bucket_index_v1','pricing_flags_v1','pricing_flags_v1_cursor','source_fingerprints_v1')",
+            "DELETE FROM cache_meta WHERE key IN ('covering_read_indexes_v1','visible_sessions_index_v1','unmatched_pricing_meta_index_v1','unmatched_pricing_meta_v1','unmatched_pricing_meta_v1_cursor','message_locator_v1','unpriced_bucket_index_v1','model_usage_bucket_index_v1','pricing_flags_v1','pricing_flags_v1_cursor','source_fingerprints_v1')",
             [],
         )?;
         super::search_text::reset_index(db)?;
@@ -374,6 +374,10 @@ pub fn ensure_with_progress(
             (
                 "unpriced_bucket_index_v1",
                 "CREATE INDEX IF NOT EXISTS idx_session_usage_bucket_unpriced ON session_usage_bucket(source_node_id,agent_name,session_id,bucket_start,model,input_tokens,output_tokens,reasoning_tokens,cache_read_tokens,cache_create_tokens) WHERE cost_source='' AND model<>''",
+            ),
+            (
+                "model_usage_bucket_index_v1",
+                "CREATE INDEX IF NOT EXISTS idx_session_usage_bucket_model ON session_usage_bucket(model,bucket_start,input_tokens,output_tokens,reasoning_tokens) WHERE model<>''",
             ),
             (
                 "pi_automated_messages_v1",
@@ -966,5 +970,68 @@ mod tests {
                     .to_string_lossy()
                     .contains("cache-migration-3-"))
         );
+    }
+
+    #[test]
+    fn upgrades_existing_cache_in_place_with_model_usage_bucket_index() {
+        let db = Connection::open_in_memory().unwrap();
+        ensure(&db, None).unwrap();
+        db.execute(
+            "INSERT INTO sessions(agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('codex','s1','t','/p','path','/p','p',100,200,200,1,10,5,0.1)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO session_usage_bucket VALUES(150,'local','codex','s1','claude-opus-4-6','recorded',1,10,5,0,0,0,0.1)",
+            [],
+        )
+        .unwrap();
+        db.execute_batch(
+            "DROP INDEX idx_session_usage_bucket_model; DELETE FROM cache_meta WHERE key='model_usage_bucket_index_v1';",
+        )
+        .unwrap();
+        let before: Option<String> = db
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_session_usage_bucket_model'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert!(before.is_none());
+
+        ensure(&db, None).unwrap();
+
+        let after: Option<String> = db
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_session_usage_bucket_model'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(after.as_deref(), Some("idx_session_usage_bucket_model"));
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM sessions", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM session_usage_bucket", [], |row| row
+                .get::<_, i64>(
+                0
+            ),)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM pending_reindex", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        // Running ensure a second time is idempotent.
+        ensure(&db, None).unwrap();
     }
 }

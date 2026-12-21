@@ -1124,3 +1124,621 @@ fn narrow_scope_256_sessions_batches_sqlite_selects_and_preserves_order() {
         assert!((entry.messages[1].time - t2 as f64).abs() < 1e-9);
     }
 }
+
+#[test]
+fn model_entry_refs_matches_visit_contributions_across_mixed_fixtures() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../storage/schema.sql"))
+        .unwrap();
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_session(
+        db: &rusqlite::Connection,
+        node: &str,
+        agent: &str,
+        id: &str,
+        parent: Option<(&str, &str)>,
+        project_key: &str,
+        time_updated: i64,
+        input: i64,
+        output: i64,
+        total_tokens: Option<i64>,
+        cache_read: Option<i64>,
+        cache_create: Option<i64>,
+        model_usage_json: Option<&str>,
+        publication_id: Option<&str>,
+    ) {
+        db.execute(
+            "INSERT INTO sessions(source_node_id,agent_name,session_id,title,directory,parent_agent_name,parent_session_id,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_tokens,total_cache_read_tokens,total_cache_create_tokens,total_cost,model_usage_json,publication_id) \
+             VALUES(?,?,?,?,'/work',?,?,'path',?,?,100,?,?,1,?,?,?,?,?,0.5,?,?)",
+            rusqlite::params![
+                node,
+                agent,
+                id,
+                id,
+                parent.map(|(a, _)| a),
+                parent.map(|(_, s)| s),
+                project_key,
+                project_key,
+                time_updated,
+                time_updated,
+                input,
+                output,
+                total_tokens,
+                cache_read,
+                cache_create,
+                model_usage_json,
+                publication_id,
+            ],
+        )
+        .unwrap();
+    }
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let future = now + 86_400_000;
+
+    // 1. Reconciled normal bucket hit.
+    insert_session(
+        &db,
+        "local",
+        "codex",
+        "rec-hit",
+        None,
+        "/proj-a",
+        500,
+        10,
+        5,
+        None,
+        None,
+        None,
+        Some(r#"{"other":15}"#),
+        None,
+    );
+    db.execute(
+        "INSERT INTO session_cost_summary(source_node_id,agent_name,session_id,input_tokens,output_tokens,message_cost,untimed_message_cost) VALUES('local','codex','rec-hit',10,5,0,0)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_usage_bucket VALUES(200,'local','codex','rec-hit','target','',1,10,5,0,0,0,0)",
+        [],
+    )
+    .unwrap();
+
+    // 2. Reconciled with reasoning included: reasoning-only bucket MUST match.
+    insert_session(
+        &db,
+        "local",
+        "codex",
+        "rec-reason-inc",
+        None,
+        "/proj-a",
+        500,
+        0,
+        7,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    db.execute(
+        "INSERT INTO session_cost_summary(source_node_id,agent_name,session_id,input_tokens,output_tokens,reasoning_tokens,message_cost,untimed_message_cost) VALUES('local','codex','rec-reason-inc',0,0,7,0,0)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_usage_bucket VALUES(210,'local','codex','rec-reason-inc','target','',1,0,0,7,0,0,0)",
+        [],
+    )
+    .unwrap();
+
+    // 3. Reconciled with reasoning NOT included (output already matches): reasoning-only bucket MUST NOT match.
+    insert_session(
+        &db,
+        "local",
+        "codex",
+        "rec-reason-exc",
+        None,
+        "/proj-a",
+        500,
+        10,
+        5,
+        None,
+        None,
+        None,
+        Some(r#"{"target":15}"#),
+        None,
+    );
+    db.execute(
+        "INSERT INTO session_cost_summary(source_node_id,agent_name,session_id,input_tokens,output_tokens,reasoning_tokens,message_cost,untimed_message_cost) VALUES('local','codex','rec-reason-exc',10,5,7,0,0)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_usage_bucket VALUES(215,'local','codex','rec-reason-exc','target','',1,0,0,7,0,0,0),(215,'local','codex','rec-reason-exc','other','',1,10,5,0,0,0,0)",
+        [],
+    )
+    .unwrap();
+
+    // 4. Reconciled bucket precedence over model_usage_json (bucket has 'other', fallback JSON has 'target' -> must NOT match).
+    insert_session(
+        &db,
+        "local",
+        "codex",
+        "rec-precedence",
+        None,
+        "/proj-a",
+        220,
+        10,
+        5,
+        None,
+        None,
+        None,
+        Some(r#"{"target":15}"#),
+        None,
+    );
+    db.execute(
+        "INSERT INTO session_cost_summary(source_node_id,agent_name,session_id,input_tokens,output_tokens,message_cost,untimed_message_cost) VALUES('local','codex','rec-precedence',10,5,0,0)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_usage_bucket VALUES(220,'local','codex','rec-precedence','other','',1,10,5,0,0,0,0)",
+        [],
+    )
+    .unwrap();
+
+    // 5. Fallback: missing summary.
+    insert_session(
+        &db,
+        "local",
+        "claude",
+        "fb-missing",
+        None,
+        "/proj-b",
+        230,
+        10,
+        5,
+        None,
+        None,
+        None,
+        Some(r#"{"target":15}"#),
+        None,
+    );
+
+    // 6. Fallback: untimed tokens > 0.
+    insert_session(
+        &db,
+        "local",
+        "codex",
+        "fb-untimed",
+        None,
+        "/proj-a",
+        240,
+        10,
+        5,
+        None,
+        None,
+        None,
+        Some(r#"{"target":10}"#),
+        None,
+    );
+    db.execute(
+        "INSERT INTO session_cost_summary(source_node_id,agent_name,session_id,input_tokens,output_tokens,untimed_input_tokens,message_cost,untimed_message_cost) VALUES('local','codex','fb-untimed',10,5,1,0,0)",
+        [],
+    )
+    .unwrap();
+
+    // 7. Fallback: mismatched totals, but model_usage sum > tokens (must NOT match).
+    insert_session(
+        &db,
+        "local",
+        "codex",
+        "fb-overflow",
+        None,
+        "/proj-a",
+        250,
+        10,
+        5,
+        None,
+        None,
+        None,
+        Some(r#"{"target":20}"#),
+        None,
+    );
+
+    // 8. Nested sub-session rollup: grandchild (different agent/project!) -> child -> root (codex, /proj-a).
+    insert_session(
+        &db,
+        "local",
+        "codex",
+        "tree-root",
+        None,
+        "/proj-a",
+        400,
+        1,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    insert_session(
+        &db,
+        "local",
+        "claude",
+        "tree-child",
+        Some(("codex", "tree-root")),
+        "/proj-b",
+        900,
+        1,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    insert_session(
+        &db,
+        "local",
+        "claude",
+        "tree-grandchild",
+        Some(("claude", "tree-child")),
+        "/proj-b",
+        900,
+        10,
+        5,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    db.execute(
+        "INSERT INTO session_cost_summary(source_node_id,agent_name,session_id,input_tokens,output_tokens,message_cost,untimed_message_cost) VALUES('local','claude','tree-grandchild',10,5,0,0)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_usage_bucket VALUES(260,'local','claude','tree-grandchild','target','',1,10,5,0,0,0,0)",
+        [],
+    )
+    .unwrap();
+
+    // 9. Sub-session fallback uses ROOT's time_updated (root=270 in [200,300], child=900 outside).
+    insert_session(
+        &db,
+        "local",
+        "codex",
+        "fb-tree-root",
+        None,
+        "/proj-a",
+        270,
+        1,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    insert_session(
+        &db,
+        "local",
+        "codex",
+        "fb-tree-child",
+        Some(("codex", "fb-tree-root")),
+        "/proj-b",
+        900,
+        10,
+        5,
+        None,
+        None,
+        None,
+        Some(r#"{"target":15}"#),
+        None,
+    );
+
+    // 10. Cyclic parent links + tail into cycle (all become orphan entry sessions).
+    insert_session(
+        &db,
+        "local",
+        "codex",
+        "cyc-a",
+        Some(("codex", "cyc-b")),
+        "/proj-a",
+        280,
+        10,
+        5,
+        None,
+        None,
+        None,
+        Some(r#"{"target":15}"#),
+        None,
+    );
+    insert_session(
+        &db,
+        "local",
+        "codex",
+        "cyc-b",
+        Some(("codex", "cyc-a")),
+        "/proj-a",
+        600,
+        1,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    insert_session(
+        &db,
+        "local",
+        "codex",
+        "cyc-tail",
+        Some(("codex", "cyc-a")),
+        "/proj-a",
+        285,
+        10,
+        5,
+        None,
+        None,
+        None,
+        Some(r#"{"target":15}"#),
+        None,
+    );
+
+    // 11. Future-dated bucket (excluded when to is None).
+    insert_session(
+        &db,
+        "local",
+        "codex",
+        "future-only",
+        None,
+        "/proj-a",
+        290,
+        10,
+        5,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    db.execute(
+        "INSERT INTO session_cost_summary(source_node_id,agent_name,session_id,input_tokens,output_tokens,message_cost,untimed_message_cost) VALUES('local','codex','future-only',10,5,0,0)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_usage_bucket VALUES(?,'local','codex','future-only','target','',1,10,5,0,0,0,0)",
+        [future],
+    )
+    .unwrap();
+
+    // 12. Published/hidden session (must never appear).
+    insert_session(
+        &db,
+        "local",
+        "codex",
+        "hidden-pub",
+        None,
+        "/proj-a",
+        250,
+        10,
+        5,
+        None,
+        None,
+        None,
+        Some(r#"{"target":15}"#),
+        Some("pub-1"),
+    );
+
+    // Helper: compute reference entry set using attribution::visit_contributions directly.
+    let expected_via_attribution = |query_scope_where: &str,
+                                    query_scope_params: &[rusqlite::types::Value],
+                                    scope: &DashboardScope,
+                                    model: &str,
+                                    from: Option<f64>,
+                                    to: Option<f64>|
+     -> HashSet<SessionReference> {
+        let to = to.unwrap_or_else(|| chrono::Utc::now().timestamp_millis() as f64);
+        let mut stmt = db
+            .prepare(&format!(
+                "SELECT s.source_node_id,s.agent_name,s.session_id,s.title,s.directory,s.parent_agent_name,s.parent_session_id,s.project_identity_kind,s.project_identity_key,s.project_display_name,s.time_created,s.time_updated,s.message_count,s.total_input_tokens,s.total_output_tokens,s.total_cost,s.total_cache_read_tokens,s.total_cache_create_tokens,s.total_tokens,s.cost_source,s.model_usage_json \
+                 FROM sessions s WHERE s.publication_id IS NULL {query_scope_where}"
+            ))
+            .unwrap();
+        let sessions: Vec<SessionHead> = stmt
+            .query_map(
+                rusqlite::params_from_iter(query_scope_params.iter()),
+                |row| {
+                    let source_node_id: String = row.get(0)?;
+                    let parent_agent: Option<String> = row.get(5)?;
+                    let parent_id: Option<String> = row.get(6)?;
+                    let usage: Option<String> = row.get(20)?;
+                    Ok(SessionHead {
+                        version: None,
+                        summary_files: None,
+                        reference: SessionReference {
+                            source_node_id: source_node_id.clone(),
+                            agent_name: row.get(1)?,
+                            session_id: row.get(2)?,
+                        },
+                        title: row.get(3)?,
+                        directory: row.get(4)?,
+                        display_title: None,
+                        parent_reference: parent_agent.zip(parent_id).map(
+                            |(agent_name, session_id)| SessionReference {
+                                source_node_id,
+                                agent_name,
+                                session_id,
+                            },
+                        ),
+                        project_identity: ProjectIdentity {
+                            kind: row.get(7)?,
+                            key: row.get(8)?,
+                            display_name: row.get(9)?,
+                        },
+                        recorded_git_remotes: Vec::new(),
+                        project_identity_resolver_revision: None,
+                        project_identity_input_signature: None,
+                        time_created: row.get(10)?,
+                        time_updated: row.get::<_, Option<f64>>(11)?.unwrap_or_default(),
+                        stats: SessionStats {
+                            cost_inputs: Vec::new(),
+                            message_count: row.get::<_, i64>(12)? as usize,
+                            total_input_tokens: row.get(13)?,
+                            total_output_tokens: row.get(14)?,
+                            total_cost: row.get(15)?,
+                            total_cache_read_tokens: row.get(16)?,
+                            total_cache_create_tokens: row.get(17)?,
+                            total_tokens: row.get(18)?,
+                            cost_source: None,
+                        },
+                        model_usage: usage.and_then(|s| serde_json::from_str(&s).ok()),
+                        smart_tags: Vec::new(),
+                        smart_tags_source_updated_at: None,
+                        smart_tags_classifier_revision: None,
+                    })
+                },
+            )
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let facts = CostFactsIndex::from(
+            load_scoped_cost_facts(&db, &sessions, scope, from, Some(to), false).unwrap(),
+        );
+        let tree = SessionTree::new(&sessions);
+        let view = tree.view();
+        let mut entries = HashSet::new();
+        attribution::visit_contributions(
+            &view,
+            scope,
+            from,
+            to,
+            attribution::FactsSource::Index(&facts),
+            |c| {
+                let matched = match c.models {
+                    attribution::ContributionModels::None => false,
+                    attribution::ContributionModels::Single(m, tokens) => {
+                        m == model && tokens > 0.0
+                    }
+                    attribution::ContributionModels::Map(map) => {
+                        map.get(model).is_some_and(|tokens| *tokens > 0.0)
+                    }
+                };
+                if matched {
+                    entries.insert(tree.sessions[c.entry].reference.clone());
+                }
+            },
+        );
+        entries
+    };
+
+    let scopes = vec![
+        DashboardScope::default(),
+        DashboardScope {
+            agent: Some("codex".into()),
+            ..Default::default()
+        },
+        DashboardScope {
+            project_kind: Some("path".into()),
+            project_key: Some("/proj-a".into()),
+            ..Default::default()
+        },
+        DashboardScope {
+            agent: Some("claude".into()),
+            project_kind: Some("path".into()),
+            project_key: Some("/proj-b".into()),
+        },
+    ];
+    let windows = vec![
+        (None, None),
+        (Some(200.0), Some(300.0)),
+        (Some(200.0), Some(245.0)),
+        (Some(500.0), Some(100.0)),
+        (Some(1000.0), Some(2000.0)),
+    ];
+    let query_scopes: Vec<(&str, Vec<rusqlite::types::Value>)> = vec![
+        ("", vec![]),
+        (
+            " AND s.agent_name IN (?)",
+            vec![rusqlite::types::Value::Text("claude".into())],
+        ),
+        (
+            " AND s.agent_name IN (?)",
+            vec![rusqlite::types::Value::Text("codex".into())],
+        ),
+    ];
+
+    for (qs_where, qs_params) in &query_scopes {
+        for scope in &scopes {
+            for &(from, to) in &windows {
+                let actual: HashSet<SessionReference> =
+                    model_entry_refs(&db, qs_where, qs_params, scope, "target", from, to)
+                        .unwrap()
+                        .into_iter()
+                        .collect();
+                let expected =
+                    expected_via_attribution(qs_where, qs_params, scope, "target", from, to);
+                assert_eq!(
+                    actual, expected,
+                    "parity mismatch for qs={qs_where:?} scope={scope:?} window=({from:?}, {to:?})"
+                );
+            }
+        }
+    }
+
+    // Spot-check key invariants directly on the unfiltered full window.
+    let all: HashSet<String> = model_entry_refs(
+        &db,
+        "",
+        &[],
+        &DashboardScope::default(),
+        "target",
+        None,
+        None,
+    )
+    .unwrap()
+    .into_iter()
+    .map(|r| r.session_id)
+    .collect();
+    assert!(all.contains("rec-hit"));
+    assert!(all.contains("rec-reason-inc"));
+    assert!(!all.contains("rec-reason-exc"));
+    assert!(!all.contains("rec-precedence"));
+    assert!(all.contains("fb-missing"));
+    assert!(all.contains("fb-untimed"));
+    assert!(!all.contains("fb-overflow"));
+    assert!(all.contains("tree-root"));
+    assert!(!all.contains("tree-grandchild"));
+    assert!(all.contains("fb-tree-root"));
+    assert!(all.contains("cyc-a"));
+    assert!(all.contains("cyc-tail"));
+    assert!(!all.contains("future-only"));
+    assert!(!all.contains("hidden-pub"));
+
+    // Query-scope boundary: restricting query_scope to claude excludes tree-root (codex),
+    // so tree-child becomes the root for tree-grandchild!
+    let claude_only: HashSet<String> = model_entry_refs(
+        &db,
+        " AND s.agent_name IN (?)",
+        &[rusqlite::types::Value::Text("claude".into())],
+        &DashboardScope::default(),
+        "target",
+        None,
+        None,
+    )
+    .unwrap()
+    .into_iter()
+    .map(|r| r.session_id)
+    .collect();
+    assert!(claude_only.contains("tree-child"));
+    assert!(claude_only.contains("fb-missing"));
+    assert!(!claude_only.contains("tree-root"));
+}
