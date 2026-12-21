@@ -1,6 +1,6 @@
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
-import { forwardRef, useImperativeHandle, useRef, useState, type FormEvent } from "react";
+import { useImperativeHandle, useRef, useState, type FormEvent, type Ref } from "react";
 import { RenderProfiler } from "../RenderProfiler";
 import { Search } from "../ui/icons";
 
@@ -10,10 +10,17 @@ export interface SearchControlsHandle {
   getValue(): string;
 }
 
-export const SearchControls = forwardRef<
-  SearchControlsHandle,
-  { onSubmit: (query: string) => void; initialQuery?: string; autoFocus?: boolean }
->(function SearchControls({ onSubmit, initialQuery = "", autoFocus = false }, ref) {
+export function SearchControls({
+  onSubmit,
+  initialQuery = "",
+  autoFocus = false,
+  ref,
+}: {
+  onSubmit: (query: string) => void;
+  initialQuery?: string;
+  autoFocus?: boolean;
+  ref?: Ref<SearchControlsHandle>;
+}) {
   useLocale();
 
   const [query, setQuery] = useState(initialQuery);
@@ -76,4 +83,4 @@ export const SearchControls = forwardRef<
       </form>
     </RenderProfiler>
   );
-});
+}
