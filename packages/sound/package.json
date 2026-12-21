@@ -1,0 +1,23 @@
+{
+  "name": "@codesesh/sound",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "clean": "node ../../scripts/clean.mjs",
+    "lint": "oxlint .",
+    "lint:fix": "oxlint . --fix",
+    "format": "oxfmt --write \"**/*.{js,mjs,cjs,ts,tsx}\"",
+    "format:check": "oxfmt --check \"**/*.{js,mjs,cjs,ts,tsx}\"",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "devDependencies": {
+    "@typescript/native": "catalog:",
+    "happy-dom": "^21.0.4",
+    "typescript": "catalog:"
+  }
+}
