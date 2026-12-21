@@ -23,12 +23,10 @@ import { buildSessionDetailDisplayModel } from "./session-detail/display-model";
 import { SessionFilterAside } from "./session-detail/FilterPanel";
 import { SessionFilterChips } from "./session-detail/FilterChips";
 import {
-  collectCollapsibleItemKeys,
   collectMatchedCollapsibleKeys,
   createExpandedItemsRegistry,
-  deriveExpandedSummaryFromKeys,
+  deriveExpandedSummary,
   ExpandedItemsProvider,
-  selectMatchedCollapsibleKeys,
   useExpandedItemsSnapshot,
   type ExpandedItemsRegistry,
 } from "./session-detail/ExpandedItemsRegistry";
@@ -267,7 +265,7 @@ export function SessionDetail({
     effectiveHighlightQuery,
     onJumpToLoadedMatch: handleJumpToFindMatch,
   });
-  const activeHighlightQuery = sessionFind.deferredQuery || effectiveHighlightQuery;
+  const activeHighlightQuery = sessionFind.trimmedQuery || effectiveHighlightQuery;
   const targetDisplayMessageIndex = useMemo(
     () =>
       targetMessageIndex == null
@@ -277,26 +275,15 @@ export function SessionDetail({
   );
   const activeTargetDisplayMessageIndex =
     sessionFind.activeDisplayMessageIndex ?? targetDisplayMessageIndex;
-  const matchedCollapsibleKeys = useMemo(() => {
-    if (sessionFind.deferredQuery) {
-      return selectMatchedCollapsibleKeys(
-        sessionFind.matchedCollapsibleKeysByMessage,
+  const matchedCollapsibleKeys = useMemo(
+    () =>
+      collectMatchedCollapsibleKeys(
+        filteredMessages,
+        activeHighlightQuery,
         activeTargetDisplayMessageIndex,
-      );
-    }
-    if (!effectiveHighlightQuery) return [];
-    return collectMatchedCollapsibleKeys(
-      filteredMessages,
-      effectiveHighlightQuery,
-      activeTargetDisplayMessageIndex,
-    );
-  }, [
-    activeTargetDisplayMessageIndex,
-    effectiveHighlightQuery,
-    filteredMessages,
-    sessionFind.deferredQuery,
-    sessionFind.matchedCollapsibleKeysByMessage,
-  ]);
+      ),
+    [activeHighlightQuery, activeTargetDisplayMessageIndex, filteredMessages],
+  );
   const autoExpandedRef = useRef<{ scope: string; keys: Set<string> }>({
     scope: "",
     keys: new Set(),
@@ -664,14 +651,10 @@ function ExpandAllToggleButton({
 }) {
   useLocale();
 
-  const collapsibleItemKeys = useMemo(
-    () => collectCollapsibleItemKeys(messages, agent, directory),
-    [messages, agent, directory],
-  );
   const expandedSnapshot = useExpandedItemsSnapshot(registry);
   const { hasCollapsible, allExpanded } = useMemo(
-    () => deriveExpandedSummaryFromKeys(collapsibleItemKeys, expandedSnapshot),
-    [collapsibleItemKeys, expandedSnapshot],
+    () => deriveExpandedSummary(messages, expandedSnapshot, agent, directory),
+    [messages, expandedSnapshot, agent, directory],
   );
 
   if (!hasCollapsible) return null;

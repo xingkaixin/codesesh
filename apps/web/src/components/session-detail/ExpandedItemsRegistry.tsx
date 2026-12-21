@@ -136,44 +136,6 @@ function* collapsibleKeys(messages: FilteredSessionMessage[], agent: string, dir
   }
 }
 
-export function collectCollapsibleItemKeys(
-  messages: FilteredSessionMessage[],
-  agent: string,
-  directory: string,
-): string[] {
-  return Array.from(collapsibleKeys(messages, agent, directory));
-}
-
-export interface MessageMatchedCollapsibleKeys {
-  displayMessageIndex: number;
-  keys: string[];
-}
-
-export function selectMatchedCollapsibleKeys(
-  entries: readonly MessageMatchedCollapsibleKeys[],
-  targetDisplayMessageIndex?: number,
-): string[] {
-  const targetKeys: string[] = [];
-  const otherKeys: string[] = [];
-
-  for (const { displayMessageIndex, keys } of entries) {
-    const isTarget =
-      targetDisplayMessageIndex != null && displayMessageIndex === targetDisplayMessageIndex;
-    if (isTarget) {
-      targetKeys.push(...keys);
-    } else if (otherKeys.length < MAX_NON_TARGET_AUTO_EXPAND) {
-      const remaining = MAX_NON_TARGET_AUTO_EXPAND - otherKeys.length;
-      if (keys.length <= remaining) {
-        otherKeys.push(...keys);
-      } else {
-        otherKeys.push(...keys.slice(0, remaining));
-      }
-    }
-  }
-
-  return [...targetKeys, ...otherKeys];
-}
-
 export function collectMatchedCollapsibleKeys(
   messages: FilteredSessionMessage[],
   highlightQuery?: string,
@@ -233,32 +195,21 @@ export function collectMatchedCollapsibleKeys(
   return [...targetKeys, ...otherKeys.slice(0, MAX_NON_TARGET_AUTO_EXPAND)];
 }
 
-export function deriveExpandedSummaryFromKeys(
-  keys: readonly string[],
-  snapshot: ExpandedItemsSnapshot,
-): { hasCollapsible: boolean; allExpanded: boolean } {
-  if (keys.length === 0) return { hasCollapsible: false, allExpanded: false };
-  if (snapshot.overrides.size === 0) {
-    return { hasCollapsible: true, allExpanded: snapshot.defaultExpanded };
-  }
-  for (const key of keys) {
-    if (snapshot.defaultExpanded === snapshot.overrides.has(key)) {
-      return { hasCollapsible: true, allExpanded: false };
-    }
-  }
-  return { hasCollapsible: true, allExpanded: true };
-}
-
 export function deriveExpandedSummary(
   messages: FilteredSessionMessage[],
   snapshot: ExpandedItemsSnapshot,
   agent: string,
   directory: string,
 ): { hasCollapsible: boolean; allExpanded: boolean } {
-  return deriveExpandedSummaryFromKeys(
-    collectCollapsibleItemKeys(messages, agent, directory),
-    snapshot,
-  );
+  let hasCollapsible = false;
+  for (const key of collapsibleKeys(messages, agent, directory)) {
+    hasCollapsible = true;
+    if (snapshot.overrides.size === 0)
+      return { hasCollapsible, allExpanded: snapshot.defaultExpanded };
+    if (snapshot.defaultExpanded === snapshot.overrides.has(key))
+      return { hasCollapsible, allExpanded: false };
+  }
+  return { hasCollapsible, allExpanded: hasCollapsible };
 }
 
 const ExpandedItemsContext = createContext<ExpandedItemsRegistry | null>(null);

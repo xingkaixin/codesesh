@@ -1,19 +1,11 @@
-import {
-  useCallback,
-  useDeferredValue,
-  useEffect,
-  useEffectEvent,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { SessionDetail as SessionDetailData } from "@codesesh/contract";
 import { fetchSessionMatches } from "../../lib/api";
 import { isEditableTarget } from "../../lib/keyboard";
 import type { SessionDetailDisplayModel } from "./display-model";
 import type { SessionAnchorScrollBehavior } from "./scroll-behavior";
 import {
-  scanLoadedSessionFind,
+  collectLoadedSessionFindMatches,
   type LoadedSessionFindMatch,
   type SessionFindMatch,
 } from "./session-find";
@@ -81,21 +73,14 @@ export function useSessionFind({
   const lastScrolledPendingRef = useRef("");
 
   const trimmedQuery = state.open ? state.query.trim() : "";
-  const rawDeferredQuery = useDeferredValue(trimmedQuery);
-  const deferredQuery = state.open ? rawDeferredQuery : "";
-  const isDeferredPending = trimmedQuery !== deferredQuery;
   const messageTotal = session.message_total ?? session.messages.length;
   const isPaged = session.messages.length < messageTotal;
-  const queryScope = deferredQuery ? `${sessionReference}\0${deferredQuery}` : "";
+  const queryScope = trimmedQuery ? `${sessionReference}\0${trimmedQuery}` : "";
 
-  const loadedScan = useMemo(
-    () =>
-      deferredQuery
-        ? scanLoadedSessionFind(filteredMessages, deferredQuery)
-        : { matches: [], matchedCollapsibleKeysByMessage: [] },
-    [deferredQuery, filteredMessages],
+  const loadedMatches = useMemo(
+    () => (trimmedQuery ? collectLoadedSessionFindMatches(filteredMessages, trimmedQuery) : []),
+    [filteredMessages, trimmedQuery],
   );
-  const { matches: loadedMatches, matchedCollapsibleKeysByMessage } = loadedScan;
 
   const agentName = session.reference.agentName;
   const sessionId = session.reference.sessionId;
@@ -106,7 +91,7 @@ export function useSessionFind({
 
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void fetchSessionMatches(agentName, sessionId, deferredQuery, {
+      void fetchSessionMatches(agentName, sessionId, trimmedQuery, {
         sourceNodeId,
         signal: controller.signal,
       })
@@ -124,7 +109,7 @@ export function useSessionFind({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [attempt, agentName, deferredQuery, isPaged, queryScope, sessionId, sourceNodeId]);
+  }, [attempt, agentName, isPaged, queryScope, sessionId, sourceNodeId, trimmedQuery]);
 
   const unpagedMatches = useMemo<SessionFindMatch[]>(() => {
     if (!queryScope || !isPaged || remoteState.scope !== queryScope) return [];
@@ -340,24 +325,18 @@ export function useSessionFind({
 
   return {
     failed: Boolean(
-      !isDeferredPending &&
-      queryScope &&
-      isPaged &&
-      remoteState.scope === queryScope &&
-      remoteState.indices === null,
+      queryScope && isPaged && remoteState.scope === queryScope && remoteState.indices === null,
     ),
     retry,
     open: state.open,
     query: state.query,
     trimmedQuery,
-    deferredQuery,
-    matchedCollapsibleKeysByMessage,
     inputRef,
     matchCount: matches.length,
     activeIndex: resolvedActiveIndex,
     activeDisplayMessageIndex,
     pendingSourceMessageIndex,
-    searching: isDeferredPending || remoteLoading || pendingSourceMessageIndex != null,
+    searching: remoteLoading || pendingSourceMessageIndex != null,
     openFind,
     closeFind,
     updateQuery,
