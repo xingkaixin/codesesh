@@ -565,25 +565,297 @@ impl<'a> TermPrefilter<'a> {
     }
 }
 
+struct FindQuery {
+    any: bool,
+    terms: Vec<String>,
+}
+
+impl FindQuery {
+    fn parse(query: &str) -> Self {
+        let tokens = parser::split_tokens(query);
+        let any = tokens.iter().any(|token| token.eq_ignore_ascii_case("OR"));
+        let terms = tokens
+            .iter()
+            .filter(|token| !token.eq_ignore_ascii_case("OR"))
+            .map(|token| parser::unwrap_value(token).to_lowercase())
+            .filter(|term| !term.is_empty())
+            .collect();
+        Self { any, terms }
+    }
+
+    fn matches(&self, lower_text: &str) -> bool {
+        let mut hits = self.terms.iter().map(|term| lower_text.contains(term));
+        if self.any {
+            hits.any(|hit| hit)
+        } else {
+            hits.all(|hit| hit)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SessionFindVersion {
+    pub message_count: usize,
+    pub max_message_index: Option<i64>,
+    pub max_rowid: Option<i64>,
+    pub tail_digest: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct IndexedMessageSpan {
+    message_index: usize,
+    start: usize,
+    end: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SessionFindIndex {
+    text: String,
+    spans: Vec<IndexedMessageSpan>,
+}
+
+pub enum ExtendSessionFindResult {
+    Extended(SessionFindIndex),
+    ExceededByteLimit,
+    NeedsRebuild,
+}
+
+impl SessionFindIndex {
+    pub fn search(&self, query: &str) -> Vec<usize> {
+        let parsed = FindQuery::parse(query);
+        if parsed.terms.is_empty() {
+            return Vec::new();
+        }
+        let mut indices = Vec::new();
+        for span in &self.spans {
+            let slice = &self.text[span.start..span.end];
+            if parsed.matches(slice) {
+                indices.push(span.message_index);
+            }
+        }
+        indices
+    }
+
+    pub fn estimated_bytes(&self) -> usize {
+        self.text.capacity()
+            + self.spans.capacity() * std::mem::size_of::<IndexedMessageSpan>()
+            + std::mem::size_of::<Self>()
+    }
+
+    pub fn message_count(&self) -> usize {
+        self.spans.len()
+    }
+
+    fn try_push_row(
+        &mut self,
+        index: i64,
+        parts_value: rusqlite::types::ValueRef<'_>,
+        parts_format_version: i64,
+        max_bytes: usize,
+    ) -> Result<bool> {
+        if index < 0 {
+            return Ok(true);
+        }
+        let raw = crate::storage::body::unpack(parts_value)?;
+        let content_text = find_message_text(crate::storage::body::decode_parts(
+            &raw,
+            parts_format_version,
+        )?);
+        let lower = content_text.to_lowercase();
+        let next_bytes = self
+            .text
+            .len()
+            .saturating_add(lower.len())
+            .saturating_add(
+                self.spans
+                    .len()
+                    .saturating_add(1)
+                    .saturating_mul(std::mem::size_of::<IndexedMessageSpan>()),
+            )
+            .saturating_add(std::mem::size_of::<Self>());
+        if next_bytes > max_bytes {
+            return Ok(false);
+        }
+        let start = self.text.len();
+        self.text.push_str(&lower);
+        let end = self.text.len();
+        self.spans.push(IndexedMessageSpan {
+            message_index: index as usize,
+            start,
+            end,
+        });
+        Ok(true)
+    }
+
+    fn shrink_to_fit(&mut self) {
+        self.text.shrink_to_fit();
+        self.spans.shrink_to_fit();
+    }
+}
+
+pub fn session_find_version(
+    connection: &Connection,
+    reference: &SessionReference,
+) -> Result<SessionFindVersion> {
+    let mut statement = connection.prepare_cached(
+        "SELECT
+             COUNT(*),
+             MAX(message_index),
+             MAX(rowid),
+             (
+                 SELECT content_chain_digest
+                 FROM messages
+                 WHERE source_node_id = ?1 AND agent_name = ?2 AND session_id = ?3
+                 ORDER BY message_index DESC
+                 LIMIT 1
+             )
+         FROM messages
+         WHERE source_node_id = ?1 AND agent_name = ?2 AND session_id = ?3",
+    )?;
+    let (count, max_message_index, max_rowid, tail_digest): (
+        i64,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+    ) = statement.query_row(
+        rusqlite::params![
+            reference.source_node_id,
+            reference.agent_name,
+            reference.session_id
+        ],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    Ok(SessionFindVersion {
+        message_count: usize::try_from(count).unwrap_or(0),
+        max_message_index,
+        max_rowid,
+        tail_digest,
+    })
+}
+
+pub fn build_session_find_index(
+    connection: &Connection,
+    reference: &SessionReference,
+    max_bytes: usize,
+) -> Result<Option<SessionFindIndex>> {
+    if std::mem::size_of::<SessionFindIndex>() > max_bytes {
+        return Ok(None);
+    }
+    let mut statement = connection.prepare_cached(
+        "SELECT message_index, parts_json, parts_format_version FROM messages WHERE source_node_id=? AND agent_name=? AND session_id=? ORDER BY message_index",
+    )?;
+    let mut rows = statement.query(rusqlite::params![
+        reference.source_node_id,
+        reference.agent_name,
+        reference.session_id
+    ])?;
+    let mut index = SessionFindIndex::default();
+    while let Some(row) = rows.next()? {
+        if !index.try_push_row(row.get(0)?, row.get_ref(1)?, row.get(2)?, max_bytes)? {
+            return Ok(None);
+        }
+    }
+    index.shrink_to_fit();
+    if index.estimated_bytes() > max_bytes {
+        return Ok(None);
+    }
+    Ok(Some(index))
+}
+
+pub fn try_extend_session_find_index(
+    connection: &Connection,
+    reference: &SessionReference,
+    previous: &SessionFindIndex,
+    previous_version: &SessionFindVersion,
+    current_version: &SessionFindVersion,
+    max_bytes: usize,
+) -> Result<ExtendSessionFindResult> {
+    if previous_version.message_count == 0
+        || current_version.message_count <= previous_version.message_count
+    {
+        return Ok(ExtendSessionFindResult::NeedsRebuild);
+    }
+    let (Some(prev_max_index), Some(prev_max_rowid), Some(prev_digest)) = (
+        previous_version.max_message_index,
+        previous_version.max_rowid,
+        previous_version.tail_digest.as_deref(),
+    ) else {
+        return Ok(ExtendSessionFindResult::NeedsRebuild);
+    };
+    if current_version.tail_digest.is_none()
+        || current_version
+            .max_message_index
+            .is_none_or(|idx| idx <= prev_max_index)
+    {
+        return Ok(ExtendSessionFindResult::NeedsRebuild);
+    }
+    let mut verify = connection.prepare_cached(
+        "SELECT
+             COUNT(*),
+             MAX(rowid),
+             (
+                 SELECT content_chain_digest
+                 FROM messages
+                 WHERE source_node_id = ?1 AND agent_name = ?2 AND session_id = ?3 AND message_index = ?4
+             )
+         FROM messages
+         WHERE source_node_id = ?1 AND agent_name = ?2 AND session_id = ?3 AND message_index <= ?4",
+    )?;
+    let (prefix_count, prefix_max_rowid, prefix_digest): (i64, Option<i64>, Option<String>) =
+        verify.query_row(
+            rusqlite::params![
+                reference.source_node_id,
+                reference.agent_name,
+                reference.session_id,
+                prev_max_index
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+    if usize::try_from(prefix_count).unwrap_or(0) != previous_version.message_count
+        || prefix_max_rowid != Some(prev_max_rowid)
+        || prefix_digest.as_deref() != Some(prev_digest)
+    {
+        return Ok(ExtendSessionFindResult::NeedsRebuild);
+    }
+
+    let mut extended = previous.clone();
+    let mut statement = connection.prepare_cached(
+        "SELECT message_index, parts_json, parts_format_version FROM messages WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index>? ORDER BY message_index",
+    )?;
+    let mut rows = statement.query(rusqlite::params![
+        reference.source_node_id,
+        reference.agent_name,
+        reference.session_id,
+        prev_max_index
+    ])?;
+    while let Some(row) = rows.next()? {
+        if !extended.try_push_row(row.get(0)?, row.get_ref(1)?, row.get(2)?, max_bytes)? {
+            return Ok(ExtendSessionFindResult::ExceededByteLimit);
+        }
+    }
+    extended.shrink_to_fit();
+    if extended.estimated_bytes() > max_bytes {
+        return Ok(ExtendSessionFindResult::ExceededByteLimit);
+    }
+    Ok(ExtendSessionFindResult::Extended(extended))
+}
+
 pub fn find_session_message_matches(
     connection: &Connection,
     reference: &SessionReference,
     query: &str,
 ) -> Result<Vec<usize>> {
-    let tokens = parser::split_tokens(query);
-    let any = tokens.iter().any(|token| token.eq_ignore_ascii_case("OR"));
-    let terms: Vec<_> = tokens
-        .iter()
-        .filter(|token| !token.eq_ignore_ascii_case("OR"))
-        .map(|token| parser::unwrap_value(token).to_lowercase())
-        .filter(|term| !term.is_empty())
-        .collect();
-    if terms.is_empty() {
+    let parsed = FindQuery::parse(query);
+    if parsed.terms.is_empty() {
         return Ok(Vec::new());
     }
-    let mut prefilters: Vec<_> = terms.iter().map(|term| TermPrefilter::new(term)).collect();
+    let mut prefilters: Vec<_> = parsed
+        .terms
+        .iter()
+        .map(|term| TermPrefilter::new(term))
+        .collect();
     // For AND queries, test SIMD ExactUtf8 (e.g. CJK) terms first to reject misses earliest.
-    if !any {
+    if !parsed.any {
         prefilters.sort_by_key(TermPrefilter::priority);
     }
     let can_prefilter_any = prefilters.iter().all(TermPrefilter::is_enabled);
@@ -599,7 +871,7 @@ pub fn find_session_message_matches(
     while let Some(row) = rows.next()? {
         let index: i64 = row.get(0)?;
         let raw = crate::storage::body::unpack(row.get_ref(1)?)?;
-        let skip = if any {
+        let skip = if parsed.any {
             can_prefilter_any && prefilters.iter().all(|pf| pf.definitely_absent(&raw))
         } else {
             prefilters.iter().any(|pf| pf.definitely_absent(&raw))
@@ -610,13 +882,7 @@ pub fn find_session_message_matches(
         let content_text =
             find_message_text(crate::storage::body::decode_parts(&raw, row.get(2)?)?);
         let lower = content_text.to_lowercase();
-        let mut hits = terms.iter().map(|term| lower.contains(term));
-        let matched = if any {
-            hits.any(|hit| hit)
-        } else {
-            hits.all(|hit| hit)
-        };
-        if index >= 0 && matched {
+        if index >= 0 && parsed.matches(&lower) {
             indices.push(index as usize);
         }
     }

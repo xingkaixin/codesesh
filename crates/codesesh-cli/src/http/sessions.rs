@@ -420,6 +420,7 @@ pub async fn matches(
     let query = Params::new(raw.as_deref());
     let needle = query.get("q").unwrap_or("").trim().to_owned();
     let scope = state.query_scope.clone();
+    let find_cache = state.session_find_cache.clone();
     match state
         .runtime
         .read(move |connection| {
@@ -437,9 +438,52 @@ pub async fn matches(
             if needle.is_empty() {
                 return Ok(Some(Vec::new()));
             }
-            let message_indices = codesesh_core::search::find_session_message_matches(
-                connection, &reference, &needle,
+            let version = codesesh_core::search::session_find_version(connection, &reference)?;
+            let now = chrono::Utc::now().timestamp_millis();
+            let index = super::session_find_cache::get_or_build(
+                &find_cache,
+                &reference,
+                &version,
+                now,
+                |previous, max_bytes| {
+                    if let Some((prev_version, prev_index)) = previous {
+                        match codesesh_core::search::try_extend_session_find_index(
+                            connection,
+                            &reference,
+                            &prev_index,
+                            &prev_version,
+                            &version,
+                            max_bytes,
+                        )? {
+                            codesesh_core::search::ExtendSessionFindResult::Extended(extended) => {
+                                return Ok(super::session_find_cache::BuildOutcome::Extended(
+                                    Arc::new(extended),
+                                ));
+                            }
+                            codesesh_core::search::ExtendSessionFindResult::ExceededByteLimit => {
+                                return Ok(super::session_find_cache::BuildOutcome::Oversized);
+                            }
+                            codesesh_core::search::ExtendSessionFindResult::NeedsRebuild => {}
+                        }
+                    }
+                    Ok(
+                        match codesesh_core::search::build_session_find_index(
+                            connection, &reference, max_bytes,
+                        )? {
+                            Some(built) => {
+                                super::session_find_cache::BuildOutcome::Built(Arc::new(built))
+                            }
+                            None => super::session_find_cache::BuildOutcome::Oversized,
+                        },
+                    )
+                },
             )?;
+            let message_indices = match index {
+                Some(index) => index.search(&needle),
+                None => codesesh_core::search::find_session_message_matches(
+                    connection, &reference, &needle,
+                )?,
+            };
             Ok(Some(message_indices))
         })
         .await

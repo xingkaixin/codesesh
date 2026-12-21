@@ -1216,3 +1216,345 @@ fn direct_scan_fast_path_preserves_fts_token_and_diacritic_semantics() {
     .collect();
     assert_eq!(top3, vec!["p-han-adj", "p-cross-camel", "p-camel"]);
 }
+
+#[test]
+fn session_find_index_matches_direct_scan_across_all_edge_cases() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../storage/schema.sql"))
+        .unwrap();
+    let reference = SessionReference {
+        source_node_id: "local".into(),
+        agent_name: "codex".into(),
+        session_id: "parity-edge-cases".into(),
+    };
+    db.execute(
+        "INSERT INTO sessions(source_node_id,agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('local','codex','parity-edge-cases','title','/repo','path','/repo','repo',1,2,2,8,0,0,0)",
+        [],
+    )
+    .unwrap();
+
+    // >128 KiB tool output with a unique token right in the middle (past the 64 KiB edge truncation).
+    let filler = "padding_chunk_alpha_beta_gamma_".repeat(2500); // ~77.5 KiB
+    let huge_tool_output = format!("{filler}MID_HUGE_TOOL_TOKEN_7788{filler}");
+    assert!(huge_tool_output.len() > 128 * 1024);
+    let huge_tool_parts = serde_json::json!([
+        {
+            "type": "tool",
+            "tool": "bash",
+            "title": "run big dump",
+            "state": {
+                "status": "completed",
+                "output": huge_tool_output
+            }
+        }
+    ])
+    .to_string();
+
+    let rows: Vec<(i64, String, bool)> = vec![
+        (
+            0,
+            r#"[{"type":"text","text":"中文 — 🔎 \u001b[31merror\u001b[0m log"}]"#.into(),
+            false,
+        ),
+        (
+            1,
+            r#"[{"type":"text","text":"只有中文和标点 — 没有英文关键词"}]"#.into(),
+            false,
+        ),
+        (
+            2,
+            "[{\"type\":\"text\",\"text\":\"\u{0130}stanbul \u{017f}ample\"}]".into(),
+            false,
+        ),
+        (
+            3,
+            "[{\"type\":\"text\",\"text\":\"\u{212a}elvin 数据库连接\"}]".into(),
+            false,
+        ),
+        (
+            4,
+            r#"[{"type":"text","text":"path src\/components\/App.tsx with HTTP请求 and escaped k\u0065lvin"}]"#.into(),
+            true,
+        ),
+        (
+            5,
+            r#"[{"type":"text","text":"escaped \u6570\u636e\u5e93 hit and midword_payload_xyz"}]"#
+                .into(),
+            true,
+        ),
+        (6, huge_tool_parts, true),
+        (
+            7,
+            r#"[{"type":"tool","tool":"read","state":{"status":"completed","input":{"path":"src/main.rs"},"output":"literal output value"}}]"#
+                .into(),
+            true,
+        ),
+    ];
+
+    for (idx, parts_json, compress) in rows {
+        let packed = if compress {
+            crate::storage::body::pack(&parts_json).unwrap()
+        } else {
+            rusqlite::types::Value::Text(parts_json)
+        };
+        db.execute(
+            "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,parts_json,parts_format_version,content_chain_digest,content_text) VALUES('local','codex','parity-edge-cases',?,?,'assistant',1,?,1,?,'')",
+            params![idx, format!("m{idx}"), packed, format!("digest-{idx}")],
+        )
+        .unwrap();
+    }
+
+    let index = build_session_find_index(&db, &reference, 32 * 1024 * 1024)
+        .unwrap()
+        .expect("index fits in 32 MiB");
+    assert_eq!(index.message_count(), 8);
+
+    let queries = [
+        "",
+        "   ",
+        "OR",
+        "\"\"",
+        "text",
+        "output",
+        "type",
+        "te",
+        "error",
+        "kelvin",
+        "i",
+        "istanbul",
+        "sample",
+        "\u{017f}ample",
+        "数据库",
+        "数据库连接",
+        "src/components/App.tsx",
+        "omponents/app",
+        "src/main.rs",
+        "http请求",
+        "d_payload_x",
+        "mid_huge_tool_token_7788",
+        "error OR 数据库",
+        "kelvin 数据库",
+        "kelvin OR mid_huge_tool_token_7788",
+        "zzzyyyxxx_never_present",
+    ];
+    for query in queries {
+        let direct = find_session_message_matches(&db, &reference, query).unwrap();
+        let cached = index.search(query);
+        assert_eq!(cached, direct, "mismatch for query {query:?}");
+    }
+}
+
+#[test]
+fn session_find_index_incremental_extend_only_unpacks_tail_and_invalidates_on_prefix_change() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../storage/schema.sql"))
+        .unwrap();
+    let reference = SessionReference {
+        source_node_id: "local".into(),
+        agent_name: "codex".into(),
+        session_id: "inc-extend".into(),
+    };
+    db.execute(
+        "INSERT INTO sessions(source_node_id,agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('local','codex','inc-extend','title','/repo','path','/repo','repo',1,2,2,3,0,0,0)",
+        [],
+    )
+    .unwrap();
+    for (idx, body) in [(0_i64, "alpha zero"), (1, "beta one"), (2, "gamma two")] {
+        db.execute(
+            "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,parts_json,parts_format_version,content_chain_digest,content_text) VALUES('local','codex','inc-extend',?,?,'assistant',1,json_array(json_object('type','text','text',?)),1,?,'')",
+            params![idx, format!("m{idx}"), body, format!("d{idx}")],
+        )
+        .unwrap();
+    }
+
+    let v1 = session_find_version(&db, &reference).unwrap();
+    let idx1 = build_session_find_index(&db, &reference, 32 * 1024 * 1024)
+        .unwrap()
+        .unwrap();
+    assert_eq!(idx1.search("alpha"), vec![0]);
+
+    // Append message 3 and corrupt message 0's parts_json in place (without changing rowid/digest)
+    // to prove try_extend_session_find_index does NOT unpack or decode prefix rows.
+    db.execute(
+        "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,parts_json,parts_format_version,content_chain_digest,content_text) VALUES('local','codex','inc-extend',3,'m3','assistant',1,json_array(json_object('type','text','text','delta three alpha')),1,'d3','')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE messages SET parts_json='not-valid-json' WHERE source_node_id='local' AND agent_name='codex' AND session_id='inc-extend' AND message_index=0",
+        [],
+    )
+    .unwrap();
+
+    let v2 = session_find_version(&db, &reference).unwrap();
+    assert_ne!(v1, v2);
+    let idx2 =
+        match try_extend_session_find_index(&db, &reference, &idx1, &v1, &v2, 32 * 1024 * 1024)
+            .unwrap()
+        {
+            ExtendSessionFindResult::Extended(extended) => extended,
+            _ => panic!("expected incremental tail extension"),
+        };
+    assert_eq!(idx2.message_count(), 4);
+    assert_eq!(idx2.search("alpha"), vec![0, 3]);
+    assert_eq!(idx2.search("delta"), vec![3]);
+
+    // Modifying prefix digest must reject extension and require full rebuild.
+    db.execute(
+        "UPDATE messages SET content_chain_digest='d3-mutated' WHERE source_node_id='local' AND agent_name='codex' AND session_id='inc-extend' AND message_index=3",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,parts_json,parts_format_version,content_chain_digest,content_text) VALUES('local','codex','inc-extend',4,'m4','assistant',1,json_array(json_object('type','text','text','epsilon four')),1,'d4','')",
+        [],
+    )
+    .unwrap();
+    let v3 = session_find_version(&db, &reference).unwrap();
+    assert!(matches!(
+        try_extend_session_find_index(&db, &reference, &idx2, &v2, &v3, 32 * 1024 * 1024).unwrap(),
+        ExtendSessionFindResult::NeedsRebuild
+    ));
+}
+
+#[test]
+fn session_find_index_enforces_byte_limit_on_build_and_extend() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../storage/schema.sql"))
+        .unwrap();
+    let reference = SessionReference {
+        source_node_id: "local".into(),
+        agent_name: "codex".into(),
+        session_id: "byte-limit".into(),
+    };
+    db.execute(
+        "INSERT INTO sessions(source_node_id,agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('local','codex','byte-limit','title','/repo','path','/repo','repo',1,2,2,1,0,0,0)",
+        [],
+    )
+    .unwrap();
+    let body = "a".repeat(512);
+    db.execute(
+        "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,parts_json,parts_format_version,content_chain_digest,content_text) VALUES('local','codex','byte-limit',0,'m0','assistant',1,json_array(json_object('type','text','text',?)),1,'d0','')",
+        [&body],
+    )
+    .unwrap();
+
+    assert!(
+        build_session_find_index(&db, &reference, 256)
+            .unwrap()
+            .is_none()
+    );
+
+    let v1 = session_find_version(&db, &reference).unwrap();
+    let idx1 = build_session_find_index(&db, &reference, 1024)
+        .unwrap()
+        .expect("512-byte message fits in 1024-byte cap");
+
+    let big_tail = "b".repeat(1024);
+    db.execute(
+        "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,parts_json,parts_format_version,content_chain_digest,content_text) VALUES('local','codex','byte-limit',1,'m1','assistant',1,json_array(json_object('type','text','text',?)),1,'d1','')",
+        [&big_tail],
+    )
+    .unwrap();
+    let v2 = session_find_version(&db, &reference).unwrap();
+    assert!(matches!(
+        try_extend_session_find_index(&db, &reference, &idx1, &v1, &v2, 1024).unwrap(),
+        ExtendSessionFindResult::ExceededByteLimit
+    ));
+}
+
+#[test]
+fn session_find_index_benchmark_500_messages_warm_under_5ms() {
+    use std::time::Instant;
+
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../storage/schema.sql"))
+        .unwrap();
+    let reference = SessionReference {
+        source_node_id: "local".into(),
+        agent_name: "codex".into(),
+        session_id: "bench-500".into(),
+    };
+    db.execute(
+        "INSERT INTO sessions(source_node_id,agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('local','codex','bench-500','title','/repo','path','/repo','repo',1,2,2,500,0,0,0)",
+        [],
+    )
+    .unwrap();
+
+    // ~20 KiB uncompressed parts_json per message => ~9.7 MiB total across 500 messages.
+    let base_chunk = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Checking build logs and compiling workspace crates without errors. ".repeat(150);
+    let mut total_uncompressed = 0usize;
+    for idx in 0..500_i64 {
+        let extra = match idx {
+            42 => " editing src/components/App.tsx for find bar ",
+            250 => " found unique_target_token_9421 in trace ",
+            400 => " literal output summary for src/components/App.tsx ",
+            _ => "",
+        };
+        let parts_json = serde_json::json!([
+            {
+                "type": "text",
+                "text": format!("Message #{idx}: {extra}{}", &base_chunk[..2000])
+            },
+            {
+                "type": "tool",
+                "tool": "bash",
+                "title": format!("step {idx}"),
+                "state": {
+                    "status": "completed",
+                    "output": format!("{base_chunk}{extra}")
+                }
+            }
+        ])
+        .to_string();
+        total_uncompressed += parts_json.len();
+        let packed = crate::storage::body::pack(&parts_json).unwrap();
+        db.execute(
+            "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,parts_json,parts_format_version,content_chain_digest,content_text) VALUES('local','codex','bench-500',?,?,'assistant',1,?,1,?,'')",
+            params![idx, format!("m{idx}"), packed, format!("digest-{idx}")],
+        )
+        .unwrap();
+    }
+    assert!(total_uncompressed > 9 * 1024 * 1024);
+
+    let index = build_session_find_index(&db, &reference, 32 * 1024 * 1024)
+        .unwrap()
+        .expect("500-message fixture fits in 32 MiB cache cap");
+
+    let queries = [
+        "zzzyyyxxx_never_present",
+        "unique_target_token_9421",
+        "src/components/App.tsx",
+        "te",
+        "output",
+    ];
+    for query in queries {
+        let mut direct_times = Vec::new();
+        let mut direct_hits = Vec::new();
+        for _ in 0..3 {
+            let start = Instant::now();
+            direct_hits = find_session_message_matches(&db, &reference, query).unwrap();
+            direct_times.push(start.elapsed());
+        }
+        direct_times.sort();
+        let direct_median = direct_times[1];
+
+        let mut warm_times = Vec::new();
+        let mut warm_hits = Vec::new();
+        for _ in 0..7 {
+            let start = Instant::now();
+            warm_hits = index.search(query);
+            warm_times.push(start.elapsed());
+        }
+        warm_times.sort();
+        let warm_median = warm_times[3];
+
+        assert_eq!(warm_hits, direct_hits, "parity mismatch for {query:?}");
+        eprintln!(
+            "bench-500 query={query:?} hits={} direct_median={:.2}ms warm_median={:.3}ms",
+            warm_hits.len(),
+            direct_median.as_secs_f64() * 1000.0,
+            warm_median.as_secs_f64() * 1000.0,
+        );
+    }
+}

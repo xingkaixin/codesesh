@@ -9,6 +9,7 @@ mod pricing;
 mod saved;
 mod search;
 mod security;
+mod session_find_cache;
 mod sessions;
 mod streaming;
 mod sync;
@@ -140,6 +141,7 @@ pub struct State {
     pricing_unmatched_cache: Arc<Mutex<catalog::CatalogCache<UnmatchedModelsResponse>>>,
     all_facts_cache:
         Arc<Mutex<catalog::CatalogCache<Arc<codesesh_core::analytics::CompactCostFacts>>>>,
+    session_find_cache: Arc<Mutex<session_find_cache::SessionFindCache>>,
     pricing_write_lock: Arc<AsyncMutex<()>>,
     query_scope: codesesh_core::search::QueryScope,
 }
@@ -190,6 +192,9 @@ impl State {
             dashboard_cache: Arc::new(Mutex::new(catalog::CatalogCache::default())),
             pricing_unmatched_cache: Arc::new(Mutex::new(catalog::CatalogCache::default())),
             all_facts_cache: Arc::new(Mutex::new(catalog::CatalogCache::default())),
+            session_find_cache: Arc::new(Mutex::new(
+                session_find_cache::SessionFindCache::default(),
+            )),
             pricing_write_lock: Arc::new(AsyncMutex::new(())),
         }
     }
@@ -288,6 +293,9 @@ pub fn spawn_page_expiry(state: &Arc<State>) {
             }
             if let Ok(mut pages) = state.project_pages.lock() {
                 pages.prune(now);
+            }
+            if let Ok(mut find_cache) = state.session_find_cache.lock() {
+                find_cache.prune(now);
             }
         }
     });

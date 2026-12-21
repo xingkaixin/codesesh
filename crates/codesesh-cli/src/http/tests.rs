@@ -1960,6 +1960,234 @@ async fn session_matches_endpoint_returns_ordered_indices_and_isolates_nodes() {
 }
 
 #[tokio::test]
+async fn session_matches_endpoint_caches_extends_invalidates_and_coalesces() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = codesesh_core::runtime::Runtime::start(dir.path().join("cache.db"), vec![], 4)
+        .await
+        .unwrap();
+    let options = Options {
+        token: Some("secret".into()),
+        hosts: vec!["127.0.0.1".into()],
+        port: 4521,
+        tls: false,
+        trust_proxy: false,
+        public_origin: None,
+        loopback_authority: true,
+        default_from: None,
+        default_to: None,
+        default_days: Some(0),
+        enabled_agents: vec!["codex".into()],
+        cwd: None,
+    };
+    let state = Arc::new(State::new(
+        runtime.clone(),
+        codesesh_core::pricing::PricingController::load(dir.path()),
+        Some(StateStore::memory().unwrap()),
+        options,
+    ));
+    let app = router(Arc::clone(&state));
+    let auth = [("authorization", "Bearer secret")];
+
+    runtime
+        .hub_control(|cache| {
+            let connection = cache.connection();
+            for id in ["s-cache", "s-concurrent"] {
+                connection.execute(
+                    "INSERT INTO sessions(source_node_id,agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('local','codex',?,'title','/repo','path','/repo','repo',1,2,2,3,0,0,0)",
+                    [id],
+                )?;
+            }
+            for (index, body) in [
+                (0_i64, "alpha initial text"),
+                (1_i64, "beta second message"),
+                (2_i64, "gamma third message"),
+            ] {
+                connection.execute(
+                    "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,parts_json,parts_format_version,content_chain_digest,content_text) VALUES('local','codex','s-cache',?,?,'assistant',1,json_array(json_object('type','text','text',?3)),1,?4,?3)",
+                    (index, format!("m{index}"), body, format!("d{index}")),
+                )?;
+            }
+            for index in 0..50_i64 {
+                connection.execute(
+                    "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,parts_json,parts_format_version,content_chain_digest,content_text) VALUES('local','codex','s-concurrent',?,?,'assistant',1,json_array(json_object('type','text','text',?3)),1,?4,?3)",
+                    (
+                        index,
+                        format!("c{index}"),
+                        format!("concurrent payload message {index}"),
+                        format!("cd{index}"),
+                    ),
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    // Cold request builds index once.
+    let (status, body) = request(
+        &app,
+        Method::GET,
+        "/api/sessions/codex/s-cache/matches?q=alpha",
+        &auth,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::json!({ "messageIndices": [0] }));
+    {
+        let stats = state.session_find_cache.lock().unwrap().stats();
+        assert_eq!(stats.builds, 1);
+        assert_eq!(stats.hits, 0);
+    }
+
+    // Subsequent warm queries hit cache with zero rebuilds.
+    let (status, body) = request(
+        &app,
+        Method::GET,
+        "/api/sessions/codex/s-cache/matches?q=beta",
+        &auth,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::json!({ "messageIndices": [1] }));
+    let (status, body) = request(
+        &app,
+        Method::GET,
+        "/api/sessions/codex/s-cache/matches?q=message",
+        &auth,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::json!({ "messageIndices": [1, 2] }));
+    {
+        let stats = state.session_find_cache.lock().unwrap().stats();
+        assert_eq!(stats.builds, 1);
+        assert_eq!(stats.hits, 2);
+    }
+
+    // Append message 3 with unchanged prefix digest -> incremental extension (no full rebuild).
+    runtime
+        .hub_control(|cache| {
+            cache.connection().execute(
+                "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,parts_json,parts_format_version,content_chain_digest,content_text) VALUES('local','codex','s-cache',3,'m3','assistant',1,json_array(json_object('type','text','text','delta appended alpha')),1,'d3','delta appended alpha')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let (status, body) = request(
+        &app,
+        Method::GET,
+        "/api/sessions/codex/s-cache/matches?q=alpha",
+        &auth,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::json!({ "messageIndices": [0, 3] }));
+    {
+        let stats = state.session_find_cache.lock().unwrap().stats();
+        assert_eq!(stats.builds, 1);
+        assert_eq!(stats.extensions, 1);
+    }
+
+    // Replace message 1 -> invalidates cache and rebuilds without stale results.
+    runtime
+        .hub_control(|cache| {
+            let connection = cache.connection();
+            connection.execute(
+                "DELETE FROM messages WHERE source_node_id='local' AND agent_name='codex' AND session_id='s-cache' AND message_index=1",
+                [],
+            )?;
+            connection.execute(
+                "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,parts_json,parts_format_version,content_chain_digest,content_text) VALUES('local','codex','s-cache',1,'m1-v2','assistant',1,json_array(json_object('type','text','text','replaced omega message')),1,'d1-v2','replaced omega message')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let (status, body) = request(
+        &app,
+        Method::GET,
+        "/api/sessions/codex/s-cache/matches?q=beta",
+        &auth,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::json!({ "messageIndices": [] }));
+    let (status, body) = request(
+        &app,
+        Method::GET,
+        "/api/sessions/codex/s-cache/matches?q=omega",
+        &auth,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::json!({ "messageIndices": [1] }));
+    {
+        let stats = state.session_find_cache.lock().unwrap().stats();
+        assert_eq!(stats.builds, 2);
+        assert_eq!(stats.hits, 3);
+    }
+
+    // Concurrent cold requests for s-concurrent coalesce into a single build.
+    let (r1, r2, r3, r4) = tokio::join!(
+        request(
+            &app,
+            Method::GET,
+            "/api/sessions/codex/s-concurrent/matches?q=payload",
+            &auth,
+            ""
+        ),
+        request(
+            &app,
+            Method::GET,
+            "/api/sessions/codex/s-concurrent/matches?q=message%2042",
+            &auth,
+            ""
+        ),
+        request(
+            &app,
+            Method::GET,
+            "/api/sessions/codex/s-concurrent/matches?q=message%207",
+            &auth,
+            ""
+        ),
+        request(
+            &app,
+            Method::GET,
+            "/api/sessions/codex/s-concurrent/matches?q=missing",
+            &auth,
+            ""
+        ),
+    );
+    assert_eq!(r1.0, StatusCode::OK);
+    assert_eq!(r2.0, StatusCode::OK);
+    assert_eq!(r2.1, serde_json::json!({ "messageIndices": [42] }));
+    assert_eq!(r3.0, StatusCode::OK);
+    assert_eq!(
+        r3.1,
+        serde_json::json!({ "messageIndices": [7, 17, 27, 37, 47] })
+    );
+    assert_eq!(r4.0, StatusCode::OK);
+    assert_eq!(r4.1, serde_json::json!({ "messageIndices": [] }));
+    {
+        let stats = state.session_find_cache.lock().unwrap().stats();
+        assert_eq!(stats.builds, 3);
+    }
+
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn pricing_unmatched_supports_weak_etag_304_and_invalidates_on_override_and_revision() {
     use axum::http::header;
 
