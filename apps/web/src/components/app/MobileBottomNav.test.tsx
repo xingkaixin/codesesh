@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import type { AgentInfo, ApiProjectGroup, BookmarkView } from "@codesesh/contract";
@@ -10,7 +10,10 @@ import {
   type MobileBottomNavModel,
 } from "./MobileBottomNav";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  Object.defineProperty(window, "scrollY", { value: 0, configurable: true, writable: true });
+});
 
 const agents = [{ name: "codex", displayName: "Codex", count: 5 }] as AgentInfo[];
 
@@ -92,7 +95,8 @@ describe("MobileBottomNav", () => {
     expect(screen.getByRole("link", { name: /borderflow/ })).toBeTruthy();
   });
 
-  it("opens the bookmarks tray and closes it when activating Search", () => {
+  it("opens the bookmarks tray and closes it when activating Search", async () => {
+    const onOpenSearch = vi.fn();
     const bookmarkedSessions: BookmarkView[] = [
       {
         reference: { agentName: "codex", sessionId: "s-1" },
@@ -101,12 +105,109 @@ describe("MobileBottomNav", () => {
         display_title: "Pinned review",
       },
     ];
-    renderNav({ bookmarkedSessions });
+    renderNav({ bookmarkedSessions }, createActions({ onOpenSearch }));
 
-    fireEvent.click(screen.getByRole("button", { name: /Bookmarks/ }));
+    const bookmarksTab = screen.getByRole("button", { name: /Bookmarks/ });
+    fireEvent.click(bookmarksTab);
+    expect(screen.getByRole("dialog", { name: "Bookmarks" })).toBeTruthy();
     expect(screen.getByText("Pinned review")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
-    expect(screen.queryByText("Pinned review")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Search", hidden: true }));
+    await waitFor(() => {
+      expect(screen.queryByText("Pinned review")).toBeNull();
+    });
+    expect(onOpenSearch).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).not.toBe(bookmarksTab);
+  });
+
+  it("opens Projects as a dialog, moves focus inside, and returns focus on Escape and Close", async () => {
+    renderNav();
+
+    const projectTab = screen.getByRole("button", { name: "Projects" });
+    fireEvent.click(projectTab);
+
+    const dialog = screen.getByRole("dialog", { name: "Switch project" });
+    expect(dialog).toBeTruthy();
+
+    await waitFor(() => {
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    });
+
+    fireEvent.keyDown(document.activeElement ?? dialog, { key: "Escape" });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Switch project" })).toBeNull();
+      expect(document.activeElement).toBe(projectTab);
+    });
+
+    fireEvent.click(projectTab);
+    const reopenedDialog = screen.getByRole("dialog", { name: "Switch project" });
+    fireEvent.click(within(reopenedDialog).getByRole("button", { name: "Close" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Switch project" })).toBeNull();
+      expect(document.activeElement).toBe(projectTab);
+    });
+  });
+
+  it("switches from Projects to Bookmarks in one click without stealing focus back to Projects", async () => {
+    renderNav();
+
+    const projectTab = screen.getByRole("button", { name: "Projects" });
+    const bookmarksTab = screen.getByRole("button", { name: /Bookmarks/ });
+
+    fireEvent.click(projectTab);
+    expect(screen.getByRole("dialog", { name: "Switch project" })).toBeTruthy();
+
+    fireEvent.click(bookmarksTab);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Switch project" })).toBeNull();
+      const bookmarksDialog = screen.getByRole("dialog", { name: "Bookmarks" });
+      expect(bookmarksDialog.contains(document.activeElement)).toBe(true);
+    });
+  });
+
+  it("keeps nested SessionActionsMenu operable inside Bookmarks without closing the tray", async () => {
+    const onToggleBookmark = vi.fn();
+    const bookmarkedSessions: BookmarkView[] = [
+      {
+        reference: { agentName: "codex", sessionId: "s-1" },
+        bookmarkedAt: 1,
+        availability: "session-unavailable",
+        display_title: "Pinned review",
+      },
+    ];
+    renderNav({ bookmarkedSessions }, createActions({ onToggleBookmark }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Bookmarks/ }));
+    const dialog = screen.getByRole("dialog", { name: "Bookmarks" });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Session options" }));
+    const removeItem = await screen.findByRole("menuitem", { name: "Remove bookmark" });
+    expect(screen.getByRole("dialog", { name: "Bookmarks" })).toBeTruthy();
+
+    fireEvent.click(removeItem);
+    expect(onToggleBookmark).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("dialog", { name: "Bookmarks" })).toBeTruthy();
+  });
+
+  it("exposes folded dock button accessible name starting with its visible label and aria-expanded=false", async () => {
+    Object.defineProperty(document.documentElement, "scrollHeight", {
+      value: 2000,
+      configurable: true,
+    });
+    Object.defineProperty(window, "innerHeight", { value: 800, configurable: true });
+
+    renderNav();
+
+    act(() => {
+      Object.defineProperty(window, "scrollY", { value: 120, configurable: true, writable: true });
+      window.dispatchEvent(new Event("scroll"));
+    });
+
+    const foldedButton = await screen.findByRole("button", { name: /^Dashboard/ });
+    expect(foldedButton.getAttribute("aria-expanded")).toBe("false");
+    expect(foldedButton.getAttribute("aria-label")).toBe("Dashboard, expand navigation");
   });
 });

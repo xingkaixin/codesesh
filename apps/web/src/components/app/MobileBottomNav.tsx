@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import type { ApiProjectGroup, BookmarkView, SessionHead } from "@codesesh/contract";
 import { useLocale } from "../../hooks/useLocale";
@@ -22,8 +22,8 @@ import {
   Folder,
   LayoutDashboard,
   Search,
-  X,
 } from "../ui/icons";
+import { MobileDockTray } from "./MobileDockTray";
 import type { SessionDockOverride } from "./MobileSessionDockContext";
 
 const MOBILE_PROJECT_LIMIT = 8;
@@ -77,11 +77,19 @@ export function MobileBottomNav({
   useLocale();
   const location = useLocation();
   const routeKey = `${location.pathname}?${location.search}`;
+  const useSessionBar = Boolean(sessionDock) && !model.isSearchMode;
   const trayScopeKey = `${routeKey}:${model.isSearchMode ? "1" : "0"}`;
   const [trayState, setTrayState] = useState<{
     scope: string;
     tray: Exclude<OpenTray, null>;
   } | null>(null);
+  const [prevQuickNavOpen, setPrevQuickNavOpen] = useState(quickNavOpen);
+  if (prevQuickNavOpen !== quickNavOpen) {
+    setPrevQuickNavOpen(quickNavOpen);
+    if (!quickNavOpen && trayState !== null) {
+      setTrayState(null);
+    }
+  }
   const openTray: OpenTray = trayState?.scope === trayScopeKey ? trayState.tray : null;
   const setOpenTray = (next: OpenTray | ((current: OpenTray) => OpenTray)) => {
     setTrayState((prev) => {
@@ -91,21 +99,14 @@ export function MobileBottomNav({
     });
   };
   const navRef = useRef<HTMLElement>(null);
+  const projectsTriggerRef = useRef<HTMLButtonElement>(null);
+  const bookmarksTriggerRef = useRef<HTMLButtonElement>(null);
   const isKeyboardOrInputFocused = useCallback(() => {
     const navEl = navRef.current;
     const active = document.activeElement;
     if (!navEl || !(active instanceof HTMLElement) || !navEl.contains(active)) return false;
     return active.matches(":focus-visible, input, textarea, select");
   }, []);
-
-  useEffect(() => {
-    if (!openTray) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setTrayState(null);
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [openTray]);
 
   const activeProject = useMemo(() => {
     if (!model.selectedProjectNavigationId) return undefined;
@@ -123,30 +124,18 @@ export function MobileBottomNav({
     return list;
   }, [model.projects, activeProject]);
 
-  const useSessionBar = Boolean(sessionDock) && !model.isSearchMode;
-  const effectiveTray: OpenTray =
-    useSessionBar && quickNavOpen
+  const effectiveTray: OpenTray = useSessionBar
+    ? quickNavOpen
       ? openTray === "bookmarks"
         ? "bookmarks"
         : "quick-nav"
-      : openTray;
+      : null
+    : openTray;
   const anyTrayOpen = useSessionBar
     ? Boolean(sessionDock?.trayOpen) || quickNavOpen
     : openTray !== null;
   const foldDisabled = anyTrayOpen || Boolean(useSessionBar && sessionDock?.disableFold);
   const { folded, unfold } = useMobileDockFold(foldDisabled, routeKey, isKeyboardOrInputFocused);
-
-  useEffect(() => {
-    if (!quickNavOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setTrayState(null);
-        onCloseQuickNav?.();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [quickNavOpen, onCloseQuickNav]);
 
   const isDashboardActive = !model.isSearchMode && model.viewState.mode === "root";
   const isAllProjectsActive = !model.isSearchMode && model.viewState.mode === "projects";
@@ -195,292 +184,272 @@ export function MobileBottomNav({
         />
       ) : null}
 
-      {useSessionBar && !quickNavOpen ? (
-        sessionDock?.tray
-      ) : effectiveTray === "projects" || effectiveTray === "quick-nav" ? (
-        <section
-          aria-label={effectiveTray === "quick-nav" ? t("Navigation") : t("Switch project")}
-          className="mobile-dock-tray-offset motion-menu fixed z-40 flex max-h-[min(64dvh,480px)] flex-col overflow-hidden rounded-2xl border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-overlay)]"
-        >
-          <div className="flex items-center justify-between border-b border-[var(--console-border)] px-3.5 py-2.5">
-            <span className="text-[13px] font-semibold text-[var(--console-text)]">
-              {effectiveTray === "quick-nav" ? t("Navigation") : t("Switch project")}
-            </span>
+      {useSessionBar ? sessionDock?.tray : null}
+
+      <MobileDockTray
+        open={effectiveTray === "projects" || effectiveTray === "quick-nav"}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setOpenTray(null);
+            onCloseQuickNav?.();
+          }
+        }}
+        title={effectiveTray === "quick-nav" ? t("Navigation") : t("Switch project")}
+        finalFocusRef={useSessionBar ? sessionDock?.quickNavTriggerRef : projectsTriggerRef}
+      >
+        {effectiveTray === "quick-nav" ? (
+          <div className="grid grid-cols-3 gap-1.5 border-b border-[var(--console-border)] bg-[var(--console-surface-muted)]/50 p-2.5">
             <button
               type="button"
-              aria-label={t("Close")}
               onClick={() => {
                 setOpenTray(null);
                 onCloseQuickNav?.();
+                actions.onOpenSearch();
               }}
-              className="inline-flex size-7 items-center justify-center rounded-md text-[var(--console-muted)] motion-press hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)]"
+              className="flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[var(--console-border)] bg-[var(--console-surface)] px-2 text-xs font-medium text-[var(--console-text)] motion-press"
             >
-              <X aria-hidden="true" className="size-4" />
+              <Search aria-hidden="true" className="size-3.5 text-[var(--console-muted)]" />
+              <span>{t("Search")}</span>
             </button>
-          </div>
-
-          {effectiveTray === "quick-nav" ? (
-            <div className="grid grid-cols-3 gap-1.5 border-b border-[var(--console-border)] bg-[var(--console-surface-muted)]/50 p-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setOpenTray(null);
-                  onCloseQuickNav?.();
-                  actions.onOpenSearch();
-                }}
-                className="flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[var(--console-border)] bg-[var(--console-surface)] px-2 text-xs font-medium text-[var(--console-text)] motion-press"
-              >
-                <Search aria-hidden="true" className="size-3.5 text-[var(--console-muted)]" />
-                <span>{t("Search")}</span>
-              </button>
-              <Link
-                to="/"
-                onClick={() => {
-                  setOpenTray(null);
-                  onCloseQuickNav?.();
-                }}
-                className="flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[var(--console-border)] bg-[var(--console-surface)] px-2 text-xs font-medium text-[var(--console-text)] motion-press"
-              >
-                <LayoutDashboard
-                  aria-hidden="true"
-                  className="size-3.5 text-[var(--console-muted)]"
-                />
-                <span>{t("Dashboard")}</span>
-              </Link>
-              <button
-                type="button"
-                onClick={() => setOpenTray("bookmarks")}
-                className="flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[var(--console-border)] bg-[var(--console-surface)] px-2 text-xs font-medium text-[var(--console-text)] motion-press"
-              >
-                <Bookmark aria-hidden="true" className="size-3.5 text-[var(--console-muted)]" />
-                <span>{t("Bookmarks")}</span>
-                {model.bookmarkedSessions.length > 0 ? (
-                  <span className="console-mono text-[10px] text-[var(--brand-ink)]">
-                    {model.bookmarkedSessions.length}
-                  </span>
-                ) : null}
-              </button>
-            </div>
-          ) : null}
-
-          <div className="console-scrollbar overflow-y-auto overscroll-contain">
             <Link
-              to="/projects"
+              to="/"
               onClick={() => {
-                if (model.isSearchMode) actions.onCloseSearch();
                 setOpenTray(null);
                 onCloseQuickNav?.();
               }}
-              aria-current={isAllProjectsActive ? "page" : undefined}
-              className={cn(
-                "flex items-center gap-2.5 border-b border-[var(--console-border)] px-3.5 py-2.5 text-[13px] motion-press",
-                isAllProjectsActive
-                  ? "bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
-                  : "bg-[var(--console-surface-muted)]/60 font-medium text-[var(--console-text)]",
-              )}
+              className="flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[var(--console-border)] bg-[var(--console-surface)] px-2 text-xs font-medium text-[var(--console-text)] motion-press"
             >
-              {isAllProjectsActive ? (
-                <Check aria-hidden="true" className="size-4 shrink-0" />
-              ) : (
-                <Folder aria-hidden="true" className="size-4 shrink-0" />
-              )}
-              <span className="min-w-0 flex-1 truncate">{t("All projects")}</span>
-              <span className="console-mono inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--console-surface)] px-1.5 text-[10.5px] font-semibold text-[var(--console-muted)]">
-                {model.projectCount}
-              </span>
-            </Link>
-
-            <div className="flex items-center justify-between px-3.5 pt-2.5 pb-1 text-[10.5px] font-semibold tracking-wider text-[var(--console-muted)] uppercase">
-              <span>{t("Recent projects")}</span>
-              <span className="console-mono">{t("Sessions")}</span>
-            </div>
-
-            {model.projectsError ? (
-              <ResourceLoadFailure
-                title={t("Couldn't load projects.")}
-                message={model.projectsError}
-                onRetry={actions.onRetryProjects}
-                className="px-3.5 py-2.5"
+              <LayoutDashboard
+                aria-hidden="true"
+                className="size-3.5 text-[var(--console-muted)]"
               />
-            ) : visibleProjects.length === 0 && !model.projectsLoading ? (
-              <p className="px-3.5 py-3 text-xs text-[var(--console-muted)]">
-                {t("No projects found")}
-              </p>
-            ) : (
-              <ul className="divide-y divide-[var(--console-border)]/60 pb-1">
-                {visibleProjects.map((project) => {
-                  const identity = getProjectGroupIdentity(project);
-                  const isSelected =
-                    model.selectedProjectNavigationId === getProjectIdentityKey(identity);
-                  return (
-                    <li key={`${project.identityKind}:${project.identityKey}`}>
-                      <Link
-                        to={getProjectPath(identity)}
-                        onClick={() => {
-                          if (model.isSearchMode) actions.onCloseSearch();
-                          setOpenTray(null);
-                          onCloseQuickNav?.();
-                        }}
-                        aria-current={isSelected ? "page" : undefined}
-                        className={cn(
-                          "flex items-center gap-2.5 px-3.5 py-2.5 text-[13px] motion-press",
-                          isSelected
-                            ? "bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
-                            : "text-[var(--console-text)]",
-                        )}
-                      >
-                        {isSelected ? (
-                          <Check aria-hidden="true" className="size-4 shrink-0" />
-                        ) : (
-                          <Folder
-                            aria-hidden="true"
-                            className="size-4 shrink-0 text-[var(--console-muted)]"
-                          />
-                        )}
-                        <span className="console-mono min-w-0 flex-1 truncate text-[12.5px]">
-                          {project.displayName}
-                        </span>
-                        <span
-                          className={cn(
-                            "console-mono inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[10.5px] font-semibold",
-                            isSelected
-                              ? "bg-[var(--console-surface)] text-[var(--brand-ink)]"
-                              : "bg-[var(--console-surface-muted)] text-[var(--console-muted)]",
-                          )}
-                        >
-                          {project.sessionCount}
-                        </span>
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        </section>
-      ) : effectiveTray === "bookmarks" ? (
-        <section
-          aria-label={t("Bookmarks")}
-          className="mobile-dock-tray-offset motion-menu fixed z-40 flex max-h-[min(62dvh,460px)] flex-col overflow-hidden rounded-2xl border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-overlay)]"
-        >
-          <div className="flex items-center justify-between border-b border-[var(--console-border)] px-3.5 py-2.5">
-            <div className="flex items-center gap-2">
-              <span className="text-[13px] font-semibold text-[var(--console-text)]">
-                {t("Bookmarks")}
-              </span>
+              <span>{t("Dashboard")}</span>
+            </Link>
+            <button
+              type="button"
+              onClick={() => setOpenTray("bookmarks")}
+              className="flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[var(--console-border)] bg-[var(--console-surface)] px-2 text-xs font-medium text-[var(--console-text)] motion-press"
+            >
+              <Bookmark aria-hidden="true" className="size-3.5 text-[var(--console-muted)]" />
+              <span>{t("Bookmarks")}</span>
               {model.bookmarkedSessions.length > 0 ? (
-                <span className="console-mono inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--console-surface-muted)] px-1.5 text-[10.5px] font-semibold text-[var(--console-muted)]">
+                <span className="console-mono text-[10px] text-[var(--brand-ink)]">
                   {model.bookmarkedSessions.length}
                 </span>
               ) : null}
-            </div>
-            <button
-              type="button"
-              aria-label={t("Close")}
-              onClick={() => {
-                setOpenTray(null);
-                onCloseQuickNav?.();
-              }}
-              className="inline-flex size-7 items-center justify-center rounded-md text-[var(--console-muted)] motion-press hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)]"
-            >
-              <X aria-hidden="true" className="size-4" />
             </button>
           </div>
+        ) : null}
 
-          <div className="console-scrollbar overflow-y-auto overscroll-contain">
-            {model.bookmarksError ? (
-              <ResourceLoadFailure
-                title={t("Couldn't load bookmarks.")}
-                message={model.bookmarksError}
-                onRetry={actions.onRetryBookmarks}
-                className="px-3.5 py-2.5"
-              />
-            ) : model.bookmarkedSessions.length === 0 && model.bookmarksLoading ? (
-              <p className="px-3.5 py-3 text-xs text-[var(--console-muted)]">
-                {t("Loading bookmarks...")}
-              </p>
-            ) : model.bookmarkedSessions.length === 0 ? (
-              <p className="px-3.5 py-4 text-center text-xs text-[var(--console-muted)]">
-                {t("No bookmarks yet")}
-              </p>
-            ) : (
-              <ul className="divide-y divide-[var(--console-border)]/60">
-                {model.bookmarkedSessions.map((bookmark) => {
-                  const { reference } = bookmark;
-                  const agent = findAgent(model.agentCatalog, reference.agentName);
-                  const available = bookmark.availability === "available";
-                  const availabilityLabel =
-                    bookmark.availability === "agent-unavailable"
-                      ? t("Agent unavailable")
-                      : t("Session unavailable");
-                  const title = available
-                    ? getSessionDisplayTitle(bookmark.session)
-                    : (bookmark.display_title ?? reference.sessionId);
-                  const subtitle = available
-                    ? (agent?.displayName ?? reference.agentName)
-                    : `${agent?.displayName ?? reference.agentName} · ${availabilityLabel}`;
-                  return (
-                    <li
-                      key={getSessionBookmarkKey(reference)}
-                      className="flex min-h-12 items-center gap-1 pr-2 pl-3.5"
-                    >
-                      {available ? (
-                        <Link
-                          to={getSessionRoutePath(bookmark.session)}
-                          onClick={() => {
-                            setOpenTray(null);
-                            onCloseQuickNav?.();
-                          }}
-                          className="flex min-w-0 flex-1 items-center gap-2.5 py-2.5 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-                        >
-                          {agent?.icon ? (
-                            <AgentIcon
-                              icon={agent.icon}
-                              iconColored={agent.iconColored}
-                              alt=""
-                              className="size-4 shrink-0 object-contain"
-                            />
-                          ) : (
-                            <span aria-hidden="true" className="size-4 shrink-0" />
-                          )}
-                          <span className="flex min-w-0 flex-1 flex-col">
-                            <span className="truncate text-[13px] font-medium text-[var(--console-text)]">
-                              {title}
-                            </span>
-                            <span className="truncate text-[11px] text-[var(--console-muted)]">
-                              {subtitle}
-                            </span>
-                          </span>
-                        </Link>
-                      ) : (
-                        <div className="flex min-w-0 flex-1 items-center gap-2.5 py-2.5 text-[var(--console-muted)]">
-                          <span className="flex min-w-0 flex-1 flex-col">
-                            <span className="truncate text-[13px]">{title}</span>
-                            <span className="truncate text-[11px]">{subtitle}</span>
-                          </span>
-                        </div>
-                      )}
-                      <SessionActionsMenu
-                        bookmarked
-                        onCopyAsMarkdown={
-                          available
-                            ? () => actions.onCopySessionAsMarkdown(bookmark.session)
-                            : undefined
-                        }
-                        onRename={() => {
-                          setOpenTray(null);
-                          actions.onRenameBookmarkedSession(bookmark);
-                        }}
-                        onToggleBookmark={() => actions.onToggleBookmark(bookmark)}
-                      />
-                    </li>
-                  );
-                })}
-              </ul>
+        <div className="console-scrollbar overflow-y-auto overscroll-contain">
+          <Link
+            to="/projects"
+            onClick={() => {
+              if (model.isSearchMode) actions.onCloseSearch();
+              setOpenTray(null);
+              onCloseQuickNav?.();
+            }}
+            aria-current={isAllProjectsActive ? "page" : undefined}
+            className={cn(
+              "flex items-center gap-2.5 border-b border-[var(--console-border)] px-3.5 py-2.5 text-[13px] motion-press",
+              isAllProjectsActive
+                ? "bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
+                : "bg-[var(--console-surface-muted)]/60 font-medium text-[var(--console-text)]",
             )}
+          >
+            {isAllProjectsActive ? (
+              <Check aria-hidden="true" className="size-4 shrink-0" />
+            ) : (
+              <Folder aria-hidden="true" className="size-4 shrink-0" />
+            )}
+            <span className="min-w-0 flex-1 truncate">{t("All projects")}</span>
+            <span className="console-mono inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--console-surface)] px-1.5 text-[10.5px] font-semibold text-[var(--console-muted)]">
+              {model.projectCount}
+            </span>
+          </Link>
+
+          <div className="flex items-center justify-between px-3.5 pt-2.5 pb-1 text-[10.5px] font-semibold tracking-wider text-[var(--console-muted)] uppercase">
+            <span>{t("Recent projects")}</span>
+            <span className="console-mono">{t("Sessions")}</span>
           </div>
-        </section>
-      ) : null}
+
+          {model.projectsError ? (
+            <ResourceLoadFailure
+              title={t("Couldn't load projects.")}
+              message={model.projectsError}
+              onRetry={actions.onRetryProjects}
+              className="px-3.5 py-2.5"
+            />
+          ) : visibleProjects.length === 0 && !model.projectsLoading ? (
+            <p className="px-3.5 py-3 text-xs text-[var(--console-muted)]">
+              {t("No projects found")}
+            </p>
+          ) : (
+            <ul className="divide-y divide-[var(--console-border)]/60 pb-1">
+              {visibleProjects.map((project) => {
+                const identity = getProjectGroupIdentity(project);
+                const isSelected =
+                  model.selectedProjectNavigationId === getProjectIdentityKey(identity);
+                return (
+                  <li key={`${project.identityKind}:${project.identityKey}`}>
+                    <Link
+                      to={getProjectPath(identity)}
+                      onClick={() => {
+                        if (model.isSearchMode) actions.onCloseSearch();
+                        setOpenTray(null);
+                        onCloseQuickNav?.();
+                      }}
+                      aria-current={isSelected ? "page" : undefined}
+                      className={cn(
+                        "flex items-center gap-2.5 px-3.5 py-2.5 text-[13px] motion-press",
+                        isSelected
+                          ? "bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
+                          : "text-[var(--console-text)]",
+                      )}
+                    >
+                      {isSelected ? (
+                        <Check aria-hidden="true" className="size-4 shrink-0" />
+                      ) : (
+                        <Folder
+                          aria-hidden="true"
+                          className="size-4 shrink-0 text-[var(--console-muted)]"
+                        />
+                      )}
+                      <span className="console-mono min-w-0 flex-1 truncate text-[12.5px]">
+                        {project.displayName}
+                      </span>
+                      <span
+                        className={cn(
+                          "console-mono inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[10.5px] font-semibold",
+                          isSelected
+                            ? "bg-[var(--console-surface)] text-[var(--brand-ink)]"
+                            : "bg-[var(--console-surface-muted)] text-[var(--console-muted)]",
+                        )}
+                      >
+                        {project.sessionCount}
+                      </span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </MobileDockTray>
+
+      <MobileDockTray
+        open={effectiveTray === "bookmarks"}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setOpenTray(null);
+            onCloseQuickNav?.();
+          }
+        }}
+        title={t("Bookmarks")}
+        titleBadge={
+          model.bookmarkedSessions.length > 0 ? (
+            <span className="console-mono inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--console-surface-muted)] px-1.5 text-[10.5px] font-semibold text-[var(--console-muted)]">
+              {model.bookmarkedSessions.length}
+            </span>
+          ) : null
+        }
+        finalFocusRef={useSessionBar ? sessionDock?.quickNavTriggerRef : bookmarksTriggerRef}
+        className="max-h-[min(62dvh,460px)]"
+      >
+        <div className="console-scrollbar overflow-y-auto overscroll-contain">
+          {model.bookmarksError ? (
+            <ResourceLoadFailure
+              title={t("Couldn't load bookmarks.")}
+              message={model.bookmarksError}
+              onRetry={actions.onRetryBookmarks}
+              className="px-3.5 py-2.5"
+            />
+          ) : model.bookmarkedSessions.length === 0 && model.bookmarksLoading ? (
+            <p className="px-3.5 py-3 text-xs text-[var(--console-muted)]">
+              {t("Loading bookmarks...")}
+            </p>
+          ) : model.bookmarkedSessions.length === 0 ? (
+            <p className="px-3.5 py-4 text-center text-xs text-[var(--console-muted)]">
+              {t("No bookmarks yet")}
+            </p>
+          ) : (
+            <ul className="divide-y divide-[var(--console-border)]/60">
+              {model.bookmarkedSessions.map((bookmark) => {
+                const { reference } = bookmark;
+                const agent = findAgent(model.agentCatalog, reference.agentName);
+                const available = bookmark.availability === "available";
+                const availabilityLabel =
+                  bookmark.availability === "agent-unavailable"
+                    ? t("Agent unavailable")
+                    : t("Session unavailable");
+                const title = available
+                  ? getSessionDisplayTitle(bookmark.session)
+                  : (bookmark.display_title ?? reference.sessionId);
+                const subtitle = available
+                  ? (agent?.displayName ?? reference.agentName)
+                  : `${agent?.displayName ?? reference.agentName} · ${availabilityLabel}`;
+                return (
+                  <li
+                    key={getSessionBookmarkKey(reference)}
+                    className="flex min-h-12 items-center gap-1 pr-2 pl-3.5"
+                  >
+                    {available ? (
+                      <Link
+                        to={getSessionRoutePath(bookmark.session)}
+                        onClick={() => {
+                          setOpenTray(null);
+                          onCloseQuickNav?.();
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2.5 py-2.5 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+                      >
+                        {agent?.icon ? (
+                          <AgentIcon
+                            icon={agent.icon}
+                            iconColored={agent.iconColored}
+                            alt=""
+                            className="size-4 shrink-0 object-contain"
+                          />
+                        ) : (
+                          <span aria-hidden="true" className="size-4 shrink-0" />
+                        )}
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate text-[13px] font-medium text-[var(--console-text)]">
+                            {title}
+                          </span>
+                          <span className="truncate text-[11px] text-[var(--console-muted)]">
+                            {subtitle}
+                          </span>
+                        </span>
+                      </Link>
+                    ) : (
+                      <div className="flex min-w-0 flex-1 items-center gap-2.5 py-2.5 text-[var(--console-muted)]">
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate text-[13px]">{title}</span>
+                          <span className="truncate text-[11px]">{subtitle}</span>
+                        </span>
+                      </div>
+                    )}
+                    <SessionActionsMenu
+                      bookmarked
+                      onCopyAsMarkdown={
+                        available
+                          ? () => actions.onCopySessionAsMarkdown(bookmark.session)
+                          : undefined
+                      }
+                      onRename={() => {
+                        setOpenTray(null);
+                        onCloseQuickNav?.();
+                        actions.onRenameBookmarkedSession(bookmark);
+                      }}
+                      onToggleBookmark={() => actions.onToggleBookmark(bookmark)}
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </MobileDockTray>
 
       <nav
         ref={navRef}
@@ -499,7 +468,8 @@ export function MobileBottomNav({
           <button
             type="button"
             onClick={unfold}
-            aria-label={t("Expand navigation")}
+            aria-expanded={false}
+            aria-label={t("{0}, expand navigation", [foldedSummary.label])}
             className="mobile-dock-surface mobile-dock-folded pointer-events-auto inline-flex max-w-[220px] min-w-[110px] items-center justify-center gap-2 rounded-full px-4 text-xs font-semibold text-[var(--brand-ink)] motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
           >
             {foldedSummary.icon}
@@ -559,6 +529,7 @@ export function MobileBottomNav({
             </Link>
 
             <button
+              ref={projectsTriggerRef}
               type="button"
               aria-expanded={openTray === "projects"}
               aria-haspopup="dialog"
@@ -584,6 +555,7 @@ export function MobileBottomNav({
             </button>
 
             <button
+              ref={bookmarksTriggerRef}
               type="button"
               aria-expanded={openTray === "bookmarks"}
               aria-haspopup="dialog"
