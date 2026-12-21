@@ -628,6 +628,7 @@ pub(super) fn resolve_dashboard_window(
 ) -> Result<DashboardWindow, String> {
     let zone = query
         .optional("timeZone")
+        .or_else(|| query.optional("tz"))
         .map(str::to_owned)
         .unwrap_or_else(|| iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".into()));
     let (base_from, base_to) = query.window(options)?;
@@ -918,6 +919,162 @@ pub async fn dashboard(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Failed to load dashboard",
         ),
+    }
+}
+
+pub(super) async fn load_dashboard_data(
+    state: &State,
+    query: &Params,
+) -> Result<Box<codesesh_core::wire::DashboardData>, Response> {
+    let project = query
+        .project()
+        .map_err(|e| error(StatusCode::BAD_REQUEST, &e))?;
+    let DashboardWindow {
+        from,
+        to,
+        base_to,
+        days,
+        zone,
+    } = resolve_dashboard_window(query, &state.options)
+        .map_err(|e| error(StatusCode::BAD_REQUEST, &e))?;
+    let compare = from.and_then(|from| {
+        zone.add_days(from, -days)
+            .map(|previous| (previous, from - 1.0))
+    });
+    let scope = analytics::DashboardScope {
+        agent: query.optional("agent").map(str::to_lowercase),
+        project_kind: project.map(|(kind, _)| kind.to_owned()),
+        project_key: project.map(|(_, key)| key.to_owned()),
+    };
+    let names = state.options.enabled_agents.clone();
+    let query_scope = state.scope(query.optional("sourceNodeId"));
+    let unfiltered_snapshot = state.all_agents_enabled
+        && state.query_scope.project_scope.is_none()
+        && query_scope.source_node_id.is_none();
+    let cache = state.dashboard_cache.clone();
+    let all_facts_cache = state.all_facts_cache.clone();
+    let published = state.runtime.snapshot_view();
+    let cache_to = base_to.unwrap_or_else(|| zone.start_of_day(to));
+    let key = json!([
+        "dashboard",
+        query_scope.source_node_id,
+        scope.agent,
+        scope.project_kind,
+        scope.project_key,
+        from,
+        cache_to,
+        compare,
+        days,
+        zone.name()
+    ]);
+    let (aliases, _) = state.aliases_with_fingerprint().await;
+    let result = state
+        .runtime
+        .read(move |conn| {
+            let revision =
+                conn.query_row(ANALYTICS_REVISION_QUERY, [], |row| row.get::<_, i64>(0))?;
+            let value = cached_catalog(&cache, revision, key, || {
+                let info = agent_info_map();
+                let value = if published.analytics_revision == revision && unfiltered_snapshot {
+                    let tree_index = published.tree_index();
+                    let effective_from = compare.map(|(f, _)| f).or(from);
+                    let preloaded = if effective_from.is_none() {
+                        Some(cached_catalog(
+                            &all_facts_cache,
+                            revision,
+                            json!(published.revision),
+                            || {
+                                Ok(Arc::new(analytics::load_compact_all_cost_facts(
+                                    conn,
+                                    &published.heads,
+                                    tree_index,
+                                )?))
+                            },
+                        )?)
+                    } else {
+                        all_facts_cache
+                            .lock()
+                            .ok()
+                            .and_then(|mut guard| guard.get(revision, &json!(published.revision)))
+                    };
+                    let (value, _, _) = analytics::dashboard_response_for_snapshot(
+                        conn,
+                        &published.heads,
+                        tree_index,
+                        &analytics::DashboardResponseOptions {
+                            aggregate: analytics::DashboardOptions {
+                                by_agent_names: &names,
+                                scope: &scope,
+                                from,
+                                to,
+                                agent_info: Some(info),
+                                compare,
+                                cost_facts: None,
+                                time_zone: &zone,
+                            },
+                            days,
+                            query_scope: Some(query_scope),
+                        },
+                        preloaded.as_deref(),
+                    )?;
+                    value
+                } else {
+                    let owned_heads;
+                    let sessions: Vec<&codesesh_core::model::SessionHead> =
+                        if published.analytics_revision == revision {
+                            published
+                                .heads
+                                .iter()
+                                .map(Arc::as_ref)
+                                .filter(|s| super::matches_scope(s, &query_scope))
+                                .collect()
+                        } else {
+                            owned_heads = codesesh_core::storage::snapshot_from_connection(conn)?;
+                            owned_heads
+                                .iter()
+                                .filter(|s| super::matches_scope(s, &query_scope))
+                                .collect()
+                        };
+                    let (value, _) = analytics::dashboard_response_refs(
+                        conn,
+                        &sessions,
+                        &analytics::DashboardResponseOptions {
+                            aggregate: analytics::DashboardOptions {
+                                by_agent_names: &names,
+                                scope: &scope,
+                                from,
+                                to,
+                                agent_info: Some(info),
+                                compare,
+                                cost_facts: None,
+                                time_zone: &zone,
+                            },
+                            days,
+                            query_scope: Some(query_scope),
+                        },
+                    )?;
+                    value
+                };
+                Ok(value)
+            })?;
+            Ok(Box::new(value))
+        })
+        .await;
+    match result {
+        Ok(mut value) => {
+            value.window.to = to;
+            for row in &mut value.aggregate.recent_sessions {
+                decorate_wire(&mut row.session, &aliases);
+            }
+            for row in &mut value.recent_file_activities {
+                decorate_wire(&mut row.session, &aliases);
+            }
+            Ok(value)
+        }
+        Err(_) => Err(error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to load dashboard",
+        )),
     }
 }
 fn count_days(zone: &analytics::DashboardTimeZone, from: f64, to: f64) -> i64 {

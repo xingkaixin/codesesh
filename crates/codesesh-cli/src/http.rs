@@ -3,6 +3,7 @@ mod compression;
 mod etag;
 mod event_buffer;
 mod events;
+mod export;
 mod logs;
 mod params;
 mod pricing;
@@ -337,6 +338,7 @@ pub fn router(state: Arc<State>) -> Router {
         .route("/api/search", get(search::search))
         .route("/api/file-activity", get(search::file_activity))
         .route("/api/dashboard", get(catalog::dashboard))
+        .route("/api/export", get(export::export))
         .route("/api/pricing/unmatched", get(pricing::unmatched))
         .route("/api/pricing/models", get(pricing::models))
         .route("/api/pricing/refresh", post(pricing::refresh))

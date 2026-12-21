@@ -49,8 +49,12 @@ pub async fn guard(
                     | "costMin"
                     | "cursor"
                     | "cwd"
+                    | "dataset"
                     | "days"
+                    | "file"
                     | "fileActivity"
+                    | "fileKind"
+                    | "format"
                     | "from"
                     | "kind"
                     | "limit"
@@ -64,8 +68,10 @@ pub async fn guard(
                     | "sessionId"
                     | "sourceNodeId"
                     | "tag"
+                    | "timeZone"
                     | "to"
                     | "tool"
+                    | "tz"
             )
         })
         .collect();

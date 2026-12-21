@@ -677,6 +677,7 @@ export default function App() {
         projectOptions: search.projectOptions,
         projectDisplayNames: search.projectDisplayNames,
         filters: search.searchFilters,
+        timeWindow,
         onChangeFilters: search.setSearchFilters,
         onClose: search.closeSearch,
         onRetry: search.retrySearch,

@@ -27,6 +27,31 @@ import type {
   UpsertPricingOverrideRequest,
 } from "@codesesh/contract";
 import type { RemoteAccess } from "./remote-access";
+import { downloadBlob, parseContentDispositionFilename } from "./download";
+
+export type ExportFormat = "csv" | "json";
+
+export type ExportDataset = "dashboard" | "sessions" | "search";
+
+export interface ExportRequest {
+  dataset: ExportDataset;
+  format: ExportFormat;
+  window?: AppConfig["window"] | null;
+  timeZone?: string;
+  sourceNodeId?: string;
+  agent?: string;
+  project?: string;
+  projectKind?: ProjectIdentityKind;
+  projectKey?: string;
+  cwd?: string;
+  query?: string;
+  tag?: SmartTag;
+  tool?: string;
+  file?: string;
+  fileKind?: FileActivityKind;
+  costMin?: number;
+  costMax?: number;
+}
 
 export interface SearchRequestOptions {
   sourceNodeId?: string;
@@ -428,6 +453,65 @@ export function createApiClient(access: RemoteAccess) {
     return fetchJson(`/api/search?${params}`, fetchOptions);
   }
 
+  async function exportDataset(
+    request: ExportRequest,
+    fetchOptions?: FetchOptions,
+  ): Promise<{ filename: string }> {
+    const params = new URLSearchParams();
+    params.set("dataset", request.dataset);
+    params.set("format", request.format);
+    if (request.window?.days === 0) {
+      params.set("days", "0");
+    } else if (request.window?.from != null) {
+      appendTimeWindow(params, request.window);
+    } else {
+      if (request.window?.to != null) {
+        params.set("to", new Date(request.window.to).toISOString());
+      }
+      if (request.window?.days != null) {
+        params.set("days", String(request.window.days));
+      }
+    }
+    if (request.dataset === "dashboard") {
+      params.set("tz", request.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
+    } else if (request.timeZone) {
+      params.set("tz", request.timeZone);
+    }
+    if (request.sourceNodeId) params.set("sourceNodeId", request.sourceNodeId);
+    if (request.agent) params.set("agent", request.agent);
+    if (request.project) params.set("project", request.project);
+    if (request.projectKind) params.set("projectKind", request.projectKind);
+    if (request.projectKey) params.set("projectKey", request.projectKey);
+    if (request.cwd) params.set("cwd", request.cwd);
+    if (request.query) params.set("q", request.query);
+    if (request.tag) params.set("tag", request.tag);
+    if (request.tool) params.set("tool", request.tool);
+    if (request.file) params.set("file", request.file);
+    if (request.fileKind) params.set("fileKind", request.fileKind);
+    if (request.costMin != null) params.set("costMin", String(request.costMin));
+    if (request.costMax != null) params.set("costMax", String(request.costMax));
+
+    const path = `/api/export?${params}`;
+    const res = await fetch(path, access.authorize(fetchOptions));
+    if (!res.ok) {
+      throw new ApiRequestError(`GET ${path} failed: ${res.status} ${res.statusText}`, res.status);
+    }
+    const blob = await res.blob();
+    const fallbackTimestamp = new Date()
+      .toISOString()
+      .replace(/[-:]/g, "")
+      .replace(/\.\d+Z$/, "")
+      .replace("T", "-");
+    const filename =
+      parseContentDispositionFilename(res.headers?.get("content-disposition") ?? null) ??
+      `codesesh-${request.dataset}-${fallbackTimestamp}.${request.format}`;
+    const downloaded = downloadBlob(filename, blob);
+    if (!downloaded) {
+      throw new Error("Browser download is unavailable");
+    }
+    return { filename };
+  }
+
   async function fetchBookmarks(options?: FetchOptions): Promise<{ bookmarks: BookmarkView[] }> {
     return fetchJson("/api/bookmarks", options);
   }
@@ -561,6 +645,7 @@ export function createApiClient(access: RemoteAccess) {
     fetchSessionMatches,
     fetchDashboard,
     fetchSearchResults,
+    exportDataset,
     fetchBookmarks,
     upsertBookmark,
     importBookmarks,

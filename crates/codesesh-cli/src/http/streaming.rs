@@ -95,7 +95,43 @@ where
         .unwrap()
 }
 
-struct ChunkWriter {
+pub(super) fn stream_attachment<F>(
+    content_type: &'static str,
+    filename: &str,
+    write_fn: F,
+) -> Response
+where
+    F: FnOnce(&mut ChunkWriter) -> io::Result<()> + Send + 'static,
+{
+    let stream = async_stream::stream! {
+        let (sender, mut receiver) = mpsc::channel(BUFFERED_CHUNKS);
+        let worker = tokio::task::spawn_blocking(move || {
+            let mut writer = ChunkWriter {
+                sender,
+                buffer: Vec::with_capacity(CHUNK_BYTES),
+            };
+            if let Err(error) = write_fn(&mut writer).and_then(|()| writer.flush()) {
+                let _ = writer.sender.blocking_send(Err(error));
+            }
+        });
+        while let Some(chunk) = receiver.recv().await {
+            yield chunk;
+        }
+        if let Err(error) = worker.await {
+            yield Err(io::Error::other(error));
+        }
+    };
+    let disposition = format!("attachment; filename=\"{filename}\"");
+    let mut builder = Response::builder()
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store");
+    if let Ok(value) = HeaderValue::from_str(&disposition) {
+        builder = builder.header(header::CONTENT_DISPOSITION, value);
+    }
+    builder.body(Body::from_stream(stream)).unwrap()
+}
+
+pub(super) struct ChunkWriter {
     sender: mpsc::Sender<io::Result<Bytes>>,
     buffer: Vec<u8>,
 }

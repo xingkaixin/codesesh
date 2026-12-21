@@ -6,9 +6,11 @@ interface ClientTelemetryData {
   agents?: number;
   base_duration_ms?: number;
   commit_time_ms?: number;
+  dataset?: string;
   duration_ms?: number;
   error_name?: string;
   error_status?: number;
+  format?: string;
   messages?: number;
   mode?: string;
   operation_id?: string;

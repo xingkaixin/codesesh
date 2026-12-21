@@ -1,5 +1,12 @@
 export { ApiRequestError } from "./api-client";
-export type { DashboardFilters, ProjectSort, SearchRequestOptions } from "./api-client";
+export type {
+  DashboardFilters,
+  ExportDataset,
+  ExportFormat,
+  ExportRequest,
+  ProjectSort,
+  SearchRequestOptions,
+} from "./api-client";
 
 import { createApiClient } from "./api-client";
 import { createClientTelemetry } from "./client-telemetry";
@@ -29,6 +36,7 @@ export const {
   fetchSessionMatches,
   fetchDashboard,
   fetchSearchResults,
+  exportDataset,
   fetchBookmarks,
   upsertBookmark,
   importBookmarks,

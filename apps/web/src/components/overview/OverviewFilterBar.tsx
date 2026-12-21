@@ -31,6 +31,7 @@ export function OverviewFilterBar({
   window,
   rangePreset,
   sourcePicker,
+  exportControl,
 }: {
   agent?: string;
   onAgentChange?: (agent?: string) => void;
@@ -39,6 +40,7 @@ export function OverviewFilterBar({
   window: TimeWindow | null;
   rangePreset: TimeWindowPreset | null;
   sourcePicker?: ReactNode;
+  exportControl?: ReactNode;
 }) {
   useLocale();
 
@@ -78,6 +80,7 @@ export function OverviewFilterBar({
             ))}
           </NativeSelect>
         ) : null}
+        {exportControl}
       </div>
     </div>
   );

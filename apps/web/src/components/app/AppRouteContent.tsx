@@ -125,6 +125,7 @@ interface SearchContentModel {
   projectOptions: SearchProjectOption[];
   projectDisplayNames?: ReadonlyMap<string, string>;
   filters: SearchFilterState;
+  timeWindow?: AppConfig["window"] | null;
   onChangeFilters: (next: SetStateAction<SearchFilterState>, draftQuery?: string) => void;
   onClose: () => void;
   onRetry: () => void;
@@ -277,6 +278,7 @@ function SearchRouteContent({
           projects={search.projectOptions}
           projectDisplayNames={search.projectDisplayNames}
           filters={search.filters}
+          timeWindow={search.timeWindow}
           onChangeFilters={handleChangeFilters}
           onRetry={search.onRetry}
           selectedIndex={search.selectedIndex}

@@ -93,7 +93,7 @@ fn decode_cursor(raw: &str) -> Option<SessionCursor> {
     Some(cursor)
 }
 
-async fn filter_live_shared(
+pub(super) async fn filter_live_shared(
     state: &State,
     snapshot: &codesesh_core::runtime::SnapshotView,
     aliases: &HashMap<SessionReference, String>,

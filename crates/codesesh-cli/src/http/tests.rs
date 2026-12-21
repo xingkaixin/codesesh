@@ -2832,3 +2832,318 @@ async fn state_store_read_fallbacks_when_unavailable_or_poisoned() {
 
     runtime.shutdown().await.unwrap();
 }
+
+async fn request_raw(
+    app: &Router,
+    method: Method,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "localhost:4521");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let response = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let resp_headers = response.headers().clone();
+    let bytes = to_bytes(response.into_body(), 8 * 1024 * 1024)
+        .await
+        .unwrap();
+    (status, resp_headers, bytes.to_vec())
+}
+
+#[tokio::test]
+async fn export_enforces_auth_and_validates_query_params() {
+    let (app, runtime, _dir) = app().await;
+    let auth = [("authorization", "Bearer secret")];
+
+    // Missing token -> 401
+    let (status, _, _) = request_raw(
+        &app,
+        Method::GET,
+        "/api/export?dataset=sessions&format=csv",
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Invalid format -> 400
+    let (status, _, _) = request_raw(
+        &app,
+        Method::GET,
+        "/api/export?dataset=sessions&format=xml",
+        &auth,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Invalid dataset -> 400
+    let (status, _, _) = request_raw(
+        &app,
+        Method::GET,
+        "/api/export?dataset=unknown&format=csv",
+        &auth,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn export_sessions_and_dashboard_match_filters_and_neutralize_csv_formulas() {
+    use codesesh_core::{
+        agents::{ParsedSession, parse_codex},
+        pricing::Pricing,
+        storage::Cache,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut sessions = Vec::new();
+    for (idx, (node, title, cost)) in [
+        ("local", "=SUM(A1:A2), \"quoted\"", 2.5),
+        ("worker-a", "Remote session +1", 4.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = dir.path().join(format!("rollout-{idx}.jsonl"));
+        std::fs::write(
+            &source,
+            format!(
+                concat!(
+                    "{{\"timestamp\":\"2026-09-01T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{{\"cwd\":\"/fixture/app\"}}}}\n",
+                    "{{\"timestamp\":\"2026-09-01T10:00:01Z\",\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"text\":\"{title}\"}}]}}}}\n"
+                ),
+                title = title.replace('"', "\\\"")
+            ),
+        )
+        .unwrap();
+        let mut data = parse_codex(&source, &Default::default(), &Pricing::bundled())
+            .unwrap()
+            .unwrap();
+        data.head.reference.source_node_id = node.into();
+        data.head.reference.session_id = format!("sess-{idx}");
+        data.head.title = title.into();
+        data.head.stats.total_cost = cost;
+        data.head.stats.total_input_tokens = 100.0;
+        data.head.stats.total_output_tokens = 50.0;
+        data.head.stats.total_tokens = Some(150.0);
+        sessions.push(ParsedSession {
+            head: data.head.clone(),
+            detail: data,
+            source,
+        });
+    }
+
+    let db_path = dir.path().join("cache.db");
+    let mut external = Cache::open(Some(&db_path)).unwrap();
+    external.publish(&mut sessions).unwrap();
+    let runtime = Runtime::start(db_path, vec![], 1).await.unwrap();
+    runtime
+        .hub_control(|cache| cache.initialize_hub("fixture-hub"))
+        .await
+        .unwrap();
+
+    let state = Arc::new(
+        State::new(
+            runtime.clone(),
+            codesesh_core::pricing::PricingController::load(dir.path()),
+            Some(StateStore::memory().unwrap()),
+            Options {
+                token: Some("secret".into()),
+                hosts: vec!["127.0.0.1".into()],
+                port: 4521,
+                tls: false,
+                trust_proxy: false,
+                public_origin: None,
+                loopback_authority: true,
+                default_from: None,
+                default_to: None,
+                default_days: Some(0),
+                enabled_agents: vec!["codex".into()],
+                cwd: None,
+            },
+        )
+        .with_hub(),
+    );
+    let app = router(state);
+    let auth = [("authorization", "Bearer secret")];
+
+    // 1. Sessions CSV export (all nodes) verifies headers and RFC 4180 + formula neutralization
+    let (status, headers, bytes) = request_raw(
+        &app,
+        Method::GET,
+        "/api/export?dataset=sessions&format=csv",
+        &auth,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "text/csv; charset=utf-8");
+    let disposition = headers["content-disposition"].to_str().unwrap();
+    assert!(disposition.starts_with("attachment; filename=\"codesesh-sessions-"));
+    assert!(disposition.ends_with(".csv\""));
+    let csv = String::from_utf8(bytes).unwrap();
+    assert!(csv.contains("\"'=SUM(A1:A2), \"\"quoted\"\"\""));
+    assert_eq!(csv.lines().count(), 3); // header + 2 rows
+
+    // 2. Sessions JSON export scoped to Hub worker-a
+    let (status, headers, bytes) = request_raw(
+        &app,
+        Method::GET,
+        "/api/export?dataset=sessions&format=json&sourceNodeId=worker-a",
+        &auth,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "application/json; charset=utf-8");
+    let json_body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json_body["dataset"], "sessions");
+    assert_eq!(json_body["count"], 1);
+    assert_eq!(json_body["sessions"][0]["sourceNodeId"], "worker-a");
+    assert_eq!(json_body["sessions"][0]["sessionId"], "sess-1");
+
+    // 3. Dashboard JSON export matches /api/dashboard for the same scope
+    let (dash_status, dash_body) = request(
+        &app,
+        Method::GET,
+        "/api/dashboard?days=0&sourceNodeId=worker-a&timeZone=UTC",
+        &auth,
+        "",
+    )
+    .await;
+    assert_eq!(dash_status, StatusCode::OK);
+    let (exp_status, exp_headers, exp_bytes) = request_raw(
+        &app,
+        Method::GET,
+        "/api/export?dataset=dashboard&format=json&days=0&sourceNodeId=worker-a&tz=UTC",
+        &auth,
+    )
+    .await;
+    assert_eq!(exp_status, StatusCode::OK);
+    assert!(
+        exp_headers["content-disposition"]
+            .to_str()
+            .unwrap()
+            .contains("codesesh-dashboard-")
+    );
+    let exp_dash: Value = serde_json::from_slice(&exp_bytes).unwrap();
+    assert_eq!(
+        exp_dash["totals"]["sessions"],
+        dash_body["totals"]["sessions"]
+    );
+    assert_eq!(exp_dash["totals"]["tokens"], dash_body["totals"]["tokens"]);
+    assert_eq!(exp_dash["totals"]["cost"], dash_body["totals"]["cost"]);
+
+    // 4. Dashboard CSV export contains summary, daily_activity, and per_agent rows
+    let (csv_status, _, csv_bytes) = request_raw(
+        &app,
+        Method::GET,
+        "/api/export?dataset=dashboard&format=csv&days=0&tz=UTC",
+        &auth,
+    )
+    .await;
+    assert_eq!(csv_status, StatusCode::OK);
+    let dash_csv = String::from_utf8(csv_bytes).unwrap();
+    assert!(dash_csv.starts_with("section,key,label,date,sessions,messages,tokens"));
+    assert!(dash_csv.contains("summary,totals,Totals,"));
+    assert!(dash_csv.contains("daily_activity,"));
+    assert!(dash_csv.contains("per_agent,codex,"));
+
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn export_search_bypasses_100_row_cap_with_query_and_cost_filter() {
+    use codesesh_core::{
+        agents::{ParsedSession, parse_codex},
+        pricing::Pricing,
+        storage::Cache,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut sessions = Vec::with_capacity(125);
+    for idx in 0..125usize {
+        let source = dir.path().join(format!("rollout-bulk-{idx}.jsonl"));
+        std::fs::write(
+            &source,
+            format!(
+                concat!(
+                    "{{\"timestamp\":\"2026-09-01T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{{\"cwd\":\"/fixture/bulk\"}}}}\n",
+                    "{{\"timestamp\":\"2026-09-01T10:00:01Z\",\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"text\":\"Needle export batch item {idx}\"}}]}}}}\n"
+                ),
+                idx = idx,
+            ),
+        )
+        .unwrap();
+        let mut data = parse_codex(&source, &Default::default(), &Pricing::bundled())
+            .unwrap()
+            .unwrap();
+        data.head.reference.session_id = format!("bulk-{idx:03}");
+        data.head.title = format!("Needle export batch item {idx}");
+        // 115 sessions have cost >= 2.0; 10 sessions have cost 0.5
+        data.head.stats.total_cost = if idx < 115 { 2.5 } else { 0.5 };
+        sessions.push(ParsedSession {
+            head: data.head.clone(),
+            detail: data,
+            source,
+        });
+    }
+
+    let db_path = dir.path().join("cache.db");
+    let mut external = Cache::open(Some(&db_path)).unwrap();
+    external.publish(&mut sessions).unwrap();
+    let runtime = Runtime::start(db_path, vec![], 1).await.unwrap();
+    let state = Arc::new(State::new(
+        runtime.clone(),
+        codesesh_core::pricing::PricingController::load(dir.path()),
+        Some(StateStore::memory().unwrap()),
+        Options {
+            token: Some("secret".into()),
+            hosts: vec!["127.0.0.1".into()],
+            port: 4521,
+            tls: false,
+            trust_proxy: false,
+            public_origin: None,
+            loopback_authority: true,
+            default_from: None,
+            default_to: None,
+            default_days: Some(0),
+            enabled_agents: vec!["codex".into()],
+            cwd: None,
+        },
+    ));
+    let app = router(state);
+    let auth = [("authorization", "Bearer secret")];
+
+    // Regular /api/search caps at 100
+    let (search_status, search_body) = request(
+        &app,
+        Method::GET,
+        "/api/search?q=Needle&costMin=2&limit=100",
+        &auth,
+        "",
+    )
+    .await;
+    assert_eq!(search_status, StatusCode::OK);
+    assert_eq!(search_body["results"].as_array().unwrap().len(), 100);
+
+    // /api/export?dataset=search returns all 115 matching sessions
+    let (exp_status, _, csv_bytes) = request_raw(
+        &app,
+        Method::GET,
+        "/api/export?dataset=search&format=csv&q=Needle&costMin=2",
+        &auth,
+    )
+    .await;
+    assert_eq!(exp_status, StatusCode::OK);
+    let csv = String::from_utf8(csv_bytes).unwrap();
+    assert_eq!(csv.lines().count(), 116); // 1 header + 115 rows
+
+    runtime.shutdown().await.unwrap();
+}

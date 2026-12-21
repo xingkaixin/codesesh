@@ -1,4 +1,5 @@
 import { SourceFilter } from "../nodes/SourceFilter";
+import { ExportMenu } from "../ExportMenu";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
 /**
@@ -131,15 +132,25 @@ export function OverviewScreen({
 
   const filters: DashboardFilters = { project, agent, sourceNodeId };
   const { dashboard, error, retry } = useDashboard(window, filters);
+  const exportControl = (
+    <ExportMenu
+      dataset="dashboard"
+      window={window}
+      project={project}
+      agent={agent}
+      sourceNodeId={sourceNodeId}
+    />
+  );
 
   return (
     <div data-testid="dashboard" className="mx-auto flex max-w-6xl flex-col gap-5">
       {project ? (
-        onSourceNodeChange ? null : (
-          <div className="flex flex-wrap items-center justify-end gap-2 empty:hidden">
+        <div className="flex flex-wrap items-center justify-end gap-2 empty:hidden">
+          {onSourceNodeChange ? null : (
             <SourceFilter value={sourceNodeId} onChange={handleSourceNodeChange} />
-          </div>
-        )
+          )}
+          {exportControl}
+        </div>
       ) : (
         <OverviewFilterBar
           agent={agent}
@@ -149,6 +160,7 @@ export function OverviewScreen({
           window={window}
           rangePreset={rangePreset}
           sourcePicker={<SourceFilter value={sourceNodeId} onChange={handleSourceNodeChange} />}
+          exportControl={exportControl}
         />
       )}
 

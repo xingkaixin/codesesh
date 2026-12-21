@@ -1,9 +1,11 @@
 import {
   getSessionReferenceKey,
   type AgentInfo,
+  type AppConfig,
   type SearchResult,
   type SourceNode,
 } from "@codesesh/contract";
+import { ExportMenu } from "../ExportMenu";
 import { useNodes } from "../../hooks/useNodes";
 import { SourceBadge, sourceName } from "../nodes/SourceBadge";
 import { useLocale } from "../../hooks/useLocale";
@@ -247,6 +249,7 @@ export function SearchResultsPanel({
   projects,
   projectDisplayNames,
   filters,
+  timeWindow,
   filtersOpen = false,
   filtersId,
   onChangeFilters,
@@ -263,6 +266,7 @@ export function SearchResultsPanel({
   projects: SearchProjectOption[];
   projectDisplayNames?: ReadonlyMap<string, string>;
   filters: SearchFilterState;
+  timeWindow?: AppConfig["window"] | null;
   filtersOpen?: boolean;
   filtersId?: string;
   onChangeFilters: Dispatch<SetStateAction<SearchFilterState>>;
@@ -405,10 +409,18 @@ export function SearchResultsPanel({
               ? t('{0} matches for "{1}"', [results.length, query])
               : t("{0} sessions", [results.length])}
           </span>
-          <span className="pointer-fine-only items-center gap-1.5 text-[var(--console-muted)]">
-            <Kbd>J</Kbd>
-            <Kbd>K</Kbd> {t("Move")} <Kbd>Enter</Kbd> {t("Open")}
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="pointer-fine-only items-center gap-1.5 text-[var(--console-muted)]">
+              <Kbd>J</Kbd>
+              <Kbd>K</Kbd> {t("Move")} <Kbd>Enter</Kbd> {t("Open")}
+            </span>
+            <ExportMenu
+              dataset="search"
+              query={query}
+              searchFilters={filters}
+              window={timeWindow}
+            />
+          </div>
         </div>
         {results.length === SEARCH_RESULT_LIMIT ? (
           <p role="status" className="text-xs leading-5 text-[var(--console-muted)]">

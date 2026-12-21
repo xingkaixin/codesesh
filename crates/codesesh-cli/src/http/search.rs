@@ -12,35 +12,21 @@ use codesesh_core::{
 use serde_json::json;
 use std::{collections::HashSet, sync::Arc};
 
-pub async fn search(
-    AxumState(state): AxumState<Arc<State>>,
-    RawQuery(raw): RawQuery,
-    headers: HeaderMap,
-) -> Response {
-    let params = Params::new(raw.as_deref());
-    let limit = match params.limit(50, 100) {
-        Ok(v) => v,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e),
-    };
-    let project = match params.project() {
-        Ok(v) => v,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e),
-    };
-    let (from, to) = match params.window(&state.options) {
-        Ok(v) => v,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e),
-    };
-    if params.get("agent").is_some_and(|a| !state.known(a)) {
-        return Json(json!({"results":[]})).into_response();
-    }
-    let query = params.get("q").unwrap_or("").trim().to_owned();
+fn build_search_options(
+    state: &State,
+    params: &Params,
+    project: Option<(&str, &str)>,
+    from: Option<f64>,
+    to: Option<f64>,
+    limit: usize,
+) -> SearchOptions {
     let num = |key| {
         params
             .optional(key)
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|v| v.is_finite())
     };
-    let options = SearchOptions {
+    SearchOptions {
         agent: params.get("agent").map(|v| v.trim().to_lowercase()),
         project: params.optional("project").map(str::to_owned),
         project_kind: project.map(|(k, _)| k.to_owned()),
@@ -88,7 +74,152 @@ pub async fn search(
         to,
         limit: Some(limit),
         ..Default::default()
+    }
+}
+
+pub(super) async fn execute_search_for_export(
+    state: &State,
+    params: &Params,
+) -> Result<Vec<codesesh_core::model::SessionHead>, Response> {
+    let project = params
+        .project()
+        .map_err(|e| error(StatusCode::BAD_REQUEST, &e))?;
+    let (from, to) = params
+        .window(&state.options)
+        .map_err(|e| error(StatusCode::BAD_REQUEST, &e))?;
+    if params.get("agent").is_some_and(|a| !state.known(a)) {
+        return Ok(Vec::new());
+    }
+    let query = params.get("q").unwrap_or("").trim().to_owned();
+    let options = build_search_options(state, params, project, from, to, i32::MAX as usize);
+    let (aliases, _) = state.aliases_with_fingerprint().await;
+    let query_scope = state.scope(params.optional("sourceNodeId"));
+    let result = state
+        .runtime
+        .read_snapshot(move |conn, heads| {
+            let parsed = search::parse_query(&query);
+            let uses_sql_search = !parsed.text.is_empty()
+                || options.model.is_some()
+                || parsed.filters.model.is_some()
+                || options.file.is_some()
+                || parsed.filters.file.is_some()
+                || options.file_kind.is_some()
+                || parsed.filters.file_kind.is_some()
+                || !options.tools.is_empty()
+                || !parsed.filters.tools.is_empty();
+            let scoped: Vec<_> = if uses_sql_search {
+                Vec::new()
+            } else {
+                heads
+                    .iter()
+                    .map(Arc::as_ref)
+                    .filter(|s| super::matches_scope(s, &query_scope))
+                    .collect()
+            };
+            let ranked = if uses_sql_search {
+                search::execute_with_snapshot(conn, &query, &options, &[])?
+            } else {
+                let snapshot = scoped.iter().map(|s| (*s).clone()).collect::<Vec<_>>();
+                search::execute_with_snapshot(conn, &query, &options, &snapshot)?
+            };
+            let needle = parsed.text.trim().to_lowercase();
+            let mut candidates = Vec::new();
+            if !needle.is_empty() {
+                for (reference, alias) in aliases.iter() {
+                    if !alias.to_lowercase().contains(&needle) {
+                        continue;
+                    }
+                    if let Some(session) =
+                        codesesh_core::storage::head_from_connection(conn, reference)?
+                        && super::matches_scope(&session, &query_scope)
+                    {
+                        candidates.push(SearchResult {
+                            reference: reference.clone(),
+                            snippet: format!("Alias · {}", session.directory),
+                            session,
+                            snippet_highlights: vec![],
+                            match_type: "title".into(),
+                            message_index: None,
+                        });
+                    }
+                }
+            }
+            let mut alias_results = if candidates.is_empty() {
+                Vec::new()
+            } else {
+                let needs_inclusive_costs = options.cost_min.is_some()
+                    || options.cost_max.is_some()
+                    || parsed.filters.cost_min.is_some()
+                    || parsed.filters.cost_max.is_some();
+                if needs_inclusive_costs {
+                    let snapshot = codesesh_core::storage::snapshot_from_connection(conn)?
+                        .into_iter()
+                        .filter(|s| super::matches_scope(s, &query_scope))
+                        .collect::<Vec<_>>();
+                    search::filter_candidates(conn, candidates, &query, &options, &snapshot)?
+                } else {
+                    search::filter_candidates(conn, candidates, &query, &options, &[])?
+                }
+            };
+            alias_results.sort_by(|a, b| {
+                b.session
+                    .time_updated
+                    .total_cmp(&a.session.time_updated)
+                    .then_with(|| {
+                        (
+                            &a.reference.source_node_id,
+                            &a.reference.agent_name,
+                            &a.reference.session_id,
+                        )
+                            .cmp(&(
+                                &b.reference.source_node_id,
+                                &b.reference.agent_name,
+                                &b.reference.session_id,
+                            ))
+                    })
+            });
+            let mut seen = HashSet::new();
+            let mut sessions = Vec::with_capacity(ranked.len() + alias_results.len());
+            for mut item in ranked.into_iter().chain(alias_results) {
+                if seen.insert(item.reference) {
+                    decorate(&mut item.session, &aliases);
+                    sessions.push(item.session);
+                }
+            }
+            Ok(sessions)
+        })
+        .await;
+    result.map_err(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to search sessions",
+        )
+    })
+}
+
+pub async fn search(
+    AxumState(state): AxumState<Arc<State>>,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let params = Params::new(raw.as_deref());
+    let limit = match params.limit(50, 100) {
+        Ok(v) => v,
+        Err(e) => return error(StatusCode::BAD_REQUEST, &e),
     };
+    let project = match params.project() {
+        Ok(v) => v,
+        Err(e) => return error(StatusCode::BAD_REQUEST, &e),
+    };
+    let (from, to) = match params.window(&state.options) {
+        Ok(v) => v,
+        Err(e) => return error(StatusCode::BAD_REQUEST, &e),
+    };
+    if params.get("agent").is_some_and(|a| !state.known(a)) {
+        return Json(json!({"results":[]})).into_response();
+    }
+    let query = params.get("q").unwrap_or("").trim().to_owned();
+    let options = build_search_options(&state, &params, project, from, to, limit);
     let (aliases, aliases_fp) = state.aliases_with_fingerprint().await;
     let snapshot = state.runtime.snapshot_view();
     let tag = etag::weak_etag(
