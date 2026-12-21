@@ -173,7 +173,6 @@ export interface AppSidebarActions {
   onManageNodes?: () => void;
   onChangeTheme: (theme: Theme) => void;
   onChangeSoundEnabled?: (enabled: boolean) => void;
-  onChangeSingleKeyShortcutsEnabled?: (enabled: boolean) => void;
   onShowShortcuts: () => void;
 }
 
@@ -233,7 +232,6 @@ export function AppSidebar({
     onManageNodes,
     onChangeTheme,
     onChangeSoundEnabled,
-    onChangeSingleKeyShortcutsEnabled,
     onShowShortcuts,
   },
 }: {
@@ -586,7 +584,6 @@ export function AppSidebar({
         soundEnabled={soundEnabled}
         onChangeSoundEnabled={onChangeSoundEnabled}
         singleKeyShortcutsEnabled={singleKeyShortcutsEnabled}
-        onChangeSingleKeyShortcutsEnabled={onChangeSingleKeyShortcutsEnabled}
         onShowShortcuts={onShowShortcuts}
       />
     </SidebarFrame>

@@ -694,6 +694,7 @@ export default function App() {
         registerResultRef: search.registerResultRef,
         controls: searchControlsRef,
         onSubmit: submitSearch,
+        singleKeyShortcutsEnabled,
       }}
     />
   );
@@ -1000,7 +1001,6 @@ export default function App() {
               onManageNodes: () => setNodesPanelOpen(true),
               onChangeTheme: setTheme,
               onChangeSoundEnabled: setSoundEnabled,
-              onChangeSingleKeyShortcutsEnabled: setSingleKeyShortcutsEnabled,
               onShowShortcuts: showShortcutHelp,
             }}
           />
@@ -1036,8 +1036,6 @@ export default function App() {
                       onChangeTheme={setTheme}
                       soundEnabled={soundEnabled}
                       onChangeSoundEnabled={setSoundEnabled}
-                      singleKeyShortcutsEnabled={singleKeyShortcutsEnabled}
-                      onChangeSingleKeyShortcutsEnabled={setSingleKeyShortcutsEnabled}
                     />
                   </Suspense>
                 ) : undefined

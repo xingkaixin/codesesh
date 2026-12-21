@@ -21,8 +21,8 @@ import {
   LANGUAGE_OPTIONS,
   LocalSummary,
   NodeSummary,
+  ON_OFF_OPTIONS,
   PricingTriggerButton,
-  SOUND_OPTIONS,
   THEME_OPTIONS,
 } from "./SidebarFooter";
 
@@ -52,8 +52,6 @@ export function MobileUtilityMenu({
   onChangeTheme,
   soundEnabled = true,
   onChangeSoundEnabled,
-  singleKeyShortcutsEnabled = true,
-  onChangeSingleKeyShortcutsEnabled,
 }: {
   hubEnabled: boolean;
   sessionCount: number;
@@ -65,8 +63,6 @@ export function MobileUtilityMenu({
   onChangeTheme: (theme: Theme) => void;
   soundEnabled?: boolean;
   onChangeSoundEnabled?: (enabled: boolean) => void;
-  singleKeyShortcutsEnabled?: boolean;
-  onChangeSingleKeyShortcutsEnabled?: (enabled: boolean) => void;
 }) {
   useLocale();
   const [open, setOpen] = useState(false);
@@ -279,7 +275,7 @@ export function MobileUtilityMenu({
                         aria-label={t("Sound")}
                         className="grid grid-cols-2 gap-1 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]"
                       >
-                        {SOUND_OPTIONS.map((option) => {
+                        {ON_OFF_OPTIONS.map((option) => {
                           const selected = option.value === (soundEnabled ? "on" : "off");
                           return (
                             <button
@@ -291,45 +287,6 @@ export function MobileUtilityMenu({
                                 const next = option.value === "on";
                                 onChangeSoundEnabled(next);
                                 if (next) playSound("toggle.on", { force: true });
-                              }}
-                              className={cn(
-                                "h-7 rounded-md text-xs font-medium motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
-                                selected
-                                  ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
-                                  : "text-[var(--console-muted)]",
-                              )}
-                            >
-                              {t(option.label)}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ) : null}
-
-                  {onChangeSingleKeyShortcutsEnabled ? (
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11px] font-medium text-[var(--console-muted)]">
-                        {t("Single-key shortcuts")}
-                      </span>
-                      <div
-                        role="radiogroup"
-                        aria-label={t("Single-key shortcuts")}
-                        className="grid grid-cols-2 gap-1 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]"
-                      >
-                        {SOUND_OPTIONS.map((option) => {
-                          const selected =
-                            option.value === (singleKeyShortcutsEnabled ? "on" : "off");
-                          return (
-                            <button
-                              key={option.value}
-                              type="button"
-                              role="radio"
-                              aria-checked={selected}
-                              onClick={() => {
-                                const next = option.value === "on";
-                                onChangeSingleKeyShortcutsEnabled(next);
-                                playSound(next ? "toggle.on" : "toggle.off");
                               }}
                               className={cn(
                                 "h-7 rounded-md text-xs font-medium motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",

@@ -12,7 +12,7 @@ import {
   DIALOG_POPUP_CLASS,
   DIALOG_TITLE_CLASS,
 } from "../ui/dialog-styles";
-import { SOUND_OPTIONS } from "./SidebarFooter";
+import { ON_OFF_OPTIONS } from "./SidebarFooter";
 
 const SHORTCUT_GROUPS = [
   {
@@ -78,23 +78,16 @@ export function ShortcutHelpDialog({
           </div>
           <div className={`${DIALOG_BODY_CLASS} pb-6`}>
             {onChangeSingleKeyShortcutsEnabled ? (
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-3.5 py-2.5">
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-medium text-[var(--console-text)]">
-                    {t("Single-key shortcuts")}
-                  </div>
-                  <p className="mt-0.5 text-[11px] text-[var(--console-muted)]">
-                    {singleKeyShortcutsEnabled
-                      ? t("Turn off single-character shortcuts to avoid accidental triggers.")
-                      : t("Single-key shortcuts are off. Modifier and control keys stay active.")}
-                  </p>
-                </div>
+              <div className="mb-4 flex items-center justify-between gap-3 border-b border-[var(--console-border)] pb-3">
+                <span className="text-xs font-medium text-[var(--console-text)]">
+                  {t("Single-key shortcuts")}
+                </span>
                 <div
                   role="radiogroup"
                   aria-label={t("Single-key shortcuts")}
                   className="grid w-28 shrink-0 grid-cols-2 gap-1 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]"
                 >
-                  {SOUND_OPTIONS.map((option) => {
+                  {ON_OFF_OPTIONS.map((option) => {
                     const selected = option.value === (singleKeyShortcutsEnabled ? "on" : "off");
                     return (
                       <button
