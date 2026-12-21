@@ -9,6 +9,7 @@ export interface UiPreferences {
   sidebarCollapsed: boolean;
   theme: Theme;
   soundEnabled: boolean;
+  singleKeyShortcutsEnabled: boolean;
 }
 
 interface StoredUiPreferences {
@@ -30,6 +31,7 @@ function getDefaultUiPreferences(): UiPreferences {
     sidebarCollapsed: false,
     theme: "system",
     soundEnabled: defaultSoundEnabled(),
+    singleKeyShortcutsEnabled: true,
   };
 }
 
@@ -55,7 +57,7 @@ export function parseUiPreferences(raw: string | null): UiPreferences | null {
   try {
     const envelope: unknown = JSON.parse(raw);
     if (!isRecord(envelope) || envelope.version !== 1 || !isRecord(envelope.state)) return null;
-    const { sidebarCollapsed, theme, soundEnabled } = envelope.state;
+    const { sidebarCollapsed, theme, soundEnabled, singleKeyShortcutsEnabled } = envelope.state;
     if (typeof sidebarCollapsed !== "boolean") return null;
     // theme predates CS-89: absent in preferences persisted before this field
     // existed, so treat it as "system" rather than invalidating the envelope.
@@ -63,10 +65,17 @@ export function parseUiPreferences(raw: string | null): UiPreferences | null {
     // soundEnabled was added later: absent in older envelopes, so fall back to
     // the default rather than invalidating stored preferences.
     if (soundEnabled !== undefined && typeof soundEnabled !== "boolean") return null;
+    // singleKeyShortcutsEnabled was added later: absent in older envelopes, so
+    // default to true rather than invalidating stored preferences.
+    if (singleKeyShortcutsEnabled !== undefined && typeof singleKeyShortcutsEnabled !== "boolean") {
+      return null;
+    }
     return {
       sidebarCollapsed,
       theme: isTheme(theme) ? theme : "system",
       soundEnabled: typeof soundEnabled === "boolean" ? soundEnabled : defaultSoundEnabled(),
+      singleKeyShortcutsEnabled:
+        typeof singleKeyShortcutsEnabled === "boolean" ? singleKeyShortcutsEnabled : true,
     };
   } catch {
     return null;
@@ -96,6 +105,7 @@ function persistUiPreferences(
       sidebarCollapsed: preferences.sidebarCollapsed,
       theme: preferences.theme,
       soundEnabled: preferences.soundEnabled,
+      singleKeyShortcutsEnabled: preferences.singleKeyShortcutsEnabled,
     },
   };
   try {
@@ -141,10 +151,18 @@ export function useUiPreferences() {
     [updatePreferences],
   );
 
+  const setSingleKeyShortcutsEnabled = useCallback(
+    (singleKeyShortcutsEnabled: boolean) => {
+      updatePreferences({ ...preferencesRef.current, singleKeyShortcutsEnabled });
+    },
+    [updatePreferences],
+  );
+
   return {
     ...preferences,
     setSidebarCollapsed,
     setTheme,
     setSoundEnabled,
+    setSingleKeyShortcutsEnabled,
   };
 }

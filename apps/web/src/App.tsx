@@ -253,8 +253,16 @@ export default function App() {
     [location.pathname],
   );
   const closeQuickNav = useCallback(() => setQuickNavPath(null), []);
-  const { sidebarCollapsed, theme, soundEnabled, setSidebarCollapsed, setTheme, setSoundEnabled } =
-    useUiPreferences();
+  const {
+    sidebarCollapsed,
+    theme,
+    soundEnabled,
+    singleKeyShortcutsEnabled,
+    setSidebarCollapsed,
+    setTheme,
+    setSoundEnabled,
+    setSingleKeyShortcutsEnabled,
+  } = useUiPreferences();
   const resolvedTheme = useTheme(theme);
   const { copySessionAsMarkdown, sessionCopyNotice } = useCopySessionAsMarkdown();
 
@@ -648,6 +656,7 @@ export default function App() {
         detailHighlightQuery,
         onClearDetailHighlight: clearDetailHighlight,
         childSessionsByParentRouteKey: sessionIndexes.childrenByParentRouteKey,
+        singleKeyShortcutsEnabled,
       };
       break;
     case "missingAgent":
@@ -706,6 +715,7 @@ export default function App() {
     clearSearchInput,
     openSearch: openSearchAndFocus,
     closeSearch,
+    singleKeyShortcutsEnabled,
   });
 
   const showShortcutHelp = useCallback(() => setShortcutHelpOpen(true), []);
@@ -784,9 +794,11 @@ export default function App() {
             onClick={showShortcutHelp}
             className="hidden h-7 items-center gap-1.5 rounded-md px-2.5 text-xs text-[var(--console-text)] motion-hover hover:bg-[var(--console-sidebar-accent)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none sm:inline-flex"
           >
-            <kbd className="inline-flex h-[18px] items-center rounded-[4px] border border-b-2 border-[var(--console-border)] bg-[var(--console-surface)] px-[5px] text-[10px] font-semibold text-[var(--console-muted)]">
-              ?
-            </kbd>
+            {singleKeyShortcutsEnabled ? (
+              <kbd className="inline-flex h-[18px] items-center rounded-[4px] border border-b-2 border-[var(--console-border)] bg-[var(--console-surface)] px-[5px] text-[10px] font-semibold text-[var(--console-muted)]">
+                ?
+              </kbd>
+            ) : null}
             {t("Shortcuts")}
           </button>
         ) : null}
@@ -968,6 +980,7 @@ export default function App() {
               pricingError,
               theme,
               soundEnabled,
+              singleKeyShortcutsEnabled,
             }}
             actions={{
               onCollapse: () => {
@@ -987,6 +1000,7 @@ export default function App() {
               onManageNodes: () => setNodesPanelOpen(true),
               onChangeTheme: setTheme,
               onChangeSoundEnabled: setSoundEnabled,
+              onChangeSingleKeyShortcutsEnabled: setSingleKeyShortcutsEnabled,
               onShowShortcuts: showShortcutHelp,
             }}
           />
@@ -1022,6 +1036,8 @@ export default function App() {
                       onChangeTheme={setTheme}
                       soundEnabled={soundEnabled}
                       onChangeSoundEnabled={setSoundEnabled}
+                      singleKeyShortcutsEnabled={singleKeyShortcutsEnabled}
+                      onChangeSingleKeyShortcutsEnabled={setSingleKeyShortcutsEnabled}
                     />
                   </Suspense>
                 ) : undefined
@@ -1110,6 +1126,8 @@ export default function App() {
               <ShortcutHelpDialog
                 open={shortcutHelpOpen}
                 onClose={() => setShortcutHelpOpen(false)}
+                singleKeyShortcutsEnabled={singleKeyShortcutsEnabled}
+                onChangeSingleKeyShortcutsEnabled={setSingleKeyShortcutsEnabled}
               />
             </Suspense>
           ) : null}

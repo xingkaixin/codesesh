@@ -96,4 +96,34 @@ describe("useSidebarKeyboardNavigation", () => {
     link.remove();
     menuItem.remove();
   });
+
+  it("moves selection with j/k/g/G when enabled and ignores them when singleKeyShortcutsEnabled is false while keeping Enter active", () => {
+    const enabledDeps = makeDeps({ singleKeyShortcutsEnabled: true });
+    const { result, rerender } = renderHook(
+      (props: Parameters<typeof useSidebarKeyboardNavigation>[0]) =>
+        useSidebarKeyboardNavigation(props),
+      { initialProps: enabledDeps },
+    );
+
+    expect(dispatchKey("j").defaultPrevented).toBe(true);
+    expect(result.current.selectedSessionReference).toBe(getSessionHeadReferenceKey(sessions[0]!));
+    expect(dispatchKey("G").defaultPrevented).toBe(true);
+    expect(result.current.selectedSessionReference).toBe(getSessionHeadReferenceKey(sessions[2]!));
+    expect(dispatchKey("k").defaultPrevented).toBe(true);
+    expect(result.current.selectedSessionReference).toBe(getSessionHeadReferenceKey(sessions[1]!));
+    expect(dispatchKey("g").defaultPrevented).toBe(true);
+    expect(result.current.selectedSessionReference).toBe(getSessionHeadReferenceKey(sessions[0]!));
+
+    const disabledDeps = { ...enabledDeps, singleKeyShortcutsEnabled: false };
+    rerender(disabledDeps);
+
+    for (const key of ["j", "k", "g", "G"]) {
+      expect(dispatchKey(key).defaultPrevented).toBe(false);
+    }
+    expect(result.current.selectedSessionReference).toBe(getSessionHeadReferenceKey(sessions[0]!));
+
+    // Enter still opens the selected session when single-key shortcuts are disabled.
+    expect(dispatchKey("Enter").defaultPrevented).toBe(true);
+    expect(enabledDeps.onOpenSession).toHaveBeenCalledWith(sessions[0]);
+  });
 });

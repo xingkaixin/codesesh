@@ -219,4 +219,39 @@ describe("Find in Session", () => {
     expect(view.container.textContent).toContain("Deep page needleToken hit");
     expect(screen.getByText("2 / 2")).toBeTruthy();
   });
+
+  it("ignores f when singleKeyShortcutsEnabled is false while keeping button open and Escape close active", async () => {
+    const session = buildSession([
+      {
+        id: "m0",
+        role: "user",
+        time_created: 1,
+        parts: [{ type: "text", text: "Hello needleToken" }],
+      },
+    ]);
+
+    render(
+      <SessionDetail
+        session={session}
+        agentCatalog={createAgentCatalog([])}
+        singleKeyShortcutsEnabled={false}
+      />,
+    );
+
+    const fEvent = new KeyboardEvent("keydown", { key: "f", cancelable: true });
+    window.dispatchEvent(fEvent);
+    expect(fEvent.defaultPrevented).toBe(false);
+    expect(screen.queryByRole("searchbox", { name: "Find in session" })).toBeNull();
+
+    // Opening via button still works and Escape still closes the bar.
+    fireEvent.click(screen.getByRole("button", { name: /Find in session/i }));
+    expect(screen.getByRole("searchbox", { name: "Find in session" })).toBeTruthy();
+
+    const escEvent = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+    window.dispatchEvent(escEvent);
+    expect(escEvent.defaultPrevented).toBe(true);
+    await waitFor(() =>
+      expect(screen.queryByRole("searchbox", { name: "Find in session" })).toBeNull(),
+    );
+  });
 });

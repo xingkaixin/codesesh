@@ -176,6 +176,7 @@ type SessionRouteModel = Extract<ViewState, { mode: "session" }> &
     detailHighlightQuery: string;
     onClearDetailHighlight?: () => void;
     childSessionsByParentRouteKey: ReadonlyMap<string, SessionHead[]>;
+    singleKeyShortcutsEnabled?: boolean;
   };
 
 type MissingAgentRouteModel = Extract<ViewState, { mode: "missingAgent" }> & LandingRouteModel;
@@ -486,6 +487,7 @@ function SessionRouteContent({ route }: { route: SessionRouteModel }) {
           highlightQuery={route.detailHighlightQuery}
           onClearHighlight={route.onClearDetailHighlight}
           childSessions={childSessions}
+          singleKeyShortcutsEnabled={route.singleKeyShortcutsEnabled}
         />
       </LazySurface>
     </RenderProfiler>

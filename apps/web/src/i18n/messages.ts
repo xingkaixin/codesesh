@@ -398,6 +398,15 @@ export const messages = {
   "Custom range": ["自定义范围", "期間を指定"],
   Shortcuts: ["快捷键", "ショートカット"],
   "Keyboard Shortcuts": ["键盘快捷键", "キーボードショートカット"],
+  "Single-key shortcuts": ["单键快捷键", "単一キーショートカット"],
+  "Turn off single-character shortcuts to avoid accidental triggers.": [
+    "关闭单字符快捷键以避免误触。",
+    "誤操作を防ぐため単一文字ショートカットをオフにします。",
+  ],
+  "Single-key shortcuts are off. Modifier and control keys stay active.": [
+    "单键快捷键已关闭，组合键与控制键仍保持可用。",
+    "単一キーショートカットはオフです。修飾キーと制御キーは引き続き有効です。",
+  ],
   "Navigate j k · Open Enter": ["j k 导航 · Enter 打开", "j k 移動 · Enter 開く"],
   "Move through sessions or search results": [
     "在会话或搜索结果间移动",

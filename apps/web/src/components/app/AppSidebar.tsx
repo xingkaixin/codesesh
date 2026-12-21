@@ -155,6 +155,7 @@ export interface AppSidebarViewModel {
   pricingError?: boolean;
   theme: Theme;
   soundEnabled?: boolean;
+  singleKeyShortcutsEnabled?: boolean;
 }
 
 export interface AppSidebarActions {
@@ -172,6 +173,7 @@ export interface AppSidebarActions {
   onManageNodes?: () => void;
   onChangeTheme: (theme: Theme) => void;
   onChangeSoundEnabled?: (enabled: boolean) => void;
+  onChangeSingleKeyShortcutsEnabled?: (enabled: boolean) => void;
   onShowShortcuts: () => void;
 }
 
@@ -214,6 +216,7 @@ export function AppSidebar({
     pricingError,
     theme,
     soundEnabled,
+    singleKeyShortcutsEnabled = true,
   },
   actions: {
     onCollapse,
@@ -230,6 +233,7 @@ export function AppSidebar({
     onManageNodes,
     onChangeTheme,
     onChangeSoundEnabled,
+    onChangeSingleKeyShortcutsEnabled,
     onShowShortcuts,
   },
 }: {
@@ -276,6 +280,7 @@ export function AppSidebar({
     sessionLookup: sidebarSessionLookup,
     isSearchMode,
     shortcutHelpOpen: shortcutHelpOpen || commandPaletteOpen,
+    singleKeyShortcutsEnabled,
     onOpenSession: onSelectFlatSidebarSession,
   });
   const handleSelectSession = useCallback(
@@ -524,7 +529,7 @@ export function AppSidebar({
               <h3 id="sidebar-sessions" className="font-normal">
                 {t("Sessions")}
               </h3>
-              {sidebarSessions.length > 0 ? (
+              {sidebarSessions.length > 0 && singleKeyShortcutsEnabled ? (
                 <span
                   className="inline-flex items-center gap-1"
                   title={t("Navigate j k · Open Enter")}
@@ -580,6 +585,8 @@ export function AppSidebar({
         onChangeTheme={onChangeTheme}
         soundEnabled={soundEnabled}
         onChangeSoundEnabled={onChangeSoundEnabled}
+        singleKeyShortcutsEnabled={singleKeyShortcutsEnabled}
+        onChangeSingleKeyShortcutsEnabled={onChangeSingleKeyShortcutsEnabled}
         onShowShortcuts={onShowShortcuts}
       />
     </SidebarFrame>
