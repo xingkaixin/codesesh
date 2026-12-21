@@ -391,11 +391,102 @@ it("downloads multiple sessions as a combined .md bundle and aborts on fetch fai
     ...SAMPLE_SESSION_HEAD,
     reference: { agentName: "codex", sessionId: "session-3" },
   };
-  apiMocks.fetchSessionData.mockRejectedValueOnce(new Error("Server error"));
+  apiMocks.fetchSessionData
+    .mockResolvedValueOnce({ ...firstHead, messages: [] })
+    .mockRejectedValueOnce(new Error("Server error"));
 
   await act(() => result.current.downloadSessionsAsMarkdown([firstHead, failingHead], "auth"));
 
   expect(clickSpy).toHaveBeenCalledTimes(1);
   expect(result.current.isDownloading).toBe(false);
   expect(result.current.sessionCopyNotice).toBe("Couldn’t download selected sessions as Markdown.");
+});
+
+it("bounds batch fetch concurrency, skips TanStack Query cache writes, and aborts on failure or unmount", async () => {
+  Object.defineProperty(globalThis, "ClipboardItem", {
+    value: undefined,
+    configurable: true,
+    writable: true,
+  });
+  clipboardMocks.writeToClipboard.mockResolvedValue(true);
+
+  const { client, Wrapper } = createQueryWrapper();
+  const sessions = Array.from({ length: 7 }, (_, index) => ({
+    ...SAMPLE_SESSION_HEAD,
+    reference: { agentName: "codex", sessionId: `batch-${index}` },
+    display_title: `Batch ${index}`,
+  }));
+
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const signals: AbortSignal[] = [];
+
+  apiMocks.fetchSessionData.mockImplementation(
+    async (_agent: string, sessionId: string, options?: { signal?: AbortSignal }) => {
+      if (options?.signal) signals.push(options.signal);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      const head = sessions.find((item) => item.reference.sessionId === sessionId)!;
+      return {
+        ...head,
+        messages: [
+          {
+            id: `msg-${sessionId}`,
+            role: "user",
+            time_created: 1,
+            parts: [{ type: "text", text: `Body ${sessionId}` }],
+          },
+        ],
+      };
+    },
+  );
+
+  const { result, unmount } = renderHook(() => useCopySessionAsMarkdown(), { wrapper: Wrapper });
+  await act(() => result.current.copySessionsAsMarkdown(sessions));
+
+  expect(maxInFlight).toBeLessThanOrEqual(4);
+  expect(signals).toHaveLength(7);
+  // Batch export must not insert transcripts into TanStack Query cache.
+  expect(client.getQueryCache().getAll()).toHaveLength(0);
+  const copiedText = clipboardMocks.writeToClipboard.mock.calls[0]?.[0] as string;
+  expect(copiedText.indexOf("# Batch 0")).toBeLessThan(copiedText.indexOf("# Batch 6"));
+
+  // Fail-fast abort: when one in-flight request fails, sibling signals are aborted and queued items are skipped.
+  apiMocks.fetchSessionData.mockReset();
+  const siblingSignals: AbortSignal[] = [];
+  const pendingFirst = deferred<typeof SAMPLE_SESSION_HEAD & { messages: unknown[] }>();
+  apiMocks.fetchSessionData.mockImplementation(
+    (_agent: string, sessionId: string, options?: { signal?: AbortSignal }) => {
+      if (options?.signal) siblingSignals.push(options.signal);
+      if (sessionId === "batch-1") return Promise.reject(new Error("Boom"));
+      return pendingFirst.promise;
+    },
+  );
+
+  await act(() => result.current.copySessionsAsMarkdown(sessions));
+  expect(siblingSignals.length).toBeLessThanOrEqual(4);
+  expect(siblingSignals.every((signal) => signal.aborted)).toBe(true);
+  expect(result.current.sessionCopyNotice).toBe("Couldn’t copy selected sessions as Markdown.");
+
+  // Unmount abort: unmounting while a batch download is in flight aborts its AbortController.
+  apiMocks.fetchSessionData.mockReset();
+  const unmountSignals: AbortSignal[] = [];
+  const pendingUnmount = deferred<typeof SAMPLE_SESSION_HEAD & { messages: unknown[] }>();
+  apiMocks.fetchSessionData.mockImplementation(
+    (_agent: string, _sessionId: string, options?: { signal?: AbortSignal }) => {
+      if (options?.signal) unmountSignals.push(options.signal);
+      return pendingUnmount.promise;
+    },
+  );
+
+  act(() => {
+    void result.current.downloadSessionsAsMarkdown(sessions.slice(0, 2), "test");
+  });
+  expect(unmountSignals).toHaveLength(2);
+  expect(unmountSignals.every((signal) => !signal.aborted)).toBe(true);
+
+  unmount();
+  expect(unmountSignals.every((signal) => signal.aborted)).toBe(true);
 });

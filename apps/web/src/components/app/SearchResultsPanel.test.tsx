@@ -258,7 +258,7 @@ it("applies quick filters from empty-state tactile stickers", () => {
   expect(updater({ agent: "codex" })).toEqual({ agent: "codex", fileKind: "edit" });
 });
 
-it("supports multi-select checkboxes, select all, clear, and bulk Markdown download", async () => {
+it("keeps rows decluttered by default and supports opt-in multi-select Markdown download", async () => {
   const results: SearchResult[] = [
     {
       reference: { agentName: "codex", sessionId: "s1" },
@@ -304,13 +304,26 @@ it("supports multi-select checkboxes, select all, clear, and bulk Markdown downl
     ],
   });
 
+  // Default view has no row checkboxes, no persistent Select all button, and no bulk toolbar.
+  expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+  expect(screen.queryByRole("button", { name: "Select all" })).toBeNull();
   expect(screen.queryByRole("toolbar", { name: "Selected sessions actions" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Select" }));
+
+  const toolbar = screen.getByRole("toolbar", { name: "Selected sessions actions" });
+  expect(within(toolbar).getByText("0 selected")).toBeTruthy();
+  expect(
+    (within(toolbar).getByRole("button", { name: "Copy as Markdown" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  expect(
+    (within(toolbar).getByRole("button", { name: "Download .md" }) as HTMLButtonElement).disabled,
+  ).toBe(true);
 
   const firstCheckbox = screen.getByRole("checkbox", { name: "Select First Session" });
   fireEvent.click(firstCheckbox);
   expect(onOpenResult).not.toHaveBeenCalled();
-
-  const toolbar = screen.getByRole("toolbar", { name: "Selected sessions actions" });
   expect(within(toolbar).getByText("1 selected")).toBeTruthy();
 
   fireEvent.click(within(toolbar).getByRole("button", { name: "Select all" }));
@@ -343,10 +356,14 @@ it("supports multi-select checkboxes, select all, clear, and bulk Markdown downl
   expect(exportedText).toContain("Second transcript");
 
   fireEvent.click(within(toolbar).getByRole("button", { name: "Clear" }));
+  expect(within(toolbar).getByText("0 selected")).toBeTruthy();
+
+  fireEvent.click(within(toolbar).getByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("toolbar", { name: "Selected sessions actions" })).toBeNull();
+  expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
 });
 
-it("prunes stale selection keys when search results change", async () => {
+it("preserves surviving selections across loading states and prunes removed sessions on loaded", async () => {
   const firstResult: SearchResult = {
     reference: { agentName: "codex", sessionId: "s1" },
     session: makeSession("s1", { display_title: "Session One" }),
@@ -367,11 +384,19 @@ it("prunes stale selection keys when search results change", async () => {
     results: [firstResult, secondResult],
   });
 
+  fireEvent.click(screen.getByRole("button", { name: "Select" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Select Session One" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Select Session Two" }));
   expect(screen.getByText("2 selected")).toBeTruthy();
 
-  // Filter narrows results so Session One is no longer visible.
+  // Server search transitions through status: "loading" before delivering narrowed results.
+  rerender(
+    <MemoryRouter>
+      <SearchResultsPanel {...props} query="two" state={{ status: "loading" }} />
+    </MemoryRouter>,
+  );
+
+  // Settled results arrive: Session Two stays selected while Session One is pruned.
   rerender(
     <MemoryRouter>
       <SearchResultsPanel
@@ -385,8 +410,15 @@ it("prunes stale selection keys when search results change", async () => {
   await waitFor(() => {
     expect(screen.getByText("1 selected")).toBeTruthy();
   });
+  const secondCheckbox = screen.getByRole("checkbox", { name: "Select Session Two" });
+  expect(secondCheckbox instanceof HTMLInputElement && secondCheckbox.checked).toBe(true);
 
   // Returning to the original results should not resurrect the pruned Session One selection.
+  rerender(
+    <MemoryRouter>
+      <SearchResultsPanel {...props} query="hello" state={{ status: "loading" }} />
+    </MemoryRouter>,
+  );
   rerender(
     <MemoryRouter>
       <SearchResultsPanel

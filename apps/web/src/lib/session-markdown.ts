@@ -132,8 +132,12 @@ export function formatSessionAsMarkdown(session: SessionDetail): string {
   return [`# ${title}`, metadata.join("\n"), content].join("\n\n") + "\n";
 }
 
+export function joinSessionMarkdownDocuments(documents: readonly string[]): string {
+  return documents.join("\n---\n\n");
+}
+
 export function formatSessionsAsMarkdown(sessions: readonly SessionDetail[]): string {
-  return sessions.map(formatSessionAsMarkdown).join("\n---\n\n");
+  return joinSessionMarkdownDocuments(sessions.map(formatSessionAsMarkdown));
 }
 
 function sanitizeFilenameSegment(value: string): string {

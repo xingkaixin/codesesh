@@ -47,7 +47,7 @@ const SEARCH_MESSAGES = {
   "Quick filters": ["快捷筛选", "クイックフィルター"],
   "Select {0}": ["选择 {0}", "{0} を選択"],
   "{0} selected": ["已选 {0} 项", "{0} 件選択中"],
-  "Select all": ["全选", "すべて選択"],
+  Select: ["选择", "選択"],
   "Selected sessions actions": ["已选会话操作", "選択したセッションの操作"],
 } as const;
 
@@ -287,20 +287,29 @@ export function SearchResultsPanel({
     isDownloading,
     sessionCopyNotice,
   } = useCopySessionAsMarkdown();
+  const [isSelecting, setIsSelecting] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(() => new Set());
 
-  const results = useMemo(() => (state.status === "loaded" ? state.results : []), [state]);
-  const resultKeySet = useMemo(
-    () => new Set(results.map((result) => getSessionReferenceKey(result.reference))),
-    [results],
+  const loadedResults = state.status === "loaded" ? state.results : null;
+  const results = loadedResults ?? [];
+  const loadedResultKeySet = useMemo(
+    () =>
+      loadedResults
+        ? new Set(loadedResults.map((result) => getSessionReferenceKey(result.reference)))
+        : null,
+    [loadedResults],
   );
-  const [prevResultKeySet, setPrevResultKeySet] = useState<ReadonlySet<string>>(resultKeySet);
-  if (prevResultKeySet !== resultKeySet) {
-    setPrevResultKeySet(resultKeySet);
+  const [prevLoadedResultKeySet, setPrevLoadedResultKeySet] = useState<ReadonlySet<string> | null>(
+    loadedResultKeySet,
+  );
+  // Only prune against settled "loaded" results so transient "loading"/"failed"
+  // states during query or filter changes don't wipe surviving selections.
+  if (loadedResultKeySet !== null && prevLoadedResultKeySet !== loadedResultKeySet) {
+    setPrevLoadedResultKeySet(loadedResultKeySet);
     if (selectedKeys.size > 0) {
       const next = new Set<string>();
       for (const key of selectedKeys) {
-        if (resultKeySet.has(key)) next.add(key);
+        if (loadedResultKeySet.has(key)) next.add(key);
       }
       if (next.size !== selectedKeys.size) {
         setSelectedKeys(next);
@@ -309,8 +318,13 @@ export function SearchResultsPanel({
   }
 
   const selectedResults = useMemo(
-    () => results.filter((result) => selectedKeys.has(getSessionReferenceKey(result.reference))),
-    [results, selectedKeys],
+    () =>
+      loadedResults
+        ? loadedResults.filter((result) =>
+            selectedKeys.has(getSessionReferenceKey(result.reference)),
+          )
+        : [],
+    [loadedResults, selectedKeys],
   );
   const selectedSessions = useMemo(
     () => selectedResults.map((result) => result.session),
@@ -331,8 +345,18 @@ export function SearchResultsPanel({
     });
   }
 
+  function enterSelectionMode() {
+    setIsSelecting(true);
+  }
+
+  function exitSelectionMode() {
+    setIsSelecting(false);
+    setSelectedKeys(new Set());
+  }
+
   function selectAllResults() {
-    setSelectedKeys(new Set(resultKeySet));
+    if (!loadedResultKeySet) return;
+    setSelectedKeys(new Set(loadedResultKeySet));
   }
 
   function clearSelection() {
@@ -463,22 +487,11 @@ export function SearchResultsPanel({
       <div className="flex min-w-0 flex-col gap-3">
         {filterBar}
         <div className="flex min-h-5 flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="font-medium text-[var(--console-text)] tabular-nums">
-              {query
-                ? t('{0} matches for "{1}"', [results.length, query])
-                : t("{0} sessions", [results.length])}
-            </span>
-            {selectedCount === 0 ? (
-              <button
-                type="button"
-                onClick={selectAllResults}
-                className="rounded-md px-1.5 py-0.5 text-xs font-medium text-[var(--console-muted)] motion-hover hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-              >
-                {t("Select all", [], locale, SEARCH_MESSAGES)}
-              </button>
-            ) : null}
-          </div>
+          <span className="font-medium text-[var(--console-text)] tabular-nums">
+            {query
+              ? t('{0} matches for "{1}"', [results.length, query])
+              : t("{0} sessions", [results.length])}
+          </span>
           <div className="flex flex-wrap items-center gap-2.5">
             <span
               role="status"
@@ -491,9 +504,18 @@ export function SearchResultsPanel({
               <Kbd>J</Kbd>
               <Kbd>K</Kbd> {t("Move")} <Kbd>Enter</Kbd> {t("Open")}
             </span>
+            {!isSelecting ? (
+              <button
+                type="button"
+                onClick={enterSelectionMode}
+                className="rounded-md px-1.5 py-0.5 text-xs font-medium text-[var(--console-muted)] motion-hover hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+              >
+                {t("Select", [], locale, SEARCH_MESSAGES)}
+              </button>
+            ) : null}
           </div>
         </div>
-        {selectedCount > 0 ? (
+        {isSelecting ? (
           <div
             role="toolbar"
             aria-label={t("Selected sessions actions", [], locale, SEARCH_MESSAGES)}
@@ -509,20 +531,22 @@ export function SearchResultsPanel({
                 onClick={selectAllResults}
                 className="rounded-md px-2 py-1 text-xs font-medium text-[var(--console-muted)] motion-hover hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {t("Select all", [], locale, SEARCH_MESSAGES)}
+                {t("Select all")}
               </button>
-              <button
-                type="button"
-                onClick={clearSelection}
-                className="rounded-md px-2 py-1 text-xs font-medium text-[var(--console-muted)] motion-hover hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-              >
-                {t("Clear")}
-              </button>
+              {selectedCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={clearSelection}
+                  className="rounded-md px-2 py-1 text-xs font-medium text-[var(--console-muted)] motion-hover hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+                >
+                  {t("Clear")}
+                </button>
+              ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                disabled={isCopying}
+                disabled={selectedCount === 0 || isCopying}
                 onClick={() => void copySessionsAsMarkdown(selectedSessions)}
                 className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--console-border-strong)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text)] motion-hover hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
               >
@@ -534,12 +558,19 @@ export function SearchResultsPanel({
               </button>
               <button
                 type="button"
-                disabled={isDownloading}
+                disabled={selectedCount === 0 || isDownloading}
                 onClick={() => void downloadSessionsAsMarkdown(selectedSessions, query)}
                 className="inline-flex h-7 items-center gap-1.5 rounded-md border border-transparent bg-[var(--brand)] px-2.5 text-xs font-medium text-[var(--brand-fg)] motion-hover hover:bg-[var(--brand-hover)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <Download className="size-3.5 shrink-0" aria-hidden="true" />
                 {isDownloading ? t("Downloading…") : t("Download .md")}
+              </button>
+              <button
+                type="button"
+                onClick={exitSelectionMode}
+                className="rounded-md px-2 py-1 text-xs font-medium text-[var(--console-muted)] motion-hover hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+              >
+                {t("Cancel")}
               </button>
             </div>
           </div>
@@ -557,7 +588,11 @@ export function SearchResultsPanel({
         <OverflowTooltipGroup>
           <Panel
             aria-label={t("Search results")}
-            className="overflow-hidden [&>div+div]:relative [&>div+div]:before:pointer-events-none [&>div+div]:before:absolute [&>div+div]:before:top-0 [&>div+div]:before:right-0 [&>div+div]:before:left-[64px] [&>div+div]:before:h-px [&>div+div]:before:bg-[var(--console-border)] [&>div[data-selected=true]+div]:before:left-0 [&>div[data-selected=true]]:before:left-0"
+            className={
+              isSelecting
+                ? "overflow-hidden [&>div+div]:relative [&>div+div]:before:pointer-events-none [&>div+div]:before:absolute [&>div+div]:before:top-0 [&>div+div]:before:right-0 [&>div+div]:before:left-[64px] [&>div+div]:before:h-px [&>div+div]:before:bg-[var(--console-border)] [&>div[data-selected=true]+div]:before:left-0 [&>div[data-selected=true]]:before:left-0"
+                : "overflow-hidden [&>a+a]:relative [&>a+a]:before:pointer-events-none [&>a+a]:before:absolute [&>a+a]:before:top-0 [&>a+a]:before:right-0 [&>a+a]:before:left-[46px] [&>a+a]:before:h-px [&>a+a]:before:bg-[var(--console-border)] [&>a[data-selected=true]+a]:before:left-0 [&>a[data-selected=true]]:before:left-0"
+            }
           >
             {results.map((result, index) => {
               const agentKey = result.reference.agentName.toLowerCase();
@@ -572,6 +607,122 @@ export function SearchResultsPanel({
               const projectLabel =
                 resolveProjectDisplayName(result.session.project_identity, projectDisplayNames) ??
                 result.session.directory;
+
+              const rowContent = (
+                <>
+                  <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center">
+                    {agent?.icon ? (
+                      <AgentIcon
+                        icon={agent.icon}
+                        iconColored={agent.iconColored}
+                        alt=""
+                        className="size-4 object-contain"
+                      />
+                    ) : null}
+                  </span>
+                  <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                    <div className="flex min-w-0 items-baseline justify-between gap-3">
+                      <div className="flex min-w-0 flex-1 items-baseline gap-1.5 text-[13px] leading-[1.4] font-semibold text-[var(--console-text)]">
+                        {result.parent ? (
+                          <>
+                            <span className="max-w-[40%] shrink-0 truncate font-normal text-[var(--console-muted)]">
+                              {result.parent.title}
+                            </span>
+                            <span
+                              aria-hidden="true"
+                              className="shrink-0 font-normal text-[var(--console-muted)]"
+                            >
+                              ›
+                            </span>
+                          </>
+                        ) : null}
+                        <h2 className="min-w-0 break-words [overflow-wrap:anywhere]">
+                          {displayTitle}
+                        </h2>
+                      </div>
+                      <span className="console-mono shrink-0 text-[11px] text-[var(--console-muted)]">
+                        {formatRelativeTime(
+                          result.session.time_updated ?? result.session.time_created,
+                        )}
+                      </span>
+                    </div>
+                    <p
+                      className={cn(
+                        "line-clamp-2 leading-[1.6] break-words text-[var(--console-text-secondary)] [overflow-wrap:anywhere]",
+                        result.snippet && MONO_MATCH_TYPES.has(result.matchType)
+                          ? "console-mono text-[11.5px]"
+                          : "text-xs",
+                      )}
+                    >
+                      {renderHighlightedSnippet(
+                        snippet,
+                        result.snippet ? result.snippetHighlights : [],
+                      )}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[11px] text-[var(--console-muted)]">
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+                        <span>{agentLabel}</span>
+                        <span aria-hidden="true">·</span>
+                        <OverflowTooltip
+                          text={result.session.directory}
+                          always={Boolean(
+                            result.session.directory && projectLabel !== result.session.directory,
+                          )}
+                          className="max-w-full"
+                        >
+                          <span className="console-mono block max-w-full truncate">
+                            {projectLabel}
+                          </span>
+                        </OverflowTooltip>
+                        <span aria-hidden="true">·</span>
+                        <span>{t(SEARCH_MATCH_LABELS[result.matchType])}</span>
+                        {isUnmountedChild ? (
+                          <span className="inline-flex h-5 items-center rounded-full border border-[var(--console-border-strong)] px-2">
+                            {t("Unmounted")}
+                          </span>
+                        ) : null}
+                        {result.reference.sourceNodeId &&
+                        result.reference.sourceNodeId !== "local" ? (
+                          <SourceBadge
+                            sourceNodeId={result.reference.sourceNodeId}
+                            nodes={nodes.data?.nodes}
+                          />
+                        ) : null}
+                      </div>
+                      <SmartTagChips
+                        tags={result.session.smart_tags}
+                        limit={2}
+                        className="ml-auto"
+                      />
+                    </div>
+                  </div>
+                </>
+              );
+
+              if (!isSelecting) {
+                return (
+                  <Link
+                    key={resultKey}
+                    ref={(node) => registerResultRef(resultKey, node)}
+                    to={searchResultPath(result)}
+                    state={{ searchQuery: query }}
+                    onClick={onOpenResult}
+                    onPointerEnter={(event) => {
+                      if (event.pointerType === "mouse") onSelectIndex?.(index);
+                    }}
+                    onFocus={() => onSelectIndex?.(index)}
+                    data-selected={isSelected ? "true" : undefined}
+                    className={cn(
+                      "flex gap-3 px-[18px] py-3.5 motion-hover focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none focus-visible:ring-inset",
+                      isSelected
+                        ? "bg-[var(--brand-soft)] shadow-[inset_2px_0_0_var(--brand)]"
+                        : "hover:bg-[var(--console-surface-muted)]",
+                    )}
+                  >
+                    {rowContent}
+                  </Link>
+                );
+              }
 
               return (
                 <div
@@ -606,92 +757,7 @@ export function SearchResultsPanel({
                     data-selected={isSelected ? "true" : undefined}
                     className="flex min-w-0 flex-1 gap-2.5 py-3.5 pr-[18px] pl-2.5 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none focus-visible:ring-inset"
                   >
-                    <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center">
-                      {agent?.icon ? (
-                        <AgentIcon
-                          icon={agent.icon}
-                          iconColored={agent.iconColored}
-                          alt=""
-                          className="size-4 object-contain"
-                        />
-                      ) : null}
-                    </span>
-                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                      <div className="flex min-w-0 items-baseline justify-between gap-3">
-                        <div className="flex min-w-0 flex-1 items-baseline gap-1.5 text-[13px] leading-[1.4] font-semibold text-[var(--console-text)]">
-                          {result.parent ? (
-                            <>
-                              <span className="max-w-[40%] shrink-0 truncate font-normal text-[var(--console-muted)]">
-                                {result.parent.title}
-                              </span>
-                              <span
-                                aria-hidden="true"
-                                className="shrink-0 font-normal text-[var(--console-muted)]"
-                              >
-                                ›
-                              </span>
-                            </>
-                          ) : null}
-                          <h2 className="min-w-0 break-words [overflow-wrap:anywhere]">
-                            {displayTitle}
-                          </h2>
-                        </div>
-                        <span className="console-mono shrink-0 text-[11px] text-[var(--console-muted)]">
-                          {formatRelativeTime(
-                            result.session.time_updated ?? result.session.time_created,
-                          )}
-                        </span>
-                      </div>
-                      <p
-                        className={cn(
-                          "line-clamp-2 leading-[1.6] break-words text-[var(--console-text-secondary)] [overflow-wrap:anywhere]",
-                          result.snippet && MONO_MATCH_TYPES.has(result.matchType)
-                            ? "console-mono text-[11.5px]"
-                            : "text-xs",
-                        )}
-                      >
-                        {renderHighlightedSnippet(
-                          snippet,
-                          result.snippet ? result.snippetHighlights : [],
-                        )}
-                      </p>
-                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[11px] text-[var(--console-muted)]">
-                        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-                          <span>{agentLabel}</span>
-                          <span aria-hidden="true">·</span>
-                          <OverflowTooltip
-                            text={result.session.directory}
-                            always={Boolean(
-                              result.session.directory && projectLabel !== result.session.directory,
-                            )}
-                            className="max-w-full"
-                          >
-                            <span className="console-mono block max-w-full truncate">
-                              {projectLabel}
-                            </span>
-                          </OverflowTooltip>
-                          <span aria-hidden="true">·</span>
-                          <span>{t(SEARCH_MATCH_LABELS[result.matchType])}</span>
-                          {isUnmountedChild ? (
-                            <span className="inline-flex h-5 items-center rounded-full border border-[var(--console-border-strong)] px-2">
-                              {t("Unmounted")}
-                            </span>
-                          ) : null}
-                          {result.reference.sourceNodeId &&
-                          result.reference.sourceNodeId !== "local" ? (
-                            <SourceBadge
-                              sourceNodeId={result.reference.sourceNodeId}
-                              nodes={nodes.data?.nodes}
-                            />
-                          ) : null}
-                        </div>
-                        <SmartTagChips
-                          tags={result.session.smart_tags}
-                          limit={2}
-                          className="ml-auto"
-                        />
-                      </div>
-                    </div>
+                    {rowContent}
                   </Link>
                 </div>
               );

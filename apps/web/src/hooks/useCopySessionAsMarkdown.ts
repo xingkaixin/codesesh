@@ -1,6 +1,6 @@
 import { t } from "../i18n/translate";
 import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
-import { useCallback, useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { SessionDetail, SessionHead } from "@codesesh/contract";
 import { fetchSessionData, logClientEvent } from "../lib/api";
 import { writeToClipboard } from "../lib/clipboard";
@@ -11,11 +11,12 @@ import {
   buildMultiSessionMarkdownFilename,
   buildSessionMarkdownFilename,
   formatSessionAsMarkdown,
-  formatSessionsAsMarkdown,
+  joinSessionMarkdownDocuments,
 } from "../lib/session-markdown";
 import { playSound } from "../lib/sound";
 
 const COPY_NOTICE_DURATION_MS = 2_500;
+const BATCH_FETCH_CONCURRENCY = 4;
 
 interface CopyNotice {
   message: string;
@@ -48,6 +49,60 @@ async function resolveCompleteSessionDetail(
     detail = await fetchSessionData(agentName, sessionId, { sourceNodeId });
   }
   return detail;
+}
+
+/**
+ * Resolves a complete session detail for batch export without inserting new
+ * transcripts into TanStack Query cache (respecting session-detail-cache.ts
+ * retention bounds). Already-cached complete transcripts are reused read-only.
+ */
+async function fetchCompleteSessionDetailForBatch(
+  queryClient: QueryClient | undefined,
+  sessionHead: SessionHead | SessionDetail,
+  signal: AbortSignal,
+): Promise<SessionDetail> {
+  if (isCompleteSessionDetail(sessionHead)) return sessionHead;
+  const { agentName, sessionId, sourceNodeId } = sessionHead.reference;
+  const cached = queryClient?.getQueryData<SessionDetail>(
+    queryKeys.sessionDetail(agentName, sessionId, sourceNodeId),
+  );
+  if (cached && isCompleteSessionDetail(cached)) return cached;
+  return fetchSessionData(agentName, sessionId, {
+    signal,
+    ...(sourceNodeId ? { sourceNodeId } : {}),
+  });
+}
+
+async function fetchBatchSessionsAsMarkdown(
+  queryClient: QueryClient | undefined,
+  sessions: readonly (SessionHead | SessionDetail)[],
+  controller: AbortController,
+): Promise<string> {
+  const { signal } = controller;
+  const documents = Array.from<string>({ length: sessions.length });
+  let nextIndex = 0;
+
+  async function worker(): Promise<void> {
+    try {
+      while (!signal.aborted) {
+        const index = nextIndex;
+        nextIndex += 1;
+        const sessionHead = sessions[index];
+        if (!sessionHead) return;
+        const detail = await fetchCompleteSessionDetailForBatch(queryClient, sessionHead, signal);
+        signal.throwIfAborted();
+        documents[index] = formatSessionAsMarkdown(detail);
+      }
+    } catch (error) {
+      controller.abort();
+      throw error;
+    }
+  }
+
+  const workerCount = Math.min(BATCH_FETCH_CONCURRENCY, sessions.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  signal.throwIfAborted();
+  return joinSessionMarkdownDocuments(documents);
 }
 
 async function writeMarkdownToClipboard(markdownPromise: Promise<string>): Promise<boolean> {
@@ -88,6 +143,20 @@ export function useCopySessionAsMarkdown() {
   const [notice, setNotice] = useState<CopyNotice | null>(null);
   const [pendingCopies, setPendingCopies] = useState(0);
   const [pendingDownloads, setPendingDownloads] = useState(0);
+  const activeControllersRef = useRef<Set<AbortController>>(new Set());
+  const unmountedRef = useRef(false);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    const controllers = activeControllersRef.current;
+    return () => {
+      unmountedRef.current = true;
+      for (const controller of controllers) {
+        controller.abort();
+      }
+      controllers.clear();
+    };
+  }, []);
 
   useEffect(() => {
     if (!notice) return;
@@ -161,32 +230,36 @@ export function useCopySessionAsMarkdown() {
         await copySessionAsMarkdown(first);
         return;
       }
+      const controller = new AbortController();
+      activeControllersRef.current.add(controller);
       setPendingCopies((count) => count + 1);
       try {
-        const markdownPromise = (async () => {
-          const details = await Promise.all(
-            sessions.map((sessionHead) => resolveCompleteSessionDetail(queryClient, sessionHead)),
-          );
-          return formatSessionsAsMarkdown(details);
-        })();
+        const markdownPromise = fetchBatchSessionsAsMarkdown(queryClient, sessions, controller);
 
         const copied = await writeMarkdownToClipboard(markdownPromise);
         if (!copied) throw new Error("Clipboard write failed");
-        setNotice({
-          message: "{0} sessions copied as Markdown.",
-          values: [sessions.length],
-        });
+        if (!unmountedRef.current) {
+          setNotice({
+            message: "{0} sessions copied as Markdown.",
+            values: [sessions.length],
+          });
+        }
         logClientEvent("session.markdown_copy_batch.done", { sessions: sessions.length });
       } catch (error) {
-        playSound("feedback.error");
-        setNotice({ message: "Couldn’t copy selected sessions as Markdown." });
+        controller.abort();
+        if (!unmountedRef.current) {
+          playSound("feedback.error");
+          setNotice({ message: "Couldn’t copy selected sessions as Markdown." });
+        }
         logClientEvent("session.markdown_copy_batch.error", {
           sessions: sessions.length,
           error_name: error instanceof Error ? error.name : "UnknownError",
         });
       } finally {
-        setPendingCopies((count) => Math.max(0, count - 1));
-        if (queryClient) pruneSessionDetailCache(queryClient);
+        activeControllersRef.current.delete(controller);
+        if (!unmountedRef.current) {
+          setPendingCopies((count) => Math.max(0, count - 1));
+        }
       }
     },
     [copySessionAsMarkdown, queryClient],
@@ -200,31 +273,37 @@ export function useCopySessionAsMarkdown() {
         await downloadSessionAsMarkdown(first);
         return;
       }
+      const controller = new AbortController();
+      activeControllersRef.current.add(controller);
       setPendingDownloads((count) => count + 1);
       try {
-        const details = await Promise.all(
-          sessions.map((sessionHead) => resolveCompleteSessionDetail(queryClient, sessionHead)),
-        );
-        const markdown = formatSessionsAsMarkdown(details);
-        const filename = buildMultiSessionMarkdownFilename(details, label);
+        const markdown = await fetchBatchSessionsAsMarkdown(queryClient, sessions, controller);
+        const filename = buildMultiSessionMarkdownFilename(sessions, label);
         const downloaded = downloadTextFile(filename, markdown);
         if (!downloaded) throw new Error("Markdown download failed");
-        playSound("action.success");
-        setNotice({
-          message: "{0} sessions downloaded as Markdown.",
-          values: [sessions.length],
-        });
+        if (!unmountedRef.current) {
+          playSound("action.success");
+          setNotice({
+            message: "{0} sessions downloaded as Markdown.",
+            values: [sessions.length],
+          });
+        }
         logClientEvent("session.markdown_download_batch.done", { sessions: sessions.length });
       } catch (error) {
-        playSound("feedback.error");
-        setNotice({ message: "Couldn’t download selected sessions as Markdown." });
+        controller.abort();
+        if (!unmountedRef.current) {
+          playSound("feedback.error");
+          setNotice({ message: "Couldn’t download selected sessions as Markdown." });
+        }
         logClientEvent("session.markdown_download_batch.error", {
           sessions: sessions.length,
           error_name: error instanceof Error ? error.name : "UnknownError",
         });
       } finally {
-        setPendingDownloads((count) => Math.max(0, count - 1));
-        if (queryClient) pruneSessionDetailCache(queryClient);
+        activeControllersRef.current.delete(controller);
+        if (!unmountedRef.current) {
+          setPendingDownloads((count) => Math.max(0, count - 1));
+        }
       }
     },
     [downloadSessionAsMarkdown, queryClient],
