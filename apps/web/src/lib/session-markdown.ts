@@ -132,6 +132,10 @@ export function formatSessionAsMarkdown(session: SessionDetail): string {
   return [`# ${title}`, metadata.join("\n"), content].join("\n\n") + "\n";
 }
 
+export function formatSessionsAsMarkdown(sessions: readonly SessionDetail[]): string {
+  return sessions.map(formatSessionAsMarkdown).join("\n---\n\n");
+}
+
 function sanitizeFilenameSegment(value: string): string {
   const cleaned = Array.from(value, (char) => {
     const code = char.charCodeAt(0);
@@ -149,5 +153,20 @@ function sanitizeFilenameSegment(value: string): string {
 export function buildSessionMarkdownFilename(session: SessionHead): string {
   const fromTitle = sanitizeFilenameSegment(getSessionDisplayTitle(session));
   const stem = fromTitle || sanitizeFilenameSegment(session.reference.sessionId) || "session";
+  return `${stem}.md`;
+}
+
+export function buildMultiSessionMarkdownFilename(
+  sessions: readonly SessionHead[],
+  label?: string,
+): string {
+  const [first] = sessions;
+  if (!first) return "sessions.md";
+  if (sessions.length === 1) return buildSessionMarkdownFilename(first);
+  const suffix = `${sessions.length}-sessions`;
+  const prefix = sanitizeFilenameSegment(label ?? "");
+  const maxPrefixLength = Math.max(0, MAX_FILENAME_STEM_LENGTH - suffix.length - 1);
+  const trimmedPrefix = prefix.slice(0, maxPrefixLength).replace(/-+$/g, "");
+  const stem = trimmedPrefix ? `${trimmedPrefix}-${suffix}` : `codesesh-${suffix}`;
   return `${stem}.md`;
 }

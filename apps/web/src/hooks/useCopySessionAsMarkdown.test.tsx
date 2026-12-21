@@ -222,3 +222,180 @@ it("downloads the complete session as a sanitized .md file", async () => {
   expect(result.current.isDownloading).toBe(false);
   expect(result.current.sessionCopyNotice).toBe("Session downloaded as Markdown.");
 });
+
+it("copies multiple sessions as one combined Markdown document via ClipboardItem", async () => {
+  const { Wrapper } = createQueryWrapper();
+  const firstHead = {
+    ...SAMPLE_SESSION_HEAD,
+    reference: { agentName: "codex", sessionId: "session-1" },
+    display_title: "First Session",
+  };
+  const secondHead = {
+    ...SAMPLE_SESSION_HEAD,
+    reference: { agentName: "claude", sessionId: "session-2" },
+    display_title: "Second Session",
+  };
+
+  apiMocks.fetchSessionData
+    .mockResolvedValueOnce({
+      ...firstHead,
+      messages: [
+        {
+          id: "m1",
+          role: "user",
+          time_created: 1,
+          parts: [{ type: "text", text: "First body" }],
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      ...secondHead,
+      messages: [
+        {
+          id: "m2",
+          role: "assistant",
+          time_created: 2,
+          parts: [{ type: "text", text: "Second body" }],
+        },
+      ],
+    });
+
+  let capturedBlobPromise: Promise<Blob> | undefined;
+  class MockClipboardItem {
+    constructor(items: Record<string, Blob | Promise<Blob>>) {
+      const value = items["text/plain"];
+      if (value instanceof Promise) capturedBlobPromise = value;
+    }
+  }
+  const writeMock = vi.fn(async () => {
+    await capturedBlobPromise;
+  });
+
+  Object.defineProperty(globalThis, "ClipboardItem", {
+    value: MockClipboardItem,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(navigator, "clipboard", {
+    value: { write: writeMock },
+    configurable: true,
+  });
+
+  const { result } = renderHook(() => useCopySessionAsMarkdown(), { wrapper: Wrapper });
+  await act(() => result.current.copySessionsAsMarkdown([firstHead, secondHead]));
+
+  expect(writeMock).toHaveBeenCalledTimes(1);
+  const writtenText = await (await capturedBlobPromise)?.text();
+  expect(writtenText).toContain("# First Session");
+  expect(writtenText).toContain("\n\n---\n\n# Second Session");
+  expect(writtenText).toContain("First body");
+  expect(writtenText).toContain("Second body");
+  expect(result.current.isCopying).toBe(false);
+  expect(result.current.sessionCopyNotice).toBe("2 sessions copied as Markdown.");
+});
+
+it("aborts batch copy and resets pending state when any session fetch fails", async () => {
+  Object.defineProperty(globalThis, "ClipboardItem", {
+    value: undefined,
+    configurable: true,
+    writable: true,
+  });
+  const { Wrapper } = createQueryWrapper();
+  const firstHead = {
+    ...SAMPLE_SESSION_HEAD,
+    reference: { agentName: "codex", sessionId: "session-1" },
+  };
+  const secondHead = {
+    ...SAMPLE_SESSION_HEAD,
+    reference: { agentName: "codex", sessionId: "session-2" },
+  };
+
+  apiMocks.fetchSessionData
+    .mockResolvedValueOnce({ ...firstHead, messages: [] })
+    .mockRejectedValueOnce(new Error("Network error"));
+
+  const { result } = renderHook(() => useCopySessionAsMarkdown(), { wrapper: Wrapper });
+  await act(() => result.current.copySessionsAsMarkdown([firstHead, secondHead]));
+
+  expect(clipboardMocks.writeToClipboard).not.toHaveBeenCalled();
+  expect(result.current.isCopying).toBe(false);
+  expect(result.current.sessionCopyNotice).toBe("Couldn’t copy selected sessions as Markdown.");
+});
+
+it("downloads multiple sessions as a combined .md bundle and aborts on fetch failure", async () => {
+  const { Wrapper } = createQueryWrapper();
+  const firstHead = {
+    ...SAMPLE_SESSION_HEAD,
+    reference: { agentName: "codex", sessionId: "session-1" },
+    display_title: "First Session",
+  };
+  const secondHead = {
+    ...SAMPLE_SESSION_HEAD,
+    reference: { agentName: "codex", sessionId: "session-2" },
+    display_title: "Second Session",
+  };
+
+  apiMocks.fetchSessionData
+    .mockResolvedValueOnce({
+      ...firstHead,
+      messages: [
+        {
+          id: "m1",
+          role: "user",
+          time_created: 1,
+          parts: [{ type: "text", text: "Alpha content" }],
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      ...secondHead,
+      messages: [
+        {
+          id: "m2",
+          role: "assistant",
+          time_created: 2,
+          parts: [{ type: "text", text: "Beta content" }],
+        },
+      ],
+    });
+
+  const createdBlobs: Blob[] = [];
+  const createObjectURL = vi.spyOn(URL, "createObjectURL").mockImplementation((value) => {
+    if (value instanceof Blob) createdBlobs.push(value);
+    return "blob:bundle-markdown";
+  });
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+  let downloadedName: string | null = null;
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    downloadedName = this.download;
+  });
+
+  const { result } = renderHook(() => useCopySessionAsMarkdown(), { wrapper: Wrapper });
+  await act(() => result.current.downloadSessionsAsMarkdown([firstHead, secondHead], "auth / fix"));
+
+  expect(createObjectURL).toHaveBeenCalledTimes(1);
+  expect(clickSpy).toHaveBeenCalledTimes(1);
+  expect(downloadedName).toBe("auth-fix-2-sessions.md");
+  const bundleText = await createdBlobs[0]?.text();
+  expect(bundleText).toContain("Alpha content");
+  expect(bundleText).toContain("\n\n---\n\n# Second Session");
+  expect(bundleText).toContain("Beta content");
+  expect(result.current.isDownloading).toBe(false);
+  expect(result.current.sessionCopyNotice).toBe("2 sessions downloaded as Markdown.");
+
+  // Now simulate a fetch failure on a subsequent batch download.
+  const failingHead = {
+    ...SAMPLE_SESSION_HEAD,
+    reference: { agentName: "codex", sessionId: "session-3" },
+  };
+  apiMocks.fetchSessionData.mockRejectedValueOnce(new Error("Server error"));
+
+  await act(() => result.current.downloadSessionsAsMarkdown([firstHead, failingHead], "auth"));
+
+  expect(clickSpy).toHaveBeenCalledTimes(1);
+  expect(result.current.isDownloading).toBe(false);
+  expect(result.current.sessionCopyNotice).toBe("Couldn’t download selected sessions as Markdown.");
+});

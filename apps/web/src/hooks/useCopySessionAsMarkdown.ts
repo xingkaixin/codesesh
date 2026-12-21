@@ -7,10 +7,20 @@ import { writeToClipboard } from "../lib/clipboard";
 import { downloadTextFile } from "../lib/download";
 import { queryKeys } from "../lib/query-keys";
 import { pruneSessionDetailCache } from "../lib/session-detail-cache";
-import { buildSessionMarkdownFilename, formatSessionAsMarkdown } from "../lib/session-markdown";
+import {
+  buildMultiSessionMarkdownFilename,
+  buildSessionMarkdownFilename,
+  formatSessionAsMarkdown,
+  formatSessionsAsMarkdown,
+} from "../lib/session-markdown";
 import { playSound } from "../lib/sound";
 
 const COPY_NOTICE_DURATION_MS = 2_500;
+
+interface CopyNotice {
+  message: string;
+  values?: readonly (string | number)[];
+}
 
 function isCompleteSessionDetail(session: SessionHead | SessionDetail): session is SessionDetail {
   if (!("messages" in session) || !Array.isArray(session.messages)) return false;
@@ -40,9 +50,42 @@ async function resolveCompleteSessionDetail(
   return detail;
 }
 
+async function writeMarkdownToClipboard(markdownPromise: Promise<string>): Promise<boolean> {
+  // Prevent unhandled rejections if the ClipboardItem path fails before fallback await.
+  void markdownPromise.catch(() => {});
+
+  let copied = false;
+  // Bind the clipboard write synchronously to the user gesture via a Promise<Blob>
+  // so Safari and Firefox keep transient activation while extra pages load.
+  if (
+    typeof navigator !== "undefined" &&
+    typeof ClipboardItem !== "undefined" &&
+    typeof navigator.clipboard?.write === "function"
+  ) {
+    try {
+      const blobPromise = markdownPromise.then(
+        (markdown) => new Blob([markdown], { type: "text/plain" }),
+      );
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": blobPromise })]);
+      await markdownPromise;
+      copied = true;
+      playSound("copy.confirm");
+    } catch {
+      // Fall through to writeToClipboard below if ClipboardItem/write is unsupported or rejected.
+    }
+  }
+
+  if (!copied) {
+    const markdown = await markdownPromise;
+    copied = await writeToClipboard(markdown);
+  }
+
+  return copied;
+}
+
 export function useCopySessionAsMarkdown() {
   const queryClient = useContext(QueryClientContext);
-  const [notice, setNotice] = useState<{ message: string } | null>(null);
+  const [notice, setNotice] = useState<CopyNotice | null>(null);
   const [pendingCopies, setPendingCopies] = useState(0);
   const [pendingDownloads, setPendingDownloads] = useState(0);
 
@@ -61,35 +104,8 @@ export function useCopySessionAsMarkdown() {
           const detail = await resolveCompleteSessionDetail(queryClient, sessionHead);
           return formatSessionAsMarkdown(detail);
         })();
-        // Prevent unhandled rejections if the ClipboardItem path fails before fallback await.
-        void markdownPromise.catch(() => {});
 
-        let copied = false;
-        // Bind the clipboard write synchronously to the user gesture via a Promise<Blob>
-        // so Safari and Firefox keep transient activation while extra pages load.
-        if (
-          typeof navigator !== "undefined" &&
-          typeof ClipboardItem !== "undefined" &&
-          typeof navigator.clipboard?.write === "function"
-        ) {
-          try {
-            const blobPromise = markdownPromise.then(
-              (markdown) => new Blob([markdown], { type: "text/plain" }),
-            );
-            await navigator.clipboard.write([new ClipboardItem({ "text/plain": blobPromise })]);
-            await markdownPromise;
-            copied = true;
-            playSound("copy.confirm");
-          } catch {
-            // Fall through to writeToClipboard below if ClipboardItem/write is unsupported or rejected.
-          }
-        }
-
-        if (!copied) {
-          const markdown = await markdownPromise;
-          copied = await writeToClipboard(markdown);
-        }
-
+        const copied = await writeMarkdownToClipboard(markdownPromise);
         if (!copied) throw new Error("Clipboard write failed");
         setNotice({ message: "Session copied as Markdown." });
         logClientEvent("session.markdown_copy.done", { agent: agentName, session: sessionId });
@@ -137,11 +153,90 @@ export function useCopySessionAsMarkdown() {
     [queryClient],
   );
 
+  const copySessionsAsMarkdown = useCallback(
+    async (sessions: readonly (SessionHead | SessionDetail)[]) => {
+      const [first] = sessions;
+      if (!first) return;
+      if (sessions.length === 1) {
+        await copySessionAsMarkdown(first);
+        return;
+      }
+      setPendingCopies((count) => count + 1);
+      try {
+        const markdownPromise = (async () => {
+          const details = await Promise.all(
+            sessions.map((sessionHead) => resolveCompleteSessionDetail(queryClient, sessionHead)),
+          );
+          return formatSessionsAsMarkdown(details);
+        })();
+
+        const copied = await writeMarkdownToClipboard(markdownPromise);
+        if (!copied) throw new Error("Clipboard write failed");
+        setNotice({
+          message: "{0} sessions copied as Markdown.",
+          values: [sessions.length],
+        });
+        logClientEvent("session.markdown_copy_batch.done", { sessions: sessions.length });
+      } catch (error) {
+        playSound("feedback.error");
+        setNotice({ message: "Couldn’t copy selected sessions as Markdown." });
+        logClientEvent("session.markdown_copy_batch.error", {
+          sessions: sessions.length,
+          error_name: error instanceof Error ? error.name : "UnknownError",
+        });
+      } finally {
+        setPendingCopies((count) => Math.max(0, count - 1));
+        if (queryClient) pruneSessionDetailCache(queryClient);
+      }
+    },
+    [copySessionAsMarkdown, queryClient],
+  );
+
+  const downloadSessionsAsMarkdown = useCallback(
+    async (sessions: readonly (SessionHead | SessionDetail)[], label?: string) => {
+      const [first] = sessions;
+      if (!first) return;
+      if (sessions.length === 1) {
+        await downloadSessionAsMarkdown(first);
+        return;
+      }
+      setPendingDownloads((count) => count + 1);
+      try {
+        const details = await Promise.all(
+          sessions.map((sessionHead) => resolveCompleteSessionDetail(queryClient, sessionHead)),
+        );
+        const markdown = formatSessionsAsMarkdown(details);
+        const filename = buildMultiSessionMarkdownFilename(details, label);
+        const downloaded = downloadTextFile(filename, markdown);
+        if (!downloaded) throw new Error("Markdown download failed");
+        playSound("action.success");
+        setNotice({
+          message: "{0} sessions downloaded as Markdown.",
+          values: [sessions.length],
+        });
+        logClientEvent("session.markdown_download_batch.done", { sessions: sessions.length });
+      } catch (error) {
+        playSound("feedback.error");
+        setNotice({ message: "Couldn’t download selected sessions as Markdown." });
+        logClientEvent("session.markdown_download_batch.error", {
+          sessions: sessions.length,
+          error_name: error instanceof Error ? error.name : "UnknownError",
+        });
+      } finally {
+        setPendingDownloads((count) => Math.max(0, count - 1));
+        if (queryClient) pruneSessionDetailCache(queryClient);
+      }
+    },
+    [downloadSessionAsMarkdown, queryClient],
+  );
+
   return {
     copySessionAsMarkdown,
     downloadSessionAsMarkdown,
+    copySessionsAsMarkdown,
+    downloadSessionsAsMarkdown,
     isCopying: pendingCopies > 0,
     isDownloading: pendingDownloads > 0,
-    sessionCopyNotice: notice ? t(notice.message) : null,
+    sessionCopyNotice: notice ? t(notice.message, notice.values) : null,
   };
 }

@@ -711,6 +711,22 @@ export const messages = {
     "无法将会话下载为 Markdown。",
     "セッションを Markdown としてダウンロードできませんでした。",
   ],
+  "{0} sessions copied as Markdown.": [
+    "已将 {0} 个会话复制为 Markdown。",
+    "{0} 件のセッションを Markdown としてコピーしました。",
+  ],
+  "Couldn’t copy selected sessions as Markdown.": [
+    "无法将所选会话复制为 Markdown。",
+    "選択したセッションを Markdown としてコピーできませんでした。",
+  ],
+  "{0} sessions downloaded as Markdown.": [
+    "已将 {0} 个会话下载为 Markdown。",
+    "{0} 件のセッションを Markdown としてダウンロードしました。",
+  ],
+  "Couldn’t download selected sessions as Markdown.": [
+    "无法将所选会话下载为 Markdown。",
+    "選択したセッションを Markdown としてダウンロードできませんでした。",
+  ],
   "Unable to load dashboard.": ["无法加载概览。", "ダッシュボードを読み込めませんでした。"],
   "{0} new sessions found; the list refreshed automatically": [
     "发现 {0} 个新会话，列表已自动刷新",

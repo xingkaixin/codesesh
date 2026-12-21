@@ -1,11 +1,15 @@
 import { createQueryWrapper } from "../../test/query-wrapper";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { queryKeys } from "../../lib/query-keys";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import type { SearchResult, SessionHead } from "@codesesh/contract";
 import { SearchResultsPanel } from "./SearchResultsPanel";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 function makeSession(id: string, overrides: Partial<SessionHead> = {}): SessionHead {
   return {
@@ -42,13 +46,16 @@ function renderPanel(
     ...overrides,
   };
 
+  const { client, Wrapper } = createQueryWrapper();
+
   return {
     ...render(
       <MemoryRouter>
         <SearchResultsPanel {...props} />
       </MemoryRouter>,
-      { wrapper: createQueryWrapper().Wrapper },
+      { wrapper: Wrapper },
     ),
+    client,
     props,
   };
 }
@@ -249,4 +256,148 @@ it("applies quick filters from empty-state tactile stickers", () => {
     current: Record<string, unknown>,
   ) => Record<string, unknown>;
   expect(updater({ agent: "codex" })).toEqual({ agent: "codex", fileKind: "edit" });
+});
+
+it("supports multi-select checkboxes, select all, clear, and bulk Markdown download", async () => {
+  const results: SearchResult[] = [
+    {
+      reference: { agentName: "codex", sessionId: "s1" },
+      session: makeSession("s1", { display_title: "First Session" }),
+      snippet: "first snippet",
+      snippetHighlights: [],
+      matchType: "assistant_reply",
+    },
+    {
+      reference: { agentName: "codex", sessionId: "s2" },
+      session: makeSession("s2", { display_title: "Second Session" }),
+      snippet: "second snippet",
+      snippetHighlights: [],
+      matchType: "assistant_reply",
+    },
+  ];
+  const onOpenResult = vi.fn();
+  const { client } = renderPanel(
+    { status: "loaded", results },
+    { query: "auth bug", onOpenResult },
+  );
+
+  client.setQueryData(queryKeys.sessionDetail("codex", "s1"), {
+    ...results[0]!.session,
+    messages: [
+      {
+        id: "m1",
+        role: "user",
+        time_created: 1,
+        parts: [{ type: "text", text: "First transcript" }],
+      },
+    ],
+  });
+  client.setQueryData(queryKeys.sessionDetail("codex", "s2"), {
+    ...results[1]!.session,
+    messages: [
+      {
+        id: "m2",
+        role: "assistant",
+        time_created: 2,
+        parts: [{ type: "text", text: "Second transcript" }],
+      },
+    ],
+  });
+
+  expect(screen.queryByRole("toolbar", { name: "Selected sessions actions" })).toBeNull();
+
+  const firstCheckbox = screen.getByRole("checkbox", { name: "Select First Session" });
+  fireEvent.click(firstCheckbox);
+  expect(onOpenResult).not.toHaveBeenCalled();
+
+  const toolbar = screen.getByRole("toolbar", { name: "Selected sessions actions" });
+  expect(within(toolbar).getByText("1 selected")).toBeTruthy();
+
+  fireEvent.click(within(toolbar).getByRole("button", { name: "Select all" }));
+  expect(within(toolbar).getByText("2 selected")).toBeTruthy();
+
+  const createdBlobs: Blob[] = [];
+  vi.spyOn(navigator, "sendBeacon").mockReturnValue(true);
+  vi.spyOn(URL, "createObjectURL").mockImplementation((value) => {
+    if (value instanceof Blob) createdBlobs.push(value);
+    return "blob:multi-export";
+  });
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  let downloadedName: string | null = null;
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    downloadedName = this.download;
+  });
+
+  fireEvent.click(within(toolbar).getByRole("button", { name: "Download .md" }));
+
+  await waitFor(() => {
+    expect(screen.getByText("2 sessions downloaded as Markdown.")).toBeTruthy();
+  });
+  expect(downloadedName).toBe("auth-bug-2-sessions.md");
+  const exportedText = await createdBlobs[0]?.text();
+  expect(exportedText).toContain("# First Session");
+  expect(exportedText).toContain("\n\n---\n\n# Second Session");
+  expect(exportedText).toContain("First transcript");
+  expect(exportedText).toContain("Second transcript");
+
+  fireEvent.click(within(toolbar).getByRole("button", { name: "Clear" }));
+  expect(screen.queryByRole("toolbar", { name: "Selected sessions actions" })).toBeNull();
+});
+
+it("prunes stale selection keys when search results change", async () => {
+  const firstResult: SearchResult = {
+    reference: { agentName: "codex", sessionId: "s1" },
+    session: makeSession("s1", { display_title: "Session One" }),
+    snippet: "one",
+    snippetHighlights: [],
+    matchType: "title",
+  };
+  const secondResult: SearchResult = {
+    reference: { agentName: "codex", sessionId: "s2" },
+    session: makeSession("s2", { display_title: "Session Two" }),
+    snippet: "two",
+    snippetHighlights: [],
+    matchType: "title",
+  };
+
+  const { rerender, props } = renderPanel({
+    status: "loaded",
+    results: [firstResult, secondResult],
+  });
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select Session One" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select Session Two" }));
+  expect(screen.getByText("2 selected")).toBeTruthy();
+
+  // Filter narrows results so Session One is no longer visible.
+  rerender(
+    <MemoryRouter>
+      <SearchResultsPanel
+        {...props}
+        query="two"
+        state={{ status: "loaded", results: [secondResult] }}
+      />
+    </MemoryRouter>,
+  );
+
+  await waitFor(() => {
+    expect(screen.getByText("1 selected")).toBeTruthy();
+  });
+
+  // Returning to the original results should not resurrect the pruned Session One selection.
+  rerender(
+    <MemoryRouter>
+      <SearchResultsPanel
+        {...props}
+        query="hello"
+        state={{ status: "loaded", results: [firstResult, secondResult] }}
+      />
+    </MemoryRouter>,
+  );
+
+  expect(screen.getByText("1 selected")).toBeTruthy();
+  const firstCheckbox = screen.getByRole("checkbox", { name: "Select Session One" });
+  expect(firstCheckbox instanceof HTMLInputElement && firstCheckbox.checked).toBe(false);
 });

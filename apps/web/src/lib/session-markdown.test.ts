@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Message, SessionDetail } from "@codesesh/contract";
 import {
+  buildMultiSessionMarkdownFilename,
   buildSessionMarkdownFilename,
   formatMessageAsMarkdown,
   formatSessionAsMarkdown,
+  formatSessionsAsMarkdown,
 } from "./session-markdown";
 
 function session(messages: Message[], overrides: Partial<SessionDetail> = {}): SessionDetail {
@@ -76,5 +78,60 @@ describe("formatSessionAsMarkdown", () => {
         }),
       ),
     ).toBe("sess-42.md");
+  });
+
+  it("formats multiple sessions joined by horizontal rules", () => {
+    const first = session(
+      [
+        {
+          id: "m1",
+          role: "user",
+          time_created: 1,
+          parts: [{ type: "text", text: "Hello one" }],
+        },
+      ],
+      {
+        display_title: "First Session",
+        reference: { agentName: "codex", sessionId: "s1" },
+      },
+    );
+    const second = session(
+      [
+        {
+          id: "m2",
+          role: "assistant",
+          time_created: 2,
+          parts: [{ type: "text", text: "Hello two" }],
+        },
+      ],
+      {
+        display_title: "Second Session",
+        reference: { agentName: "claude", sessionId: "s2" },
+      },
+    );
+
+    expect(formatSessionsAsMarkdown([])).toBe("");
+    expect(formatSessionsAsMarkdown([first])).toBe(formatSessionAsMarkdown(first));
+    expect(formatSessionsAsMarkdown([first, second])).toBe(
+      `${formatSessionAsMarkdown(first)}\n---\n\n${formatSessionAsMarkdown(second)}`,
+    );
+  });
+
+  it("builds a single-session or sanitized multi-session bundle filename", () => {
+    const first = session([], { display_title: "Auth: Token / Fix?" });
+    const second = session([], {
+      display_title: "Second Session",
+      reference: { agentName: "codex", sessionId: "s2" },
+    });
+
+    expect(buildMultiSessionMarkdownFilename([])).toBe("sessions.md");
+    expect(buildMultiSessionMarkdownFilename([first])).toBe("Auth-Token-Fix.md");
+    expect(buildMultiSessionMarkdownFilename([first, second])).toBe("codesesh-2-sessions.md");
+    expect(buildMultiSessionMarkdownFilename([first, second], "fix: auth / bug?")).toBe(
+      "fix-auth-bug-2-sessions.md",
+    );
+    expect(buildMultiSessionMarkdownFilename([first, second], "///...")).toBe(
+      "codesesh-2-sessions.md",
+    );
   });
 });
