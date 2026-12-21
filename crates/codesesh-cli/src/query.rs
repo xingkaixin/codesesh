@@ -4,9 +4,9 @@ use chrono::{DateTime, Utc};
 use codesesh_core::{
     discovery::{self, AgentSource, PathEnvironment, ScanOptions},
     model::{
-        CostSource, DetailFreshness, FileActivityKind, LOCAL_SOURCE_NODE_ID, MessagePart,
-        MessageTokens, PlanApprovalStatus, ProjectIdentity, Role, SessionFileActivity,
-        SessionReference, SessionStats, ToolPartStatus, local_source_node_id,
+        CostSource, DetailFreshness, FileActivityKind, MessagePart, MessageTokens,
+        PlanApprovalStatus, ProjectIdentity, Role, SessionFileActivity, SessionReference,
+        SessionStats, ToolPartStatus, local_source_node_id,
     },
     pricing::PricingController,
     search::{FileActivityOptions, QueryScope, SearchOptions, SearchResult},
@@ -231,14 +231,7 @@ pub struct FileHistoryResponse {
 }
 
 pub fn format_session_reference(reference: &SessionReference) -> String {
-    if reference.source_node_id == LOCAL_SOURCE_NODE_ID {
-        format!("{}://{}", reference.agent_name, reference.session_id)
-    } else {
-        format!(
-            "{}:{}://{}",
-            reference.source_node_id, reference.agent_name, reference.session_id
-        )
-    }
+    reference.format_cli_ref()
 }
 
 pub fn parse_session_reference(raw: &str) -> Result<SessionReference> {
@@ -319,7 +312,7 @@ pub fn resolve_time_window(
     Ok((from, to))
 }
 
-fn parse_cli_days(raw: Option<&str>) -> Result<Option<u32>> {
+pub(crate) fn parse_cli_days(raw: Option<&str>) -> Result<Option<u32>> {
     let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
@@ -331,7 +324,7 @@ fn parse_cli_days(raw: Option<&str>) -> Result<Option<u32>> {
     Ok((parsed > 0).then_some(parsed))
 }
 
-fn resolve_cwd(raw: Option<&str>) -> Result<Option<String>> {
+pub(crate) fn resolve_cwd(raw: Option<&str>) -> Result<Option<String>> {
     let Some(cwd) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
@@ -344,7 +337,7 @@ fn resolve_cwd(raw: Option<&str>) -> Result<Option<String>> {
     }
 }
 
-fn parse_agent_filter(raw: Option<&str>) -> (Option<String>, Vec<String>) {
+pub(crate) fn parse_agent_filter(raw: Option<&str>) -> (Option<String>, Vec<String>) {
     let mut agents = Vec::new();
     if let Some(raw) = raw {
         for part in raw.split(',') {

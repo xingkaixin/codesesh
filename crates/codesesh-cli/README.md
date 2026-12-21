@@ -43,7 +43,7 @@ CodeSesh does three jobs:
 - **Full replay.** Messages, tool calls, and reasoning, paged or complete, with your reading position kept. Find text within a session and move between parent and child sessions
 - **Markdown export.** Copy a conversation or a single message, or download it as a `.md` file for a new prompt, issue, or note
 - **Resume commands.** Copy worktree-aware resume commands for supported agents, with the source machine shown
-- **Local CLI & read-only MCP server.** Query local sessions and file history from the terminal (`codesesh search`, `codesesh show`) or via a local read-only stdio MCP server (`codesesh mcp`)
+- **Local CLI & read-only MCP server.** Query local sessions, usage reports, and file history from the terminal (`codesesh search`, `codesesh show`, `codesesh usage`) or via a local read-only stdio MCP server (`codesesh mcp`)
 
 **Under the hood:** zero configuration, local by default (no account or telemetry), live refresh, an SQLite cache with resumable history indexing, keyboard navigation, light and dark themes, and an English, Simplified Chinese, and Japanese UI.
 
@@ -138,6 +138,9 @@ npx codesesh search "auth middleware" --agent claudecode --cwd .
 # Inspect a session's metadata and messages (replace with a reference from `codesesh search`; add --json for fileActivity)
 npx codesesh show claudecode://3b0e4ead-eba9-43e7-9fac-b30647e189f8 --limit 20
 
+# Show daily, weekly, monthly, or per-session token and cost usage reports
+npx codesesh usage daily --days 7 --breakdown
+
 # Start a local read-only stdio MCP server (list_recent_sessions, search_sessions, get_session, get_file_history)
 npx codesesh mcp
 
@@ -147,7 +150,7 @@ npx codesesh --trace
 
 ## CLI options (default command)
 
-These flags and defaults apply when running `codesesh` without a subcommand (`search` and `show` define their own defaults and `--json` output shapes; `mcp` communicates over stdio JSON-RPC):
+These flags and defaults apply when running `codesesh` without a subcommand (`search`, `show`, and `usage` define their own defaults and `--json` output shapes; `mcp` communicates over stdio JSON-RPC):
 
 | Flag        | Alias | Default | Description                                                 |
 | ----------- | ----- | ------- | ----------------------------------------------------------- |

@@ -9,6 +9,7 @@ mod read;
 mod response;
 mod time_zone;
 mod unmatched;
+mod usage;
 pub use facts::*;
 pub use projects::{
     ProjectSort, attach_project_metrics, attach_project_metrics_refs,
@@ -24,6 +25,10 @@ pub use response::{
 };
 pub use time_zone::DashboardTimeZone;
 pub use unmatched::query_unmatched_models;
+pub use usage::{
+    UsageBucket, UsageMode, UsageModelBreakdown, UsageOptions, UsageReport, UsageSessionEntry,
+    UsageTotals, build_usage_report,
+};
 
 #[cfg(test)]
 use crate::session_list::SessionTree;

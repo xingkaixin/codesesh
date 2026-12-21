@@ -1,6 +1,8 @@
 //! The embedded name map freezes Node 24.21.0 / ICU 78.3 canonicalization.
 
-use chrono::{DateTime, Datelike, Days, FixedOffset, NaiveDate, Offset, TimeZone, Timelike};
+use chrono::{
+    DateTime, Datelike, Days, FixedOffset, NaiveDate, NaiveDateTime, Offset, TimeZone, Timelike,
+};
 use chrono_tz::Tz;
 use std::{collections::HashMap, str::FromStr, sync::OnceLock};
 
@@ -89,6 +91,26 @@ impl DashboardTimeZone {
             Zone::Named(zone) => add_days(&zone, time, days),
             Zone::Offset(zone) => add_days(&zone, time, days),
         }
+    }
+    pub fn local_datetime_ms(&self, dt: NaiveDateTime) -> Option<f64> {
+        match self.zone {
+            Zone::Named(zone) => zone
+                .from_local_datetime(&dt)
+                .earliest()
+                .map(|t| t.timestamp_millis() as f64),
+            Zone::Offset(zone) => zone
+                .from_local_datetime(&dt)
+                .earliest()
+                .map(|t| t.timestamp_millis() as f64),
+        }
+    }
+    pub fn format_local_datetime(&self, time: f64) -> Option<String> {
+        let ms = crate::time::date_time_clip(time)?;
+        let dt = DateTime::from_timestamp_millis(ms)?;
+        Some(match self.zone {
+            Zone::Named(zone) => dt.with_timezone(&zone).format("%Y-%m-%d %H:%M").to_string(),
+            Zone::Offset(zone) => dt.with_timezone(&zone).format("%Y-%m-%d %H:%M").to_string(),
+        })
     }
 }
 
