@@ -54,16 +54,11 @@ pub fn text(text: impl Into<String>, time: Option<f64>) -> MessagePart {
     }
 }
 pub fn title(values: &[Option<&str>]) -> String {
-    for value in values.iter().flatten() {
-        let value = clean(value);
-        if let Some(line) = value.lines().find(|line| !line.trim().is_empty()) {
-            let normalized = line.split_whitespace().collect::<Vec<_>>().join(" ");
-            return String::from_utf16_lossy(
-                &normalized.encode_utf16().take(100).collect::<Vec<_>>(),
-            );
-        }
-    }
-    "Untitled Session".into()
+    values
+        .iter()
+        .flatten()
+        .find_map(|value| super::super::message_text::title(value))
+        .unwrap_or_else(|| "Untitled Session".into())
 }
 pub fn message(id: String, role: Role, time: f64, parts: Vec<MessagePart>) -> Message {
     Message {
@@ -186,36 +181,8 @@ pub fn add_stats(
     }
 }
 
-pub fn clean(text: &str) -> String {
-    use regex::Regex;
-    use std::sync::LazyLock;
-    static SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)[ \t]+(\r?$)").unwrap());
-    static LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:\r?\n)+$").unwrap());
-    let text = super::super::message_text::strip_tags(text);
-    let text = SPACE.replace_all(&text, "$1");
-    let text = LINES.replace_all(&text, "");
-    if text.trim().is_empty() {
-        String::new()
-    } else {
-        text.into_owned()
-    }
-}
-fn clean_value(value: &mut Value) {
-    match value {
-        Value::String(s) => *s = clean(s),
-        Value::Array(values) => {
-            for value in values {
-                clean_value(value);
-            }
-        }
-        Value::Object(values) => {
-            for value in values.values_mut() {
-                clean_value(value);
-            }
-        }
-        _ => {}
-    }
-}
+pub(in crate::agents) use super::super::message_text::clean;
+use super::super::message_text::clean_value_in_place as clean_value;
 pub fn clean_part(mut part: MessagePart) -> Option<MessagePart> {
     match &mut part {
         MessagePart::Text { text, .. }

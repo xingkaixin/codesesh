@@ -1,94 +1,12 @@
 use super::{number, optional_string, string};
-use crate::{model::*, pricing::Pricing};
-use regex::Regex;
+use crate::{
+    agents::message_text::{self, clean_value_ref as clean_value},
+    model::*,
+    pricing::Pricing,
+};
 use serde_json::{Map, Value};
-use std::sync::LazyLock;
 
-static CLEANERS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
-    let mut result = Vec::new();
-    for tag in [
-        "command-message",
-        "command-name",
-        "local-command-caveat",
-        "local-command-stdout",
-        "system-reminder",
-    ] {
-        result.push((
-            Regex::new(&format!(
-                r"(?i)(^|\r?\n)[ \t]*<{tag}\b[^>]*>[\s\S]*?</{tag}>[ \t]*(?:\r?\n|$)"
-            ))
-            .unwrap(),
-            "$1".into(),
-        ));
-        result.push((
-            Regex::new(&format!(r"(?i)<{tag}\b[^>]*>[\s\S]*?</{tag}>")).unwrap(),
-            String::new(),
-        ));
-        result.push((
-            Regex::new(&format!(r"(?i)\n*<{tag}\b[^>]*>[\s\S]*$")).unwrap(),
-            String::new(),
-        ));
-    }
-    for tag in [
-        "command-message",
-        "command-name",
-        "local-command-caveat",
-        "local-command-stdout",
-        "system-reminder",
-        "command-args",
-    ] {
-        result.push((
-            Regex::new(&format!(r"(?i)</?{tag}\b[^>]*>")).unwrap(),
-            String::new(),
-        ));
-    }
-    result
-});
-pub(super) fn clean(text: &str) -> String {
-    let mut text = text.to_owned();
-    for (regex, replacement) in CLEANERS.iter() {
-        text = regex.replace_all(&text, replacement).into_owned();
-    }
-    let lines = text
-        .split('\n')
-        .map(|line| {
-            let cr = line.ends_with('\r');
-            let line = line.trim_end_matches([' ', '\t', '\r']);
-            format!("{line}{}", if cr { "\r" } else { "" })
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let result = lines.trim_end_matches(['\n', '\r']).to_owned();
-    if result.trim().is_empty() {
-        String::new()
-    } else {
-        result
-    }
-}
-fn clean_value(value: &Value) -> Value {
-    match value {
-        Value::String(text) => Value::String(clean(text)),
-        Value::Array(values) => Value::Array(values.iter().map(clean_value).collect()),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(k, v)| (k.clone(), clean_value(v)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-pub(super) fn title(text: &str) -> Option<String> {
-    let text = clean(text);
-    let text = text
-        .lines()
-        .find(|line| !line.trim().is_empty())?
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    Some(String::from_utf16_lossy(
-        &text.encode_utf16().take(100).collect::<Vec<_>>(),
-    ))
-}
+pub(super) use message_text::{clean, title};
 pub(super) fn internal(value: &Value) -> bool {
     let normalized = string(value).trim().to_lowercase().replace(['_', '-'], " ");
     matches!(

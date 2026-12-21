@@ -16,110 +16,8 @@ pub fn text(value: &Value) -> String {
     text_cow(value).into_owned()
 }
 
-fn has_trailing_line_space(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    let len = bytes.len();
-    if len == 0 {
-        return false;
-    }
-    let mut eof = len;
-    if bytes[eof - 1] == b'\r' {
-        eof -= 1;
-    }
-    if eof > 0 && matches!(bytes[eof - 1], b' ' | b'\t') {
-        return true;
-    }
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b'\n' && i > 0 {
-            let mut prev = i - 1;
-            if bytes[prev] == b'\r' {
-                if prev == 0 {
-                    continue;
-                }
-                prev -= 1;
-            }
-            if matches!(bytes[prev], b' ' | b'\t') {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn strip_lines_and_trailing(value: &str) -> String {
-    let mut output = String::with_capacity(value.len());
-    for (index, line) in value.split('\n').enumerate() {
-        if index > 0 {
-            output.push('\n');
-        }
-        if let Some(line) = line.strip_suffix('\r') {
-            output.push_str(line.trim_end_matches([' ', '\t']));
-            output.push('\r');
-        } else {
-            output.push_str(line.trim_end_matches([' ', '\t']));
-        }
-    }
-    if output.trim().is_empty() {
-        output.clear();
-    } else {
-        output.truncate(output.trim_end_matches(['\r', '\n']).len());
-    }
-    output
-}
-
-pub fn clean_in_place(value: &mut String) {
-    if value.is_empty() {
-        return;
-    }
-    if value.as_bytes().contains(&b'<') {
-        *value = super::super::message_text::strip_tags(value);
-    }
-    if value.trim().is_empty() {
-        value.clear();
-        return;
-    }
-    if !has_trailing_line_space(value) {
-        let end = value.trim_end_matches(['\r', '\n']).len();
-        value.truncate(end);
-        return;
-    }
-    *value = strip_lines_and_trailing(value);
-}
-
-pub fn clean(value: &str) -> String {
-    if value.is_empty() {
-        return String::new();
-    }
-    if value.as_bytes().contains(&b'<') {
-        let mut stripped = super::super::message_text::strip_tags(value);
-        if stripped.trim().is_empty() {
-            stripped.clear();
-            return stripped;
-        }
-        if !has_trailing_line_space(&stripped) {
-            let end = stripped.trim_end_matches(['\r', '\n']).len();
-            stripped.truncate(end);
-            return stripped;
-        }
-        return strip_lines_and_trailing(&stripped);
-    }
-    if value.trim().is_empty() {
-        return String::new();
-    }
-    if !has_trailing_line_space(value) {
-        return value.trim_end_matches(['\r', '\n']).to_owned();
-    }
-    strip_lines_and_trailing(value)
-}
-
-pub fn title(value: &str) -> Option<String> {
-    let clean = clean(value);
-    let first = clean.lines().find(|line| !line.trim().is_empty())?;
-    let normalized = first.split_whitespace().collect::<Vec<_>>().join(" ");
-    Some(String::from_utf16_lossy(
-        &normalized.encode_utf16().take(100).collect::<Vec<_>>(),
-    ))
-}
+use super::super::message_text::clean_value_in_place as clean_value;
+pub(in crate::agents) use super::super::message_text::{clean, clean_in_place, title};
 
 pub fn message(id: String, role: Role, time: f64, parts: Vec<MessagePart>) -> Message {
     Message {
@@ -182,15 +80,6 @@ pub fn text_part(value: &str, time: f64) -> Option<MessagePart> {
         text,
         time_created: Some(time),
     })
-}
-
-fn clean_value(value: &mut Value) {
-    match value {
-        Value::String(s) => clean_in_place(s),
-        Value::Array(a) => a.iter_mut().for_each(clean_value),
-        Value::Object(o) => o.values_mut().for_each(clean_value),
-        _ => {}
-    }
 }
 
 pub fn finish_messages(messages: &mut Vec<Message>) {
