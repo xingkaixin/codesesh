@@ -176,6 +176,10 @@ CREATE INDEX idx_session_usage_bucket_unpriced
   ON session_usage_bucket(source_node_id, agent_name, session_id, bucket_start, model, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_create_tokens)
   WHERE cost_source = '' AND model <> '';
 
+CREATE INDEX idx_session_usage_bucket_model
+  ON session_usage_bucket(model, bucket_start, input_tokens, output_tokens, reasoning_tokens)
+  WHERE model <> '';
+
 CREATE TABLE message_tools (
       source_node_id TEXT NOT NULL DEFAULT 'local',
       agent_name TEXT NOT NULL,

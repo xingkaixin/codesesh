@@ -1,18 +1,18 @@
 use super::{
-    CompactBucket, CompactCostFacts, CompactSessionFacts, CompactSessionSummary, CostFactsIndex,
+    CompactBucket, CompactCostFacts, CompactSessionFacts, CompactSessionSummary,
     DashboardCostFacts, DashboardScope, MessageCostFact, NO_MODEL_ID, SessionCostSummary,
     SessionModelCostFact, attribution,
 };
 use crate::{
     model::{CostSource, SessionHead, SessionReference},
-    session_list::{SessionTree, SessionTreeView},
+    session_list::{SessionTree, SessionTreeView, in_window},
 };
 use rusqlite::{
-    Connection, Row, Statement,
+    Connection, OptionalExtension, Row, Statement,
     types::{Value, ValueRef},
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -707,53 +707,419 @@ pub fn load_scoped_cost_facts(
     read_cost_facts(connection, from, to, include_model_costs, Some(references))
 }
 
+#[derive(Default)]
+struct BucketTokenFlags {
+    has_without_reasoning: bool,
+    has_with_reasoning: bool,
+}
+
+#[derive(Clone)]
+struct ModelSessionNode {
+    parent_reference: Option<SessionReference>,
+    project_kind: String,
+    project_key: String,
+    time_updated: f64,
+}
+
+#[derive(Default)]
+struct ModelRootResolver {
+    nodes: HashMap<SessionReference, Option<ModelSessionNode>>,
+    terminates: HashMap<SessionReference, bool>,
+    root_of: HashMap<SessionReference, SessionReference>,
+}
+
+impl ModelRootResolver {
+    fn insert_node(&mut self, reference: SessionReference, node: ModelSessionNode) {
+        self.nodes.insert(reference, Some(node));
+    }
+
+    fn load_node(
+        &mut self,
+        connection: &Connection,
+        query_scope_where: &str,
+        query_scope_params: &[Value],
+        reference: &SessionReference,
+    ) -> rusqlite::Result<Option<ModelSessionNode>> {
+        if let Some(cached) = self.nodes.get(reference) {
+            return Ok(cached.clone());
+        }
+        let sql = format!(
+            "SELECT s.parent_agent_name,s.parent_session_id,s.project_identity_kind,s.project_identity_key,s.time_updated \
+             FROM sessions s \
+             WHERE s.source_node_id=? AND s.agent_name=? AND s.session_id=? AND s.publication_id IS NULL {query_scope_where}"
+        );
+        let mut stmt = connection.prepare_cached(&sql)?;
+        let mut params = Vec::with_capacity(3 + query_scope_params.len());
+        params.push(Value::Text(reference.source_node_id.clone()));
+        params.push(Value::Text(reference.agent_name.clone()));
+        params.push(Value::Text(reference.session_id.clone()));
+        params.extend(query_scope_params.iter().cloned());
+        let node = stmt
+            .query_row(rusqlite::params_from_iter(params), |row| {
+                let parent_agent: Option<String> = row.get(0)?;
+                let parent_id: Option<String> = row.get(1)?;
+                Ok(ModelSessionNode {
+                    parent_reference: parent_agent.zip(parent_id).map(
+                        |(agent_name, session_id)| SessionReference {
+                            source_node_id: reference.source_node_id.clone(),
+                            agent_name,
+                            session_id,
+                        },
+                    ),
+                    project_kind: row.get(2)?,
+                    project_key: row.get(3)?,
+                    time_updated: row.get::<_, Option<f64>>(4)?.unwrap_or_default(),
+                })
+            })
+            .optional()?;
+        self.nodes.insert(reference.clone(), node.clone());
+        Ok(node)
+    }
+
+    fn resolve_root(
+        &mut self,
+        connection: &Connection,
+        query_scope_where: &str,
+        query_scope_params: &[Value],
+        start: &SessionReference,
+    ) -> rusqlite::Result<Option<(SessionReference, ModelSessionNode)>> {
+        let mut path: Vec<SessionReference> = Vec::new();
+        let mut seen: HashSet<SessionReference> = HashSet::new();
+        let mut current = start.clone();
+        let resolved: Option<SessionReference>;
+        let mut valid = true;
+        loop {
+            if let Some(&term) = self.terminates.get(&current) {
+                valid = term;
+                resolved = if term {
+                    self.root_of.get(&current).cloned()
+                } else {
+                    None
+                };
+                break;
+            }
+            if !seen.insert(current.clone()) {
+                valid = false;
+                resolved = None;
+                break;
+            }
+            let Some(node) =
+                self.load_node(connection, query_scope_where, query_scope_params, &current)?
+            else {
+                resolved = path.last().cloned();
+                break;
+            };
+            path.push(current.clone());
+            match node.parent_reference {
+                Some(parent) => current = parent,
+                None => {
+                    resolved = Some(current);
+                    break;
+                }
+            }
+        }
+        for node_ref in &path {
+            self.terminates.insert(node_ref.clone(), valid);
+            let root_ref = if valid {
+                resolved.clone().unwrap_or_else(|| node_ref.clone())
+            } else {
+                node_ref.clone()
+            };
+            self.root_of.insert(node_ref.clone(), root_ref);
+        }
+        let root_ref = if valid {
+            resolved.unwrap_or_else(|| start.clone())
+        } else {
+            start.clone()
+        };
+        let root_node = self.nodes.get(&root_ref).and_then(|n| n.clone());
+        Ok(root_node.map(|node| (root_ref, node)))
+    }
+}
+
+fn read_session_and_summary_tokens(
+    row: &Row<'_>,
+    session_offset: usize,
+    summary_present_offset: usize,
+) -> rusqlite::Result<(
+    attribution::SessionTokenTotals,
+    Option<attribution::SummaryTokenTotals>,
+)> {
+    let session_tokens = attribution::SessionTokenTotals {
+        input_tokens: row.get(session_offset)?,
+        output_tokens: row.get(session_offset + 1)?,
+        total_tokens: row.get(session_offset + 2)?,
+        cache_read_tokens: row.get(session_offset + 3)?,
+        cache_create_tokens: row.get(session_offset + 4)?,
+    };
+    let summary_present: Option<String> = row.get(summary_present_offset)?;
+    let summary_tokens = if summary_present.is_some() {
+        let base = summary_present_offset + 1;
+        Some(attribution::SummaryTokenTotals {
+            input_tokens: nonnegative_idx(row, base)?,
+            output_tokens: nonnegative_idx(row, base + 1)?,
+            reasoning_tokens: nonnegative_idx(row, base + 2)?,
+            cache_read_tokens: nonnegative_idx(row, base + 3)?,
+            cache_create_tokens: nonnegative_idx(row, base + 4)?,
+            untimed_input_tokens: nonnegative_idx(row, base + 5)?,
+            untimed_output_tokens: nonnegative_idx(row, base + 6)?,
+            untimed_reasoning_tokens: nonnegative_idx(row, base + 7)?,
+            untimed_cache_read_tokens: nonnegative_idx(row, base + 8)?,
+            untimed_cache_create_tokens: nonnegative_idx(row, base + 9)?,
+        })
+    } else {
+        None
+    };
+    Ok((session_tokens, summary_tokens))
+}
+
+fn read_model_session_node(
+    row: &Row<'_>,
+    source_node_id: &str,
+    offset: usize,
+) -> rusqlite::Result<ModelSessionNode> {
+    let parent_agent: Option<String> = row.get(offset)?;
+    let parent_id: Option<String> = row.get(offset + 1)?;
+    Ok(ModelSessionNode {
+        parent_reference: parent_agent.zip(parent_id).map(|(agent_name, session_id)| {
+            SessionReference {
+                source_node_id: source_node_id.to_owned(),
+                agent_name,
+                session_id,
+            }
+        }),
+        project_kind: row.get(offset + 2)?,
+        project_key: row.get(offset + 3)?,
+        time_updated: row.get::<_, Option<f64>>(offset + 4)?.unwrap_or_default(),
+    })
+}
+
+pub(crate) const MODEL_BUCKET_QUERY_FROM_TO: &str = "SELECT source_node_id,agent_name,session_id,input_tokens,output_tokens,reasoning_tokens \
+     FROM session_usage_bucket \
+     WHERE model=? AND model<>'' AND bucket_start>=? AND bucket_start<=? \
+       AND (input_tokens+output_tokens+reasoning_tokens)>0";
+
+pub(crate) const MODEL_BUCKET_QUERY_TO_ONLY: &str = "SELECT source_node_id,agent_name,session_id,input_tokens,output_tokens,reasoning_tokens \
+     FROM session_usage_bucket \
+     WHERE model=? AND model<>'' AND bucket_start<=? \
+       AND (input_tokens+output_tokens+reasoning_tokens)>0";
+
 pub(crate) fn model_entry_refs(
     connection: &Connection,
-    sessions: &[SessionHead],
+    query_scope_where: &str,
+    query_scope_params: &[Value],
     scope: &DashboardScope,
     model: &str,
     from: Option<f64>,
     to: Option<f64>,
-) -> rusqlite::Result<String> {
+) -> rusqlite::Result<Vec<SessionReference>> {
     let to = to.unwrap_or_else(|| chrono::Utc::now().timestamp_millis() as f64);
-    let facts = CostFactsIndex::from(load_scoped_cost_facts(
-        connection,
-        sessions,
-        scope,
-        from,
-        Some(to),
-        false,
-    )?);
-    let tree = SessionTree::new(sessions);
-    let view = tree.view();
-    let mut entries: HashSet<usize> = HashSet::new();
-    attribution::visit_contributions(
-        &view,
-        scope,
-        from,
-        to,
-        attribution::FactsSource::Index(&facts),
-        |c| {
-            let matched = match c.models {
-                attribution::ContributionModels::None => false,
-                attribution::ContributionModels::Single(m, tokens) => m == model && tokens > 0.0,
-                attribution::ContributionModels::Map(map) => {
-                    map.get(model).is_some_and(|tokens| *tokens > 0.0)
-                }
+    if let Some(from) = from
+        && from > to
+    {
+        return Ok(Vec::new());
+    }
+    let transaction = if connection.is_autocommit() {
+        Some(connection.unchecked_transaction()?)
+    } else {
+        None
+    };
+
+    // Path A: scan only model-matching usage buckets via covering index idx_session_usage_bucket_model.
+    let mut bucket_candidates: HashMap<SessionReference, BucketTokenFlags> = HashMap::new();
+    {
+        let (sql, params) = if let Some(from) = from {
+            (
+                MODEL_BUCKET_QUERY_FROM_TO,
+                vec![
+                    Value::Text(model.to_owned()),
+                    Value::Real(from),
+                    Value::Real(to),
+                ],
+            )
+        } else {
+            (
+                MODEL_BUCKET_QUERY_TO_ONLY,
+                vec![Value::Text(model.to_owned()), Value::Real(to)],
+            )
+        };
+        let mut stmt = connection.prepare_cached(sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+        while let Some(row) = rows.next()? {
+            let reference = SessionReference {
+                source_node_id: row.get(0)?,
+                agent_name: row.get(1)?,
+                session_id: row.get(2)?,
             };
-            if matched {
-                entries.insert(c.entry);
+            let input: f64 = row.get(3)?;
+            let output: f64 = row.get(4)?;
+            let reasoning: f64 = row.get(5)?;
+            let flags = bucket_candidates.entry(reference).or_default();
+            if input + output > 0.0 {
+                flags.has_without_reasoning = true;
             }
-        },
-    );
-    Ok(encode_references(
-        entries
-            .into_iter()
-            .map(|entry| &tree.sessions[entry].reference),
-    ))
+            if input + output + reasoning > 0.0 {
+                flags.has_with_reasoning = true;
+            }
+        }
+    }
+
+    let mut resolver = ModelRootResolver::default();
+    let mut matched_bucket_candidates: Vec<SessionReference> = Vec::new();
+    if !bucket_candidates.is_empty() {
+        let candidate_refs: Vec<SessionReference> = bucket_candidates.keys().cloned().collect();
+        for chunk in candidate_refs.chunks(NARROW_BATCH_SIZE) {
+            let placeholders = triple_values_placeholders(chunk.len());
+            let sql = format!(
+                "SELECT s.source_node_id,s.agent_name,s.session_id,\
+                        s.parent_agent_name,s.parent_session_id,s.project_identity_kind,s.project_identity_key,s.time_updated,\
+                        s.total_input_tokens,s.total_output_tokens,s.total_tokens,s.total_cache_read_tokens,s.total_cache_create_tokens,\
+                        c.session_id,\
+                        c.input_tokens,c.output_tokens,c.reasoning_tokens,c.cache_read_tokens,c.cache_create_tokens,\
+                        c.untimed_input_tokens,c.untimed_output_tokens,c.untimed_reasoning_tokens,c.untimed_cache_read_tokens,c.untimed_cache_create_tokens \
+                 FROM sessions s \
+                 LEFT JOIN session_cost_summary c \
+                   ON c.source_node_id=s.source_node_id AND c.agent_name=s.agent_name AND c.session_id=s.session_id \
+                 WHERE s.publication_id IS NULL {query_scope_where} \
+                   AND (s.source_node_id,s.agent_name,s.session_id) IN (VALUES {placeholders})"
+            );
+            with_batch_stmt(connection, &sql, chunk.len() == NARROW_BATCH_SIZE, |stmt| {
+                let mut params = Vec::with_capacity(query_scope_params.len() + chunk.len() * 3);
+                params.extend(query_scope_params.iter().cloned());
+                for r in chunk {
+                    params.push(Value::Text(r.source_node_id.clone()));
+                    params.push(Value::Text(r.agent_name.clone()));
+                    params.push(Value::Text(r.session_id.clone()));
+                }
+                let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+                while let Some(row) = rows.next()? {
+                    let source_node_id: String = row.get(0)?;
+                    let reference = SessionReference {
+                        source_node_id: source_node_id.clone(),
+                        agent_name: row.get(1)?,
+                        session_id: row.get(2)?,
+                    };
+                    let node = read_model_session_node(row, &source_node_id, 3)?;
+                    resolver.insert_node(reference.clone(), node);
+                    let (session_tokens, summary_tokens) =
+                        read_session_and_summary_tokens(row, 8, 13)?;
+                    if let Some(includes_reasoning) =
+                        attribution::reconcile_tokens(session_tokens, summary_tokens)
+                        && let Some(flags) = bucket_candidates.get(&reference)
+                    {
+                        let positive = if includes_reasoning {
+                            flags.has_with_reasoning
+                        } else {
+                            flags.has_without_reasoning
+                        };
+                        if positive {
+                            matched_bucket_candidates.push(reference);
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+        }
+    }
+
+    // Path B: unreconciled fallback candidates using sessions.model_usage_json.
+    let mut matched_fallback_candidates: Vec<SessionReference> = Vec::new();
+    {
+        let sql = format!(
+            "SELECT s.source_node_id,s.agent_name,s.session_id,\
+                    s.parent_agent_name,s.parent_session_id,s.project_identity_kind,s.project_identity_key,s.time_updated,\
+                    s.total_input_tokens,s.total_output_tokens,s.total_tokens,s.total_cache_read_tokens,s.total_cache_create_tokens,\
+                    s.model_usage_json,\
+                    c.session_id,\
+                    c.input_tokens,c.output_tokens,c.reasoning_tokens,c.cache_read_tokens,c.cache_create_tokens,\
+                    c.untimed_input_tokens,c.untimed_output_tokens,c.untimed_reasoning_tokens,c.untimed_cache_read_tokens,c.untimed_cache_create_tokens \
+             FROM sessions s \
+             LEFT JOIN session_cost_summary c \
+               ON c.source_node_id=s.source_node_id AND c.agent_name=s.agent_name AND c.session_id=s.session_id \
+             WHERE s.publication_id IS NULL \
+               AND s.model_usage_json IS NOT NULL \
+               {query_scope_where} \
+               AND (\
+                 c.session_id IS NULL \
+                 OR c.untimed_input_tokens>0 \
+                 OR c.untimed_output_tokens>0 \
+                 OR c.untimed_reasoning_tokens>0 \
+                 OR c.untimed_cache_read_tokens>0 \
+                 OR c.untimed_cache_create_tokens>0 \
+                 OR MAX(c.input_tokens,0)<>MAX(s.total_input_tokens,0) \
+                 OR (MAX(c.output_tokens,0)<>MAX(s.total_output_tokens,0) AND MAX(c.output_tokens,0)+MAX(c.reasoning_tokens,0)<>MAX(s.total_output_tokens,0)) \
+                 OR MAX(c.cache_read_tokens,0)<>MAX(COALESCE(s.total_cache_read_tokens,0),0) \
+                 OR MAX(c.cache_create_tokens,0)<>MAX(COALESCE(s.total_cache_create_tokens,0),0) \
+                 OR MAX(c.input_tokens,0)+MAX(s.total_output_tokens,0)<>MAX(COALESCE(s.total_tokens,MAX(s.total_input_tokens,0)+MAX(s.total_output_tokens,0)),0)\
+               )"
+        );
+        let mut stmt = connection.prepare_cached(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(query_scope_params.iter()))?;
+        while let Some(row) = rows.next()? {
+            let (session_tokens, summary_tokens) = read_session_and_summary_tokens(row, 8, 14)?;
+            if attribution::reconcile_tokens(session_tokens, summary_tokens).is_some() {
+                continue;
+            }
+            let raw_usage: String = row.get(13)?;
+            let Ok(model_usage) = serde_json::from_str::<BTreeMap<String, f64>>(&raw_usage) else {
+                continue;
+            };
+            let (_, _, tokens, _, _) = session_tokens.normalized();
+            if model_usage.values().sum::<f64>() <= tokens
+                && model_usage.get(model).is_some_and(|value| *value > 0.0)
+            {
+                let source_node_id: String = row.get(0)?;
+                let reference = SessionReference {
+                    source_node_id: source_node_id.clone(),
+                    agent_name: row.get(1)?,
+                    session_id: row.get(2)?,
+                };
+                let node = read_model_session_node(row, &source_node_id, 3)?;
+                resolver.insert_node(reference.clone(), node);
+                matched_fallback_candidates.push(reference);
+            }
+        }
+    }
+
+    // Roll up matched candidates to root entry sessions and apply DashboardScope + fallback window.
+    let mut matched_entries: HashSet<SessionReference> = HashSet::new();
+    for candidate in matched_bucket_candidates {
+        if let Some((root_ref, root_node)) = resolver.resolve_root(
+            connection,
+            query_scope_where,
+            query_scope_params,
+            &candidate,
+        )? && scope.matches_fields(
+            &root_ref.agent_name,
+            &root_node.project_kind,
+            &root_node.project_key,
+        ) {
+            matched_entries.insert(root_ref);
+        }
+    }
+    for candidate in matched_fallback_candidates {
+        if let Some((root_ref, root_node)) = resolver.resolve_root(
+            connection,
+            query_scope_where,
+            query_scope_params,
+            &candidate,
+        )? && scope.matches_fields(
+            &root_ref.agent_name,
+            &root_node.project_kind,
+            &root_node.project_key,
+        ) && in_window(root_node.time_updated, from, Some(to))
+        {
+            matched_entries.insert(root_ref);
+        }
+    }
+
+    if let Some(transaction) = transaction {
+        transaction.commit()?;
+    }
+    Ok(matched_entries.into_iter().collect())
 }
 
-pub(super) fn encode_references<'a>(
+pub(crate) fn encode_references<'a>(
     references: impl Iterator<Item = &'a SessionReference>,
 ) -> String {
     let references: Vec<_> = references

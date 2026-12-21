@@ -14,8 +14,10 @@ pub use projects::{
     ProjectSort, attach_project_metrics, attach_project_metrics_refs,
     build_project_list_for_snapshot, build_project_list_refs, sort_projects, summarize_projects,
 };
+pub(crate) use read::{
+    encode_references, load_compact_cost_facts_for_tree, model_entry_refs, reference_condition,
+};
 pub use read::{load_compact_all_cost_facts, load_cost_facts, load_scoped_cost_facts};
-pub(crate) use read::{load_compact_cost_facts_for_tree, model_entry_refs, reference_condition};
 pub use response::{
     DashboardResponseOptions, DashboardTimings, dashboard_response,
     dashboard_response_for_snapshot, dashboard_response_refs,
@@ -53,13 +55,26 @@ impl DashboardScope {
         self.agent.is_none() && self.project_kind.is_none() && self.project_key.is_none()
     }
 
-    pub(crate) fn matches(&self, session: &SessionHead) -> bool {
+    pub(crate) fn matches_fields(
+        &self,
+        agent_name: &str,
+        project_kind: &str,
+        project_key: &str,
+    ) -> bool {
         self.agent
             .as_ref()
-            .is_none_or(|a| *a == session.reference.agent_name.to_lowercase())
+            .is_none_or(|a| *a == agent_name.to_lowercase())
             && ((self.project_kind.is_none() && self.project_key.is_none())
-                || (self.project_kind.as_ref() == Some(&session.project_identity.kind)
-                    && self.project_key.as_ref() == Some(&session.project_identity.key)))
+                || (self.project_kind.as_deref() == Some(project_kind)
+                    && self.project_key.as_deref() == Some(project_key)))
+    }
+
+    pub(crate) fn matches(&self, session: &SessionHead) -> bool {
+        self.matches_fields(
+            &session.reference.agent_name,
+            &session.project_identity.kind,
+            &session.project_identity.key,
+        )
     }
 }
 

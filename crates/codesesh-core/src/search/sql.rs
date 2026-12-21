@@ -1,6 +1,6 @@
-use super::{ProjectScope, SearchOptions, reader};
+use super::{ProjectScope, SearchOptions};
 use crate::analytics::{self, DashboardScope};
-use rusqlite::{Connection, params_from_iter, types::Value};
+use rusqlite::{Connection, types::Value};
 
 #[derive(Default)]
 pub struct Filters {
@@ -72,6 +72,16 @@ pub struct FilterParts {
     pub extra: Filters,
 }
 
+impl FilterParts {
+    pub fn into_filters(mut self) -> Filters {
+        self.session_cheap.clauses.extend(self.extra.clauses);
+        self.session_cheap.params.extend(self.extra.params);
+        self.session_cheap
+    }
+}
+
+const DIRECT_MODEL_REF_BIND_LIMIT: usize = 200;
+
 pub fn build_parts(
     connection: &Connection,
     options: &SearchOptions,
@@ -81,6 +91,14 @@ pub fn build_parts(
         && from > to
     {
         parts.impossible = true;
+        parts.session_cheap.clauses.push("0".into());
+    }
+    if options.project_kind.is_some() != options.project_key.is_some() {
+        parts.impossible = true;
+        parts.session_cheap.clauses.push("0".into());
+    }
+    if parts.impossible {
+        return Ok(parts);
     }
     if let Some(scope) = &options.query_scope {
         if let Some(source) = &scope.source_node_id {
@@ -111,17 +129,14 @@ pub fn build_parts(
         }
     }
     if let Some(model) = &options.model {
-        let mut heads = connection.prepare(&format!(
-            "SELECT {} FROM sessions s WHERE s.publication_id IS NULL {}",
-            reader::HEAD_COLUMNS,
-            parts.session_cheap.where_sql() + &parts.extra.where_sql()
-        ))?;
-        let sessions = heads
-            .query_map(
-                params_from_iter(parts.session_cheap.params.iter().chain(&parts.extra.params)),
-                reader::head,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let query_scope_where = parts.session_cheap.where_sql() + &parts.extra.where_sql();
+        let query_scope_params: Vec<Value> = parts
+            .session_cheap
+            .params
+            .iter()
+            .chain(&parts.extra.params)
+            .cloned()
+            .collect();
         let scope = DashboardScope {
             agent: options.agent.clone(),
             project_kind: options.project_kind.clone(),
@@ -129,15 +144,46 @@ pub fn build_parts(
         };
         let references = analytics::model_entry_refs(
             connection,
-            &sessions,
+            &query_scope_where,
+            &query_scope_params,
             &scope,
             model,
             options.from,
             options.to,
         )?;
-        parts
-            .extra
-            .text(&analytics::reference_condition("s"), &references);
+        if references.is_empty() {
+            parts.impossible = true;
+            parts.session_cheap.clauses.push("0".into());
+            return Ok(parts);
+        } else if references.len() <= DIRECT_MODEL_REF_BIND_LIMIT {
+            let mut placeholders = String::with_capacity(references.len() * 8);
+            for (i, reference) in references.iter().enumerate() {
+                if i > 0 {
+                    placeholders.push(',');
+                }
+                placeholders.push_str("(?,?,?)");
+                parts
+                    .session_cheap
+                    .params
+                    .push(Value::Text(reference.source_node_id.clone()));
+                parts
+                    .session_cheap
+                    .params
+                    .push(Value::Text(reference.agent_name.clone()));
+                parts
+                    .session_cheap
+                    .params
+                    .push(Value::Text(reference.session_id.clone()));
+            }
+            parts.session_cheap.clauses.push(format!(
+                "(s.source_node_id,s.agent_name,s.session_id) IN (VALUES {placeholders})"
+            ));
+        } else {
+            let encoded = analytics::encode_references(references.iter());
+            parts
+                .session_cheap
+                .text(&analytics::reference_condition("s"), &encoded);
+        }
     } else {
         for (clause, value) in [
             ("s.activity_time >= ?", options.from),
@@ -153,18 +199,11 @@ pub fn build_parts(
         parts.session_cheap.text("s.agent_name = ?", agent);
         parts.message_cheap.text("m.agent_name = ?", agent);
     }
-    match (&options.project_kind, &options.project_key) {
-        (Some(kind), Some(key)) => {
-            parts
-                .session_cheap
-                .text("s.project_identity_kind = ?", kind);
-            parts.session_cheap.text("s.project_identity_key = ?", key);
-        }
-        (None, None) => (),
-        _ => {
-            parts.impossible = true;
-            parts.session_cheap.clauses.push("0".into());
-        }
+    if let (Some(kind), Some(key)) = (&options.project_kind, &options.project_key) {
+        parts
+            .session_cheap
+            .text("s.project_identity_kind = ?", kind);
+        parts.session_cheap.text("s.project_identity_key = ?", key);
     }
     if let Some(scope) = &options.project_scope {
         project_scope(&mut parts.extra, scope);
@@ -230,8 +269,5 @@ pub fn build_parts(
 }
 
 pub fn build(connection: &Connection, options: &SearchOptions) -> rusqlite::Result<Filters> {
-    let mut parts = build_parts(connection, options)?;
-    parts.session_cheap.clauses.extend(parts.extra.clauses);
-    parts.session_cheap.params.extend(parts.extra.params);
-    Ok(parts.session_cheap)
+    Ok(build_parts(connection, options)?.into_filters())
 }
