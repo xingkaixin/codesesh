@@ -421,89 +421,202 @@ pub async fn matches(
     let needle = query.get("q").unwrap_or("").trim().to_owned();
     let scope = state.query_scope.clone();
     let find_cache = state.session_find_cache.clone();
-    match state
+    let snapshot_revision = state.runtime.snapshot_view().revision;
+
+    enum MatchesStep {
+        Done(Vec<usize>),
+        Ready(Arc<codesesh_core::search::SessionFindIndex>),
+        Miss(codesesh_core::search::SessionFindVersion),
+    }
+
+    let map_read_err = |err: anyhow::Error| {
+        if err
+            .downcast_ref::<codesesh_core::runtime::ReadBusy>()
+            .is_some()
+        {
+            retry("Session search busy; retry later")
+        } else {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to search session messages",
+            )
+        }
+    };
+
+    let step = match state
         .runtime
-        .read(move |connection| {
-            let Some(head) = codesesh_core::storage::head_from_connection(connection, &reference)?
-            else {
-                return Ok(None);
-            };
-            if scope
-                .project_scope
-                .as_ref()
-                .is_some_and(|matcher| !projects::matches_project_scope(&head, matcher))
-            {
-                return Ok(None);
-            }
-            if needle.is_empty() {
-                return Ok(Some(Vec::new()));
-            }
-            let version = codesesh_core::search::session_find_version(connection, &reference)?;
-            let now = chrono::Utc::now().timestamp_millis();
-            let index = super::session_find_cache::get_or_build(
-                &find_cache,
-                &reference,
-                &version,
-                now,
-                |previous, max_bytes| {
-                    if let Some((prev_version, prev_index)) = previous {
-                        match codesesh_core::search::try_extend_session_find_index(
-                            connection,
-                            &reference,
-                            &prev_index,
-                            &prev_version,
-                            &version,
-                            max_bytes,
-                        )? {
-                            codesesh_core::search::ExtendSessionFindResult::Extended(extended) => {
-                                return Ok(super::session_find_cache::BuildOutcome::Extended(
-                                    Arc::new(extended),
-                                ));
-                            }
-                            codesesh_core::search::ExtendSessionFindResult::ExceededByteLimit => {
-                                return Ok(super::session_find_cache::BuildOutcome::Oversized);
-                            }
-                            codesesh_core::search::ExtendSessionFindResult::NeedsRebuild => {}
+        .read({
+            let reference = reference.clone();
+            let needle = needle.clone();
+            move |connection| {
+                let Some(head) =
+                    codesesh_core::storage::head_from_connection(connection, &reference)?
+                else {
+                    return Ok(None);
+                };
+                if scope
+                    .project_scope
+                    .as_ref()
+                    .is_some_and(|matcher| !projects::matches_project_scope(&head, matcher))
+                {
+                    return Ok(None);
+                }
+                if needle.is_empty() {
+                    return Ok(Some(MatchesStep::Done(Vec::new())));
+                }
+                let version = codesesh_core::search::session_find_version(connection, &reference)?;
+                let now = chrono::Utc::now().timestamp_millis();
+                if let Ok(mut guard) = find_cache.lock()
+                    && let Some(cached) = guard.lookup(&reference, &version, now)
+                {
+                    return match cached {
+                        super::session_find_cache::CachedFindValue::Index(index) => {
+                            Ok(Some(MatchesStep::Ready(index)))
                         }
-                    }
-                    Ok(
-                        match codesesh_core::search::build_session_find_index(
-                            connection, &reference, max_bytes,
-                        )? {
-                            Some(built) => {
-                                super::session_find_cache::BuildOutcome::Built(Arc::new(built))
-                            }
-                            None => super::session_find_cache::BuildOutcome::Oversized,
-                        },
-                    )
-                },
-            )?;
-            let message_indices = match index {
-                Some(index) => index.search(&needle),
-                None => codesesh_core::search::find_session_message_matches(
-                    connection, &reference, &needle,
-                )?,
-            };
-            Ok(Some(message_indices))
+                        super::session_find_cache::CachedFindValue::Oversized => {
+                            let indices = codesesh_core::search::find_session_message_matches(
+                                connection, &reference, &needle,
+                            )?;
+                            Ok(Some(MatchesStep::Done(indices)))
+                        }
+                    };
+                }
+                Ok(Some(MatchesStep::Miss(version)))
+            }
         })
         .await
     {
-        Ok(Some(message_indices)) => {
-            Json(SessionMessageMatches { message_indices }).into_response()
+        Ok(Some(step)) => step,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "Session not found"),
+        Err(err) => return map_read_err(err),
+    };
+
+    let message_indices = match step {
+        MatchesStep::Done(indices) => indices,
+        MatchesStep::Ready(index) => index.search(&needle),
+        MatchesStep::Miss(version) => {
+            use super::session_find_cache::{CachedFindValue, Flight, FlightError};
+            let now = chrono::Utc::now().timestamp_millis();
+            let flight = match super::session_find_cache::acquire_flight(
+                &state.session_find_cache,
+                &reference,
+                &version,
+                snapshot_revision,
+                now,
+            ) {
+                Ok(flight) => flight,
+                Err(_) => {
+                    return error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to search session messages",
+                    );
+                }
+            };
+            let (resolved, precomputed) = match flight {
+                Flight::Ready(value) => (value, None),
+                Flight::Follower(rx) => match super::session_find_cache::wait_flight(rx).await {
+                    Ok(value) => (value, None),
+                    Err(FlightError::Busy) => return retry("Session search busy; retry later"),
+                    Err(FlightError::Failed) => {
+                        return error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Failed to search session messages",
+                        );
+                    }
+                },
+                Flight::Leader(mut leader) => {
+                    let previous = leader.previous.take();
+                    let max_bytes = leader.max_bytes;
+                    let build_result = state
+                        .runtime
+                        .read({
+                            let reference = reference.clone();
+                            let version = version.clone();
+                            let needle = needle.clone();
+                            move |connection| {
+                                if let Some((prev_version, prev_index)) = previous {
+                                    match codesesh_core::search::try_extend_session_find_index(
+                                        connection,
+                                        &reference,
+                                        &prev_index,
+                                        &prev_version,
+                                        &version,
+                                        max_bytes,
+                                    )? {
+                                        codesesh_core::search::ExtendSessionFindResult::Extended(
+                                            extended,
+                                        ) => {
+                                            return Ok((
+                                                CachedFindValue::Index(Arc::new(extended)),
+                                                None,
+                                            ));
+                                        }
+                                        codesesh_core::search::ExtendSessionFindResult::ExceededByteLimit => {
+                                            let indices = codesesh_core::search::find_session_message_matches(
+                                                connection, &reference, &needle,
+                                            )?;
+                                            return Ok((CachedFindValue::Oversized, Some(indices)));
+                                        }
+                                        codesesh_core::search::ExtendSessionFindResult::NeedsRebuild => {}
+                                    }
+                                }
+                                match codesesh_core::search::build_session_find_index(
+                                    connection, &reference, max_bytes,
+                                )? {
+                                    Some(built) => {
+                                        Ok((CachedFindValue::Index(Arc::new(built)), None))
+                                    }
+                                    None => {
+                                        let indices = codesesh_core::search::find_session_message_matches(
+                                            connection, &reference, &needle,
+                                        )?;
+                                        Ok((CachedFindValue::Oversized, Some(indices)))
+                                    }
+                                }
+                            }
+                        })
+                        .await;
+                    let finish_now = chrono::Utc::now().timestamp_millis();
+                    match build_result {
+                        Ok((value, indices)) => {
+                            leader.complete(Ok(value.clone()), finish_now);
+                            (value, indices)
+                        }
+                        Err(err) => {
+                            let flight_err = if err
+                                .downcast_ref::<codesesh_core::runtime::ReadBusy>()
+                                .is_some()
+                            {
+                                FlightError::Busy
+                            } else {
+                                FlightError::Failed
+                            };
+                            leader.complete(Err(flight_err), finish_now);
+                            return map_read_err(err);
+                        }
+                    }
+                }
+            };
+            match (resolved, precomputed) {
+                (CachedFindValue::Index(index), _) => index.search(&needle),
+                (CachedFindValue::Oversized, Some(indices)) => indices,
+                (CachedFindValue::Oversized, None) => match state
+                    .runtime
+                    .read(move |connection| {
+                        codesesh_core::search::find_session_message_matches(
+                            connection, &reference, &needle,
+                        )
+                    })
+                    .await
+                {
+                    Ok(indices) => indices,
+                    Err(err) => return map_read_err(err),
+                },
+            }
         }
-        Ok(None) => error(StatusCode::NOT_FOUND, "Session not found"),
-        Err(err)
-            if err
-                .downcast_ref::<codesesh_core::runtime::ReadBusy>()
-                .is_some() =>
-        {
-            retry("Session search busy; retry later")
-        }
-        Err(_) => error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to search session messages",
-        ),
-    }
+    };
+
+    Json(SessionMessageMatches { message_indices }).into_response()
 }
 
 #[derive(Serialize)]

@@ -15,7 +15,10 @@ use anyhow::Result;
 pub(crate) use parser::ParsedQuery;
 pub use parser::parse_query;
 use rusqlite::{Connection, params_from_iter, types::Value};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, Default)]
 pub struct QueryScope {
@@ -608,42 +611,26 @@ struct IndexedMessageSpan {
     end: usize,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct SessionFindIndex {
+const MAX_FIND_INDEX_SEGMENTS: usize = 16;
+
+#[derive(Debug)]
+struct IndexSegment {
     text: String,
     spans: Vec<IndexedMessageSpan>,
 }
 
-pub enum ExtendSessionFindResult {
-    Extended(SessionFindIndex),
-    ExceededByteLimit,
-    NeedsRebuild,
-}
-
-impl SessionFindIndex {
-    pub fn search(&self, query: &str) -> Vec<usize> {
-        let parsed = FindQuery::parse(query);
-        if parsed.terms.is_empty() {
-            return Vec::new();
+impl IndexSegment {
+    fn new() -> Self {
+        Self {
+            text: String::new(),
+            spans: Vec::new(),
         }
-        let mut indices = Vec::new();
-        for span in &self.spans {
-            let slice = &self.text[span.start..span.end];
-            if parsed.matches(slice) {
-                indices.push(span.message_index);
-            }
-        }
-        indices
     }
 
-    pub fn estimated_bytes(&self) -> usize {
+    fn estimated_bytes(&self) -> usize {
         self.text.capacity()
             + self.spans.capacity() * std::mem::size_of::<IndexedMessageSpan>()
             + std::mem::size_of::<Self>()
-    }
-
-    pub fn message_count(&self) -> usize {
-        self.spans.len()
     }
 
     fn try_push_row(
@@ -651,6 +638,7 @@ impl SessionFindIndex {
         index: i64,
         parts_value: rusqlite::types::ValueRef<'_>,
         parts_format_version: i64,
+        base_bytes: usize,
         max_bytes: usize,
     ) -> Result<bool> {
         if index < 0 {
@@ -662,9 +650,8 @@ impl SessionFindIndex {
             parts_format_version,
         )?);
         let lower = content_text.to_lowercase();
-        let next_bytes = self
-            .text
-            .len()
+        let next_bytes = base_bytes
+            .saturating_add(self.text.len())
             .saturating_add(lower.len())
             .saturating_add(
                 self.spans
@@ -690,6 +677,62 @@ impl SessionFindIndex {
     fn shrink_to_fit(&mut self) {
         self.text.shrink_to_fit();
         self.spans.shrink_to_fit();
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SessionFindIndex {
+    segments: Vec<Arc<IndexSegment>>,
+    estimated_bytes: usize,
+    message_count: usize,
+}
+
+pub enum ExtendSessionFindResult {
+    Extended(SessionFindIndex),
+    ExceededByteLimit,
+    NeedsRebuild,
+}
+
+impl SessionFindIndex {
+    fn from_segments(mut segments: Vec<Arc<IndexSegment>>) -> Self {
+        segments.shrink_to_fit();
+        let message_count = segments.iter().map(|seg| seg.spans.len()).sum();
+        let estimated_bytes = std::mem::size_of::<Self>()
+            + segments.capacity() * std::mem::size_of::<Arc<IndexSegment>>()
+            + segments
+                .iter()
+                .map(|seg| seg.estimated_bytes())
+                .fold(0usize, usize::saturating_add);
+        Self {
+            segments,
+            estimated_bytes,
+            message_count,
+        }
+    }
+
+    pub fn search(&self, query: &str) -> Vec<usize> {
+        let parsed = FindQuery::parse(query);
+        if parsed.terms.is_empty() {
+            return Vec::new();
+        }
+        let mut indices = Vec::new();
+        for segment in &self.segments {
+            for span in &segment.spans {
+                let slice = &segment.text[span.start..span.end];
+                if parsed.matches(slice) {
+                    indices.push(span.message_index);
+                }
+            }
+        }
+        indices
+    }
+
+    pub fn estimated_bytes(&self) -> usize {
+        self.estimated_bytes
+    }
+
+    pub fn message_count(&self) -> usize {
+        self.message_count
     }
 }
 
@@ -738,7 +781,9 @@ pub fn build_session_find_index(
     reference: &SessionReference,
     max_bytes: usize,
 ) -> Result<Option<SessionFindIndex>> {
-    if std::mem::size_of::<SessionFindIndex>() > max_bytes {
+    let base_bytes =
+        std::mem::size_of::<SessionFindIndex>() + std::mem::size_of::<Arc<IndexSegment>>();
+    if base_bytes > max_bytes {
         return Ok(None);
     }
     let mut statement = connection.prepare_cached(
@@ -749,13 +794,20 @@ pub fn build_session_find_index(
         reference.agent_name,
         reference.session_id
     ])?;
-    let mut index = SessionFindIndex::default();
+    let mut segment = IndexSegment::new();
     while let Some(row) = rows.next()? {
-        if !index.try_push_row(row.get(0)?, row.get_ref(1)?, row.get(2)?, max_bytes)? {
+        if !segment.try_push_row(
+            row.get(0)?,
+            row.get_ref(1)?,
+            row.get(2)?,
+            base_bytes,
+            max_bytes,
+        )? {
             return Ok(None);
         }
     }
-    index.shrink_to_fit();
+    segment.shrink_to_fit();
+    let index = SessionFindIndex::from_segments(vec![Arc::new(segment)]);
     if index.estimated_bytes() > max_bytes {
         return Ok(None);
     }
@@ -772,6 +824,7 @@ pub fn try_extend_session_find_index(
 ) -> Result<ExtendSessionFindResult> {
     if previous_version.message_count == 0
         || current_version.message_count <= previous_version.message_count
+        || previous.segments.len() >= MAX_FIND_INDEX_SEGMENTS
     {
         return Ok(ExtendSessionFindResult::NeedsRebuild);
     }
@@ -818,7 +871,13 @@ pub fn try_extend_session_find_index(
         return Ok(ExtendSessionFindResult::NeedsRebuild);
     }
 
-    let mut extended = previous.clone();
+    let base_bytes = previous
+        .estimated_bytes()
+        .saturating_add(std::mem::size_of::<Arc<IndexSegment>>());
+    if base_bytes > max_bytes {
+        return Ok(ExtendSessionFindResult::ExceededByteLimit);
+    }
+    let mut tail = IndexSegment::new();
     let mut statement = connection.prepare_cached(
         "SELECT message_index, parts_json, parts_format_version FROM messages WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index>? ORDER BY message_index",
     )?;
@@ -829,11 +888,21 @@ pub fn try_extend_session_find_index(
         prev_max_index
     ])?;
     while let Some(row) = rows.next()? {
-        if !extended.try_push_row(row.get(0)?, row.get_ref(1)?, row.get(2)?, max_bytes)? {
+        if !tail.try_push_row(
+            row.get(0)?,
+            row.get_ref(1)?,
+            row.get(2)?,
+            base_bytes,
+            max_bytes,
+        )? {
             return Ok(ExtendSessionFindResult::ExceededByteLimit);
         }
     }
-    extended.shrink_to_fit();
+    tail.shrink_to_fit();
+    let mut segments = Vec::with_capacity(previous.segments.len() + 1);
+    segments.extend(previous.segments.iter().cloned());
+    segments.push(Arc::new(tail));
+    let extended = SessionFindIndex::from_segments(segments);
     if extended.estimated_bytes() > max_bytes {
         return Ok(ExtendSessionFindResult::ExceededByteLimit);
     }

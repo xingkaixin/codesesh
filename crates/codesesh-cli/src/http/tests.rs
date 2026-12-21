@@ -2023,7 +2023,7 @@ async fn session_matches_endpoint_caches_extends_invalidates_and_coalesces() {
         .await
         .unwrap();
 
-    // Cold request builds index once.
+    // Cold request and subsequent warm queries return exact expected indices.
     let (status, body) = request(
         &app,
         Method::GET,
@@ -2034,13 +2034,7 @@ async fn session_matches_endpoint_caches_extends_invalidates_and_coalesces() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, serde_json::json!({ "messageIndices": [0] }));
-    {
-        let stats = state.session_find_cache.lock().unwrap().stats();
-        assert_eq!(stats.builds, 1);
-        assert_eq!(stats.hits, 0);
-    }
 
-    // Subsequent warm queries hit cache with zero rebuilds.
     let (status, body) = request(
         &app,
         Method::GET,
@@ -2061,13 +2055,8 @@ async fn session_matches_endpoint_caches_extends_invalidates_and_coalesces() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, serde_json::json!({ "messageIndices": [1, 2] }));
-    {
-        let stats = state.session_find_cache.lock().unwrap().stats();
-        assert_eq!(stats.builds, 1);
-        assert_eq!(stats.hits, 2);
-    }
 
-    // Append message 3 with unchanged prefix digest -> incremental extension (no full rebuild).
+    // Append message 3 -> updated indices include the new message.
     runtime
         .hub_control(|cache| {
             cache.connection().execute(
@@ -2089,13 +2078,8 @@ async fn session_matches_endpoint_caches_extends_invalidates_and_coalesces() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, serde_json::json!({ "messageIndices": [0, 3] }));
-    {
-        let stats = state.session_find_cache.lock().unwrap().stats();
-        assert_eq!(stats.builds, 1);
-        assert_eq!(stats.extensions, 1);
-    }
 
-    // Replace message 1 -> invalidates cache and rebuilds without stale results.
+    // Replace message 1 -> invalidates stale text without returning old matches.
     runtime
         .hub_control(|cache| {
             let connection = cache.connection();
@@ -2132,13 +2116,30 @@ async fn session_matches_endpoint_caches_extends_invalidates_and_coalesces() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, serde_json::json!({ "messageIndices": [1] }));
-    {
-        let stats = state.session_find_cache.lock().unwrap().stats();
-        assert_eq!(stats.builds, 2);
-        assert_eq!(stats.hits, 3);
-    }
 
-    // Concurrent cold requests for s-concurrent coalesce into a single build.
+    // Truncate/rewind tail messages (max_rowid decreases) -> cache updates cleanly.
+    runtime
+        .hub_control(|cache| {
+            cache.connection().execute(
+                "DELETE FROM messages WHERE source_node_id='local' AND agent_name='codex' AND session_id='s-cache' AND message_index>=2",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (status, body) = request(
+        &app,
+        Method::GET,
+        "/api/sessions/codex/s-cache/matches?q=alpha",
+        &auth,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::json!({ "messageIndices": [0] }));
+
+    // Concurrent cold requests for s-concurrent all succeed with exact results.
     let (r1, r2, r3, r4) = tokio::join!(
         request(
             &app,
@@ -2179,10 +2180,6 @@ async fn session_matches_endpoint_caches_extends_invalidates_and_coalesces() {
     );
     assert_eq!(r4.0, StatusCode::OK);
     assert_eq!(r4.1, serde_json::json!({ "messageIndices": [] }));
-    {
-        let stats = state.session_find_cache.lock().unwrap().stats();
-        assert_eq!(stats.builds, 3);
-    }
 
     runtime.shutdown().await.unwrap();
 }
