@@ -43,7 +43,3 @@ export function PanelHeader({
     </div>
   );
 }
-
-export function Eyebrow({ children }: { children: React.ReactNode }) {
-  return <span className="console-eyebrow">{children}</span>;
-}

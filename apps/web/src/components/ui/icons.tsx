@@ -20,7 +20,6 @@ import {
   CircleDashedIcon,
   CircleIcon,
   Clock01Icon,
-  ComputerIcon,
   ComputerTerminal01Icon,
   CopyIcon,
   DashboardSquare01Icon,
@@ -38,14 +37,11 @@ import {
   HelpCircleIcon,
   IdeaIcon,
   ImageIcon,
-  InboxIcon,
   Invoice01Icon,
   Loading02Icon,
-  LanguageSkillIcon,
   Message01Icon,
   MessageCancel01Icon,
   MinusSignIcon,
-  MoonIcon,
   MoreHorizontalIcon,
   NoteEditIcon,
   PanelLeftCloseIcon,
@@ -99,15 +95,12 @@ export const Funnel = /*#__PURE__*/ toIcon(FunnelIcon);
 export const GitBranch = /*#__PURE__*/ toIcon(GitBranchIcon);
 export const Globe = /*#__PURE__*/ toIcon(Globe02Icon);
 export const Image = /*#__PURE__*/ toIcon(ImageIcon);
-export const Inbox = /*#__PURE__*/ toIcon(InboxIcon);
 export const Lightbulb = /*#__PURE__*/ toIcon(IdeaIcon);
 export const ListTodo = /*#__PURE__*/ toIcon(CheckListIcon);
 export const LoaderCircle = /*#__PURE__*/ toIcon(Loading02Icon);
 export const MessageCircleX = /*#__PURE__*/ toIcon(MessageCancel01Icon);
 export const MessageSquareMore = /*#__PURE__*/ toIcon(Message01Icon);
 export const Minus = /*#__PURE__*/ toIcon(MinusSignIcon);
-export const Monitor = /*#__PURE__*/ toIcon(ComputerIcon);
-export const Moon = /*#__PURE__*/ toIcon(MoonIcon);
 export const MoreHorizontal = /*#__PURE__*/ toIcon(MoreHorizontalIcon);
 export const NotebookPen = /*#__PURE__*/ toIcon(NoteEditIcon);
 // Hugeicons draws these arrows opposite to their names (Close points right,
@@ -131,5 +124,3 @@ export const Users = /*#__PURE__*/ toIcon(UserMultipleIcon);
 export const Wrench = /*#__PURE__*/ toIcon(WrenchIcon);
 export const X = /*#__PURE__*/ toIcon(Cancel01Icon);
 export const XCircle = /*#__PURE__*/ toIcon(CancelCircleIcon);
-
-export const Languages = /*#__PURE__*/ toIcon(LanguageSkillIcon);
