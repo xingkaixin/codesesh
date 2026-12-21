@@ -1,17 +1,10 @@
-import { createSoundEngine, type SharedSoundId } from "@codesesh/sound";
+import { createSoundEngine, type PlaySoundOptions, type SharedSoundId } from "@codesesh/sound";
 
 type WwwOnlySoundId = "tactile.vault" | "tactile.coin";
 
 export type SoundId = SharedSoundId | WwwOnlySoundId;
 
-export interface PlaySoundOptions {
-  /** Positional index for segmented tabs/ranges (+2.2% pitch step per slot). */
-  index?: number;
-  /** Skip playback if AudioContext has not yet been unlocked by a prior gesture. */
-  requireUnlocked?: boolean;
-  /** Bypass the enabled check (used when providing feedback on turning sound on). */
-  force?: boolean;
-}
+export type { PlaySoundOptions };
 
 const STORAGE_KEY = "codesesh.sound-enabled";
 

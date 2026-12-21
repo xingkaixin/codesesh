@@ -352,6 +352,12 @@ export function createSoundEngine<TExtraId extends string = never>(
   let visibilityBound = false;
   const lastPlayedAt = new Map<SharedSoundId | TExtraId, number>();
 
+  function handleVisibilityChange(): void {
+    if (document.hidden && audioCtx?.state === "running") {
+      void audioCtx.suspend();
+    }
+  }
+
   function ensureAudio(): AudioContext | null {
     const Ctx = getAudioContextConstructor();
     if (!Ctx) return null;
@@ -381,11 +387,7 @@ export function createSoundEngine<TExtraId extends string = never>(
 
         if (!visibilityBound && typeof document !== "undefined") {
           visibilityBound = true;
-          document.addEventListener("visibilitychange", () => {
-            if (document.hidden && audioCtx?.state === "running") {
-              void audioCtx.suspend();
-            }
-          });
+          document.addEventListener("visibilitychange", handleVisibilityChange);
         }
       } catch {
         return null;
@@ -488,6 +490,10 @@ export function createSoundEngine<TExtraId extends string = never>(
   }
 
   function resetForTests(): void {
+    if (visibilityBound && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      visibilityBound = false;
+    }
     audioCtx = null;
     masterGain = null;
     noiseBuffer = null;
