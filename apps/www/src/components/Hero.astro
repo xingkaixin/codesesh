@@ -13,6 +13,7 @@ interface Props {
 
 const { locale } = Astro.props;
 const t = copy[locale].hero;
+const h = copy[locale].header;
 const featuredNames = [
   "Claude Code",
   "Codex",
@@ -53,12 +54,13 @@ const remainingCount = Math.max(0, agents.length - featuredAgents.length);
         var stage =
           document.currentScript && document.currentScript.parentElement;
         if (!stage) return;
-        var paused = document.documentElement.dataset.motion === "paused";
+        var motion = document.documentElement.dataset.motion;
         var reduced =
           typeof window.matchMedia === "function" &&
           window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        var paused = motion === "paused" || (motion !== "running" && reduced);
         var still = window.location.search.indexOf("still") !== -1;
-        if (!paused && !reduced && !still) stage.dataset.heroAnim = "pending";
+        if (!paused && !still) stage.dataset.heroAnim = "pending";
       })();
     </script>
     <div class="hero-veil" aria-hidden="true"></div>
@@ -88,6 +90,33 @@ const remainingCount = Math.max(0, agents.length - featuredAgents.length);
         </div>
       </div>
     </div>
+
+    <button
+      type="button"
+      data-motion-toggle
+      data-motion-label={h.motionLabel}
+      data-motion-running={h.motionRunning}
+      data-motion-paused={h.motionPaused}
+      data-motion-pause={h.motionPause}
+      data-motion-resume={h.motionResume}
+      data-motion-switch-to={h.motionSwitchTo}
+      aria-pressed="false"
+      class="hero-motion-btn"
+    >
+      <span class="copy-icon-stack">
+        <span data-motion-icon="running" data-active="true">
+          <Icon name="pause" />
+        </span>
+        <span data-motion-icon="paused">
+          <Icon name="play" />
+        </span>
+      </span>
+      <span
+        class="sr-only"
+        aria-live="polite"
+        data-motion-status
+      >{`${h.motionLabel}: ${h.motionRunning}${h.motionSwitchTo.replace("{next}", h.motionPause)}`}</span>
+    </button>
   </div>
 
   <div class="agent-strip" aria-label={copy[locale].header.agents}>
@@ -306,6 +335,42 @@ const remainingCount = Math.max(0, agents.length - featuredAgents.length);
     color: #f3f2ef;
   }
 
+  .hero-motion-btn {
+    position: absolute;
+    right: 24px;
+    bottom: 20px;
+    z-index: 4;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border: 1px solid rgba(20, 21, 25, 0.22);
+    border-radius: 12px;
+    background: rgba(243, 242, 239, 0.82);
+    backdrop-filter: blur(8px);
+    color: #121318;
+    cursor: pointer;
+    transition:
+      background-color 0.16s var(--ease-out),
+      border-color 0.16s var(--ease-out);
+  }
+
+  .hero-motion-btn:hover {
+    border-color: rgba(20, 21, 25, 0.42);
+    background: rgba(255, 255, 255, 0.94);
+  }
+
+  :global(.dark) .hero-motion-btn {
+    border-color: rgba(255, 255, 255, 0.22);
+    background: rgba(20, 21, 25, 0.78);
+    color: #f3f2ef;
+  }
+
+  :global(.dark) .hero-motion-btn:hover {
+    border-color: rgba(255, 255, 255, 0.4);
+    background: rgba(30, 31, 38, 0.92);
+  }
+
   /* Crisp full-bleed dark 7-column supported-agents anchor bar */
   .agent-strip {
     position: relative;
@@ -430,6 +495,10 @@ const remainingCount = Math.max(0, agents.length - featuredAgents.length);
       width: 100%;
       min-height: 48px;
     }
+    .hero-motion-btn {
+      right: 16px;
+      bottom: 16px;
+    }
     .agent-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -454,6 +523,85 @@ const remainingCount = Math.max(0, agents.length - featuredAgents.length);
 
 <script>
   import { initHeroStage } from "../scripts/hero-stage";
+  import { playSound } from "../scripts/sound";
+
+  declare global {
+    interface Window {
+      __wwwMotion?: {
+        get: () => "paused" | "running" | null;
+        isPaused: () => boolean;
+        set: (paused: boolean) => void;
+      };
+    }
+  }
 
   initHeroStage();
+
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-motion-toggle]")
+    .forEach((button) => {
+      const label = button.dataset.motionLabel ?? "";
+      const runningText = button.dataset.motionRunning ?? "";
+      const pausedText = button.dataset.motionPaused ?? "";
+      const pauseAction = button.dataset.motionPause ?? "";
+      const resumeAction = button.dataset.motionResume ?? "";
+      const switchToTemplate = button.dataset.motionSwitchTo ?? "";
+      const status = button.querySelector<HTMLElement>("[data-motion-status]");
+      const runningIcon = button.querySelector<HTMLElement>(
+        '[data-motion-icon="running"]',
+      );
+      const pausedIcon = button.querySelector<HTMLElement>(
+        '[data-motion-icon="paused"]',
+      );
+
+      function getPaused(): boolean {
+        if (window.__wwwMotion) return window.__wwwMotion.isPaused();
+        const attr = document.documentElement.dataset.motion;
+        if (attr === "paused") return true;
+        if (attr === "running") return false;
+        return (
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        );
+      }
+
+      function renderMotion(paused: boolean) {
+        button.setAttribute("aria-pressed", String(paused));
+        if (runningIcon) runningIcon.dataset.active = String(!paused);
+        if (pausedIcon) pausedIcon.dataset.active = String(paused);
+        const currentText = paused ? pausedText : runningText;
+        const nextAction = paused ? resumeAction : pauseAction;
+        const switchToText = switchToTemplate.replace("{next}", nextAction);
+        if (status)
+          status.textContent = `${label}: ${currentText}${switchToText}`;
+      }
+
+      renderMotion(getPaused());
+
+      const motionObserver = new MutationObserver(() => {
+        renderMotion(getPaused());
+      });
+      motionObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-motion"],
+      });
+      document.addEventListener(
+        "astro:before-swap",
+        () => motionObserver.disconnect(),
+        { once: true },
+      );
+
+      button.addEventListener("click", () => {
+        const nextPaused = !getPaused();
+        if (window.__wwwMotion) {
+          window.__wwwMotion.set(nextPaused);
+        } else {
+          document.documentElement.dataset.motion = nextPaused
+            ? "paused"
+            : "running";
+        }
+        renderMotion(nextPaused);
+        playSound(nextPaused ? "toggle.off" : "toggle.on");
+      });
+    });
 </script>

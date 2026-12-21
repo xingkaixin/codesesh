@@ -1167,9 +1167,16 @@ const vaultTicks = Array.from({ length: 36 }, (_, index) => ({
 <script>
   import { playSound } from "../scripts/sound";
 
-  const reduced = () =>
-    typeof window !== "undefined" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reduced = () => {
+    if (typeof window === "undefined") return false;
+    const motion = document.documentElement.dataset.motion;
+    if (motion === "paused") return true;
+    if (motion === "running") return false;
+    return (
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  };
 
   document.querySelectorAll<HTMLElement>("[data-ti-kind]").forEach((el) => {
     if (el.dataset.tiBound === "1") return;
@@ -1231,6 +1238,14 @@ const vaultTicks = Array.from({ length: 36 }, (_, index) => ({
       const reset = () => {
         window.clearTimeout(shakeTimer);
         svg.classList.remove("is-denied", "is-shaking");
+        if (reduced()) {
+          if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+          setAngle(0);
+          return;
+        }
         animTo(0, 260, easeOut);
       };
       host.addEventListener("mouseenter", () => {
@@ -1326,6 +1341,16 @@ const vaultTicks = Array.from({ length: 36 }, (_, index) => ({
       });
       host.addEventListener("mouseleave", () => {
         hovering = false;
+        if (reduced()) {
+          if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+          angle = 0;
+          target = null;
+          apply(0);
+          return;
+        }
         const mod = ((angle % 360) + 360) % 360;
         if (mod > 1) {
           target = angle + (360 - mod);
@@ -1842,16 +1867,29 @@ const vaultTicks = Array.from({ length: 36 }, (_, index) => ({
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .ti-res-caret,
-    .ti-vault-svg.is-shaking .ti-vault-core,
-    .ti-cal-svg.is-drawing .ti-cal-circle,
-    .ti-cal-svg.is-drawing .ti-cal-hit {
+    :global(html:not([data-motion="running"])) .ti-res-caret,
+    :global(html:not([data-motion="running"]))
+      .ti-vault-svg.is-shaking
+      .ti-vault-core,
+    :global(html:not([data-motion="running"]))
+      .ti-cal-svg.is-drawing
+      .ti-cal-circle,
+    :global(html:not([data-motion="running"]))
+      .ti-cal-svg.is-drawing
+      .ti-cal-hit {
       animation: none !important;
     }
-    .ti-sticker,
-    .ti-nb-leaf,
-    .ti-pair-sparks {
+    :global(html:not([data-motion="running"])) .ti-sticker,
+    :global(html:not([data-motion="running"])) .ti-nb-leaf,
+    :global(html:not([data-motion="running"])) .ti-pair-sparks {
       transition-duration: 100ms !important;
     }
+  }
+
+  :global(html[data-motion="paused"]) .ti-res-caret,
+  :global(html[data-motion="paused"]) .ti-vault-svg.is-shaking .ti-vault-core,
+  :global(html[data-motion="paused"]) .ti-cal-svg.is-drawing .ti-cal-circle,
+  :global(html[data-motion="paused"]) .ti-cal-svg.is-drawing .ti-cal-hit {
+    animation: none !important;
   }
 </style>

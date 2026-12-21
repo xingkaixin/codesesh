@@ -285,12 +285,17 @@ export function initHeroStage(): void {
       ? window.matchMedia("(prefers-reduced-motion: reduce)")
       : null;
   const isStill = new URLSearchParams(window.location.search).has("still");
-  if (reducedMotion?.matches || isStill) {
+  if (isStill) {
     clearAnimState();
     return;
   }
 
-  const isMotionPaused = () => document.documentElement.dataset.motion === "paused";
+  const isMotionPaused = () => {
+    const attr = document.documentElement.dataset.motion;
+    if (attr === "paused") return true;
+    if (attr === "running") return false;
+    return reducedMotion?.matches ?? false;
+  };
   const maskSrc = canvas.dataset.maskSrc ?? "/hero-topography-mask.webp";
 
   let disposed = false;
@@ -595,6 +600,24 @@ export function initHeroStage(): void {
       });
   };
 
+  const syncMotionState = () => {
+    if (disposed) return;
+    const nextPaused = isMotionPaused();
+    if (nextPaused === paused) return;
+    paused = nextPaused;
+    if (paused) {
+      stopLoop();
+      clearAnimState();
+    } else if (!started) {
+      startWebGL();
+    } else if (ready) {
+      drift.at = null;
+      renderFrame(performance.now() / 1000);
+      stage.dataset.heroAnim = "active";
+      wake();
+    }
+  };
+
   const themeObserver = new MutationObserver(() => {
     if (disposed) return;
     const nextDark = document.documentElement.classList.contains("dark");
@@ -602,21 +625,7 @@ export function initHeroStage(): void {
       dark = nextDark;
       wake();
     }
-    const nextPaused = isMotionPaused();
-    if (nextPaused !== paused) {
-      paused = nextPaused;
-      if (paused) {
-        stopLoop();
-        clearAnimState();
-      } else if (!started) {
-        startWebGL();
-      } else if (ready) {
-        drift.at = null;
-        renderFrame(performance.now() / 1000);
-        stage.dataset.heroAnim = "active";
-        wake();
-      }
-    }
+    syncMotionState();
   });
   themeObserver.observe(document.documentElement, {
     attributes: true,
@@ -624,10 +633,7 @@ export function initHeroStage(): void {
   });
 
   const onReducedMotionChange = () => {
-    if (reducedMotion?.matches) {
-      clearAnimState();
-      dispose();
-    }
+    syncMotionState();
   };
   reducedMotion?.addEventListener("change", onReducedMotionChange);
 

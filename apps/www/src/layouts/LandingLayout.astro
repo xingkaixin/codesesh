@@ -264,6 +264,8 @@ const jsonLd = {
         function apply(pref) {
           if (resolvePaused(pref)) {
             document.documentElement.dataset.motion = "paused";
+          } else if (pref === "running") {
+            document.documentElement.dataset.motion = "running";
           } else {
             delete document.documentElement.dataset.motion;
           }

@@ -1015,32 +1015,64 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
       tourBody?.addEventListener(type, stopAuto),
     );
 
-    if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      const observer = new IntersectionObserver(
-        ([entry]) => {
-          if (autoStoppedByUser) {
-            observer.disconnect();
-            return;
-          }
-          if (entry?.isIntersecting) {
-            if (!timer) {
-              tour.dataset.auto = "on";
-              timer = window.setInterval(() => {
-                if (
-                  !document.hidden &&
-                  document.documentElement.dataset.motion !== "paused"
-                )
-                  select((current + 1) % tabs.length);
-              }, 9000);
-            }
-          } else if (timer) {
-            pauseAuto();
-          }
-        },
-        { threshold: 0.35 },
-      );
-      observer.observe(tour);
-    }
+    const reducedMotion =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    const isMotionPaused = () => {
+      const attr = document.documentElement.dataset.motion;
+      if (attr === "paused") return true;
+      if (attr === "running") return false;
+      return reducedMotion?.matches ?? false;
+    };
+
+    let inView = false;
+    const syncAuto = () => {
+      if (autoStoppedByUser) {
+        pauseAuto();
+        observer.disconnect();
+        motionObserver.disconnect();
+        reducedMotion?.removeEventListener("change", syncAuto);
+        return;
+      }
+      if (inView && !isMotionPaused()) {
+        if (!timer) {
+          tour.dataset.auto = "on";
+          timer = window.setInterval(() => {
+            if (!document.hidden) select((current + 1) % tabs.length);
+          }, 9000);
+        }
+      } else if (timer || tour.dataset.auto === "on") {
+        pauseAuto();
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        inView = Boolean(entry?.isIntersecting);
+        syncAuto();
+      },
+      { threshold: 0.35 },
+    );
+    observer.observe(tour);
+
+    const motionObserver = new MutationObserver(syncAuto);
+    motionObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-motion"],
+    });
+    reducedMotion?.addEventListener("change", syncAuto);
+
+    document.addEventListener(
+      "astro:before-swap",
+      () => {
+        pauseAuto();
+        observer.disconnect();
+        motionObserver.disconnect();
+        reducedMotion?.removeEventListener("change", syncAuto);
+      },
+      { once: true },
+    );
 
     const overview = tour.querySelector<HTMLElement>("[data-overview]");
     overview

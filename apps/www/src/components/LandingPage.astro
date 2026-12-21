@@ -49,10 +49,13 @@ const { locale } = Astro.props;
 </style>
 
 <script>
-  if (
-    !window.matchMedia("(prefers-reduced-motion: reduce)").matches &&
-    document.documentElement.dataset.motion !== "paused"
-  ) {
+  const motion = document.documentElement.dataset.motion;
+  const reduced =
+    motion === "paused" ||
+    (motion !== "running" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  if (!reduced) {
     const observer = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
