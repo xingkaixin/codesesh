@@ -1,6 +1,4 @@
-use super::{
-    clean, clean_in_place, content, exec, message, patch, rollout, tool_events, usage::Usage,
-};
+use super::{clean, content, exec, message, patch, rollout, tool_events, usage::Usage};
 use crate::{
     agents::{
         file_activity,
@@ -995,14 +993,7 @@ fn developer_message(text: &str) -> bool {
 }
 
 pub(super) fn title(text: &str) -> Option<String> {
-    let cleaned = clean(text);
-    let line = cleaned.lines().find(|line| !line.trim().is_empty())?;
-    let words = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    Some(
-        String::from_utf16_lossy(&words.encode_utf16().take(100).collect::<Vec<_>>())
-            .trim()
-            .to_owned(),
-    )
+    super::super::message_text::title(text).map(|t| t.trim().to_owned())
 }
 
 #[derive(Default)]
@@ -2084,19 +2075,7 @@ fn tool_identity(name: &str, namespace: &str) -> (String, Option<Value>) {
     }
 }
 
-fn clean_value_in_place(value: &mut Value) {
-    match value {
-        Value::String(text) => clean_in_place(text),
-        Value::Array(values) => values.iter_mut().for_each(clean_value_in_place),
-        Value::Object(values) => values.values_mut().for_each(clean_value_in_place),
-        _ => {}
-    }
-}
-
-pub(super) fn clean_value(mut value: Value) -> Value {
-    clean_value_in_place(&mut value);
-    value
-}
+pub(super) use super::super::message_text::clean_value_preserving_whitespace as clean_value;
 
 fn wait_cell_id(input: &Value) -> Option<String> {
     match &input["cell_id"] {

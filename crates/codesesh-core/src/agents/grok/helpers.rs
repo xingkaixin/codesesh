@@ -27,45 +27,7 @@ pub(super) fn iso(v: &Value) -> Option<f64> {
         .ok()
         .map(|t| t.timestamp_millis() as f64)
 }
-pub(super) fn clean(s: &str) -> String {
-    let mut result = super::super::message_text::strip_tags_in_order(s);
-    result = result
-        .split('\n')
-        .map(|line| {
-            let (body, cr) = line.strip_suffix('\r').map_or((line, ""), |s| (s, "\r"));
-            format!("{}{cr}", body.trim_end_matches([' ', '\t']))
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim_end_matches(['\r', '\n'])
-        .into();
-    if result.trim().is_empty() {
-        String::new()
-    } else {
-        result
-    }
-}
-pub(super) fn clean_value(v: &mut Value) {
-    match v {
-        Value::String(s) => *s = clean(s),
-        Value::Array(a) => a.iter_mut().for_each(clean_value),
-        Value::Object(o) => o.values_mut().for_each(clean_value),
-        _ => {}
-    }
-}
-pub(super) fn title(s: &str) -> Option<String> {
-    let cleaned = clean(s);
-    let first = cleaned.lines().find(|s| !s.trim().is_empty())?;
-    Some(String::from_utf16_lossy(
-        &first
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .encode_utf16()
-            .take(100)
-            .collect::<Vec<_>>(),
-    ))
-}
+pub(super) use super::super::message_text::{clean, clean_value_in_place as clean_value, title};
 pub(super) struct Update<'a> {
     pub(super) method: &'a str,
     pub(super) params: &'a Value,

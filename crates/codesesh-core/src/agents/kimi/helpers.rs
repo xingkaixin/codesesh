@@ -61,36 +61,8 @@ pub fn timestamp(v: &Value) -> Option<f64> {
 pub fn mtime(path: &Path) -> anyhow::Result<f64> {
     Ok(crate::time::file_mtime_ms(path)?)
 }
-pub fn clean(s: &str) -> String {
-    let mut s = super::super::message_text::strip_tags_in_order(s);
-    s = s
-        .split_inclusive('\n')
-        .map(|line| {
-            let (body, end) = if let Some(body) = line.strip_suffix("\r\n") {
-                (body, "\r\n")
-            } else if let Some(body) = line.strip_suffix('\n') {
-                (body, "\n")
-            } else {
-                (line, "")
-            };
-            format!("{}{end}", body.trim_end_matches([' ', '\t']))
-        })
-        .collect();
-    s = s.trim_end_matches(['\r', '\n']).to_owned();
-    if s.trim().is_empty() {
-        String::new()
-    } else {
-        s
-    }
-}
-pub fn title(s: &str) -> Option<String> {
-    let cleaned = clean(s);
-    let line = cleaned.lines().find(|l| !l.trim().is_empty())?;
-    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    Some(String::from_utf16_lossy(
-        &line.encode_utf16().take(100).collect::<Vec<_>>(),
-    ))
-}
+use super::super::message_text::clean_value_in_place as clean_value;
+pub(in crate::agents) use super::super::message_text::{clean, title};
 pub fn content_text(v: &Value, fallback_content: bool) -> String {
     if let Some(s) = v.as_str() {
         return s.into();
@@ -335,14 +307,6 @@ impl Builder {
                 m.cost_source = Some(CostSource::Estimated);
             }
         }
-    }
-}
-fn clean_value(v: &mut Value) {
-    match v {
-        Value::String(s) => *s = clean(s),
-        Value::Array(a) => a.iter_mut().for_each(clean_value),
-        Value::Object(o) => o.values_mut().for_each(clean_value),
-        _ => {}
     }
 }
 #[allow(clippy::too_many_arguments)]
