@@ -735,6 +735,7 @@ pub async fn dashboard(
         zone.name()
     ]);
     let (aliases, aliases_fp) = state.aliases_with_fingerprint().await;
+    let (tags, tags_fp) = state.tags_with_fingerprint().await;
     let etag_namespace = state.etag_namespace;
     let started = Instant::now();
     let result = state
@@ -749,7 +750,7 @@ pub async fn dashboard(
                 conn.query_row(ANALYTICS_REVISION_QUERY, [], |row| row.get::<_, i64>(0))?;
             let tag = etag::weak_etag(
                 etag_namespace,
-                &json!([revision, &key, aliases_fp.as_str()]),
+                &json!([revision, &key, aliases_fp.as_str(), tags_fp.as_str()]),
             );
             if etag::matches_if_none_match(&headers, &tag) {
                 return Ok(DashboardLookup::NotModified {
@@ -895,10 +896,10 @@ pub async fn dashboard(
         }) => {
             value.window.to = to;
             for row in &mut value.aggregate.recent_sessions {
-                decorate_wire(&mut row.session, &aliases);
+                decorate_wire(&mut row.session, &aliases, &tags);
             }
             for row in &mut value.recent_file_activities {
-                decorate_wire(&mut row.session, &aliases);
+                decorate_wire(&mut row.session, &aliases, &tags);
             }
             log_query(context, "/api/dashboard", started, timings);
             let mut response = Json(*value).into_response();

@@ -23,6 +23,8 @@ struct SessionCursor {
     ns: String,
     r: u64,
     a: String,
+    #[serde(default)]
+    t: String,
     q: String,
     o: usize,
 }
@@ -62,6 +64,7 @@ fn encode_cursor(
     namespace: &str,
     revision: u64,
     aliases_fp: &str,
+    tags_fp: &str,
     query_hash: &str,
     offset: usize,
 ) -> String {
@@ -70,6 +73,7 @@ fn encode_cursor(
         ns: namespace.to_owned(),
         r: revision,
         a: aliases_fp.to_owned(),
+        t: tags_fp.to_owned(),
         q: query_hash.to_owned(),
         o: offset,
     })
@@ -169,61 +173,73 @@ pub async fn list(
         Err(e) => return error(StatusCode::BAD_REQUEST, &e),
     };
     let (live_aliases, live_aliases_fp) = state.aliases_with_fingerprint().await;
+    let (live_tags, live_tags_fp) = state.tags_with_fingerprint().await;
     let snapshot = state.runtime.snapshot_view();
     let query_hash = canonical_query_hash(&query.pairs);
     let ns_token = namespace_token(state.etag_namespace);
     let now = chrono::Utc::now().timestamp_millis();
     let raw_cursor = query.get("cursor").filter(|c| !c.is_empty());
 
-    let (offset, pinned_revision, pinned_aliases_fp, retained) = if let Some(encoded) = raw_cursor {
-        let Some(cursor) = decode_cursor(encoded) else {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "cursor is invalid for this request",
+    let (offset, pinned_revision, pinned_aliases_fp, pinned_tags_fp, retained) =
+        if let Some(encoded) = raw_cursor {
+            let Some(cursor) = decode_cursor(encoded) else {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "cursor is invalid for this request",
+                );
+            };
+            if cursor.q != query_hash {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "cursor is invalid for this request",
+                );
+            }
+            // Reject cursors minted by a previous process whose revision counter reset.
+            if cursor.ns != ns_token {
+                return error(
+                    StatusCode::CONFLICT,
+                    "session snapshot expired; restart pagination",
+                );
+            }
+            let cache_key = (
+                cursor.r,
+                cursor.a.clone(),
+                cursor.t.clone(),
+                query_hash.clone(),
             );
-        };
-        if cursor.q != query_hash {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "cursor is invalid for this request",
-            );
-        }
-        // Reject cursors minted by a previous process whose revision counter reset.
-        if cursor.ns != ns_token {
-            return error(
-                StatusCode::CONFLICT,
-                "session snapshot expired; restart pagination",
-            );
-        }
-        let cache_key = (cursor.r, cursor.a.clone(), query_hash.clone());
-        let cached = state
-            .session_pages
-            .lock()
-            .ok()
-            .and_then(|mut pages| pages.get(&cache_key, now));
-        if let Some(entry) = cached {
-            (cursor.o, cursor.r, cursor.a, Some(entry))
-        } else if cursor.r != snapshot.revision || cursor.a != live_aliases_fp.as_str() {
-            return error(
-                StatusCode::CONFLICT,
-                "session snapshot expired; restart pagination",
-            );
+            let cached = state
+                .session_pages
+                .lock()
+                .ok()
+                .and_then(|mut pages| pages.get(&cache_key, now));
+            if let Some(entry) = cached {
+                (cursor.o, cursor.r, cursor.a, cursor.t, Some(entry))
+            } else if cursor.r != snapshot.revision
+                || cursor.a != live_aliases_fp.as_str()
+                || cursor.t != live_tags_fp.as_str()
+            {
+                return error(
+                    StatusCode::CONFLICT,
+                    "session snapshot expired; restart pagination",
+                );
+            } else {
+                (
+                    cursor.o,
+                    snapshot.revision,
+                    live_aliases_fp.as_str().to_owned(),
+                    live_tags_fp.as_str().to_owned(),
+                    None,
+                )
+            }
         } else {
             (
-                cursor.o,
+                0,
                 snapshot.revision,
                 live_aliases_fp.as_str().to_owned(),
+                live_tags_fp.as_str().to_owned(),
                 None,
             )
-        }
-    } else {
-        (
-            0,
-            snapshot.revision,
-            live_aliases_fp.as_str().to_owned(),
-            None,
-        )
-    };
+        };
 
     let source_node_id = query.optional("sourceNodeId");
     let query_scope = state.scope(source_node_id);
@@ -238,6 +254,7 @@ pub async fn list(
             "sessions",
             pinned_revision,
             pinned_aliases_fp,
+            pinned_tags_fp,
             paginated,
             limit,
             offset,
@@ -259,17 +276,27 @@ pub async fn list(
         return response;
     }
 
+    let raw_tag = query.get("tag");
+    let normalized_tag = raw_tag.and_then(codesesh_core::state::normalize_session_tag);
+    let custom_tag_filter = normalized_tag
+        .as_deref()
+        .filter(|t| codesesh_core::model::SmartTag::parse(t).is_none())
+        .map(str::to_owned);
     let filter = SessionFilter {
         agent: query.get("agent"),
         project,
-        tag: query.get("tag"),
+        tag: if custom_tag_filter.is_some() {
+            None
+        } else {
+            raw_tag
+        },
         query: query.get("q"),
         from,
         to,
     };
 
     if !paginated {
-        let items = match filter_live_shared(
+        let mut items = match filter_live_shared(
             &state,
             &snapshot,
             &live_aliases,
@@ -283,15 +310,31 @@ pub async fn list(
             Ok(v) => v,
             Err(response) => return response,
         };
-        return session_page(&items, &live_aliases, None, &tag, pinned_revision, true);
+        if let Some(ref custom_tag) = custom_tag_filter {
+            items.retain(|head| {
+                live_tags
+                    .get(&head.reference)
+                    .is_some_and(|session_tags| session_tags.contains(custom_tag))
+            });
+        }
+        return session_page(
+            &items,
+            &live_aliases,
+            &live_tags,
+            None,
+            &tag,
+            pinned_revision,
+            true,
+        );
     }
 
-    let (items, aliases) = if let Some(entry) = retained {
+    let (items, aliases, tags) = if let Some(entry) = retained {
         entry
     } else {
         let cache_key = (
             pinned_revision,
             pinned_aliases_fp.clone(),
+            pinned_tags_fp.clone(),
             query_hash.clone(),
         );
         let cached = state
@@ -302,7 +345,7 @@ pub async fn list(
         if let Some(entry) = cached {
             entry
         } else {
-            let computed = match filter_live_shared(
+            let mut computed_items = match filter_live_shared(
                 &state,
                 &snapshot,
                 &live_aliases,
@@ -313,9 +356,17 @@ pub async fn list(
             )
             .await
             {
-                Ok(v) => Arc::new(v),
+                Ok(v) => v,
                 Err(response) => return response,
             };
+            if let Some(ref custom_tag) = custom_tag_filter {
+                computed_items.retain(|head| {
+                    live_tags
+                        .get(&head.reference)
+                        .is_some_and(|session_tags| session_tags.contains(custom_tag))
+                });
+            }
+            let computed = Arc::new(computed_items);
             if offset.saturating_add(limit) < computed.len()
                 && let Ok(mut pages) = state.session_pages.lock()
             {
@@ -323,10 +374,11 @@ pub async fn list(
                     cache_key,
                     Arc::clone(&computed),
                     Arc::clone(&live_aliases),
+                    Arc::clone(&live_tags),
                     now,
                 );
             }
-            (computed, live_aliases)
+            (computed, live_aliases, live_tags)
         }
     };
 
@@ -342,6 +394,7 @@ pub async fn list(
             &ns_token,
             pinned_revision,
             &pinned_aliases_fp,
+            &pinned_tags_fp,
             &query_hash,
             end,
         )
@@ -349,6 +402,7 @@ pub async fn list(
     session_page(
         &items[offset..end],
         &aliases,
+        &tags,
         next_cursor,
         &tag,
         pinned_revision,
@@ -391,6 +445,7 @@ pub async fn detail(
         Err(_) => return retry("Pricing unavailable; retry later"),
     };
     let aliases = state.aliases().await;
+    let tags = state.tags().await;
     super::streaming::detail_with_etag(
         state.runtime.clone(),
         pricing,
@@ -398,6 +453,7 @@ pub async fn detail(
         cursor,
         message_limit,
         aliases,
+        tags,
         headers,
         state.etag_namespace,
         _permit,
@@ -488,6 +544,8 @@ struct BorrowedWireSessionHead<'a> {
     time_updated: f64,
     stats: &'a codesesh_core::model::SessionStats,
     smart_tags: Vec<codesesh_core::model::SmartTag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    custom_tags: Option<&'a [String]>,
 }
 
 #[derive(Serialize)]
@@ -529,6 +587,7 @@ fn parse_smart_tag(raw: &str) -> Option<codesesh_core::model::SmartTag> {
 fn session_page(
     items: &[Arc<SessionHead>],
     aliases: &HashMap<SessionReference, String>,
+    tags: &HashMap<SessionReference, Vec<String>>,
     next_cursor: Option<String>,
     tag: &str,
     revision: u64,
@@ -542,7 +601,10 @@ fn session_page(
                 if let Some(alias) = aliases.get(&item.reference) {
                     item.display_title = Some(alias.clone());
                 }
-                super::wire::head(item.public())
+                super::wire::head(item.public()).map(|mut wire_head| {
+                    super::decorate_wire_tags(&mut wire_head, tags);
+                    wire_head
+                })
             })
             .collect::<Result<Vec<_>, _>>()
         {
@@ -586,6 +648,10 @@ fn session_page(
             .get(&head.reference)
             .map(String::as_str)
             .or(head.display_title.as_deref());
+        let custom_tags = tags
+            .get(&head.reference)
+            .filter(|list| !list.is_empty())
+            .map(Vec::as_slice);
         borrowed.push(BorrowedWireSessionHead {
             version: head.version.as_deref(),
             summary_files: head.summary_files.as_ref(),
@@ -603,6 +669,7 @@ fn session_page(
             time_updated: head.time_updated,
             stats: &head.stats,
             smart_tags,
+            custom_tags,
         });
     }
     let payload = BorrowedSessionListPage {

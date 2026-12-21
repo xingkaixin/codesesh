@@ -69,6 +69,7 @@ import {
 import { useCopySessionAsMarkdown } from "./hooks/useCopySessionAsMarkdown";
 import { useMobileScrollRestoration } from "./hooks/useMobileScrollRestoration";
 import { useSessionAliasDialog } from "./hooks/useSessionAliasDialog";
+import { useSessionTagsDialog } from "./hooks/useSessionTagsDialog";
 import { APP_ROUTE_IDS } from "./lib/app-routes";
 import { buildLocalRecentResults, readSearchUrlState } from "./lib/search";
 import { formatTimeWindowLabel } from "./lib/scan-format";
@@ -127,6 +128,11 @@ const SessionSourceDetails = lazy(() =>
 const SessionAliasDialog = lazy(() =>
   import("./components/SessionAliasDialog").then((module) => ({
     default: module.SessionAliasDialog,
+  })),
+);
+const SessionTagsDialog = lazy(() =>
+  import("./components/SessionTagsDialog").then((module) => ({
+    default: module.SessionTagsDialog,
   })),
 );
 const ShortcutHelpDialog = lazy(() =>
@@ -544,6 +550,7 @@ export default function App() {
   });
 
   const sessionAliases = useSessionAliasDialog(reload);
+  const sessionTags = useSessionTagsDialog(reload);
 
   const sessionSourceNodeId =
     viewState.mode === "session" && session ? (session.reference.sourceNodeId ?? "local") : null;
@@ -759,6 +766,7 @@ export default function App() {
           session.reference.sourceNodeId,
         )}
         onToggleBookmark={() => handleToggleSessionBookmarkWithUndo(session, agentKey)}
+        onManageTags={() => sessionTags.openSession(session)}
         onRename={() => sessionAliases.openSession(session)}
         onCopyAsMarkdown={() => void copySessionAsMarkdown(session)}
         onOpenReceipt={openSessionReceipt}
@@ -980,6 +988,8 @@ export default function App() {
               onToggleSidebarSessionBookmark: handleToggleSidebarSessionBookmark,
               onRenameSession: sessionAliases.openSession,
               onRenameBookmarkedSession: sessionAliases.openBookmark,
+              onManageSessionTags: sessionTags.openSession,
+              onManageBookmarkedSessionTags: sessionTags.openBookmark,
               onRetryProjects: () => void retryProjects(),
               onRetryBookmarks: () => void refreshBookmarks(),
               onOpenSearch: openCommandPalette,
@@ -1066,6 +1076,7 @@ export default function App() {
                   onToggleBookmark: handleToggleBookmarkWithUndo,
                   onCopySessionAsMarkdown: (sessionHead) => void copySessionAsMarkdown(sessionHead),
                   onRenameBookmarkedSession: sessionAliases.openBookmark,
+                  onManageBookmarkedSessionTags: sessionTags.openBookmark,
                 }}
                 sessionDock={sessionRouteActive ? sessionDock : null}
                 quickNavOpen={quickNavOpen}
@@ -1120,6 +1131,15 @@ export default function App() {
                 onClose={sessionAliases.close}
                 onSave={sessionAliases.save}
                 onRemove={sessionAliases.remove}
+              />
+            </Suspense>
+          ) : null}
+          {sessionTags.target ? (
+            <Suspense fallback={null}>
+              <SessionTagsDialog
+                target={sessionTags.target}
+                onClose={sessionTags.close}
+                onSave={sessionTags.save}
               />
             </Suspense>
           ) : null}

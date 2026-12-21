@@ -219,7 +219,7 @@ function SearchResultPreview({
             </dd>
           </div>
         </dl>
-        <SmartTagChips tags={session.smart_tags} limit={3} />
+        <SmartTagChips tags={session.smart_tags} customTags={session.custom_tags} limit={4} />
         <Link
           to={searchResultPath(result)}
           state={{ searchQuery: query }}
@@ -537,7 +537,8 @@ export function SearchResultsPanel({
                       </div>
                       <SmartTagChips
                         tags={result.session.smart_tags}
-                        limit={2}
+                        customTags={result.session.custom_tags}
+                        limit={3}
                         className="ml-auto"
                       />
                     </div>

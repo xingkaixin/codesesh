@@ -106,7 +106,7 @@ fn legacy_snapshot_migration_backs_up_and_newer_schema_is_preserved() {
             .unwrap(),
         "snapshot"
     );
-    state.db.pragma_update(None, "user_version", 5).unwrap();
+    state.db.pragma_update(None, "user_version", 6).unwrap();
     drop(state);
     let state = StateStore::open(&path).unwrap();
     assert_eq!(
@@ -114,7 +114,7 @@ fn legacy_snapshot_migration_backs_up_and_newer_schema_is_preserved() {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        5
+        6
     );
 }
 
@@ -149,7 +149,7 @@ fn v4_migrates_to_v5_and_manages_model_price_overrides() {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        5
+        6
     );
     assert_eq!(state.list_bookmarks().unwrap().len(), 1);
     let backups: Vec<_> = std::fs::read_dir(dir.path())
@@ -238,4 +238,132 @@ fn v4_migrates_to_v5_and_manages_model_price_overrides() {
     assert!(state.delete_model_price_override("custom-model").unwrap());
     assert!(!state.delete_model_price_override("custom-model").unwrap());
     assert!(state.list_model_price_overrides().unwrap().is_empty());
+}
+
+#[test]
+fn v5_migrates_to_v6_with_backup_and_session_tags_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE state_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+         INSERT INTO state_meta VALUES('version','5');
+         CREATE TABLE bookmarks(source_node_id TEXT NOT NULL DEFAULT 'local',agent_name TEXT NOT NULL,session_id TEXT NOT NULL,bookmarked_at INTEGER NOT NULL,PRIMARY KEY(source_node_id,agent_name,session_id));
+         CREATE TABLE session_aliases(source_node_id TEXT NOT NULL DEFAULT 'local',agent_name TEXT NOT NULL,session_id TEXT NOT NULL,alias TEXT NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(source_node_id,agent_name,session_id));
+         CREATE TABLE model_price_overrides(model_key TEXT PRIMARY KEY, display_model TEXT NOT NULL, rule_kind TEXT NOT NULL CHECK(rule_kind IN ('remap','manual')), target_model TEXT, input_per_1m REAL, output_per_1m REAL, cache_read_per_1m REAL, cache_write_per_1m REAL, acknowledged_official_hash TEXT, acknowledged_official_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+         INSERT INTO bookmarks VALUES('local','codex','s1',42);
+         PRAGMA user_version=5;",
+    )
+    .unwrap();
+    drop(db);
+
+    let mut state = StateStore::open(&path).unwrap();
+    assert_eq!(
+        state
+            .db
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        6
+    );
+    assert_eq!(
+        state
+            .db
+            .query_row(
+                "SELECT value FROM state_meta WHERE key='version'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap(),
+        "6"
+    );
+    assert!(
+        state
+            .db
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_session_tags_tag'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .is_ok()
+    );
+    let backups: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|v| v == "bak"))
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(state.list_bookmarks().unwrap().len(), 1);
+
+    let saved = state
+        .set_session_tags(&reference("s1"), &["Jira-482", "acme"])
+        .unwrap();
+    assert_eq!(saved, vec!["jira-482", "acme"]);
+}
+
+#[test]
+fn custom_tags_normalize_deduplicate_isolate_nodes_and_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let mut state = StateStore::open(&path).unwrap();
+
+    assert_eq!(
+        normalize_session_tag("  Jira-482  ").as_deref(),
+        Some("jira-482")
+    );
+    assert_eq!(normalize_session_tag("   "), None);
+    assert_eq!(
+        normalize_session_tag(&"a".repeat(200)).map(|v| v.len()),
+        Some(200)
+    );
+    assert_eq!(normalize_session_tag(&"a".repeat(201)), None);
+
+    let local = reference("s1");
+    let mut remote = local.clone();
+    remote.source_node_id = "worker-a".into();
+
+    assert!(state.set_session_tags(&local, &["   "]).is_err());
+    assert!(state.set_session_tags(&local, &[&"x".repeat(201)]).is_err());
+
+    let local_tags = state
+        .set_session_tags(&local, &[" Jira-482 ", "ACME", "jira-482"])
+        .unwrap();
+    assert_eq!(local_tags, vec!["jira-482", "acme"]);
+
+    let remote_tags = state.set_session_tags(&remote, &["jira-482"]).unwrap();
+    assert_eq!(remote_tags, vec!["jira-482"]);
+
+    drop(state);
+    let mut state = StateStore::open(&path).unwrap();
+    assert_eq!(
+        state.list_session_tags(&local).unwrap(),
+        vec!["jira-482", "acme"]
+    );
+    assert_eq!(state.list_session_tags(&remote).unwrap(), vec!["jira-482"]);
+    assert_eq!(
+        state.list_tag_counts().unwrap(),
+        vec![
+            CustomTagSummary {
+                tag: "jira-482".into(),
+                count: 2,
+            },
+            CustomTagSummary {
+                tag: "acme".into(),
+                count: 1,
+            },
+        ]
+    );
+
+    assert!(state.delete_session_tag(&local, " ACME ").unwrap());
+    assert!(!state.delete_session_tag(&local, "acme").unwrap());
+    assert_eq!(state.list_session_tags(&local).unwrap(), vec!["jira-482"]);
+    assert_eq!(state.list_session_tags(&remote).unwrap(), vec!["jira-482"]);
+
+    assert!(
+        state
+            .set_session_tags(&local, &[] as &[&str])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(state.list_session_tags(&local).unwrap().is_empty());
+    assert_eq!(state.list_session_tags(&remote).unwrap(), vec!["jira-482"]);
 }

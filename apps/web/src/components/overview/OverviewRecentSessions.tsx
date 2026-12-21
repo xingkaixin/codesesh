@@ -76,8 +76,13 @@ export function OverviewRecentSessions({
                     {projectName ? `${projectName} · ${relativeTime}` : relativeTime}
                   </p>
                 </div>
-                {firstTag ? (
-                  <SmartTagChips tags={[firstTag]} limit={1} className="hidden shrink-0 sm:flex" />
+                {firstTag || session.custom_tags?.length ? (
+                  <SmartTagChips
+                    tags={firstTag ? [firstTag] : undefined}
+                    customTags={session.custom_tags}
+                    limit={2}
+                    className="hidden shrink-0 sm:flex"
+                  />
                 ) : null}
                 <div className="console-mono flex shrink-0 items-baseline gap-3 text-xs tabular-nums">
                   <span className="hidden text-[11px] text-[var(--console-muted)] md:inline">

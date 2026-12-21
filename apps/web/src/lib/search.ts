@@ -39,6 +39,7 @@ const SEARCH_URL_PARAM_KEYS = [
   "projectKind",
   "projectKey",
   "tag",
+  "customTag",
   "tool",
   "fileKind",
   "cost",
@@ -78,6 +79,7 @@ export function readSearchUrlState(params: URLSearchParams): SearchUrlState {
       : undefined;
   const rawTag = params.get("tag")?.trim() ?? "";
   const tag = isSmartTag(rawTag) ? rawTag : undefined;
+  const customTag = params.get("customTag")?.trim().toLowerCase() || undefined;
   const tool = params.get("tool")?.trim() || undefined;
   const fileKind = parseFileActivityKind(params.get("fileKind")?.trim() ?? null);
   const costRange = parseCostRangeId(params.get("cost")?.trim() ?? null);
@@ -87,6 +89,7 @@ export function readSearchUrlState(params: URLSearchParams): SearchUrlState {
   if (agent) filters.agent = agent;
   if (project) filters.project = project;
   if (tag) filters.tag = tag;
+  if (customTag) filters.customTag = customTag;
   if (tool) filters.tool = tool;
   if (fileKind) filters.fileKind = fileKind;
   if (costRange) filters.costRange = costRange;
@@ -127,6 +130,10 @@ export function writeSearchUrlState(
   }
   if (state.filters.tag) {
     next.set("tag", state.filters.tag);
+    wroteSearchParam = true;
+  }
+  if (state.filters.customTag) {
+    next.set("customTag", state.filters.customTag);
     wroteSearchParam = true;
   }
   if (state.filters.tool) {
@@ -174,6 +181,7 @@ export function buildSearchRequestOptions(
     projectKind: filters.project?.kind,
     projectKey: filters.project?.key,
     tag: filters.tag,
+    customTag: filters.customTag,
     tool: filters.tool,
     fileKind: filters.fileKind,
     costMin,
@@ -218,6 +226,7 @@ export function buildLocalRecentResults(
       continue;
     }
     if (filters.tag && !sessionItem.smart_tags?.includes(filters.tag)) continue;
+    if (filters.customTag && !sessionItem.custom_tags?.includes(filters.customTag)) continue;
     const cost =
       inclusiveCosts?.get(
         getSessionReferenceKey({

@@ -344,4 +344,25 @@ describe("search URL state", () => {
     );
     expect(readSearchUrlState(invalid)).toEqual({ active: true, query: "", filters: {} });
   });
+
+  it("round-trips customTag alongside smart tag in search URL state", () => {
+    const written = writeSearchUrlState(new URLSearchParams(), {
+      active: true,
+      query: "",
+      filters: {
+        tag: "bugfix",
+        customTag: "sprint-42",
+      },
+    });
+    expect(written.get("tag")).toBe("bugfix");
+    expect(written.get("customTag")).toBe("sprint-42");
+    expect(readSearchUrlState(written)).toEqual({
+      active: true,
+      query: "",
+      filters: {
+        tag: "bugfix",
+        customTag: "sprint-42",
+      },
+    });
+  });
 });

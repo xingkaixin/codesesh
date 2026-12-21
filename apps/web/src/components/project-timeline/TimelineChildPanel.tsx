@@ -66,10 +66,10 @@ export function TimelineChildPanel({
           <td
             className={cn(
               "col-span-2 block p-0 md:table-cell md:border-b md:border-[var(--console-border)] md:bg-[var(--console-bg)] md:px-3 md:py-2.5 md:align-middle",
-              child.tags.length === 0 && "hidden md:table-cell",
+              child.tags.length === 0 && child.customTags.length === 0 && "hidden md:table-cell",
             )}
           >
-            <SmartTagChips tags={child.tags} limit={3} />
+            <SmartTagChips tags={child.tags} customTags={child.customTags} limit={3} />
           </td>
           <td className={cn(CHILD_CELL_CLASS, "hidden md:table-cell")} />
           <td

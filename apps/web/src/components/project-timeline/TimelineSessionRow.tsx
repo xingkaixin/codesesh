@@ -90,10 +90,10 @@ export function TimelineSessionRow({
             className={cn(
               "col-span-2 block p-0 md:table-cell",
               "md:border-b md:border-[var(--console-border)] md:px-3 md:py-2.5 md:align-middle",
-              row.tags.length === 0 && "hidden md:table-cell",
+              row.tags.length === 0 && row.customTags.length === 0 && "hidden md:table-cell",
             )}
           >
-            <SmartTagChips tags={row.tags} limit={3} />
+            <SmartTagChips tags={row.tags} customTags={row.customTags} limit={3} />
           </td>
           <td
             className={cn(

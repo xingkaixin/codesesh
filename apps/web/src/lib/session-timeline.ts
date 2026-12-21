@@ -33,6 +33,7 @@ export interface TimelineChildRow {
   kind?: string;
   title: string;
   tags: SmartTag[];
+  customTags: string[];
   /** The child's own stats: every descendant is listed as its own row. */
   messageCount: number;
   cost: number;
@@ -44,6 +45,7 @@ export interface TimelineRow {
   time: number;
   title: string;
   tags: SmartTag[];
+  customTags: string[];
   agentKey: string;
   /** Descendants at every depth. */
   childCount: number;
@@ -130,6 +132,7 @@ function toChildRow(node: SessionTreeNode): TimelineChildRow {
     time: activityTime(session),
     title: getSessionDisplayTitle(session),
     tags: sessionTags(session),
+    customTags: session.custom_tags ?? [],
     messageCount: session.stats.message_count,
     cost: session.stats.total_cost ?? 0,
   };
@@ -179,6 +182,7 @@ function toRow(node: SessionTreeNode, isOrphan: boolean): TimelineRow {
     time: activityTime(session),
     title: getSessionDisplayTitle(session),
     tags: sessionTags(session),
+    customTags: session.custom_tags ?? [],
     agentKey: reference.agentName,
     childCount: node.descendantCount,
     childRoots: node.children,

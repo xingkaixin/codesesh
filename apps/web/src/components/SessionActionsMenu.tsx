@@ -1,17 +1,19 @@
 import { useLocale } from "../hooks/useLocale";
 import { t } from "../i18n/translate";
 import { Menu } from "./ui/popup-menu";
-import { Copy, MoreHorizontal, Pencil, Star } from "./ui/icons";
+import { Copy, MoreHorizontal, Pencil, Star, Tag } from "./ui/icons";
 import { useRef } from "react";
 
 export function SessionActionMenuItems({
   bookmarked,
   onCopyAsMarkdown,
+  onManageTags,
   onRename,
   onToggleBookmark,
 }: {
   bookmarked: boolean;
   onCopyAsMarkdown?: () => void;
+  onManageTags?: () => void;
   onRename: () => void;
   onToggleBookmark: () => void;
 }) {
@@ -25,6 +27,14 @@ export function SessionActionMenuItems({
       >
         <Pencil className="size-3.5" aria-hidden="true" /> {t("Rename")}
       </Menu.Item>
+      {onManageTags ? (
+        <Menu.Item
+          onClick={onManageTags}
+          className="motion-hover motion-press flex w-full items-center gap-2 rounded-md p-2 text-left text-xs text-[var(--console-text)] hover:bg-[var(--brand-soft)] data-[highlighted]:bg-[var(--brand-soft)] focus-visible:outline-none"
+        >
+          <Tag className="size-3.5" aria-hidden="true" /> {t("Manage tags")}
+        </Menu.Item>
+      ) : null}
       {onCopyAsMarkdown ? (
         <Menu.Item
           onClick={onCopyAsMarkdown}
@@ -47,11 +57,13 @@ export function SessionActionMenuItems({
 export function SessionActionsMenu({
   bookmarked,
   onCopyAsMarkdown,
+  onManageTags,
   onRename,
   onToggleBookmark,
 }: {
   bookmarked: boolean;
   onCopyAsMarkdown?: () => void;
+  onManageTags?: () => void;
   onRename: () => void;
   onToggleBookmark: () => void;
 }) {
@@ -78,6 +90,7 @@ export function SessionActionsMenu({
             <SessionActionMenuItems
               bookmarked={bookmarked}
               onCopyAsMarkdown={onCopyAsMarkdown}
+              onManageTags={onManageTags}
               onRename={onRename}
               onToggleBookmark={onToggleBookmark}
             />

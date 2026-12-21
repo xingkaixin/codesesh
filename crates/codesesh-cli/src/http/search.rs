@@ -1,4 +1,4 @@
-use super::{State, decorate, decorate_wire, error, etag, params::Params};
+use super::{State, decorate, decorate_wire, decorate_wire_tags, error, etag, params::Params};
 use axum::{
     Json,
     extract::{RawQuery, State as AxumState},
@@ -6,7 +6,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use codesesh_core::{
+    model::{SessionReference, SmartTag},
     search::{self, FileActivityOptions, SearchOptions, SearchResult},
+    state::normalize_session_tag,
     wire::SearchResultParent,
 };
 use serde_json::json;
@@ -40,6 +42,19 @@ pub async fn search(
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|v| v.is_finite())
     };
+    let mut smart_tags = Vec::new();
+    let mut custom_tags = Vec::new();
+    for raw_tag in params.values(&["tag", "tags", "signal"]) {
+        if let Some(normalized) = normalize_session_tag(&raw_tag) {
+            if SmartTag::parse(&normalized).is_some() {
+                if !smart_tags.contains(&normalized) {
+                    smart_tags.push(normalized);
+                }
+            } else if !custom_tags.contains(&normalized) {
+                custom_tags.push(normalized);
+            }
+        }
+    }
     let options = SearchOptions {
         agent: params.get("agent").map(|v| v.trim().to_lowercase()),
         project: params.optional("project").map(str::to_owned),
@@ -47,25 +62,8 @@ pub async fn search(
         project_key: project.map(|(_, k)| k.to_owned()),
         cwd: params.optional("cwd").map(str::to_owned),
         query_scope: Some(state.scope(params.optional("sourceNodeId"))),
-        tags: params
-            .values(&["tag", "tags", "signal"])
-            .into_iter()
-            .map(|v| v.to_lowercase())
-            .filter(|v| {
-                matches!(
-                    v.as_str(),
-                    "bugfix"
-                        | "refactoring"
-                        | "feature-dev"
-                        | "testing"
-                        | "docs"
-                        | "git-ops"
-                        | "build-deploy"
-                        | "exploration"
-                        | "planning"
-                )
-            })
-            .collect(),
+        tags: smart_tags,
+        custom_tags,
         tools: params
             .values(&["tool", "tools"])
             .into_iter()
@@ -90,6 +88,7 @@ pub async fn search(
         ..Default::default()
     };
     let (aliases, aliases_fp) = state.aliases_with_fingerprint().await;
+    let (tags, tags_fp) = state.tags_with_fingerprint().await;
     let snapshot = state.runtime.snapshot_view();
     let tag = etag::weak_etag(
         state.etag_namespace,
@@ -98,6 +97,7 @@ pub async fn search(
             snapshot.revision,
             snapshot.analytics_revision,
             aliases_fp.as_str(),
+            tags_fp.as_str(),
             raw.as_deref()
         ]),
     );
@@ -109,6 +109,30 @@ pub async fn search(
         .runtime
         .read_snapshot(move |conn, heads| {
             let parsed = search::parse_query(&query);
+            let mut required_custom_tags = options.custom_tags.clone();
+            for custom_tag in &parsed.filters.custom_tags {
+                if !required_custom_tags.contains(custom_tag) {
+                    required_custom_tags.push(custom_tag.clone());
+                }
+            }
+            let custom_tag_matches: Option<HashSet<SessionReference>> =
+                if required_custom_tags.is_empty() {
+                    None
+                } else {
+                    Some(
+                        tags.iter()
+                            .filter(|(_, session_tags)| {
+                                required_custom_tags
+                                    .iter()
+                                    .all(|req| session_tags.contains(req))
+                            })
+                            .map(|(reference, _)| reference.clone())
+                            .collect(),
+                    )
+                };
+            if custom_tag_matches.as_ref().is_some_and(HashSet::is_empty) {
+                return Ok(Vec::new());
+            }
             let uses_sql_search = !parsed.text.is_empty()
                 || options.model.is_some()
                 || parsed.filters.model.is_some()
@@ -127,17 +151,38 @@ pub async fn search(
                     .filter(|s| super::matches_scope(s, &query_scope))
                     .collect()
             };
-            let ranked = if uses_sql_search {
-                search::execute_with_snapshot(conn, &query, &options, &[])?
+            let mut search_options = options.clone();
+            if uses_sql_search && custom_tag_matches.is_some() {
+                search_options.limit = Some(10_000);
+            }
+            let mut ranked = if uses_sql_search {
+                search::execute_with_snapshot(conn, &query, &search_options, &[])?
             } else {
-                let snapshot = scoped.iter().map(|s| (*s).clone()).collect::<Vec<_>>();
-                search::execute_with_snapshot(conn, &query, &options, &snapshot)?
+                let snapshot = scoped
+                    .iter()
+                    .filter(|s| {
+                        custom_tag_matches
+                            .as_ref()
+                            .is_none_or(|allowed| allowed.contains(&s.reference))
+                    })
+                    .map(|s| (*s).clone())
+                    .collect::<Vec<_>>();
+                search::execute_with_snapshot(conn, &query, &search_options, &snapshot)?
             };
+            if let Some(ref allowed) = custom_tag_matches {
+                ranked.retain(|r| allowed.contains(&r.reference));
+            }
             let needle = parsed.text.trim().to_lowercase();
             let mut candidates = Vec::new();
             if !needle.is_empty() {
                 for (reference, alias) in aliases.iter() {
                     if !alias.to_lowercase().contains(&needle) {
+                        continue;
+                    }
+                    if custom_tag_matches
+                        .as_ref()
+                        .is_some_and(|allowed| !allowed.contains(reference))
+                    {
                         continue;
                     }
                     if let Some(session) =
@@ -210,7 +255,9 @@ pub async fn search(
                 } else {
                     None
                 };
-                values.push(super::wire::search_result(result, parent)?);
+                let mut wire_result = super::wire::search_result(result, parent)?;
+                decorate_wire_tags(&mut wire_result.session.session, &tags);
+                values.push(wire_result);
             }
             Ok(values)
         })
@@ -264,6 +311,7 @@ pub async fn file_activity(
         ..Default::default()
     };
     let aliases = state.aliases().await;
+    let tags = state.tags().await;
     match state
         .runtime
         .read(move |conn| {
@@ -273,7 +321,7 @@ pub async fn file_activity(
                 .map(codesesh_core::projects::create_project_scope_matcher);
             let mut activity = search::list_file_activity(conn, &options)?;
             for a in &mut activity {
-                decorate_wire(&mut a.session, &aliases);
+                decorate_wire(&mut a.session, &aliases, &tags);
             }
             Ok(activity)
         })

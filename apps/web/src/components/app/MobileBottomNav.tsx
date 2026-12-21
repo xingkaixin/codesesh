@@ -59,6 +59,7 @@ export interface MobileBottomNavActions {
   onToggleBookmark: (bookmark: BookmarkView) => void;
   onCopySessionAsMarkdown: (session: SessionHead) => void;
   onRenameBookmarkedSession: (bookmark: BookmarkView) => void;
+  onManageBookmarkedSessionTags?: (bookmark: BookmarkView) => void;
 }
 
 export function MobileBottomNav({
@@ -465,6 +466,14 @@ export function MobileBottomNav({
                         onCopyAsMarkdown={
                           available
                             ? () => actions.onCopySessionAsMarkdown(bookmark.session)
+                            : undefined
+                        }
+                        onManageTags={
+                          actions.onManageBookmarkedSessionTags
+                            ? () => {
+                                setOpenTray(null);
+                                actions.onManageBookmarkedSessionTags?.(bookmark);
+                              }
                             : undefined
                         }
                         onRename={() => {

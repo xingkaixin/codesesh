@@ -1,14 +1,19 @@
 mod bookmarks;
 mod database;
 use crate::model::SessionReference;
-pub use crate::wire::{BookmarkRecord, PricingOverrideKind, PricingRatePerMillion};
+pub use crate::wire::{
+    BookmarkRecord, CustomTagSummary, PricingOverrideKind, PricingRatePerMillion,
+};
 use anyhow::{Result, bail};
 pub use bookmarks::materialize_bookmarks;
 pub(crate) use database::state_directory;
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::Path;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 use ts_rs::TS;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, TS)]
@@ -72,9 +77,34 @@ pub(crate) fn js_trim(value: &str) -> &str {
     value.trim_matches(|c: char| matches!(c, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'))
 }
 
+pub const MAX_SESSION_TAG_LENGTH: usize = 200;
+
 pub fn normalize_session_alias(value: &str) -> Option<String> {
     let alias = js_trim(value);
     (!alias.is_empty() && alias.encode_utf16().count() <= 160).then(|| alias.to_owned())
+}
+
+pub fn normalize_session_tag(value: &str) -> Option<String> {
+    let trimmed = js_trim(value);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed.to_lowercase();
+    (normalized.encode_utf16().count() <= MAX_SESSION_TAG_LENGTH).then_some(normalized)
+}
+
+pub fn normalize_session_tags<S: AsRef<str>>(values: &[S]) -> Result<Vec<String>> {
+    let mut seen = HashSet::with_capacity(values.len());
+    let mut normalized = Vec::with_capacity(values.len());
+    for raw in values {
+        let Some(tag) = normalize_session_tag(raw.as_ref()) else {
+            bail!("Session tag must be non-empty and at most {MAX_SESSION_TAG_LENGTH} characters");
+        };
+        if seen.insert(tag.clone()) {
+            normalized.push(tag);
+        }
+    }
+    Ok(normalized)
 }
 
 pub fn parse_bookmark_reference(value: &Value) -> Option<SessionReference> {
@@ -237,6 +267,95 @@ impl StateStore {
             params![r.source_node_id, r.agent_name, r.session_id],
         )?;
         Ok(())
+    }
+
+    pub fn list_all_session_tags(&self) -> Result<HashMap<SessionReference, Vec<String>>> {
+        let mut stmt = self.db.prepare(
+            "SELECT source_node_id,agent_name,session_id,tag FROM session_tags ORDER BY created_at ASC, tag ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                normalize_reference(&SessionReference {
+                    source_node_id: r.get(0)?,
+                    agent_name: r.get(1)?,
+                    session_id: r.get(2)?,
+                }),
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut grouped: HashMap<SessionReference, Vec<String>> = HashMap::new();
+        for row in rows {
+            let (reference, tag) = row?;
+            grouped.entry(reference).or_default().push(tag);
+        }
+        Ok(grouped)
+    }
+
+    pub fn list_session_tags(&self, reference: &SessionReference) -> Result<Vec<String>> {
+        let r = normalize_reference(reference);
+        Ok(self
+            .db
+            .prepare(
+                "SELECT tag FROM session_tags WHERE source_node_id=? AND agent_name=? AND session_id=? ORDER BY created_at ASC, tag ASC",
+            )?
+            .query_map(params![r.source_node_id, r.agent_name, r.session_id], |row| {
+                row.get(0)
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn list_tag_counts(&self) -> Result<Vec<CustomTagSummary>> {
+        Ok(self
+            .db
+            .prepare(
+                "SELECT tag, COUNT(*) AS session_count FROM session_tags GROUP BY tag ORDER BY session_count DESC, tag ASC",
+            )?
+            .query_map([], |row| {
+                let count: i64 = row.get(1)?;
+                Ok(CustomTagSummary {
+                    tag: row.get(0)?,
+                    count: usize::try_from(count).unwrap_or(0),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_session_tags<S: AsRef<str>>(
+        &mut self,
+        reference: &SessionReference,
+        tags: &[S],
+    ) -> Result<Vec<String>> {
+        let normalized = normalize_session_tags(tags)?;
+        let r = normalize_reference(reference);
+        let now = chrono::Utc::now().timestamp_millis();
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM session_tags WHERE source_node_id=? AND agent_name=? AND session_id=?",
+            params![r.source_node_id, r.agent_name, r.session_id],
+        )?;
+        for (index, tag) in normalized.iter().enumerate() {
+            let created_at = now.saturating_add(index as i64);
+            tx.execute(
+                "INSERT INTO session_tags(source_node_id,agent_name,session_id,tag,created_at) VALUES (?,?,?,?,?)",
+                params![r.source_node_id, r.agent_name, r.session_id, tag, created_at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(normalized)
+    }
+
+    pub fn delete_session_tag(&self, reference: &SessionReference, tag: &str) -> Result<bool> {
+        let Some(tag) = normalize_session_tag(tag) else {
+            bail!("Session tag must be non-empty and at most {MAX_SESSION_TAG_LENGTH} characters");
+        };
+        let r = normalize_reference(reference);
+        let deleted = self.db.execute(
+            "DELETE FROM session_tags WHERE source_node_id=? AND agent_name=? AND session_id=? AND tag=?",
+            params![r.source_node_id, r.agent_name, r.session_id, tag],
+        )?;
+        Ok(deleted > 0)
     }
 
     pub fn list_model_price_overrides(&self) -> Result<Vec<ModelPriceOverrideRecord>> {

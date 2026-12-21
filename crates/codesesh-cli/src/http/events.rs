@@ -82,6 +82,7 @@ pub async fn events(AxumState(state): AxumState<Arc<State>>) -> Response {
                     },
                     Ok(runtime::Event::Sessions{changed,removed,..})=> {
                         let aliases=state.aliases().await;
+                        let tags=state.tags().await;
                         let latest=state.runtime.snapshot();
                         let snapshot:Vec<_>=latest.iter().map(Arc::as_ref).filter(|s|super::matches_scope(s,&state.query_scope)).collect();
                         let mut changed_agents=Vec::new();let mut new=Vec::new();let mut heads=Vec::new();
@@ -93,7 +94,7 @@ pub async fn events(AxumState(state): AxumState<Arc<State>>) -> Response {
                             }
                             if !changed_agents.contains(&head.reference.agent_name) {changed_agents.push(head.reference.agent_name.clone());}
                             if known.insert(head.reference.clone()) {new.push(head.reference.clone());}
-                            let mut head=head.public();decorate(&mut head,&aliases);heads.push(super::wire::referenced(head));
+                            let mut head=head.public();decorate(&mut head,&aliases);heads.push(super::wire::referenced(head).map(|mut r|{super::decorate_wire_tags(&mut r.session,&tags);r}));
                         }
                         for reference in &removed {if !changed_agents.contains(&reference.agent_name) {changed_agents.push(reference.agent_name.clone());}}
                         if heads.is_empty() && removed.is_empty() {continue;}
@@ -101,7 +102,7 @@ pub async fn events(AxumState(state): AxumState<Arc<State>>) -> Response {
                         let time_key=|time:f64|if time==0.0 {0} else {time.to_bits()};
                         let times:HashSet<_>=changed.iter().map(|s|time_key(s.time_updated)).collect();
                         let parents:HashSet<_>=changed.iter().filter_map(|s|s.parent_reference.as_ref()).collect();
-                        let related=snapshot.iter().filter(|h|!changes.contains(&h.reference) && (times.contains(&time_key(h.time_updated)) || h.parent_reference.as_ref().is_some_and(|p|changes.contains(p)) || parents.contains(&h.reference))).map(|s|{let mut head=s.public();decorate(&mut head,&aliases);super::wire::referenced(head)}).collect::<Result<Vec<_>,_>>();
+                        let related=snapshot.iter().filter(|h|!changes.contains(&h.reference) && (times.contains(&time_key(h.time_updated)) || h.parent_reference.as_ref().is_some_and(|p|changes.contains(p)) || parents.contains(&h.reference))).map(|s|{let mut head=s.public();decorate(&mut head,&aliases);super::wire::referenced(head).map(|mut r|{super::decorate_wire_tags(&mut r.session,&tags);r})}).collect::<Result<Vec<_>,_>>();
                         let order:Vec<_>=snapshot.iter().filter(|s|times.contains(&time_key(s.time_updated))).map(|s|s.reference.clone()).collect();
                         let (Ok(heads),Ok(related))=(heads.into_iter().collect::<Result<Vec<_>,_>>(),related) else {
                             lock_buffer(&queue).fail();notify.notify_one();break;

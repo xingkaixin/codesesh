@@ -65,6 +65,7 @@ export async function invalidateSessionDerivedQueries(queryClient: QueryClient):
     ...invalidateSessionCollections(queryClient),
     queryClient.invalidateQueries({ queryKey: queryKeys.sessionDetails }),
     queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.customTags }),
   ]);
 }
 
@@ -76,6 +77,7 @@ export async function invalidateQueriesOutsideReload(queryClient: QueryClient): 
     queryClient.invalidateQueries({ queryKey: queryKeys.nodeSessions }),
     queryClient.invalidateQueries({ queryKey: queryKeys.sessionDetails }),
     queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.customTags }),
     queryClient.invalidateQueries({ queryKey: queryKeys.pricing }),
   ]);
 }

@@ -65,6 +65,7 @@ async fn sqlite_detail_stream_preserves_alias_cursor_and_large_transcript() {
         reference.clone(),
         "Local Alias".into(),
     )]));
+    let tags = Arc::new(HashMap::new());
     let response = detail_with_etag(
         runtime.clone(),
         codesesh_core::pricing::Pricing::bundled(),
@@ -72,6 +73,7 @@ async fn sqlite_detail_stream_preserves_alias_cursor_and_large_transcript() {
         None,
         None,
         aliases.clone(),
+        tags.clone(),
         HeaderMap::new(),
         uuid::Uuid::new_v4(),
         semaphore.clone().acquire_owned().await.unwrap(),
@@ -104,6 +106,7 @@ async fn sqlite_detail_stream_preserves_alias_cursor_and_large_transcript() {
             page_cursor,
             Some(64),
             aliases.clone(),
+            tags.clone(),
             HeaderMap::new(),
             uuid::Uuid::new_v4(),
             semaphore.clone().acquire_owned().await.unwrap(),
@@ -135,6 +138,7 @@ async fn sqlite_detail_stream_preserves_alias_cursor_and_large_transcript() {
         reference,
         cursor,
         None,
+        Arc::new(HashMap::new()),
         Arc::new(HashMap::new()),
         HeaderMap::new(),
         uuid::Uuid::new_v4(),
@@ -204,6 +208,7 @@ async fn slow_detail_stream_does_not_hold_sqlite_reader_across_backpressure() {
         None,
         None,
         Arc::new(HashMap::new()),
+        Arc::new(HashMap::new()),
         HeaderMap::new(),
         uuid::Uuid::new_v4(),
         semaphore.clone().acquire_owned().await.unwrap(),
@@ -268,6 +273,7 @@ async fn detail_etag_invalidates_when_directory_or_pricing_changes() {
     let semaphore = Arc::new(tokio::sync::Semaphore::new(1));
     let ns = uuid::Uuid::new_v4();
     let aliases = Arc::new(HashMap::new());
+    let tags = Arc::new(HashMap::new());
     let pricing = Pricing::bundled();
 
     let first = detail_with_etag(
@@ -277,6 +283,7 @@ async fn detail_etag_invalidates_when_directory_or_pricing_changes() {
         None,
         None,
         aliases.clone(),
+        tags.clone(),
         HeaderMap::new(),
         ns,
         semaphore.clone().acquire_owned().await.unwrap(),
@@ -298,6 +305,7 @@ async fn detail_etag_invalidates_when_directory_or_pricing_changes() {
         None,
         None,
         aliases.clone(),
+        tags.clone(),
         req_headers.clone(),
         ns,
         semaphore.clone().acquire_owned().await.unwrap(),
@@ -323,6 +331,7 @@ async fn detail_etag_invalidates_when_directory_or_pricing_changes() {
         None,
         None,
         aliases.clone(),
+        tags.clone(),
         req_headers,
         ns,
         semaphore.clone().acquire_owned().await.unwrap(),
@@ -354,6 +363,7 @@ async fn detail_etag_invalidates_when_directory_or_pricing_changes() {
         None,
         None,
         aliases,
+        tags,
         req_headers2,
         ns,
         semaphore.clone().acquire_owned().await.unwrap(),

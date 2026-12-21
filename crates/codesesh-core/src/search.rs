@@ -35,6 +35,7 @@ pub struct SearchOptions {
     pub query_scope: Option<QueryScope>,
     pub cwd: Option<String>,
     pub tags: Vec<String>,
+    pub custom_tags: Vec<String>,
     pub tools: Vec<String>,
     pub file: Option<String>,
     pub file_kind: Option<String>,

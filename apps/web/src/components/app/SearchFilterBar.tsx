@@ -1,4 +1,5 @@
 import { SourceFilter } from "../nodes/SourceFilter";
+import { useCustomTags } from "../../hooks/useCustomTags";
 import { useLocale } from "../../hooks/useLocale";
 import { useNodes } from "../../hooks/useNodes";
 import { t } from "../../i18n/translate";
@@ -62,6 +63,12 @@ export function SearchFilterBar({
 }) {
   useLocale();
   const nodes = useNodes();
+  const customTagsQuery = useCustomTags();
+  const customTags = customTagsQuery.data ?? [];
+  const customTagOptions =
+    filters.customTag && !customTags.some((item) => item.tag === filters.customTag)
+      ? [{ tag: filters.customTag, count: 0 }, ...customTags]
+      : customTags;
 
   const activeCount = Object.values(filters).filter(Boolean).length;
   const selectedProjectKey = filters.project ? getProjectIdentityKey(filters.project) : undefined;
@@ -150,6 +157,20 @@ export function SearchFilterBar({
             </FilterChip>
           ))}
         </FilterRow>
+        {customTagOptions.length > 0 ? (
+          <FilterRow label={t("Custom Tags")}>
+            {customTagOptions.map((item) => (
+              <FilterChip
+                key={item.tag}
+                active={filters.customTag === item.tag}
+                onClick={() => setFilter("customTag", item.tag)}
+              >
+                <span>#{item.tag}</span>
+                {item.count > 0 ? <span className="opacity-70">{item.count}</span> : null}
+              </FilterChip>
+            ))}
+          </FilterRow>
+        ) : null}
         <FilterRow label={t("Signal")}>
           {SEARCH_TOOL_OPTIONS.map((tool) => (
             <FilterChip

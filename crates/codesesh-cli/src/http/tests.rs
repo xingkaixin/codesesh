@@ -2832,3 +2832,326 @@ async fn state_store_read_fallbacks_when_unavailable_or_poisoned() {
 
     runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn custom_tags_endpoints_search_and_etag_invalidation() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_path = dir.path().join("cache.db");
+    let pricing = codesesh_core::pricing::Pricing::bundled();
+    let mut s1 = codex_fixture_session(
+        dir.path(),
+        "000000000101",
+        "gpt-5",
+        10,
+        5,
+        1_760_000_000_000,
+        &pricing,
+    );
+    s1.head.smart_tags = vec!["bugfix".into()];
+    s1.detail.head.smart_tags = vec!["bugfix".into()];
+    let mut s2 = codex_fixture_session(
+        dir.path(),
+        "000000000102",
+        "gpt-5",
+        10,
+        5,
+        1_760_000_010_000,
+        &pricing,
+    );
+    s2.head.smart_tags = vec!["docs".into()];
+    s2.detail.head.smart_tags = vec!["docs".into()];
+    let id1 = s1.head.reference.session_id.clone();
+    let id2 = s2.head.reference.session_id.clone();
+    {
+        let mut cache = codesesh_core::storage::Cache::open(Some(&cache_path)).unwrap();
+        let mut parsed = vec![s1, s2];
+        cache.publish(&mut parsed).unwrap();
+    }
+    let runtime = codesesh_core::runtime::Runtime::start(cache_path, vec![], 1)
+        .await
+        .unwrap();
+    let state = Arc::new(State::new(
+        runtime.clone(),
+        codesesh_core::pricing::PricingController::load(dir.path()),
+        Some(StateStore::memory().unwrap()),
+        Options {
+            token: None,
+            hosts: vec!["127.0.0.1".into()],
+            port: 4521,
+            tls: false,
+            trust_proxy: false,
+            public_origin: None,
+            loopback_authority: true,
+            default_from: None,
+            default_to: None,
+            default_days: Some(0),
+            enabled_agents: vec!["codex".into()],
+            cwd: None,
+        },
+    ));
+    let app = router(state);
+
+    // Bookmark s1 so we can verify /api/bookmarks ETag invalidation and custom_tags decoration.
+    assert_eq!(
+        request(
+            &app,
+            Method::PUT,
+            "/api/bookmarks",
+            &[("content-type", "application/json")],
+            &json!({"reference":{"agentName":"codex","sessionId": id1}}).to_string(),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    let get_etag = |path: String| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri(&path)
+                        .header("host", "localhost:4521")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            response.headers()[axum::http::header::ETAG]
+                .to_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+
+    let sessions_etag_before = get_etag("/api/sessions?limit=50".into()).await;
+    let search_etag_before = get_etag("/api/search?q=pricing".into()).await;
+    let bookmarks_etag_before = get_etag("/api/bookmarks".into()).await;
+
+    // Validation errors: unknown agent and invalid tag.
+    assert_eq!(
+        request(
+            &app,
+            Method::PUT,
+            "/api/session-tags/unknown-agent/s1",
+            &[("content-type", "application/json")],
+            r#"{"tags":["jira-482"]}"#,
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::PUT,
+            &format!("/api/session-tags/codex/{id1}"),
+            &[("content-type", "application/json")],
+            r#"{"tags":["   "]}"#,
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // PUT local tags (normalizes, lowercases, deduplicates) and remote tags.
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/session-tags/codex/{id1}"),
+        &[("content-type", "application/json")],
+        r#"{"tags":[" Jira-482 ", "ACME", "jira-482"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["tags"], json!(["jira-482", "acme"]));
+
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/session-tags/codex/{id2}"),
+        &[("content-type", "application/json")],
+        r#"{"tags":["jira-482"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["tags"], json!(["jira-482"]));
+
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        "/api/session-tags/nodes/worker-a/codex/remote-1",
+        &[("content-type", "application/json")],
+        r#"{"tags":["remote-tag"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["tags"], json!(["remote-tag"]));
+
+    // GET /api/tags returns distinct tags with session counts.
+    let (status, body) = request(&app, Method::GET, "/api/tags", &[], "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["tags"],
+        json!([
+            {"tag": "jira-482", "count": 2},
+            {"tag": "acme", "count": 1},
+            {"tag": "remote-tag", "count": 1}
+        ])
+    );
+
+    // ETags for /api/sessions, /api/search, and /api/bookmarks must all change after tag edits.
+    assert_ne!(
+        get_etag("/api/sessions?limit=50".into()).await,
+        sessions_etag_before
+    );
+    assert_ne!(
+        get_etag("/api/search?q=pricing".into()).await,
+        search_etag_before
+    );
+    assert_ne!(
+        get_etag("/api/bookmarks".into()).await,
+        bookmarks_etag_before
+    );
+
+    // /api/sessions returns decorated custom_tags.
+    let (status, body) = request(&app, Method::GET, "/api/sessions?limit=50", &[], "").await;
+    assert_eq!(status, StatusCode::OK);
+    let session_s1 = body["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["reference"]["sessionId"] == id1)
+        .unwrap();
+    assert_eq!(session_s1["custom_tags"], json!(["jira-482", "acme"]));
+
+    // /api/search?tag=jira-482 returns both s1 and s2.
+    let (status, body) = request(&app, Method::GET, "/api/search?tag=jira-482", &[], "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["results"].as_array().unwrap().len(), 2);
+
+    // /api/search?q=tag:acme returns only s1.
+    let (status, body) = request(&app, Method::GET, "/api/search?q=tag:acme", &[], "").await;
+    assert_eq!(status, StatusCode::OK);
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["reference"]["sessionId"], id1);
+    assert_eq!(
+        results[0]["session"]["custom_tags"],
+        json!(["jira-482", "acme"])
+    );
+
+    // Combining SmartTag (bugfix) with custom tag (jira-482) applies logical AND (only s1).
+    let (status, body) = request(
+        &app,
+        Method::GET,
+        "/api/search?tag=bugfix&tag=jira-482",
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["reference"]["sessionId"], id1);
+
+    // Query syntax combining SmartTag and custom tag also applies logical AND.
+    let (status, body) = request(
+        &app,
+        Method::GET,
+        "/api/search?q=tag:docs%20tag:jira-482",
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["reference"]["sessionId"], id2);
+
+    // DELETE /api/session-tags/{agent}/{id}/{tag} removes the tag and invalidates cache.
+    let (status, body) = request(
+        &app,
+        Method::DELETE,
+        &format!("/api/session-tags/codex/{id1}/ACME"),
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ok"], json!(true));
+
+    let (status, body) = request(&app, Method::GET, "/api/search?tag=acme", &[], "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["results"].as_array().unwrap().is_empty());
+
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn custom_tags_endpoints_return_503_when_state_store_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = codesesh_core::runtime::Runtime::start(dir.path().join("cache.db"), vec![], 1)
+        .await
+        .unwrap();
+    let options = Options {
+        token: None,
+        hosts: vec!["127.0.0.1".into()],
+        port: 4521,
+        tls: false,
+        trust_proxy: false,
+        public_origin: None,
+        loopback_authority: true,
+        default_from: None,
+        default_to: None,
+        default_days: Some(0),
+        enabled_agents: vec!["codex".into()],
+        cwd: None,
+    };
+    let state = State::new(
+        runtime.clone(),
+        codesesh_core::pricing::PricingController::load(dir.path()),
+        None,
+        options,
+    );
+    let app = router(Arc::new(state));
+
+    assert_eq!(
+        request(&app, Method::GET, "/api/tags", &[], "").await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::PUT,
+            "/api/session-tags/codex/s1",
+            &[("content-type", "application/json")],
+            r#"{"tags":["jira-482"]}"#,
+        )
+        .await
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::DELETE,
+            "/api/session-tags/codex/s1/jira-482",
+            &[],
+            ""
+        )
+        .await
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // Read views still succeed without crashing when state.db is unavailable.
+    assert_eq!(
+        request(&app, Method::GET, "/api/sessions", &[], "").await.0,
+        StatusCode::OK
+    );
+
+    runtime.shutdown().await.unwrap();
+}

@@ -12,6 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     SessionHead::export_all(&config)?;
     wire::WireProjectIdentity::export_all(&config)?;
     wire::WireSessionHead::export_all(&config)?;
+    wire::CustomTagSummary::export_all(&config)?;
     wire::PublicReferencedSessionHead::export_all(&config)?;
     wire::ProjectGroup::export_all(&config)?;
     wire::WireAgentInfo::export_all(&config)?;

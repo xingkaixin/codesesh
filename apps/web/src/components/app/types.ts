@@ -26,6 +26,7 @@ export interface SearchFilterState {
     key: string;
   };
   tag?: SmartTag;
+  customTag?: string;
   tool?: string;
   fileKind?: FileActivityKind;
   costRange?: CostRangeId;

@@ -9,7 +9,8 @@ use axum::{
 use codesesh_core::{
     model::SessionReference,
     state::{
-        BookmarkRecord, StateStore, materialize_bookmarks, normalize_session_alias,
+        BookmarkRecord, MAX_SESSION_TAG_LENGTH, StateStore, materialize_bookmarks,
+        normalize_session_alias, normalize_session_tag, normalize_session_tags,
         parse_bookmark_import, parse_bookmark_reference,
     },
     wire::BookmarkView,
@@ -43,6 +44,12 @@ fn unavailable(alias: bool) -> Response {
         } else {
             "Bookmark storage is unavailable"
         },
+    )
+}
+fn tags_unavailable() -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Session tag storage is unavailable",
     )
 }
 fn invalid() -> Response {
@@ -104,9 +111,10 @@ async fn materialize(state: &State, records: Vec<BookmarkRecord>) -> anyhow::Res
             .collect())
     })?;
     let aliases = state.aliases().await;
+    let tags = state.tags().await;
     for view in &mut views {
         match view {
-            BookmarkView::Available(view) => decorate_wire(&mut view.session, &aliases),
+            BookmarkView::Available(view) => decorate_wire(&mut view.session, &aliases, &tags),
             BookmarkView::Unavailable(view) => {
                 view.display_title = aliases.get(&view.bookmark.reference).cloned();
             }
@@ -117,6 +125,7 @@ async fn materialize(state: &State, records: Vec<BookmarkRecord>) -> anyhow::Res
 pub async fn list(AxumState(state): AxumState<Arc<State>>, headers: HeaderMap) -> Response {
     let snapshot_rev = state.runtime.snapshot_view().revision;
     let (stamp, (_, aliases_fp)) = state.state_stamp_and_aliases().await;
+    let (_, tags_fp) = state.tags_with_fingerprint().await;
     let tag = stamp.map(|stamp| {
         etag::weak_etag(
             state.etag_namespace,
@@ -125,7 +134,8 @@ pub async fn list(AxumState(state): AxumState<Arc<State>>, headers: HeaderMap) -
                 snapshot_rev,
                 stamp.0,
                 stamp.1,
-                aliases_fp.as_str()
+                aliases_fp.as_str(),
+                tags_fp.as_str()
             ]),
         )
     });
@@ -249,5 +259,74 @@ pub async fn alias_delete(
             Json(json!({"ok":true})).into_response()
         }
         Err(_) => unavailable(true),
+    }
+}
+pub async fn tags_list(AxumState(state): AxumState<Arc<State>>) -> Response {
+    match perform(&state, |s| s.list_tag_counts()).await {
+        Ok(tags) => Json(json!({"tags": tags, "storageAvailable": true})).into_response(),
+        Err(_) => tags_unavailable(),
+    }
+}
+pub async fn tags_put(
+    AxumState(state): AxumState<Arc<State>>,
+    Path(path): Path<super::params::SessionPath>,
+    bytes: Bytes,
+) -> Response {
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let Some(raw_tags) = body["tags"].as_array() else {
+        return error(StatusCode::BAD_REQUEST, "Invalid session tags payload");
+    };
+    let Some(tags): Option<Vec<String>> = raw_tags
+        .iter()
+        .map(|value| value.as_str().map(str::to_owned))
+        .collect()
+    else {
+        return error(StatusCode::BAD_REQUEST, "Invalid session tags payload");
+    };
+    let reference = path.reference();
+    if let Err(e) = known(&state, &reference) {
+        return error(StatusCode::BAD_REQUEST, &e);
+    }
+    let normalized = match normalize_session_tags(&tags) {
+        Ok(tags) => tags,
+        Err(_) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    "Session tags must be non-empty and at most {MAX_SESSION_TAG_LENGTH} characters"
+                ),
+            );
+        }
+    };
+    match perform(&state, move |s| s.set_session_tags(&reference, &normalized)).await {
+        Ok(tags) => {
+            state.invalidate_tags();
+            Json(json!({"tags": tags, "storageAvailable": true})).into_response()
+        }
+        Err(_) => tags_unavailable(),
+    }
+}
+pub async fn tags_delete(
+    AxumState(state): AxumState<Arc<State>>,
+    Path(path): Path<super::params::SessionTagPath>,
+) -> Response {
+    let (reference, raw_tag) = path.into_parts();
+    if let Err(e) = known(&state, &reference) {
+        return error(StatusCode::BAD_REQUEST, &e);
+    }
+    let Some(tag) = normalize_session_tag(&raw_tag) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "Session tag must be non-empty and at most {MAX_SESSION_TAG_LENGTH} characters"
+            ),
+        );
+    };
+    match perform(&state, move |s| s.delete_session_tag(&reference, &tag)).await {
+        Ok(_) => {
+            state.invalidate_tags();
+            Json(json!({"ok": true, "storageAvailable": true})).into_response()
+        }
+        Err(_) => tags_unavailable(),
     }
 }

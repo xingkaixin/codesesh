@@ -165,6 +165,8 @@ export interface AppSidebarActions {
   onToggleSidebarSessionBookmark: (session: SessionHead) => void;
   onRenameSession: (session: SessionHead) => void;
   onRenameBookmarkedSession: (session: BookmarkView) => void;
+  onManageSessionTags?: (session: SessionHead) => void;
+  onManageBookmarkedSessionTags?: (session: BookmarkView) => void;
   onRetryProjects: () => void;
   onRetryBookmarks: () => void;
   onOpenSearch: () => void;
@@ -223,6 +225,8 @@ export function AppSidebar({
     onToggleSidebarSessionBookmark,
     onRenameSession,
     onRenameBookmarkedSession,
+    onManageSessionTags,
+    onManageBookmarkedSessionTags,
     onRetryProjects,
     onRetryBookmarks,
     onOpenSearch,
@@ -505,6 +509,11 @@ export function AppSidebar({
                           onCopyAsMarkdown={
                             available ? () => onCopySessionAsMarkdown(bookmark.session) : undefined
                           }
+                          onManageTags={
+                            onManageBookmarkedSessionTags
+                              ? () => onManageBookmarkedSessionTags(bookmark)
+                              : undefined
+                          }
                           onRename={() => onRenameBookmarkedSession(bookmark)}
                           onToggleBookmark={() => onToggleBookmark(bookmark)}
                         />
@@ -558,6 +567,7 @@ export function AppSidebar({
                     bookmarkedSessionReferences={bookmarkedSidebarSessionReferences}
                     onCopySessionAsMarkdown={onCopySessionAsMarkdown}
                     onToggleBookmark={onToggleSidebarSessionBookmark}
+                    onManageSessionTags={onManageSessionTags}
                     onRenameSession={onRenameSession}
                     groupByProject={viewState.mode === "agent"}
                     projectDisplayNames={projectDisplayNames}

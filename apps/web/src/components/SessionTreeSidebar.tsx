@@ -33,6 +33,7 @@ interface SessionTreeSidebarProps {
   bookmarkedSessionReferences: Set<string>;
   onCopySessionAsMarkdown: (session: SessionHead) => void;
   onToggleBookmark: (session: SessionHead) => void;
+  onManageSessionTags?: (session: SessionHead) => void;
   onRenameSession: (session: SessionHead) => void;
   /** False when the listing already covers one project. */
   groupByProject?: boolean;
@@ -399,6 +400,7 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
   bookmarkedSessionReferences,
   onCopySessionAsMarkdown,
   onToggleBookmark,
+  onManageSessionTags,
   onRenameSession,
   groupByProject = true,
   projectDisplayNames,
@@ -919,6 +921,11 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
                       getSessionHeadReferenceKey(menuState.session),
                     )}
                     onCopyAsMarkdown={() => onCopySessionAsMarkdown(menuState.session!)}
+                    onManageTags={
+                      onManageSessionTags
+                        ? () => onManageSessionTags(menuState.session!)
+                        : undefined
+                    }
                     onRename={() => onRenameSession(menuState.session!)}
                     onToggleBookmark={() => onToggleBookmark(menuState.session!)}
                   />

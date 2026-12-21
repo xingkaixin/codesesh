@@ -57,19 +57,24 @@ type VersionedAliases = (
     Arc<HashMap<SessionReference, String>>,
     Arc<String>,
 );
+type SessionTagsMap = HashMap<SessionReference, Vec<String>>;
+type CachedTags = (Arc<SessionTagsMap>, Arc<String>);
+type VersionedTags = ((i64, u64), Arc<SessionTagsMap>, Arc<String>);
 
 const MAX_SESSION_PAGE_SNAPSHOTS: usize = 32;
 const SESSION_PAGE_TTL_MS: i64 = 60_000;
 
-pub(super) type SessionPageKey = (u64, String, String);
+pub(super) type SessionPageKey = (u64, String, String, String);
 pub(super) type RetainedSessionItems = (
     Arc<Vec<Arc<SessionHead>>>,
     Arc<HashMap<SessionReference, String>>,
+    Arc<SessionTagsMap>,
 );
 
 struct RetainedSessionPage {
     items: Arc<Vec<Arc<SessionHead>>>,
     aliases: Arc<HashMap<SessionReference, String>>,
+    tags: Arc<SessionTagsMap>,
     expires_at: i64,
 }
 
@@ -83,7 +88,11 @@ impl SessionPageCache {
         self.prune(now);
         let entry = self.entries.get_mut(key)?;
         entry.expires_at = now.saturating_add(SESSION_PAGE_TTL_MS);
-        Some((Arc::clone(&entry.items), Arc::clone(&entry.aliases)))
+        Some((
+            Arc::clone(&entry.items),
+            Arc::clone(&entry.aliases),
+            Arc::clone(&entry.tags),
+        ))
     }
 
     pub(super) fn insert(
@@ -91,6 +100,7 @@ impl SessionPageCache {
         key: SessionPageKey,
         items: Arc<Vec<Arc<SessionHead>>>,
         aliases: Arc<HashMap<SessionReference, String>>,
+        tags: Arc<SessionTagsMap>,
         now: i64,
     ) {
         self.prune(now);
@@ -109,6 +119,7 @@ impl SessionPageCache {
             RetainedSessionPage {
                 items,
                 aliases,
+                tags,
                 expires_at: now.saturating_add(SESSION_PAGE_TTL_MS),
             },
         );
@@ -128,6 +139,7 @@ pub struct State {
     pricing: codesesh_core::pricing::PricingController,
     saved: Arc<Mutex<Option<StateStore>>>,
     aliases_cache: Arc<RwLock<Option<VersionedAliases>>>,
+    tags_cache: Arc<RwLock<Option<VersionedTags>>>,
     options: Options,
     session_pages: Mutex<SessionPageCache>,
     project_pages: Mutex<SnapshotPaginator<Value, Value>>,
@@ -179,6 +191,7 @@ impl State {
             query_scope,
             saved: Arc::new(Mutex::new(saved)),
             aliases_cache: Arc::new(RwLock::new(None)),
+            tags_cache: Arc::new(RwLock::new(None)),
             options,
             session_pages: Mutex::new(SessionPageCache::default()),
             project_pages: Mutex::new(SnapshotPaginator::default()),
@@ -244,6 +257,52 @@ impl State {
     }
     fn invalidate_aliases(&self) {
         if let Ok(mut guard) = self.aliases_cache.write() {
+            *guard = None;
+        }
+    }
+    async fn state_stamp_and_tags(&self) -> (Option<(i64, u64)>, CachedTags) {
+        let saved = self.saved.clone();
+        let cache = self.tags_cache.clone();
+        tokio::task::spawn_blocking(move || {
+            let (current_version, map) = {
+                let Ok(store_guard) = saved.lock() else {
+                    return (None, (Arc::new(HashMap::new()), Arc::new(String::new())));
+                };
+                let Some(store) = store_guard.as_ref() else {
+                    return (None, (Arc::new(HashMap::new()), Arc::new(String::new())));
+                };
+                let current_version = store.change_stamp().ok();
+                if let Some(version) = current_version
+                    && let Ok(cached_guard) = cache.read()
+                    && let Some((cached_version, map, fp)) = cached_guard.as_ref()
+                    && *cached_version == version
+                {
+                    return (Some(version), (Arc::clone(map), Arc::clone(fp)));
+                }
+                let map = store.list_all_session_tags().unwrap_or_default();
+                (current_version, map)
+            };
+            let fp = etag::tags_fingerprint(&map);
+            let map = Arc::new(map);
+            let fp = Arc::new(fp);
+            if let Some(version) = current_version
+                && let Ok(mut cached_guard) = cache.write()
+            {
+                *cached_guard = Some((version, Arc::clone(&map), Arc::clone(&fp)));
+            }
+            (current_version, (map, fp))
+        })
+        .await
+        .unwrap_or_else(|_| (None, (Arc::new(HashMap::new()), Arc::new(String::new()))))
+    }
+    async fn tags_with_fingerprint(&self) -> CachedTags {
+        self.state_stamp_and_tags().await.1
+    }
+    async fn tags(&self) -> Arc<SessionTagsMap> {
+        self.tags_with_fingerprint().await.0
+    }
+    fn invalidate_tags(&self) {
+        if let Ok(mut guard) = self.tags_cache.write() {
             *guard = None;
         }
     }
@@ -367,6 +426,20 @@ pub fn router(state: Arc<State>) -> Router {
             "/api/session-aliases/nodes/{source}/{agent}/{id}",
             put(saved::alias_put).delete(saved::alias_delete),
         )
+        .route("/api/tags", get(saved::tags_list))
+        .route("/api/session-tags/{agent}/{id}", put(saved::tags_put))
+        .route(
+            "/api/session-tags/nodes/{source}/{agent}/{id}",
+            put(saved::tags_put),
+        )
+        .route(
+            "/api/session-tags/{agent}/{id}/{tag}",
+            delete(saved::tags_delete),
+        )
+        .route(
+            "/api/session-tags/nodes/{source}/{agent}/{id}/{tag}",
+            delete(saved::tags_delete),
+        )
         .route("/api/events", get(events::events))
         .route("/api/logs", post(logs::post))
         .fallback(security::static_file)
@@ -393,9 +466,21 @@ fn decorate(head: &mut SessionHead, aliases: &HashMap<SessionReference, String>)
         head.display_title = Some(alias.clone());
     }
 }
-fn decorate_wire(head: &mut WireSessionHead, aliases: &HashMap<SessionReference, String>) {
+fn decorate_wire(
+    head: &mut WireSessionHead,
+    aliases: &HashMap<SessionReference, String>,
+    tags: &SessionTagsMap,
+) {
     if let Some(alias) = aliases.get(&head.reference) {
         head.display_title = Some(alias.clone());
+    }
+    if let Some(custom_tags) = tags.get(&head.reference).filter(|list| !list.is_empty()) {
+        head.custom_tags = Some(custom_tags.clone());
+    }
+}
+fn decorate_wire_tags(head: &mut WireSessionHead, tags: &SessionTagsMap) {
+    if let Some(custom_tags) = tags.get(&head.reference).filter(|list| !list.is_empty()) {
+        head.custom_tags = Some(custom_tags.clone());
     }
 }
 

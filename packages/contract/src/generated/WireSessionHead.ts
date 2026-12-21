@@ -17,4 +17,5 @@ export type WireSessionHead = {
   time_updated?: number;
   stats: SessionStats;
   smart_tags?: Array<SmartTag>;
+  custom_tags?: Array<string>;
 };

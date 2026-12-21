@@ -11,6 +11,7 @@ import type {
   AppConfig,
   BookmarkRecord,
   BookmarkView,
+  CustomTagSummary,
   DashboardData,
   FileActivityKind,
   ProjectIdentityKind,
@@ -34,6 +35,7 @@ export interface SearchRequestOptions {
   projectKind?: ProjectIdentityKind;
   projectKey?: string;
   tag?: SmartTag;
+  customTag?: string;
   tool?: string;
   fileKind?: FileActivityKind;
   costMin?: number;
@@ -419,7 +421,8 @@ export function createApiClient(access: RemoteAccess) {
     if (options.sourceNodeId) params.set("sourceNodeId", options.sourceNodeId);
     if (options.projectKind) params.set("projectKind", options.projectKind);
     if (options.projectKey) params.set("projectKey", options.projectKey);
-    if (options.tag) params.set("tag", options.tag);
+    if (options.tag) params.append("tag", options.tag);
+    if (options.customTag) params.append("tag", options.customTag);
     if (options.tool) params.set("tool", options.tool);
     if (options.fileKind) params.set("fileActivity", options.fileKind);
     if (options.costMin != null) params.set("costMin", String(options.costMin));
@@ -479,6 +482,40 @@ export function createApiClient(access: RemoteAccess) {
   ): Promise<void> {
     await fetchJson(
       `/api/session-aliases${sessionRoutePath({ agentName: agentKey, sessionId, sourceNodeId })}`,
+      {
+        method: "DELETE",
+      },
+    );
+  }
+
+  async function fetchCustomTags(options?: FetchOptions): Promise<{ tags: CustomTagSummary[] }> {
+    return fetchJson("/api/tags", options);
+  }
+
+  async function setSessionTags(
+    agentKey: string,
+    sessionId: string,
+    tags: string[],
+    sourceNodeId?: string,
+  ): Promise<{ tags: string[] }> {
+    return fetchJson(
+      `/api/session-tags${sessionRoutePath({ agentName: agentKey, sessionId, sourceNodeId })}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tags }),
+      },
+    );
+  }
+
+  async function deleteSessionTag(
+    agentKey: string,
+    sessionId: string,
+    tag: string,
+    sourceNodeId?: string,
+  ): Promise<{ tags: string[] }> {
+    return fetchJson(
+      `/api/session-tags${sessionRoutePath({ agentName: agentKey, sessionId, sourceNodeId })}/${encodeURIComponent(tag)}`,
       {
         method: "DELETE",
       },
@@ -567,6 +604,9 @@ export function createApiClient(access: RemoteAccess) {
     deleteBookmark,
     upsertSessionAlias,
     deleteSessionAlias,
+    fetchCustomTags,
+    setSessionTags,
+    deleteSessionTag,
     fetchPricingOverrides,
     refreshModelPricing,
     fetchUnmatchedModels,

@@ -57,6 +57,7 @@ import {
   Search01Icon,
   StarIcon,
   SunIcon,
+  Tag01Icon,
   UnfoldMoreIcon,
   UserIcon,
   UserMultipleIcon,
@@ -123,6 +124,7 @@ export const Search = /*#__PURE__*/ toIcon(Search01Icon);
 export const SquareTerminal = /*#__PURE__*/ toIcon(ComputerTerminal01Icon);
 export const Star = /*#__PURE__*/ toIcon(StarIcon);
 export const Sun = /*#__PURE__*/ toIcon(SunIcon);
+export const Tag = /*#__PURE__*/ toIcon(Tag01Icon);
 export const ChevronsUpDown = /*#__PURE__*/ toIcon(UnfoldMoreIcon);
 export const Target = /*#__PURE__*/ toIcon(GoalIcon);
 export const Trash2 = /*#__PURE__*/ toIcon(Delete02Icon);

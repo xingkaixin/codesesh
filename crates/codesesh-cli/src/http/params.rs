@@ -19,6 +19,28 @@ impl SessionPath {
     }
 }
 
+#[derive(serde::Deserialize)]
+pub struct SessionTagPath {
+    #[serde(default = "codesesh_core::model::local_source_node_id")]
+    source: String,
+    agent: String,
+    id: String,
+    pub tag: String,
+}
+
+impl SessionTagPath {
+    pub fn into_parts(self) -> (codesesh_core::model::SessionReference, String) {
+        (
+            codesesh_core::model::SessionReference {
+                source_node_id: self.source,
+                agent_name: self.agent,
+                session_id: self.id,
+            },
+            self.tag,
+        )
+    }
+}
+
 #[derive(Clone)]
 pub struct Params {
     pub pairs: Vec<(String, String)>,

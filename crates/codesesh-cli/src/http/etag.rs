@@ -50,6 +50,42 @@ pub fn aliases_fingerprint(aliases: &HashMap<SessionReference, String>) -> Strin
     hex
 }
 
+pub fn tags_fingerprint(tags: &HashMap<SessionReference, Vec<String>>) -> String {
+    if tags.is_empty() {
+        return String::new();
+    }
+    let mut entries: Vec<_> = tags
+        .iter()
+        .map(|(reference, session_tags)| {
+            (
+                reference.source_node_id.as_str(),
+                reference.agent_name.as_str(),
+                reference.session_id.as_str(),
+                session_tags.as_slice(),
+            )
+        })
+        .collect();
+    entries.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+    let mut hasher = Sha256::new();
+    for (node, agent, id, session_tags) in entries {
+        for part in [node, agent, id] {
+            hasher.update((part.len() as u64).to_le_bytes());
+            hasher.update(part.as_bytes());
+        }
+        hasher.update((session_tags.len() as u64).to_le_bytes());
+        for tag in session_tags {
+            hasher.update((tag.len() as u64).to_le_bytes());
+            hasher.update(tag.as_bytes());
+        }
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(32);
+    for byte in &digest[..16] {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
 pub fn matches_if_none_match(headers: &HeaderMap, etag: &str) -> bool {
     let target = strip_weak(etag);
     headers

@@ -861,7 +861,11 @@ export function CommandPalette({
                       </dd>
                     </dl>
 
-                    <SmartTagChips tags={selectedSession.session.smart_tags} limit={6} />
+                    <SmartTagChips
+                      tags={selectedSession.session.smart_tags}
+                      customTags={selectedSession.session.custom_tags}
+                      limit={6}
+                    />
                   </div>
 
                   <div className="flex shrink-0 flex-col gap-2 border-t border-[var(--console-border)] bg-[var(--console-surface)] p-3.5">

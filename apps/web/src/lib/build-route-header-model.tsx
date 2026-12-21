@@ -186,9 +186,10 @@ function sessionHeader(input: RouteHeaderInput, dashboard: BreadcrumbItem): Rout
           ) : null}
         </>
       ),
-      tags: session.smart_tags?.length ? (
-        <SmartTagChips tags={session.smart_tags} limit={9} />
-      ) : undefined,
+      tags:
+        session.smart_tags?.length || session.custom_tags?.length ? (
+          <SmartTagChips tags={session.smart_tags} customTags={session.custom_tags} limit={12} />
+        ) : undefined,
     },
   };
 }

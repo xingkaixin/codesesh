@@ -23,6 +23,7 @@ function normalizeDashboardFilters(filters: DashboardFilters): DashboardFilters 
 export const queryKeys = {
   nodeSessions: ["node-sessions"] as const,
   bookmarks: ["bookmarks"] as const,
+  customTags: ["custom-tags"] as const,
   config: ["config"] as const,
   dashboards: ["dashboard"] as const,
   dashboard: (window: TimeWindow, filters: DashboardFilters) =>

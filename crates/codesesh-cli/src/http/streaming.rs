@@ -145,6 +145,7 @@ pub async fn detail_with_etag(
     cursor: Option<String>,
     message_limit: Option<usize>,
     aliases: Arc<HashMap<codesesh_core::model::SessionReference, String>>,
+    tags: Arc<HashMap<codesesh_core::model::SessionReference, Vec<String>>>,
     headers: HeaderMap,
     etag_namespace: uuid::Uuid,
     guard: tokio::sync::OwnedSemaphorePermit,
@@ -169,6 +170,7 @@ pub async fn detail_with_etag(
                               inputs: &codesesh_core::storage::DetailEtagInputs|
              -> bool {
                 let alias = aliases.get(&head.reference).map(String::as_str);
+                let custom_tags = tags.get(&head.reference).map(Vec::as_slice);
                 let tag = super::etag::weak_etag(
                     etag_namespace,
                     &serde_json::json!([
@@ -184,7 +186,8 @@ pub async fn detail_with_etag(
                         pricing_generation,
                         &cursor,
                         message_limit,
-                        alias
+                        alias,
+                        custom_tags
                     ]),
                 );
                 let matched = super::etag::matches_if_none_match(&headers, &tag);
@@ -252,7 +255,8 @@ pub async fn detail_with_etag(
                 writer.write_all(b"{\"messages\":[")?;
             }
             super::decorate(&mut detail.head, &aliases);
-            let detail = super::wire::detail(detail)?;
+            let mut detail = super::wire::detail(detail)?;
+            super::decorate_wire_tags(&mut detail.head, &tags);
             let footer = WireDetailFooter {
                 head: detail.head,
                 model_usage: detail.model_usage,

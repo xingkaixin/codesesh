@@ -45,6 +45,16 @@ pub struct WireSessionHead {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub smart_tags: Option<Vec<SmartTag>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub custom_tags: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, TS)]
+pub struct CustomTagSummary {
+    pub tag: String,
+    #[ts(type = "number")]
+    pub count: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
@@ -920,6 +930,7 @@ pub fn head(value: SessionHead) -> Result<WireSessionHead, serde::de::value::Err
                 .map(closed)
                 .collect::<Result<_, _>>()?,
         ),
+        custom_tags: None,
     })
 }
 

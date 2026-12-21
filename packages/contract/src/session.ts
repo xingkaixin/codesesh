@@ -16,6 +16,8 @@ export type { MessageTokens } from "./generated/MessageTokens.js";
 
 export type { SmartTag } from "./generated/SmartTag.js";
 
+export type { CustomTagSummary } from "./generated/CustomTagSummary.js";
+
 export type { FileActivityKind } from "./generated/FileActivityKind.js";
 
 export type { WireSessionFileActivity as SessionFileActivity } from "./generated/WireSessionFileActivity.js";

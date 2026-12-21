@@ -19,6 +19,7 @@ export function SessionHeaderActions({
   back,
   bookmarked,
   onToggleBookmark,
+  onManageTags,
   onRename,
   onCopyAsMarkdown,
   onOpenReceipt,
@@ -28,6 +29,7 @@ export function SessionHeaderActions({
   back: { to: string; label: string } | null;
   bookmarked: boolean;
   onToggleBookmark: () => void;
+  onManageTags?: () => void;
   onRename: () => void;
   onCopyAsMarkdown: () => void;
   onOpenReceipt?: (() => void) | null;
@@ -88,6 +90,7 @@ export function SessionHeaderActions({
               <SessionActionMenuItems
                 bookmarked={bookmarked}
                 onCopyAsMarkdown={onCopyAsMarkdown}
+                onManageTags={onManageTags}
                 onRename={onRename}
                 onToggleBookmark={onToggleBookmark}
               />

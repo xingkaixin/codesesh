@@ -98,21 +98,16 @@ pub fn parse_query(input: &str) -> ParsedQuery {
             {
                 filters.file_kind = Some(value.into())
             }
-            "tag" | "signal"
-                if [
-                    "bugfix",
-                    "refactoring",
-                    "feature-dev",
-                    "testing",
-                    "docs",
-                    "git-ops",
-                    "build-deploy",
-                    "exploration",
-                    "planning",
-                ]
-                .contains(&value.to_lowercase().as_str()) =>
-            {
-                unique(&mut filters.tags, value.to_lowercase())
+            "tag" | "signal" => {
+                if let Some(normalized) = crate::state::normalize_session_tag(value) {
+                    if crate::model::SmartTag::parse(&normalized).is_some() {
+                        unique(&mut filters.tags, normalized);
+                    } else {
+                        unique(&mut filters.custom_tags, normalized);
+                    }
+                } else {
+                    consumed = false;
+                }
             }
             "cost" => parse_cost(value, &mut filters),
             _ => consumed = false,
@@ -267,6 +262,9 @@ pub fn merge(query: &str, options: &SearchOptions) -> (ParsedQuery, SearchOption
     );
     for value in &parsed.filters.tags {
         unique(&mut merged.tags, value.clone());
+    }
+    for value in &parsed.filters.custom_tags {
+        unique(&mut merged.custom_tags, value.clone());
     }
     for value in &parsed.filters.tools {
         unique(&mut merged.tools, value.clone());

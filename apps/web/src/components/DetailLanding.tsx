@@ -186,7 +186,11 @@ function SessionListPanel({
                     /{formatSessionReference(session.reference)} ·{" "}
                     {formatRelativeTime(session.time_updated || session.time_created)}
                   </p>
-                  <SmartTagChips tags={session.smart_tags} className="mt-1.5" />
+                  <SmartTagChips
+                    tags={session.smart_tags}
+                    customTags={session.custom_tags}
+                    className="mt-1.5"
+                  />
                 </Link>
                 <BookmarkButton active={bookmarked} onToggle={() => onToggleBookmark(session)} />
               </div>

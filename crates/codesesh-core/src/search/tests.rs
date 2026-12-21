@@ -1216,3 +1216,18 @@ fn direct_scan_fast_path_preserves_fts_token_and_diacritic_semantics() {
     .collect();
     assert_eq!(top3, vec!["p-han-adj", "p-cross-camel", "p-camel"]);
 }
+
+#[test]
+fn parse_query_accepts_custom_tags_alongside_smart_tags() {
+    let parsed = parse_query("tag:Bugfix tag:Jira-482 tag:acme tag:JIRA-482 hello");
+    assert_eq!(parsed.text, "hello");
+    assert!(parsed.has_qualifiers);
+    assert_eq!(parsed.filters.tags, vec!["bugfix"]);
+    assert_eq!(parsed.filters.custom_tags, vec!["jira-482", "acme"]);
+
+    let too_long = format!("tag:{}", "a".repeat(201));
+    let parsed_long = parse_query(&too_long);
+    assert_eq!(parsed_long.text, too_long);
+    assert!(!parsed_long.has_qualifiers);
+    assert!(parsed_long.filters.custom_tags.is_empty());
+}
