@@ -40,7 +40,7 @@ CodeSesh 做三件事：
 - **完整回放** —— 分页或完整阅读消息、工具调用和推理，并保留阅读位置；支持会话内查找和父子会话跳转
 - **Markdown 导出** —— 复制整段对话或单条消息，或下载为 `.md` 文件，带进新的提示、Issue 或笔记
 - **恢复命令** —— 为受支持的 Agent 复制兼容 worktree 的恢复命令，并显示来源机器
-- **本地 CLI 查询与只读 MCP 服务** —— 在终端检索和读取会话（`codesesh search`、`codesesh show`），或通过只读 stdio MCP 服务（`codesesh mcp`）向兼容 MCP 的编程 Agent 暴露本地历史与文件轨迹
+- **本地 CLI 查询与只读 MCP 服务** —— 在终端检索、读取会话与查看用量报表（`codesesh search`、`codesesh show`、`codesesh usage`），或通过只读 stdio MCP 服务（`codesesh mcp`）向兼容 MCP 的编程 Agent 暴露本地历史与文件轨迹
 
 **底层能力：** 零配置、默认本地运行（无账号、无遥测）、实时刷新、带可恢复历史索引的 SQLite 缓存、键盘导航、浅色与深色主题，以及英文、简体中文、日文界面。
 
@@ -281,6 +281,10 @@ codesesh search --tag bugfix --file-kind edit --json
 codesesh show claudecode://3b0e4ead-eba9-43e7-9fac-b30647e189f8 --limit 20 --no-tools
 # 传入 --json 可同时输出结构化元数据、消息与 fileActivity 文件活动
 codesesh show claudecode://3b0e4ead-eba9-43e7-9fac-b30647e189f8 --role assistant --json
+
+# 查看按日、按周、按月或按会话聚合的 token 与费用报表
+codesesh usage daily --days 7 --breakdown
+codesesh usage session --limit 20 --json
 
 # 启动本地只读 stdio MCP 服务（基于 stdin/stdout 的 JSON-RPC 2.0）
 codesesh mcp

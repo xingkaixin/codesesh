@@ -467,7 +467,7 @@ pub(crate) fn parse_date(value: Option<&str>, end: bool) -> Result<Option<f64>> 
     bail!("Invalid date: {value}")
 }
 
-fn configured_time_zone() -> Option<chrono_tz::Tz> {
+pub(crate) fn configured_time_zone() -> Option<chrono_tz::Tz> {
     std::env::var("TZ")
         .ok()
         .and_then(|value| value.trim_start_matches(':').parse().ok())

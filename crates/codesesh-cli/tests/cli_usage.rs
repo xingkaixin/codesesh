@@ -387,7 +387,30 @@ fn usage_modes_tables_breakdown_and_json() {
         .collect();
     assert_eq!(months, vec!["2026-03", "2026-04"]);
 
-    // Session mode with --limit 1 and --breakdown
+    // Session mode with --limit 1 and --breakdown (table + JSON)
+    let session_table = run_cli(
+        dir.path(),
+        &[
+            "usage",
+            "session",
+            "--limit",
+            "1",
+            "--timezone",
+            "UTC",
+            "--from",
+            "2026-03-01",
+            "--to",
+            "2026-04-30",
+        ],
+    );
+    assert!(session_table.status.success());
+    let session_stdout = String::from_utf8(session_table.stdout).unwrap();
+    assert!(session_stdout.contains("1/2 sessions"));
+    assert!(
+        session_stdout
+            .contains("Note: Showing top 1 of 2 sessions; totals reflect all 2 sessions.")
+    );
+
     let session_out = run_cli(
         dir.path(),
         &[
@@ -413,6 +436,32 @@ fn usage_modes_tables_breakdown_and_json() {
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0]["ref"], "claudecode://claude-1");
     assert_eq!(sessions[0]["models"].as_array().unwrap().len(), 2);
+
+    // TZ environment variable aligns window resolution and period bucketing when --timezone is omitted
+    let tz_env_out = base_command(dir.path())
+        .env("TZ", "Asia/Tokyo")
+        .args([
+            "usage",
+            "weekly",
+            "--from",
+            "2026-03-01",
+            "--to",
+            "2026-04-30",
+            "--json",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(tz_env_out.status.success());
+    let tz_env_json: Value = serde_json::from_slice(&tz_env_out.stdout).unwrap();
+    assert_eq!(tz_env_json["timeZone"], "Asia/Tokyo");
+    let tz_env_weeks: Vec<&str> = tz_env_json["buckets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["period"].as_str().unwrap())
+        .collect();
+    assert_eq!(tz_env_weeks, vec!["2026-W10", "2026-W14"]);
 
     // Filter by --agent and --cwd
     let filtered_out = run_cli(
@@ -443,15 +492,15 @@ fn usage_modes_tables_breakdown_and_json() {
 fn empty_cache_and_no_cache_and_legacy_json_scan() {
     let dir = tempfile::tempdir().unwrap();
 
-    // Empty cache: plain text table exits 0 with totals row
+    // Empty cache: plain text table exits 0 with unknown total cost rendered as "-"
     let empty_table = run_cli(dir.path(), &["usage", "daily", "--timezone", "UTC"]);
     assert!(empty_table.status.success());
     let stdout = String::from_utf8(empty_table.stdout).unwrap();
     assert!(stdout.contains("Date"));
     assert!(stdout.contains("Total"));
-    assert!(stdout.contains("$0.0000"));
+    assert!(!stdout.contains("$0.0000"));
 
-    // Empty cache: --json exits 0 with empty buckets
+    // Empty cache: --json exits 0 with empty sessions and null totalCost
     let empty_json_out = run_cli(
         dir.path(),
         &[
@@ -467,6 +516,7 @@ fn empty_cache_and_no_cache_and_legacy_json_scan() {
     let empty_json: Value = serde_json::from_slice(&empty_json_out.stdout).unwrap();
     assert_eq!(empty_json["mode"], "session");
     assert_eq!(empty_json["totals"]["sessions"], 0);
+    assert!(empty_json["totals"]["totalCost"].is_null());
     assert!(empty_json["sessions"].as_array().unwrap().is_empty());
     // --no-cache must not create persistent cache
     assert!(!dir.path().join(".codesesh/codesesh.db").exists());

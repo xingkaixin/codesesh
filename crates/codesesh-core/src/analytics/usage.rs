@@ -5,7 +5,7 @@ use super::{
     time_zone::{DashboardTimeZone, DateCache},
 };
 use crate::{
-    model::{CostSource, LOCAL_SOURCE_NODE_ID, SessionHead, SessionReference},
+    model::{CostSource, SessionHead, SessionReference},
     projects::{
         ProjectScopeMatcher, create_project_scope_matcher, matches_project_scope,
         preferred_project_display_names_borrowed,
@@ -31,14 +31,18 @@ pub enum UsageMode {
 #[serde(rename_all = "camelCase")]
 pub struct UsageModelBreakdown {
     pub model: String,
-    pub input_tokens: f64,
-    pub output_tokens: f64,
-    pub cache_read_tokens: f64,
-    pub cache_create_tokens: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_create_tokens: Option<f64>,
     pub total_tokens: f64,
     pub cost_recorded: f64,
     pub cost_estimated: f64,
-    pub total_cost: f64,
+    pub total_cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_source: Option<CostSource>,
 }
@@ -55,7 +59,7 @@ pub struct UsageTotals {
     pub total_tokens: f64,
     pub cost_recorded: f64,
     pub cost_estimated: f64,
-    pub total_cost: f64,
+    pub total_cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_source: Option<CostSource>,
 }
@@ -73,7 +77,7 @@ pub struct UsageBucket {
     pub total_tokens: f64,
     pub cost_recorded: f64,
     pub cost_estimated: f64,
-    pub total_cost: f64,
+    pub total_cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_source: Option<CostSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -98,7 +102,7 @@ pub struct UsageSessionEntry {
     pub total_tokens: f64,
     pub cost_recorded: f64,
     pub cost_estimated: f64,
-    pub total_cost: f64,
+    pub total_cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_source: Option<CostSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -168,6 +172,8 @@ struct ModelAcc {
     cache_read: f64,
     cache_create: f64,
     total_tokens: f64,
+    has_split_tokens: bool,
+    has_unsplit_tokens: bool,
     cost_recorded: f64,
     cost_estimated: f64,
 }
@@ -188,17 +194,19 @@ impl ModelAcc {
 
     fn into_breakdown(self, model: String) -> UsageModelBreakdown {
         let total_cost = self.total_cost();
+        let cost_source = resolved_cost_source(total_cost, self.cost_estimated);
+        let split_known = self.has_split_tokens && !self.has_unsplit_tokens;
         UsageModelBreakdown {
             model,
-            input_tokens: self.input,
-            output_tokens: self.output,
-            cache_read_tokens: self.cache_read,
-            cache_create_tokens: self.cache_create,
+            input_tokens: split_known.then_some(self.input),
+            output_tokens: split_known.then_some(self.output),
+            cache_read_tokens: split_known.then_some(self.cache_read),
+            cache_create_tokens: split_known.then_some(self.cache_create),
             total_tokens: self.total_tokens,
             cost_recorded: self.cost_recorded,
             cost_estimated: self.cost_estimated,
-            total_cost,
-            cost_source: resolved_cost_source(total_cost, self.cost_estimated),
+            total_cost: cost_source.is_some().then_some(total_cost),
+            cost_source,
         }
     }
 }
@@ -259,6 +267,7 @@ impl MetricAcc {
                             entry.cache_read += c.cache_read;
                             entry.cache_create += c.cache_create;
                             entry.total_tokens += tokens;
+                            entry.has_split_tokens = true;
                         }
                     }
                     ContributionModels::Map(map) => {
@@ -266,6 +275,7 @@ impl MetricAcc {
                             if !model.is_empty() && tokens > 0.0 {
                                 let entry = self.models.entry(model.clone()).or_default();
                                 entry.total_tokens += tokens;
+                                entry.has_unsplit_tokens = true;
                             }
                         }
                     }
@@ -313,7 +323,8 @@ impl MetricAcc {
             .collect();
         models.sort_by(|a, b| {
             b.total_cost
-                .total_cmp(&a.total_cost)
+                .unwrap_or(0.0)
+                .total_cmp(&a.total_cost.unwrap_or(0.0))
                 .then_with(|| b.total_tokens.total_cmp(&a.total_tokens))
                 .then_with(|| a.model.cmp(&b.model))
         });
@@ -327,17 +338,6 @@ fn resolved_cost_source(total_cost: f64, cost_estimated: f64) -> Option<CostSour
     } else {
         CostSource::Recorded
     })
-}
-
-fn format_session_ref(reference: &SessionReference) -> String {
-    if reference.source_node_id == LOCAL_SOURCE_NODE_ID {
-        format!("{}://{}", reference.agent_name, reference.session_id)
-    } else {
-        format!(
-            "{}:{}://{}",
-            reference.source_node_id, reference.agent_name, reference.session_id
-        )
-    }
 }
 
 fn matches_usage_filter(
@@ -358,8 +358,31 @@ pub fn build_usage_report(
     sessions: &[SessionHead],
     options: &UsageOptions<'_>,
 ) -> Result<UsageReport> {
-    let refs: Vec<&SessionHead> = sessions.iter().collect();
-    let tree = SessionTree::from_refs(refs.iter().copied());
+    let cwd_matcher = options
+        .cwd
+        .filter(|cwd| !cwd.is_empty())
+        .map(create_project_scope_matcher);
+    let scoped_refs: Vec<&SessionHead> = if options.agents.is_empty() && cwd_matcher.is_none() {
+        sessions.iter().collect()
+    } else {
+        let full_tree = SessionTree::from_refs(sessions.iter());
+        let full_view = full_tree.view();
+        let mut stack = Vec::new();
+        let mut selected = Vec::new();
+        for &entry in full_view.entries {
+            if matches_usage_filter(
+                full_view.sessions[entry],
+                options.agents,
+                cwd_matcher.as_ref(),
+            ) {
+                full_view.visit_descendants(entry, &mut stack, |idx| {
+                    selected.push(full_tree.sessions[idx]);
+                });
+            }
+        }
+        selected
+    };
+    let tree = SessionTree::from_refs(scoped_refs.iter().copied());
     let view = tree.view();
     let scope = DashboardScope {
         agent: (options.agents.len() == 1).then(|| options.agents[0].to_ascii_lowercase()),
@@ -375,7 +398,7 @@ pub fn build_usage_report(
         true,
     )?;
     Ok(build_usage_report_with_facts(
-        &refs,
+        &scoped_refs,
         &view,
         &scope,
         options,
@@ -449,6 +472,7 @@ pub(crate) fn build_usage_report_with_facts(
     });
 
     let total_cost = totals.total_cost();
+    let totals_cost_source = resolved_cost_source(total_cost, totals.cost_estimated);
     let report_totals = UsageTotals {
         sessions: totals.sessions,
         messages: totals.messages,
@@ -459,8 +483,8 @@ pub(crate) fn build_usage_report_with_facts(
         total_tokens: totals.total_tokens,
         cost_recorded: totals.cost_recorded,
         cost_estimated: totals.cost_estimated,
-        total_cost,
-        cost_source: resolved_cost_source(total_cost, totals.cost_estimated),
+        total_cost: totals_cost_source.is_some().then_some(total_cost),
+        cost_source: totals_cost_source,
     };
 
     if options.mode == UsageMode::Session {
@@ -483,9 +507,10 @@ pub(crate) fn build_usage_report_with_facts(
                     })
                     .unwrap_or_else(|| head.directory.clone());
                 let cost = acc.total_cost();
+                let cost_source = resolved_cost_source(cost, acc.cost_estimated);
                 let models = options.breakdown.then(|| acc.take_models());
                 UsageSessionEntry {
-                    ref_str: format_session_ref(&head.reference),
+                    ref_str: head.reference.format_cli_ref(),
                     agent: head.reference.agent_name.to_lowercase(),
                     title: head
                         .display_title
@@ -502,15 +527,16 @@ pub(crate) fn build_usage_report_with_facts(
                     total_tokens: acc.total_tokens,
                     cost_recorded: acc.cost_recorded,
                     cost_estimated: acc.cost_estimated,
-                    total_cost: cost,
-                    cost_source: resolved_cost_source(cost, acc.cost_estimated),
+                    total_cost: cost_source.is_some().then_some(cost),
+                    cost_source,
                     models,
                 }
             })
             .collect();
         entries.sort_by(|a, b| {
             b.total_cost
-                .total_cmp(&a.total_cost)
+                .unwrap_or(0.0)
+                .total_cmp(&a.total_cost.unwrap_or(0.0))
                 .then_with(|| b.time_updated.total_cmp(&a.time_updated))
                 .then_with(|| a.ref_str.cmp(&b.ref_str))
         });
@@ -532,6 +558,7 @@ pub(crate) fn build_usage_report_with_facts(
             .filter(|(_, acc)| acc.is_active())
             .map(|(key, mut acc)| {
                 let cost = acc.total_cost();
+                let cost_source = resolved_cost_source(cost, acc.cost_estimated);
                 let models = options.breakdown.then(|| acc.take_models());
                 UsageBucket {
                     period: key.label(),
@@ -544,8 +571,8 @@ pub(crate) fn build_usage_report_with_facts(
                     total_tokens: acc.total_tokens,
                     cost_recorded: acc.cost_recorded,
                     cost_estimated: acc.cost_estimated,
-                    total_cost: cost,
-                    cost_source: resolved_cost_source(cost, acc.cost_estimated),
+                    total_cost: cost_source.is_some().then_some(cost),
+                    cost_source,
                     models,
                 }
             })
@@ -570,7 +597,7 @@ mod tests {
             CostFactsIndex, DashboardCostFacts, DashboardOptions, MessageCostFact,
             SessionCostSummary, build_dashboard_with_tree,
         },
-        model::{ProjectIdentity, SessionStats},
+        model::{LOCAL_SOURCE_NODE_ID, ProjectIdentity, SessionStats},
     };
     use chrono::DateTime;
 
@@ -795,7 +822,7 @@ mod tests {
         assert_eq!(daily.totals.messages, dashboard.totals.messages);
         assert!((daily.totals.total_tokens - dashboard.totals.tokens).abs() < 1e-9);
         assert!((daily.totals.cache_read_tokens - dashboard.totals.cache_read_tokens).abs() < 1e-9);
-        assert!((daily.totals.total_cost - dashboard.totals.cost).abs() < 1e-9);
+        assert!((daily.totals.total_cost.unwrap() - dashboard.totals.cost).abs() < 1e-9);
         assert!((daily.totals.cost_recorded - dashboard.totals.cost_recorded).abs() < 1e-9);
         assert!((daily.totals.cost_estimated - dashboard.totals.cost_estimated).abs() < 1e-9);
         assert_eq!(daily.totals.cost_source, Some(CostSource::Estimated));
@@ -948,9 +975,23 @@ mod tests {
     }
 
     #[test]
-    fn empty_sessions_returns_zero_report() {
-        let heads: Vec<SessionHead> = Vec::new();
-        let refs: Vec<&SessionHead> = Vec::new();
+    fn fallback_model_map_leaves_per_model_token_splits_and_unknown_cost_none() {
+        let mut s = make_head(
+            "droid",
+            "d1",
+            "/work/gamma",
+            ts("2026-03-05T12:00:00Z"),
+            2,
+            700.0,
+            300.0,
+            0.0,
+            0.0,
+            0.0,
+            None,
+        );
+        s.model_usage = Some(BTreeMap::from([("gpt-5".into(), 1000.0)]));
+        let heads = vec![s];
+        let refs: Vec<&SessionHead> = heads.iter().collect();
         let tree = SessionTree::from_refs(refs.iter().copied());
         let view = tree.view();
         let scope = DashboardScope::default();
@@ -963,7 +1004,7 @@ mod tests {
                 mode: UsageMode::Daily,
                 agents: &[],
                 cwd: None,
-                from: None,
+                from: Some(ts("2026-03-01T00:00:00Z")),
                 to: ts("2026-03-10T00:00:00Z"),
                 time_zone: &utc,
                 breakdown: true,
@@ -971,9 +1012,16 @@ mod tests {
             },
             FactsSource::None,
         );
-        assert_eq!(report.totals.sessions, 0);
-        assert_eq!(report.totals.total_cost, 0.0);
-        assert!(report.buckets.unwrap().is_empty());
-        assert!(heads.is_empty());
+        assert_eq!(report.totals.total_cost, None);
+        assert_eq!(report.totals.cost_source, None);
+        let models = report.buckets.unwrap()[0].models.clone().unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].model, "gpt-5");
+        assert_eq!(models[0].input_tokens, None);
+        assert_eq!(models[0].output_tokens, None);
+        assert_eq!(models[0].cache_read_tokens, None);
+        assert_eq!(models[0].cache_create_tokens, None);
+        assert!((models[0].total_tokens - 1000.0).abs() < 1e-9);
+        assert_eq!(models[0].total_cost, None);
     }
 }

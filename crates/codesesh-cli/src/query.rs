@@ -4,9 +4,9 @@ use chrono::{DateTime, Utc};
 use codesesh_core::{
     discovery::{self, AgentSource, PathEnvironment, ScanOptions},
     model::{
-        CostSource, DetailFreshness, FileActivityKind, LOCAL_SOURCE_NODE_ID, MessagePart,
-        MessageTokens, PlanApprovalStatus, ProjectIdentity, Role, SessionFileActivity,
-        SessionReference, SessionStats, ToolPartStatus, local_source_node_id,
+        CostSource, DetailFreshness, FileActivityKind, MessagePart, MessageTokens,
+        PlanApprovalStatus, ProjectIdentity, Role, SessionFileActivity, SessionReference,
+        SessionStats, ToolPartStatus, local_source_node_id,
     },
     pricing::PricingController,
     search::{FileActivityOptions, QueryScope, SearchOptions, SearchResult},
@@ -231,14 +231,7 @@ pub struct FileHistoryResponse {
 }
 
 pub fn format_session_reference(reference: &SessionReference) -> String {
-    if reference.source_node_id == LOCAL_SOURCE_NODE_ID {
-        format!("{}://{}", reference.agent_name, reference.session_id)
-    } else {
-        format!(
-            "{}:{}://{}",
-            reference.source_node_id, reference.agent_name, reference.session_id
-        )
-    }
+    reference.format_cli_ref()
 }
 
 pub fn parse_session_reference(raw: &str) -> Result<SessionReference> {

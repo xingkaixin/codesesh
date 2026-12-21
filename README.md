@@ -40,7 +40,7 @@ CodeSesh does three jobs:
 - **Full replay.** Messages, tool calls, and reasoning, paged or complete, with your reading position kept. Find text within a session and move between parent and child sessions
 - **Markdown export.** Copy a conversation or a single message, or download it as a `.md` file for a new prompt, issue, or note
 - **Resume commands.** Copy worktree-aware resume commands for supported agents, with the source machine shown
-- **Local CLI & read-only MCP server.** Query local sessions, transcripts, and file history from the terminal (`codesesh search`, `codesesh show`) or expose them read-only to MCP-compatible coding agents (`codesesh mcp`)
+- **Local CLI & read-only MCP server.** Query local sessions, transcripts, usage reports, and file history from the terminal (`codesesh search`, `codesesh show`, `codesesh usage`) or expose them read-only to MCP-compatible coding agents (`codesesh mcp`)
 
 **Under the hood:** zero configuration, local by default (no account or telemetry), live refresh, an SQLite cache with resumable history indexing, keyboard navigation, light and dark themes, and an English, Simplified Chinese, and Japanese UI.
 
@@ -285,6 +285,10 @@ codesesh search --tag bugfix --file-kind edit --json
 codesesh show claudecode://3b0e4ead-eba9-43e7-9fac-b30647e189f8 --limit 20 --no-tools
 # Pass --json to include structured metadata, messages, and fileActivity
 codesesh show claudecode://3b0e4ead-eba9-43e7-9fac-b30647e189f8 --role assistant --json
+
+# Show daily, weekly, monthly, or per-session token and cost usage reports
+codesesh usage daily --days 7 --breakdown
+codesesh usage session --limit 20 --json
 
 # Run a local read-only stdio MCP server (JSON-RPC 2.0 over stdin/stdout)
 codesesh mcp

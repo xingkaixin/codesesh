@@ -119,6 +119,19 @@ pub struct SessionReference {
     pub session_id: String,
 }
 
+impl SessionReference {
+    pub fn format_cli_ref(&self) -> String {
+        if self.source_node_id == LOCAL_SOURCE_NODE_ID {
+            format!("{}://{}", self.agent_name, self.session_id)
+        } else {
+            format!(
+                "{}:{}://{}",
+                self.source_node_id, self.agent_name, self.session_id
+            )
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
 pub struct SessionStats {
     #[serde(skip)]
