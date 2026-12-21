@@ -1150,6 +1150,7 @@ export const messages = {
   "Switch project": ["切换项目", "プロジェクト切替"],
   "Status & preferences": ["状态与偏好", "ステータスと設定"],
   "Expand navigation": ["展开导航栏", "ナビゲーションを展開"],
+  "{0}, expand navigation": ["{0}，展开导航栏", "{0}、ナビゲーションを展開"],
   "Scroll left": ["向左滚动", "左にスクロール"],
   "Scroll right": ["向右滚动", "右にスクロール"],
   "Hidden breadcrumbs": ["折叠的层级路径", "折りたたまれたパンくず"],

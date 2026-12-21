@@ -1,10 +1,11 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, type ReactNode, type RefObject } from "react";
 
 export interface SessionDockOverride {
   disableFold: boolean;
   tray: ReactNode;
   trayOpen: boolean;
   onCloseTray: () => void;
+  quickNavTriggerRef?: RefObject<HTMLButtonElement | null>;
   foldedIcon: ReactNode;
   foldedLabel: string;
   bar: ReactNode;

@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
 import { cn } from "../../lib/utils";
+import { MobileDockTray } from "../app/MobileDockTray";
 import { useMobileSessionDock } from "../app/MobileSessionDockContext";
 import {
   ChevronDown,
@@ -61,6 +62,9 @@ export function SessionMobileDockBridge({
   const { setSessionDock, setOpenReceipt, toggleQuickNav, quickNavOpen, closeQuickNav } =
     useMobileSessionDock();
   const [tray, setTray] = useState<MobileTray>(null);
+  const quickNavTriggerRef = useRef<HTMLButtonElement>(null);
+  const filtersTriggerRef = useRef<HTMLButtonElement>(null);
+  const filesTriggerRef = useRef<HTMLButtonElement>(null);
 
   const activeFilterCount = countActiveFilterChips(toc, state);
   const fileCount = getFileTrackerItemCount(fileChangeSummary);
@@ -85,22 +89,17 @@ export function SessionMobileDockBridge({
   }, [onOpenReceipt, setOpenReceipt]);
 
   useEffect(() => {
-    if (!tray) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setTray(null);
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [tray]);
-
-  useEffect(() => {
     const closeTray = () => setTray(null);
 
-    const trayContent =
-      tray === "filters" ? (
-        <div
-          aria-label={t("Content filters")}
-          className="mobile-dock-tray-offset motion-menu fixed z-40 flex max-h-[min(64dvh,480px)] flex-col overflow-hidden rounded-2xl border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-overlay)]"
+    const trayContent = (
+      <>
+        <MobileDockTray
+          open={tray === "filters"}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setTray(null);
+          }}
+          title={t("Content filters")}
+          finalFocusRef={filtersTriggerRef}
         >
           <div className="console-scrollbar overflow-y-auto overscroll-contain p-2">
             <SessionFilterPanel
@@ -110,11 +109,14 @@ export function SessionMobileDockBridge({
               visibleUnitCount={visibleUnitCount}
             />
           </div>
-        </div>
-      ) : tray === "files" ? (
-        <div
-          aria-label={t("File Tracker")}
-          className="mobile-dock-tray-offset motion-menu fixed z-40 flex max-h-[min(64dvh,480px)] flex-col overflow-hidden rounded-2xl border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-overlay)]"
+        </MobileDockTray>
+        <MobileDockTray
+          open={tray === "files"}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setTray(null);
+          }}
+          title={t("File Tracker")}
+          finalFocusRef={filesTriggerRef}
         >
           <div className="console-scrollbar overflow-y-auto overscroll-contain p-2">
             <FileChangeTracker
@@ -126,8 +128,9 @@ export function SessionMobileDockBridge({
               }}
             />
           </div>
-        </div>
-      ) : null;
+        </MobileDockTray>
+      </>
+    );
 
     const counterText = findMatchCount > 0 ? `${findActiveIndex + 1} / ${findMatchCount}` : "0 / 0";
     const hasFindQuery = findQuery.trim().length > 0;
@@ -209,6 +212,7 @@ export function SessionMobileDockBridge({
     ) : (
       <div className="grid h-full grid-cols-4 items-center">
         <button
+          ref={quickNavTriggerRef}
           type="button"
           aria-expanded={quickNavOpen}
           aria-haspopup="dialog"
@@ -235,6 +239,7 @@ export function SessionMobileDockBridge({
         </button>
 
         <button
+          ref={filtersTriggerRef}
           type="button"
           aria-expanded={tray === "filters"}
           aria-haspopup="dialog"
@@ -266,6 +271,7 @@ export function SessionMobileDockBridge({
         </button>
 
         <button
+          ref={filesTriggerRef}
           type="button"
           disabled={fileCount === 0}
           aria-expanded={tray === "files"}
@@ -326,6 +332,7 @@ export function SessionMobileDockBridge({
       tray: trayContent,
       trayOpen: tray !== null,
       onCloseTray: closeTray,
+      quickNavTriggerRef,
       foldedIcon:
         activeFilterCount > 0 ? (
           <Funnel aria-hidden="true" className="size-4" />
