@@ -233,6 +233,70 @@ const jsonLd = {
         };
       })();
     </script>
+    <script is:inline>
+      // Applies the persisted motion preference before first paint so paused
+      // sessions never flash WebGL or CSS animations. Falls back to OS
+      // prefers-reduced-motion: reduce when no explicit preference is saved.
+      (function () {
+        var KEY = "www-motion";
+        var MEDIA = "(prefers-reduced-motion: reduce)";
+
+        function getStored() {
+          try {
+            var value = window.localStorage.getItem(KEY);
+            return value === "paused" || value === "running" ? value : null;
+          } catch (e) {
+            return null;
+          }
+        }
+
+        function systemPrefersReduced() {
+          return (
+            typeof window.matchMedia === "function" &&
+            window.matchMedia(MEDIA).matches
+          );
+        }
+
+        function resolvePaused(pref) {
+          return pref === "paused" || (pref === null && systemPrefersReduced());
+        }
+
+        function apply(pref) {
+          if (resolvePaused(pref)) {
+            document.documentElement.dataset.motion = "paused";
+          } else {
+            delete document.documentElement.dataset.motion;
+          }
+        }
+
+        apply(getStored());
+
+        if (typeof window.matchMedia === "function") {
+          var mq = window.matchMedia(MEDIA);
+          if (typeof mq.addEventListener === "function") {
+            mq.addEventListener("change", function () {
+              if (getStored() === null) apply(null);
+            });
+          }
+        }
+
+        window.__wwwMotion = {
+          get: getStored,
+          isPaused: function () {
+            return resolvePaused(getStored());
+          },
+          set: function (paused) {
+            var next = paused ? "paused" : "running";
+            try {
+              window.localStorage.setItem(KEY, next);
+            } catch (e) {
+              // ignore write failures (private mode, storage disabled, etc.)
+            }
+            apply(next);
+          },
+        };
+      })();
+    </script>
     <noscript>
       <style>
         /* No-JS fallback: follow the OS preference with the same dark tokens
@@ -297,8 +361,9 @@ const jsonLd = {
           }
         }
 
-        /* The toggle only works via the inline script above; without JS it's
-           inert, so hide it rather than ship a dead control. */
+        /* These toggles only work via the scripts above; without JS they're
+           inert, so hide them rather than ship dead controls. */
+        [data-motion-toggle],
         [data-theme-toggle] {
           display: none;
         }

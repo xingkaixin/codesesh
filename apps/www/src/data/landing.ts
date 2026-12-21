@@ -66,6 +66,12 @@ interface LandingCopy {
     soundOn: string;
     soundOff: string;
     soundSwitchTo: string;
+    motionLabel: string;
+    motionRunning: string;
+    motionPaused: string;
+    motionPause: string;
+    motionResume: string;
+    motionSwitchTo: string;
   };
   hero: {
     eyebrow: string;
@@ -212,6 +218,12 @@ export const copy = {
       soundOn: "开启",
       soundOff: "关闭",
       soundSwitchTo: "，点击{next}",
+      motionLabel: "动画",
+      motionRunning: "播放中",
+      motionPaused: "已暂停",
+      motionPause: "暂停",
+      motionResume: "恢复",
+      motionSwitchTo: "，点击{next}",
     },
     hero: {
       eyebrow: `本地运行 / 零配置 / ${agentCount} 个 Agent`,
@@ -426,6 +438,12 @@ export const copy = {
       soundOn: "On",
       soundOff: "Off",
       soundSwitchTo: ". Turn {next}.",
+      motionLabel: "Animations",
+      motionRunning: "Playing",
+      motionPaused: "Paused",
+      motionPause: "Pause",
+      motionResume: "Resume",
+      motionSwitchTo: ". {next}.",
     },
     hero: {
       eyebrow: `Local / Zero config / ${agentCount} agents`,
@@ -643,6 +661,12 @@ export const copy = {
       soundOn: "オン",
       soundOff: "オフ",
       soundSwitchTo: "。クリックして{next}にします。",
+      motionLabel: "アニメーション",
+      motionRunning: "再生中",
+      motionPaused: "一時停止中",
+      motionPause: "一時停止",
+      motionResume: "再開",
+      motionSwitchTo: "。クリックして{next}します。",
     },
     hero: {
       eyebrow: `ローカル実行 / 設定不要 / ${agentCount}エージェント`,

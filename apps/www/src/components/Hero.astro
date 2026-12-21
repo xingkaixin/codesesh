@@ -53,11 +53,12 @@ const remainingCount = Math.max(0, agents.length - featuredAgents.length);
         var stage =
           document.currentScript && document.currentScript.parentElement;
         if (!stage) return;
+        var paused = document.documentElement.dataset.motion === "paused";
         var reduced =
           typeof window.matchMedia === "function" &&
           window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         var still = window.location.search.indexOf("still") !== -1;
-        if (!reduced && !still) stage.dataset.heroAnim = "pending";
+        if (!paused && !reduced && !still) stage.dataset.heroAnim = "pending";
       })();
     </script>
     <div class="hero-veil" aria-hidden="true"></div>

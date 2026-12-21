@@ -280,57 +280,30 @@ export function initHeroStage(): void {
     delete stage.dataset.heroAnim;
   };
 
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const reducedMotion =
+    typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : null;
   const isStill = new URLSearchParams(window.location.search).has("still");
-  if (reducedMotion.matches || isStill) {
+  if (reducedMotion?.matches || isStill) {
     clearAnimState();
     return;
   }
 
-  const gl = canvas.getContext("webgl", {
-    alpha: false,
-    antialias: false,
-    depth: false,
-    stencil: false,
-    powerPreference: "low-power",
-  });
-  if (!gl) {
-    clearAnimState();
-    return;
-  }
-
-  const introProg = compileProgram(gl, VERTEX_SRC, INTRO_FRAG_SRC);
-  const ambientProg = compileProgram(gl, VERTEX_SRC, AMBIENT_FRAG_SRC);
-  if (!introProg || !ambientProg) {
-    clearAnimState();
-    return;
-  }
-
-  const quad = gl.createBuffer();
-  if (!quad) {
-    clearAnimState();
-    return;
-  }
-  gl.bindBuffer(gl.ARRAY_BUFFER, quad);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-  for (const prog of [introProg, ambientProg]) {
-    const loc = gl.getAttribLocation(prog, "a_position");
-    gl.enableVertexAttribArray(loc);
-    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-  }
-
-  const uIntro: IntroUniforms = {
-    ...readCommonUniforms(gl, introProg),
-    t: gl.getUniformLocation(introProg, "u_t"),
-  };
-  const uAmbient = readCommonUniforms(gl, ambientProg);
-
+  const isMotionPaused = () => document.documentElement.dataset.motion === "paused";
   const maskSrc = canvas.dataset.maskSrc ?? "/hero-topography-mask.webp";
 
   let disposed = false;
+  let started = false;
   let ready = false;
   let visible = true;
+  let paused = isMotionPaused();
   let dark = document.documentElement.classList.contains("dark");
+  let gl: WebGLRenderingContext | null = null;
+  let introProg: WebGLProgram | null = null;
+  let ambientProg: WebGLProgram | null = null;
+  let uIntro: IntroUniforms | null = null;
+  let uAmbient: CommonUniforms | null = null;
   let artTex: WebGLTexture | null = null;
   let maskTex: WebGLTexture | null = null;
   let imgAspect = 1536 / 1024;
@@ -340,6 +313,9 @@ export function initHeroStage(): void {
   let progress = 0;
   let rafId = 0;
   let timerId = 0;
+  let loadTimeout = 0;
+  let resizeObserver: ResizeObserver | null = null;
+  let intersectionObserver: IntersectionObserver | null = null;
 
   const drift = {
     at: null as number | null,
@@ -388,40 +364,52 @@ export function initHeroStage(): void {
   }
 
   function bindCommon(u: CommonUniforms, strength: number, mixVals: [number, number]) {
+    if (!gl) return;
     const uvRect = computeUvRect();
-    gl!.viewport(0, 0, canvas!.width, canvas!.height);
-    gl!.uniform2f(u.res, canvas!.width, canvas!.height);
-    gl!.uniform1f(u.scale, canvas!.height / WORLD_H);
-    gl!.uniform4f(u.uvRect, uvRect[0], uvRect[1], uvRect[2], uvRect[3]);
-    gl!.uniform1f(u.dark, dark ? 1 : 0);
-    gl!.uniform4f(u.amb, strength, 0.9, 1.0, 0.85);
-    gl!.uniform4f(u.off, drift.off[0]!, drift.off[1]!, drift.off[2]!, drift.off[3]!);
-    gl!.uniform2f(u.mix, mixVals[0], mixVals[1]);
+    gl.viewport(0, 0, canvas!.width, canvas!.height);
+    gl.uniform2f(u.res, canvas!.width, canvas!.height);
+    gl.uniform1f(u.scale, canvas!.height / WORLD_H);
+    gl.uniform4f(u.uvRect, uvRect[0], uvRect[1], uvRect[2], uvRect[3]);
+    gl.uniform1f(u.dark, dark ? 1 : 0);
+    gl.uniform4f(u.amb, strength, 0.9, 1.0, 0.85);
+    gl.uniform4f(u.off, drift.off[0]!, drift.off[1]!, drift.off[2]!, drift.off[3]!);
+    gl.uniform2f(u.mix, mixVals[0], mixVals[1]);
 
-    gl!.activeTexture(gl!.TEXTURE0);
-    gl!.bindTexture(gl!.TEXTURE_2D, artTex);
-    gl!.uniform1i(u.art, 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, artTex);
+    gl.uniform1i(u.art, 0);
 
-    gl!.activeTexture(gl!.TEXTURE1);
-    gl!.bindTexture(gl!.TEXTURE_2D, maskTex);
-    gl!.uniform1i(u.mask, 1);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, maskTex);
+    gl.uniform1i(u.mask, 1);
   }
 
   function renderFrame(now: number) {
-    if (!ready || !artTex || !maskTex) return;
+    if (
+      !gl ||
+      !ready ||
+      !artTex ||
+      !maskTex ||
+      !introProg ||
+      !ambientProg ||
+      !uIntro ||
+      !uAmbient
+    ) {
+      return;
+    }
     const mixVals = stepDrift(now);
     const airStrength =
       progress >= 1 && airSince !== null ? smoothstep(0, AMBIENT_FADE_IN, now - airSince) : 0;
 
     if (progress >= 1) {
-      gl!.useProgram(ambientProg);
+      gl.useProgram(ambientProg);
       bindCommon(uAmbient, airStrength, mixVals);
     } else {
-      gl!.useProgram(introProg);
+      gl.useProgram(introProg);
       bindCommon(uIntro, 0, mixVals);
-      gl!.uniform1f(uIntro.t, progress);
+      gl.uniform1f(uIntro.t, progress);
     }
-    gl!.drawArrays(gl!.TRIANGLE_STRIP, 0, 4);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
   function stopLoop() {
@@ -436,7 +424,7 @@ export function initHeroStage(): void {
   }
 
   function wake() {
-    if (disposed || !ready || !visible || document.hidden) return;
+    if (disposed || paused || !ready || !visible || document.hidden) return;
     if (timerId) {
       window.clearTimeout(timerId);
       timerId = 0;
@@ -446,7 +434,7 @@ export function initHeroStage(): void {
 
   function tick(ms: number) {
     rafId = 0;
-    if (disposed || !ready || !visible || document.hidden) return;
+    if (disposed || paused || !ready || !visible || document.hidden) return;
     const now = ms / 1000;
 
     if (progress < 1) {
@@ -466,7 +454,7 @@ export function initHeroStage(): void {
       timerId = window.setTimeout(
         () => {
           timerId = 0;
-          if (!disposed && !rafId && visible && !document.hidden) {
+          if (!disposed && !paused && !rafId && visible && !document.hidden) {
             rafId = requestAnimationFrame(tick);
           }
         },
@@ -486,92 +474,184 @@ export function initHeroStage(): void {
     }
   }
 
-  const resizeObserver = new ResizeObserver(resize);
-  resizeObserver.observe(stage);
-
-  const intersectionObserver = new IntersectionObserver(
-    (entries) => {
-      visible = entries[0]?.isIntersecting ?? true;
-      if (visible) wake();
-      else stopLoop();
-    },
-    { threshold: 0 },
-  );
-  intersectionObserver.observe(stage);
-
-  const themeObserver = new MutationObserver(() => {
-    const nextDark = document.documentElement.classList.contains("dark");
-    if (nextDark !== dark) {
-      dark = nextDark;
-      wake();
-    }
-  });
-  themeObserver.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ["class"],
-  });
-
   const onVisibilityChange = () => {
     if (document.hidden) stopLoop();
     else wake();
   };
-  document.addEventListener("visibilitychange", onVisibilityChange);
-
-  const dispose = () => {
-    if (disposed) return;
-    disposed = true;
-    stopLoop();
-    resizeObserver.disconnect();
-    intersectionObserver.disconnect();
-    themeObserver.disconnect();
-    document.removeEventListener("visibilitychange", onVisibilityChange);
-    reducedMotion.removeEventListener("change", onReducedMotionChange);
-    canvas.removeEventListener("webglcontextlost", onContextLost);
-  };
-
-  const onReducedMotionChange = () => {
-    if (reducedMotion.matches) {
-      clearAnimState();
-      dispose();
-    }
-  };
-  reducedMotion.addEventListener("change", onReducedMotionChange);
 
   const onContextLost = (event: Event) => {
     event.preventDefault();
     clearAnimState();
     dispose();
   };
-  canvas.addEventListener("webglcontextlost", onContextLost);
-  document.addEventListener("astro:before-swap", dispose, { once: true });
 
-  const loadTimeout = window.setTimeout(() => {
-    if (!ready && !disposed) clearAnimState();
-  }, LOAD_TIMEOUT_MS);
+  const startWebGL = () => {
+    if (started || disposed) return;
+    started = true;
 
-  Promise.all([waitForImage(img), loadImageUrl(maskSrc)])
-    .then(([artImg, maskImg]) => {
-      window.clearTimeout(loadTimeout);
-      if (disposed) return;
-      if (artImg.naturalWidth > 0 && artImg.naturalHeight > 0) {
-        imgAspect = artImg.naturalWidth / artImg.naturalHeight;
-      }
-      artTex = uploadImageTexture(gl, artImg);
-      maskTex = uploadImageTexture(gl, maskImg);
-      if (!artTex || !maskTex) {
-        clearAnimState();
-        dispose();
-        return;
-      }
-      resize();
-      ready = true;
-      renderFrame(performance.now() / 1000);
-      stage.dataset.heroAnim = "active";
-      wake();
-    })
-    .catch(() => {
-      window.clearTimeout(loadTimeout);
+    const ctx = canvas.getContext("webgl", {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      powerPreference: "low-power",
+    });
+    if (!ctx) {
       clearAnimState();
       dispose();
-    });
+      return;
+    }
+
+    const nextIntroProg = compileProgram(ctx, VERTEX_SRC, INTRO_FRAG_SRC);
+    const nextAmbientProg = compileProgram(ctx, VERTEX_SRC, AMBIENT_FRAG_SRC);
+    if (!nextIntroProg || !nextAmbientProg) {
+      clearAnimState();
+      dispose();
+      return;
+    }
+
+    const quad = ctx.createBuffer();
+    if (!quad) {
+      clearAnimState();
+      dispose();
+      return;
+    }
+    ctx.bindBuffer(ctx.ARRAY_BUFFER, quad);
+    ctx.bufferData(
+      ctx.ARRAY_BUFFER,
+      new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
+      ctx.STATIC_DRAW,
+    );
+    for (const prog of [nextIntroProg, nextAmbientProg]) {
+      const loc = ctx.getAttribLocation(prog, "a_position");
+      ctx.enableVertexAttribArray(loc);
+      ctx.vertexAttribPointer(loc, 2, ctx.FLOAT, false, 0, 0);
+    }
+
+    gl = ctx;
+    introProg = nextIntroProg;
+    ambientProg = nextAmbientProg;
+    uIntro = {
+      ...readCommonUniforms(ctx, nextIntroProg),
+      t: ctx.getUniformLocation(nextIntroProg, "u_t"),
+    };
+    uAmbient = readCommonUniforms(ctx, nextAmbientProg);
+
+    resizeObserver = new ResizeObserver(resize);
+    resizeObserver.observe(stage);
+
+    intersectionObserver = new IntersectionObserver(
+      (entries) => {
+        visible = entries[0]?.isIntersecting ?? true;
+        if (visible) wake();
+        else stopLoop();
+      },
+      { threshold: 0 },
+    );
+    intersectionObserver.observe(stage);
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    canvas.addEventListener("webglcontextlost", onContextLost);
+
+    loadTimeout = window.setTimeout(() => {
+      loadTimeout = 0;
+      if (!ready && !disposed) clearAnimState();
+    }, LOAD_TIMEOUT_MS);
+
+    Promise.all([waitForImage(img), loadImageUrl(maskSrc)])
+      .then(([artImg, maskImg]) => {
+        if (loadTimeout) {
+          window.clearTimeout(loadTimeout);
+          loadTimeout = 0;
+        }
+        if (disposed || !gl) return;
+        if (artImg.naturalWidth > 0 && artImg.naturalHeight > 0) {
+          imgAspect = artImg.naturalWidth / artImg.naturalHeight;
+        }
+        artTex = uploadImageTexture(gl, artImg);
+        maskTex = uploadImageTexture(gl, maskImg);
+        if (!artTex || !maskTex) {
+          clearAnimState();
+          dispose();
+          return;
+        }
+        resize();
+        ready = true;
+        if (paused) {
+          clearAnimState();
+          return;
+        }
+        renderFrame(performance.now() / 1000);
+        stage.dataset.heroAnim = "active";
+        wake();
+      })
+      .catch(() => {
+        if (loadTimeout) {
+          window.clearTimeout(loadTimeout);
+          loadTimeout = 0;
+        }
+        clearAnimState();
+        dispose();
+      });
+  };
+
+  const themeObserver = new MutationObserver(() => {
+    if (disposed) return;
+    const nextDark = document.documentElement.classList.contains("dark");
+    if (nextDark !== dark) {
+      dark = nextDark;
+      wake();
+    }
+    const nextPaused = isMotionPaused();
+    if (nextPaused !== paused) {
+      paused = nextPaused;
+      if (paused) {
+        stopLoop();
+        clearAnimState();
+      } else if (!started) {
+        startWebGL();
+      } else if (ready) {
+        drift.at = null;
+        renderFrame(performance.now() / 1000);
+        stage.dataset.heroAnim = "active";
+        wake();
+      }
+    }
+  });
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class", "data-motion"],
+  });
+
+  const onReducedMotionChange = () => {
+    if (reducedMotion?.matches) {
+      clearAnimState();
+      dispose();
+    }
+  };
+  reducedMotion?.addEventListener("change", onReducedMotionChange);
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    if (loadTimeout) {
+      window.clearTimeout(loadTimeout);
+      loadTimeout = 0;
+    }
+    stopLoop();
+    resizeObserver?.disconnect();
+    intersectionObserver?.disconnect();
+    themeObserver.disconnect();
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    reducedMotion?.removeEventListener("change", onReducedMotionChange);
+    canvas.removeEventListener("webglcontextlost", onContextLost);
+  };
+
+  document.addEventListener("astro:before-swap", dispose, { once: true });
+
+  if (paused) {
+    clearAnimState();
+  } else {
+    startWebGL();
+  }
 }

@@ -840,6 +840,10 @@ mark {
       transition: none;
     }
   }
+
+  html[data-motion="paused"] details.qa::details-content {
+    transition: none;
+  }
 }
 
 @keyframes pulse {
@@ -924,4 +928,20 @@ mark {
     animation: none !important;
     transition: none !important;
   }
+}
+
+html[data-motion="paused"] {
+  scroll-behavior: auto;
+}
+
+html[data-motion="paused"] *,
+html[data-motion="paused"] *::before,
+html[data-motion="paused"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+html[data-motion="paused"] [data-reveal].reveal-pending {
+  opacity: 1;
+  transform: none;
 }

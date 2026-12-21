@@ -78,6 +78,32 @@ const themes = [
       </div>
       <button
         type="button"
+        data-motion-toggle
+        data-motion-label={t.motionLabel}
+        data-motion-running={t.motionRunning}
+        data-motion-paused={t.motionPaused}
+        data-motion-pause={t.motionPause}
+        data-motion-resume={t.motionResume}
+        data-motion-switch-to={t.motionSwitchTo}
+        aria-pressed="false"
+        class="icon-btn"
+      >
+        <span class="copy-icon-stack">
+          <span data-motion-icon="running" data-active="true">
+            <Icon name="pause" />
+          </span>
+          <span data-motion-icon="paused">
+            <Icon name="play" />
+          </span>
+        </span>
+        <span
+          class="sr-only"
+          aria-live="polite"
+          data-motion-status
+        >{`${t.motionLabel}: ${t.motionRunning}${t.motionSwitchTo.replace("{next}", t.motionPause)}`}</span>
+      </button>
+      <button
+        type="button"
         data-sound-toggle
         data-sound-label={t.soundLabel}
         data-sound-on={t.soundOn}
@@ -234,6 +260,7 @@ const themes = [
   }
   .hdr-tools {
     display: flex;
+    flex: none;
     align-items: center;
     gap: 8px;
     margin-left: auto;
@@ -250,6 +277,7 @@ const themes = [
     color: var(--muted);
     font-size: 11.5px;
     font-weight: 600;
+    white-space: nowrap;
   }
   .lang a:hover {
     color: var(--text);
@@ -340,6 +368,20 @@ const themes = [
     text-align: center;
     font-size: 13px;
   }
+  @media (max-width: 1320px) {
+    .hdr-in {
+      gap: 12px;
+    }
+    .nav {
+      margin-left: 4px;
+    }
+    .nav a {
+      padding: 9px 9px;
+    }
+    .hdr-tools {
+      gap: 4px;
+    }
+  }
   @media (max-width: 1180px) {
     .nav {
       display: none;
@@ -362,6 +404,59 @@ const themes = [
     .gh {
       height: 44px;
       padding: 0 12px;
+    }
+  }
+  @media (max-width: 520px) {
+    .hdr-in {
+      gap: 8px;
+    }
+    .brand {
+      gap: 8px;
+      font-size: 15px;
+    }
+    .brand img {
+      width: 26px;
+      height: 26px;
+    }
+    .ver {
+      display: none;
+    }
+    .hdr-tools {
+      gap: 2px;
+    }
+    .icon-btn {
+      width: 36px;
+      height: 36px;
+    }
+    .gh {
+      justify-content: center;
+      width: 36px;
+      height: 36px;
+      padding: 0;
+    }
+  }
+  @media (max-width: 400px) {
+    .hdr-in {
+      gap: 6px;
+    }
+    .brand {
+      gap: 6px;
+      font-size: 14px;
+    }
+    .brand img {
+      width: 24px;
+      height: 24px;
+    }
+    .hdr-tools {
+      gap: 0;
+    }
+    .icon-btn {
+      width: 34px;
+      height: 34px;
+    }
+    .gh {
+      width: 34px;
+      height: 34px;
     }
   }
   @media (prefers-reduced-transparency: reduce) {
@@ -448,8 +543,77 @@ const themes = [
   declare global {
     interface Window {
       __wwwTheme?: { get: () => Theme; set: (next: Theme) => void };
+      __wwwMotion?: {
+        get: () => "paused" | "running" | null;
+        isPaused: () => boolean;
+        set: (paused: boolean) => void;
+      };
     }
   }
+
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-motion-toggle]")
+    .forEach((button) => {
+      const label = button.dataset.motionLabel ?? "";
+      const runningText = button.dataset.motionRunning ?? "";
+      const pausedText = button.dataset.motionPaused ?? "";
+      const pauseAction = button.dataset.motionPause ?? "";
+      const resumeAction = button.dataset.motionResume ?? "";
+      const switchToTemplate = button.dataset.motionSwitchTo ?? "";
+      const status = button.querySelector<HTMLElement>("[data-motion-status]");
+      const runningIcon = button.querySelector<HTMLElement>(
+        '[data-motion-icon="running"]',
+      );
+      const pausedIcon = button.querySelector<HTMLElement>(
+        '[data-motion-icon="paused"]',
+      );
+
+      function getPaused(): boolean {
+        return (
+          window.__wwwMotion?.isPaused() ??
+          document.documentElement.dataset.motion === "paused"
+        );
+      }
+
+      function renderMotion(paused: boolean) {
+        button.setAttribute("aria-pressed", String(paused));
+        if (runningIcon) runningIcon.dataset.active = String(!paused);
+        if (pausedIcon) pausedIcon.dataset.active = String(paused);
+        const currentText = paused ? pausedText : runningText;
+        const nextAction = paused ? resumeAction : pauseAction;
+        const switchToText = switchToTemplate.replace("{next}", nextAction);
+        if (status)
+          status.textContent = `${label}: ${currentText}${switchToText}`;
+      }
+
+      renderMotion(getPaused());
+
+      const motionObserver = new MutationObserver(() => {
+        renderMotion(document.documentElement.dataset.motion === "paused");
+      });
+      motionObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-motion"],
+      });
+      document.addEventListener(
+        "astro:before-swap",
+        () => motionObserver.disconnect(),
+        { once: true },
+      );
+
+      button.addEventListener("click", () => {
+        const nextPaused = !getPaused();
+        if (window.__wwwMotion) {
+          window.__wwwMotion.set(nextPaused);
+        } else if (nextPaused) {
+          document.documentElement.dataset.motion = "paused";
+        } else {
+          delete document.documentElement.dataset.motion;
+        }
+        renderMotion(nextPaused);
+        playSound(nextPaused ? "toggle.off" : "toggle.on");
+      });
+    });
 
   document
     .querySelectorAll<HTMLButtonElement>("[data-theme-toggle]")

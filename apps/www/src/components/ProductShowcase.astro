@@ -1026,7 +1026,11 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
             if (!timer) {
               tour.dataset.auto = "on";
               timer = window.setInterval(() => {
-                if (!document.hidden) select((current + 1) % tabs.length);
+                if (
+                  !document.hidden &&
+                  document.documentElement.dataset.motion !== "paused"
+                )
+                  select((current + 1) % tabs.length);
               }, 9000);
             }
           } else if (timer) {
