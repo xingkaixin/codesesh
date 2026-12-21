@@ -77,116 +77,166 @@ fn build_search_options(
     }
 }
 
-pub(super) async fn execute_search_for_export(
+fn query_uses_sql_search(parsed: &search::ParsedQuery, options: &SearchOptions) -> bool {
+    !parsed.text.is_empty()
+        || options.model.is_some()
+        || parsed.filters.model.is_some()
+        || options.file.is_some()
+        || parsed.filters.file.is_some()
+        || options.file_kind.is_some()
+        || parsed.filters.file_kind.is_some()
+        || !options.tools.is_empty()
+        || !parsed.filters.tools.is_empty()
+}
+
+fn find_alias_results(
+    conn: &search::Connection,
+    query: &str,
+    parsed: &search::ParsedQuery,
+    options: &SearchOptions,
+    aliases: &std::collections::HashMap<codesesh_core::model::SessionReference, String>,
+    query_scope: &codesesh_core::search::QueryScope,
+) -> anyhow::Result<Vec<SearchResult>> {
+    let needle = parsed.text.trim().to_lowercase();
+    if needle.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut candidates = Vec::new();
+    for (reference, alias) in aliases.iter() {
+        if !alias.to_lowercase().contains(&needle) {
+            continue;
+        }
+        if let Some(session) = codesesh_core::storage::head_from_connection(conn, reference)?
+            && super::matches_scope(&session, query_scope)
+        {
+            candidates.push(SearchResult {
+                reference: reference.clone(),
+                snippet: format!("Alias · {}", session.directory),
+                session,
+                snippet_highlights: vec![],
+                match_type: "title".into(),
+                message_index: None,
+            });
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let needs_inclusive_costs = options.cost_min.is_some()
+        || options.cost_max.is_some()
+        || parsed.filters.cost_min.is_some()
+        || parsed.filters.cost_max.is_some();
+    let mut alias_results = if needs_inclusive_costs {
+        let snapshot = codesesh_core::storage::snapshot_from_connection(conn)?
+            .into_iter()
+            .filter(|s| super::matches_scope(s, query_scope))
+            .collect::<Vec<_>>();
+        search::filter_candidates(conn, candidates, query, options, &snapshot)?
+    } else {
+        search::filter_candidates(conn, candidates, query, options, &[])?
+    };
+    alias_results.sort_by(|a, b| {
+        b.session
+            .time_updated
+            .total_cmp(&a.session.time_updated)
+            .then_with(|| {
+                (
+                    &a.reference.source_node_id,
+                    &a.reference.agent_name,
+                    &a.reference.session_id,
+                )
+                    .cmp(&(
+                        &b.reference.source_node_id,
+                        &b.reference.agent_name,
+                        &b.reference.session_id,
+                    ))
+            })
+    });
+    Ok(alias_results)
+}
+
+pub(super) async fn spool_search_for_export<F>(
     state: &State,
     params: &Params,
-) -> Result<Vec<codesesh_core::model::SessionHead>, Response> {
+    write_stream: F,
+) -> Result<tempfile::SpooledData, Response>
+where
+    F: FnOnce(
+            &mut dyn std::io::Write,
+            &mut dyn Iterator<Item = &codesesh_core::model::SessionHead>,
+            &std::collections::HashMap<codesesh_core::model::SessionReference, String>,
+        ) -> std::io::Result<()>
+        + Send
+        + 'static,
+{
     let project = params
         .project()
         .map_err(|e| error(StatusCode::BAD_REQUEST, &e))?;
-    let (from, to) = params
-        .window(&state.options)
+    let (from, to) = super::catalog::resolve_window_with_days(params, &state.options)
         .map_err(|e| error(StatusCode::BAD_REQUEST, &e))?;
+    let (aliases, _) = state.aliases_with_fingerprint().await;
     if params.get("agent").is_some_and(|a| !state.known(a)) {
-        return Ok(Vec::new());
+        let mut spool = tempfile::spooled_tempfile(super::streaming::DETAIL_IN_MEMORY_LIMIT);
+        {
+            let mut writer =
+                std::io::BufWriter::with_capacity(super::streaming::CHUNK_BYTES, &mut spool);
+            let mut empty = std::iter::empty();
+            write_stream(&mut writer, &mut empty, &aliases).map_err(|_| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to format search export",
+                )
+            })?;
+            std::io::Write::flush(&mut writer).map_err(|_| {
+                error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to format search export",
+                )
+            })?;
+        }
+        std::io::Seek::rewind(&mut spool).map_err(|_| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to format search export",
+            )
+        })?;
+        return Ok(spool.into_inner());
     }
     let query = params.get("q").unwrap_or("").trim().to_owned();
     let options = build_search_options(state, params, project, from, to, i32::MAX as usize);
-    let (aliases, _) = state.aliases_with_fingerprint().await;
     let query_scope = state.scope(params.optional("sourceNodeId"));
     let result = state
         .runtime
         .read_snapshot(move |conn, heads| {
             let parsed = search::parse_query(&query);
-            let uses_sql_search = !parsed.text.is_empty()
-                || options.model.is_some()
-                || parsed.filters.model.is_some()
-                || options.file.is_some()
-                || parsed.filters.file.is_some()
-                || options.file_kind.is_some()
-                || parsed.filters.file_kind.is_some()
-                || !options.tools.is_empty()
-                || !parsed.filters.tools.is_empty();
-            let scoped: Vec<_> = if uses_sql_search {
-                Vec::new()
+            let uses_sql_search = query_uses_sql_search(&parsed, &options);
+            let ranked = if uses_sql_search {
+                search::execute_heads_with_snapshot(conn, &query, &options, &[])?
             } else {
-                heads
+                let snapshot = heads
                     .iter()
                     .map(Arc::as_ref)
                     .filter(|s| super::matches_scope(s, &query_scope))
-                    .collect()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                search::execute_heads_with_snapshot(conn, &query, &options, &snapshot)?
             };
-            let ranked = if uses_sql_search {
-                search::execute_with_snapshot(conn, &query, &options, &[])?
-            } else {
-                let snapshot = scoped.iter().map(|s| (*s).clone()).collect::<Vec<_>>();
-                search::execute_with_snapshot(conn, &query, &options, &snapshot)?
-            };
-            let needle = parsed.text.trim().to_lowercase();
-            let mut candidates = Vec::new();
-            if !needle.is_empty() {
-                for (reference, alias) in aliases.iter() {
-                    if !alias.to_lowercase().contains(&needle) {
-                        continue;
-                    }
-                    if let Some(session) =
-                        codesesh_core::storage::head_from_connection(conn, reference)?
-                        && super::matches_scope(&session, &query_scope)
-                    {
-                        candidates.push(SearchResult {
-                            reference: reference.clone(),
-                            snippet: format!("Alias · {}", session.directory),
-                            session,
-                            snippet_highlights: vec![],
-                            match_type: "title".into(),
-                            message_index: None,
-                        });
-                    }
-                }
-            }
-            let mut alias_results = if candidates.is_empty() {
-                Vec::new()
-            } else {
-                let needs_inclusive_costs = options.cost_min.is_some()
-                    || options.cost_max.is_some()
-                    || parsed.filters.cost_min.is_some()
-                    || parsed.filters.cost_max.is_some();
-                if needs_inclusive_costs {
-                    let snapshot = codesesh_core::storage::snapshot_from_connection(conn)?
-                        .into_iter()
-                        .filter(|s| super::matches_scope(s, &query_scope))
-                        .collect::<Vec<_>>();
-                    search::filter_candidates(conn, candidates, &query, &options, &snapshot)?
-                } else {
-                    search::filter_candidates(conn, candidates, &query, &options, &[])?
-                }
-            };
-            alias_results.sort_by(|a, b| {
-                b.session
-                    .time_updated
-                    .total_cmp(&a.session.time_updated)
-                    .then_with(|| {
-                        (
-                            &a.reference.source_node_id,
-                            &a.reference.agent_name,
-                            &a.reference.session_id,
-                        )
-                            .cmp(&(
-                                &b.reference.source_node_id,
-                                &b.reference.agent_name,
-                                &b.reference.session_id,
-                            ))
-                    })
-            });
+            let alias_results =
+                find_alias_results(conn, &query, &parsed, &options, &aliases, &query_scope)?;
             let mut seen = HashSet::new();
-            let mut sessions = Vec::with_capacity(ranked.len() + alias_results.len());
-            for mut item in ranked.into_iter().chain(alias_results) {
-                if seen.insert(item.reference) {
-                    decorate(&mut item.session, &aliases);
-                    sessions.push(item.session);
-                }
+            let mut spool = tempfile::spooled_tempfile(super::streaming::DETAIL_IN_MEMORY_LIMIT);
+            {
+                let mut writer =
+                    std::io::BufWriter::with_capacity(super::streaming::CHUNK_BYTES, &mut spool);
+                let mut iter = ranked
+                    .iter()
+                    .chain(alias_results.iter().map(|r| &r.session))
+                    .filter(|head| seen.insert(head.reference.clone()));
+                write_stream(&mut writer, &mut iter, &aliases)?;
+                std::io::Write::flush(&mut writer)?;
             }
-            Ok(sessions)
+            std::io::Seek::rewind(&mut spool)?;
+            Ok(spool.into_inner())
         })
         .await;
     result.map_err(|_| {
@@ -240,15 +290,7 @@ pub async fn search(
         .runtime
         .read_snapshot(move |conn, heads| {
             let parsed = search::parse_query(&query);
-            let uses_sql_search = !parsed.text.is_empty()
-                || options.model.is_some()
-                || parsed.filters.model.is_some()
-                || options.file.is_some()
-                || parsed.filters.file.is_some()
-                || options.file_kind.is_some()
-                || parsed.filters.file_kind.is_some()
-                || !options.tools.is_empty()
-                || !parsed.filters.tools.is_empty();
+            let uses_sql_search = query_uses_sql_search(&parsed, &options);
             let scoped: Vec<_> = if uses_sql_search {
                 Vec::new()
             } else {
@@ -264,62 +306,8 @@ pub async fn search(
                 let snapshot = scoped.iter().map(|s| (*s).clone()).collect::<Vec<_>>();
                 search::execute_with_snapshot(conn, &query, &options, &snapshot)?
             };
-            let needle = parsed.text.trim().to_lowercase();
-            let mut candidates = Vec::new();
-            if !needle.is_empty() {
-                for (reference, alias) in aliases.iter() {
-                    if !alias.to_lowercase().contains(&needle) {
-                        continue;
-                    }
-                    if let Some(session) =
-                        codesesh_core::storage::head_from_connection(conn, reference)?
-                        && super::matches_scope(&session, &query_scope)
-                    {
-                        candidates.push(SearchResult {
-                            reference: reference.clone(),
-                            snippet: format!("Alias · {}", session.directory),
-                            session,
-                            snippet_highlights: vec![],
-                            match_type: "title".into(),
-                            message_index: None,
-                        });
-                    }
-                }
-            }
-            let mut alias_results = if candidates.is_empty() {
-                Vec::new()
-            } else {
-                let needs_inclusive_costs = options.cost_min.is_some()
-                    || options.cost_max.is_some()
-                    || parsed.filters.cost_min.is_some()
-                    || parsed.filters.cost_max.is_some();
-                if needs_inclusive_costs {
-                    let snapshot = codesesh_core::storage::snapshot_from_connection(conn)?
-                        .into_iter()
-                        .filter(|s| super::matches_scope(s, &query_scope))
-                        .collect::<Vec<_>>();
-                    search::filter_candidates(conn, candidates, &query, &options, &snapshot)?
-                } else {
-                    search::filter_candidates(conn, candidates, &query, &options, &[])?
-                }
-            };
-            alias_results.sort_by(|a, b| {
-                b.session
-                    .time_updated
-                    .total_cmp(&a.session.time_updated)
-                    .then_with(|| {
-                        (
-                            &a.reference.source_node_id,
-                            &a.reference.agent_name,
-                            &a.reference.session_id,
-                        )
-                            .cmp(&(
-                                &b.reference.source_node_id,
-                                &b.reference.agent_name,
-                                &b.reference.session_id,
-                            ))
-                    })
-            });
+            let alias_results =
+                find_alias_results(conn, &query, &parsed, &options, &aliases, &query_scope)?;
             let merged = merge(ranked, alias_results, limit);
             let mut values = Vec::with_capacity(merged.len());
             for mut result in merged {

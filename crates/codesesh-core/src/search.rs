@@ -4,7 +4,7 @@ mod file_activity;
 mod parser;
 mod reader;
 pub use file_activity::{FileActivityOptions, list_file_activity};
-use reader::{search_files, search_prepared};
+use reader::{search_files, search_files_heads, search_prepared, search_prepared_heads};
 mod snippet;
 mod sql;
 
@@ -12,9 +12,9 @@ use crate::model::{SessionHead, SessionReference};
 pub(crate) use crate::projects::ProjectScopeMatcher as ProjectScope;
 pub(crate) use crate::wire::SearchHighlightRange as HighlightRange;
 use anyhow::Result;
-pub(crate) use parser::ParsedQuery;
-pub use parser::parse_query;
-use rusqlite::{Connection, params_from_iter, types::Value};
+pub use parser::{ParsedQuery, parse_query};
+pub use rusqlite::Connection;
+use rusqlite::{params_from_iter, types::Value};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Default)]
@@ -131,6 +131,76 @@ pub fn execute(
         .chain(sessions)
         .filter(|r| seen.insert(r.reference.clone()))
         .take(options.limit.unwrap_or(50))
+        .collect())
+}
+
+pub fn execute_heads(
+    connection: &Connection,
+    query: &str,
+    options: &SearchOptions,
+) -> Result<Vec<SessionHead>> {
+    let (parsed, options) = prepare(connection, query, options)?;
+    if options.limit == Some(0) {
+        return Ok(Vec::new());
+    }
+    let file_query = options.file.clone().unwrap_or_else(|| {
+        if !parsed.has_qualifiers && !query.is_empty() {
+            parsed.text.clone()
+        } else {
+            String::new()
+        }
+    });
+    let sessions = if !file_query.is_empty() && parsed.text.is_empty() {
+        Vec::new()
+    } else {
+        search_prepared_heads(connection, &parsed.text, &options)?
+    };
+    if file_query.is_empty() {
+        return Ok(sessions);
+    }
+    let file_results = search_files_heads(connection, &file_query, &options)?;
+    let matching_text: HashSet<_> = sessions.iter().map(|s| s.reference.clone()).collect();
+    let filter_text = !parsed.text.is_empty() && options.file.is_some();
+    let mut seen = HashSet::new();
+    Ok(file_results
+        .into_iter()
+        .filter(|s| !filter_text || matching_text.contains(&s.reference))
+        .chain(sessions)
+        .filter(|s| seen.insert(s.reference.clone()))
+        .take(options.limit.unwrap_or(50))
+        .collect())
+}
+
+pub fn execute_heads_with_snapshot(
+    connection: &Connection,
+    query: &str,
+    options: &SearchOptions,
+    snapshot: &[SessionHead],
+) -> Result<Vec<SessionHead>> {
+    let (parsed, options) = prepare(connection, query, options)?;
+    if !parsed.text.is_empty()
+        || options.file.is_some()
+        || options.file_kind.is_some()
+        || options.model.is_some()
+        || !options.tools.is_empty()
+    {
+        return execute_heads(connection, query, &options);
+    }
+    let costs = inclusive_costs(snapshot, &options);
+    Ok(snapshot
+        .iter()
+        .filter(|session| {
+            matches_head(
+                session,
+                &options,
+                costs
+                    .get(&session.reference)
+                    .copied()
+                    .unwrap_or(session.stats.total_cost),
+            )
+        })
+        .take(options.limit.unwrap_or(50))
+        .cloned()
         .collect())
 }
 

@@ -1,8 +1,24 @@
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createApiClient } from "../lib/api-client";
 import { parseContentDispositionFilename } from "../lib/download";
+import { AppToastContext, AppToasts, type AppToastItem } from "./app/AppToasts";
 import { ExportMenu } from "./ExportMenu";
+
+function ToastHarness({ children }: { children: ReactNode }) {
+  const [toasts, setToasts] = useState<AppToastItem[]>([]);
+  return (
+    <AppToastContext.Provider
+      value={(toast) => {
+        setToasts((prev) => [...prev, { ...toast, id: `test-${prev.length + 1}` }]);
+      }}
+    >
+      {children}
+      <AppToasts toasts={toasts} />
+    </AppToastContext.Provider>
+  );
+}
 
 describe("parseContentDispositionFilename", () => {
   it("extracts quoted and UTF-8 encoded filenames", () => {
@@ -132,13 +148,15 @@ describe("ExportMenu", () => {
     });
 
     render(
-      <ExportMenu
-        dataset="dashboard"
-        project={{ kind: "git_remote", key: "github.com/acme/repo" }}
-        agent="codex"
-        sourceNodeId="worker-1"
-        window={{ days: 0 }}
-      />,
+      <ToastHarness>
+        <ExportMenu
+          dataset="dashboard"
+          project={{ kind: "git_remote", key: "github.com/acme/repo" }}
+          agent="codex"
+          sourceNodeId="worker-1"
+          window={{ days: 0 }}
+        />
+      </ToastHarness>,
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Export" }));
@@ -183,18 +201,20 @@ describe("ExportMenu", () => {
     });
 
     render(
-      <ExportMenu
-        dataset="search"
-        query="needle"
-        searchFilters={{
-          agent: "claude",
-          tag: "bugfix",
-          tool: "bash",
-          fileKind: "edit",
-          costRange: "one_plus",
-          sourceNodeId: "worker-2",
-        }}
-      />,
+      <ToastHarness>
+        <ExportMenu
+          dataset="search"
+          query="needle"
+          searchFilters={{
+            agent: "claude",
+            tag: "bugfix",
+            tool: "bash",
+            fileKind: "edit",
+            costRange: "one_plus",
+            sourceNodeId: "worker-2",
+          }}
+        />
+      </ToastHarness>,
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Export" }));
@@ -224,7 +244,10 @@ describe("ExportMenu", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Export JSON" }));
 
     await waitFor(() => {
-      expect(screen.getByRole("status").textContent).toContain("Couldn't export JSON file.");
+      const statuses = screen.getAllByRole("status");
+      expect(statuses.some((el) => el.textContent?.includes("Couldn't export JSON file."))).toBe(
+        true,
+      );
     });
   });
 });

@@ -22,6 +22,7 @@ pub struct DashboardResponseOptions<'a> {
     pub aggregate: DashboardOptions<'a>,
     pub days: i64,
     pub query_scope: Option<QueryScope>,
+    pub include_all_model_costs: bool,
 }
 
 pub fn dashboard_response(
@@ -84,7 +85,9 @@ fn dashboard_response_with_tree(
     };
     let cost_facts_ms = phase.elapsed().as_secs_f64() * 1000.0;
     let phase = Instant::now();
-    let dashboard = build_dashboard_with_tree(sessions, tree, aggregate, facts_source)?;
+    let model_cost_limit = (!options.include_all_model_costs).then_some(20);
+    let dashboard =
+        build_dashboard_with_tree(sessions, tree, aggregate, facts_source, model_cost_limit)?;
     timings.aggregate_ms = phase.elapsed().as_secs_f64() * 1000.0;
     let phase = Instant::now();
     let hours = active_hours_with_tree(

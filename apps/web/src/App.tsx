@@ -43,7 +43,7 @@ import {
   type AppRouteModel,
 } from "./components/app/AppRouteContent";
 import { AppPageHeader, AppPageHero } from "./components/app/AppPageHeader";
-import { AppToasts, type AppToastItem } from "./components/app/AppToasts";
+import { AppToastContext, AppToasts, type AppToastItem } from "./components/app/AppToasts";
 import {
   MobileSessionDockContext,
   type SessionDockOverride,
@@ -439,32 +439,65 @@ export default function App() {
     [handleToggleBookmarkWithUndo],
   );
 
+  const [transientToasts, setTransientToasts] = useState<AppToastItem[]>([]);
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
+  const toastSeqRef = useRef(0);
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const id of timers.values()) {
+        window.clearTimeout(id);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const pushAppToast = useCallback((toast: Omit<AppToastItem, "id">) => {
+    const id = `app-toast:${++toastSeqRef.current}`;
+    const timeoutMs = toast.durationMs ?? 3_000;
+    setTransientToasts((prev) => [...prev, { ...toast, id }]);
+    const timerId = window.setTimeout(() => {
+      toastTimersRef.current.delete(id);
+      setTransientToasts((prev) => prev.filter((item) => item.id !== id));
+    }, timeoutMs);
+    toastTimersRef.current.set(id, timerId);
+  }, []);
+
   const actionToasts = useMemo<AppToastItem[]>(() => {
-    if (!removedBookmarkToast) return [];
-    return [
-      {
-        id: removedBookmarkToast.id,
-        message: t("Removed from bookmarks"),
-        durationMs: 4500,
-        action: {
-          label: t("Undo"),
-          onClick: () => {
-            const target = removedBookmarkToast.bookmark;
-            clearRemovedBookmarkToast();
-            if (
-              !isSessionBookmarked(
-                target.reference.agentName,
-                target.reference.sessionId,
-                target.reference.sourceNodeId,
-              )
-            ) {
-              toggleBookmark(target);
-            }
+    const bookmarkToast: AppToastItem[] = removedBookmarkToast
+      ? [
+          {
+            id: removedBookmarkToast.id,
+            message: t("Removed from bookmarks"),
+            durationMs: 4500,
+            action: {
+              label: t("Undo"),
+              onClick: () => {
+                const target = removedBookmarkToast.bookmark;
+                clearRemovedBookmarkToast();
+                if (
+                  !isSessionBookmarked(
+                    target.reference.agentName,
+                    target.reference.sessionId,
+                    target.reference.sourceNodeId,
+                  )
+                ) {
+                  toggleBookmark(target);
+                }
+              },
+            },
           },
-        },
-      },
-    ];
-  }, [clearRemovedBookmarkToast, isSessionBookmarked, removedBookmarkToast, toggleBookmark]);
+        ]
+      : [];
+    return [...bookmarkToast, ...transientToasts];
+  }, [
+    clearRemovedBookmarkToast,
+    isSessionBookmarked,
+    removedBookmarkToast,
+    toggleBookmark,
+    transientToasts,
+  ]);
   const sessionsError =
     sessionListLoad.status === "failed"
       ? t("Session loading failed. Displayed sessions may be incomplete or out of date.")
@@ -1028,15 +1061,17 @@ export default function App() {
                 ) : undefined
               }
             />
-            <AppMainContent
-              locationPath={location.pathname}
-              mode={viewState.mode}
-              searchActive={isSearchMode}
-              sessionCount={sessionCount}
-              intro={intro}
-            >
-              {content}
-            </AppMainContent>
+            <AppToastContext.Provider value={pushAppToast}>
+              <AppMainContent
+                locationPath={location.pathname}
+                mode={viewState.mode}
+                searchActive={isSearchMode}
+                sessionCount={sessionCount}
+                intro={intro}
+              >
+                {content}
+              </AppMainContent>
+            </AppToastContext.Provider>
             <AppToasts
               messages={[sessionCopyNotice]}
               toasts={actionToasts}

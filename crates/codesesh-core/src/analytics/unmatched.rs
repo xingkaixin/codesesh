@@ -532,6 +532,7 @@ mod tests {
                     },
                     days: 1,
                     query_scope: None,
+                    include_all_model_costs: false,
                 },
             )
             .unwrap();

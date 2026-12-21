@@ -11,9 +11,9 @@ use std::{
 };
 use tokio::sync::mpsc;
 
-const CHUNK_BYTES: usize = 64 * 1024;
+pub(super) const CHUNK_BYTES: usize = 64 * 1024;
 const BUFFERED_CHUNKS: usize = 2;
-const DETAIL_IN_MEMORY_LIMIT: usize = 8 * 1024 * 1024;
+pub(super) const DETAIL_IN_MEMORY_LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Serialize)]
 struct WireMessageRawParts<'a> {
@@ -125,6 +125,51 @@ where
     let mut builder = Response::builder()
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CACHE_CONTROL, "no-store");
+    if let Ok(value) = HeaderValue::from_str(&disposition) {
+        builder = builder.header(header::CONTENT_DISPOSITION, value);
+    }
+    builder.body(Body::from_stream(stream)).unwrap()
+}
+
+pub(super) fn stream_spooled_attachment(
+    content_type: &'static str,
+    filename: &str,
+    data: tempfile::SpooledData,
+) -> Response {
+    let content_length = match &data {
+        tempfile::SpooledData::InMemory(cursor) => Some(cursor.get_ref().len()),
+        tempfile::SpooledData::OnDisk(file) => file.metadata().ok().map(|m| m.len() as usize),
+    };
+    let stream = async_stream::stream! {
+        match data {
+            tempfile::SpooledData::InMemory(cursor) => {
+                let bytes = Bytes::from(cursor.into_inner());
+                let mut offset = 0;
+                while offset < bytes.len() {
+                    let end = (offset + CHUNK_BYTES).min(bytes.len());
+                    yield Ok::<_, io::Error>(bytes.slice(offset..end));
+                    offset = end;
+                }
+            }
+            tempfile::SpooledData::OnDisk(file) => {
+                use futures_util::StreamExt;
+                let mut chunks = tokio_util::io::ReaderStream::with_capacity(
+                    tokio::fs::File::from_std(file),
+                    CHUNK_BYTES,
+                );
+                while let Some(chunk) = chunks.next().await {
+                    yield chunk;
+                }
+            }
+        }
+    };
+    let disposition = format!("attachment; filename=\"{filename}\"");
+    let mut builder = Response::builder()
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store");
+    if let Some(len) = content_length {
+        builder = builder.header(header::CONTENT_LENGTH, HeaderValue::from(len));
+    }
     if let Ok(value) = HeaderValue::from_str(&disposition) {
         builder = builder.header(header::CONTENT_DISPOSITION, value);
     }

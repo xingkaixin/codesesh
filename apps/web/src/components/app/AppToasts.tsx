@@ -1,16 +1,25 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, type ReactNode } from "react";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
-import { CheckCircle2 } from "../ui/icons";
+import { CheckCircle2, XCircle } from "../ui/icons";
 
 export interface AppToastItem {
   id: string;
   message: string;
+  tone?: "success" | "error";
   action?: {
     label: string;
     onClick: () => void;
   };
   durationMs?: number;
+}
+
+export type PushAppToast = (toast: Omit<AppToastItem, "id">) => void;
+
+export const AppToastContext = createContext<PushAppToast>(() => {});
+
+export function usePushToast(): PushAppToast {
+  return useContext(AppToastContext);
 }
 
 /**
@@ -87,7 +96,14 @@ export function AppToasts({
               role="status"
               className="motion-menu pointer-events-auto relative flex w-fit max-w-full items-center gap-2.5 overflow-hidden rounded-[10px] border border-[var(--console-border)] bg-[var(--console-accent)] px-3.5 py-2.5 text-[var(--console-accent-fg)] shadow-[var(--shadow-overlay)]"
             >
-              <CheckCircle2 aria-hidden="true" className="size-4 shrink-0 text-[var(--positive)]" />
+              {toast.tone === "error" ? (
+                <XCircle aria-hidden="true" className="size-4 shrink-0 text-[var(--negative)]" />
+              ) : (
+                <CheckCircle2
+                  aria-hidden="true"
+                  className="size-4 shrink-0 text-[var(--positive)]"
+                />
+              )}
               <span className="min-w-0 flex-1 text-[12.5px] font-medium">{toast.message}</span>
               {toast.action ? (
                 <button

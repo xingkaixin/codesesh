@@ -74,15 +74,7 @@ pub(super) fn search_prepared(
     let query = query.trim();
     let limit = options.limit.unwrap_or(50);
     if query.is_empty() {
-        let mut filters = sql::build(connection, options)?;
-        filters.params.push((limit as i64).into());
-        let mut statement = connection.prepare(&format!(
-            "SELECT {HEAD_COLUMNS} FROM sessions s WHERE s.publication_id IS NULL {} ORDER BY s.activity_time DESC LIMIT ?",
-            filters.where_sql()
-        ))?;
-        let rows = statement
-            .query_map(params_from_iter(filters.params), head)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let rows = query_recent_heads(connection, options, limit)?;
         return Ok(rows
             .into_iter()
             .map(|session| SearchResult {
@@ -142,6 +134,37 @@ pub(super) fn search_prepared(
         });
     }
     Ok(result)
+}
+
+pub(super) fn search_prepared_heads(
+    connection: &Connection,
+    query: &str,
+    options: &SearchOptions,
+) -> Result<Vec<SessionHead>> {
+    let query = query.trim();
+    let limit = options.limit.unwrap_or(50);
+    if query.is_empty() {
+        return query_recent_heads(connection, options, limit);
+    }
+    let matched = cjk::search_candidates(connection, query, options, limit)?;
+    Ok(matched.into_iter().map(|entry| entry.session).collect())
+}
+
+fn query_recent_heads(
+    connection: &Connection,
+    options: &SearchOptions,
+    limit: usize,
+) -> Result<Vec<SessionHead>> {
+    let mut filters = sql::build(connection, options)?;
+    filters.params.push((limit as i64).into());
+    let mut statement = connection.prepare(&format!(
+        "SELECT {HEAD_COLUMNS} FROM sessions s WHERE s.publication_id IS NULL {} ORDER BY s.activity_time DESC LIMIT ?",
+        filters.where_sql()
+    ))?;
+    let rows = statement
+        .query_map(params_from_iter(filters.params), head)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 type MessageMatch = (String, Vec<HighlightRange>, &'static str, Option<usize>);
@@ -209,6 +232,34 @@ fn finalize_fallback_match(
         let (text, ranges) = snippet::build(&text, terms);
         (text, ranges, "assistant_reply", None)
     }))
+}
+
+pub(super) fn search_files_heads(
+    connection: &Connection,
+    query: &str,
+    options: &SearchOptions,
+) -> Result<Vec<SessionHead>> {
+    let path = sql::normalize_file(query);
+    if path.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut filters = sql::build(connection, options)?;
+    sql::file_filter(&mut filters, path);
+    if let Some(kind) = &options.file_kind {
+        filters.text("fa.kind = ?", kind);
+    }
+    let statement = format!(
+        "SELECT {HEAD_COLUMNS} FROM (SELECT fa.rowid AS activity_rowid,ROW_NUMBER() OVER (PARTITION BY fa.source_node_id,fa.agent_name,fa.session_id ORDER BY fa.latest_time DESC,fa.count DESC,fa.path) AS session_rank FROM session_file_activity fa JOIN sessions s ON s.source_node_id=fa.source_node_id AND s.agent_name=fa.agent_name AND s.session_id=fa.session_id AND s.publication_id IS NULL WHERE 1=1 {}) ranked JOIN session_file_activity fa ON fa.rowid=ranked.activity_rowid JOIN sessions s ON s.source_node_id=fa.source_node_id AND s.agent_name=fa.agent_name AND s.session_id=fa.session_id WHERE ranked.session_rank=1 ORDER BY fa.latest_time DESC,fa.count DESC,fa.path LIMIT ?",
+        filters.where_sql()
+    );
+    filters
+        .params
+        .push((options.limit.unwrap_or(50) as i64).into());
+    let mut statement = connection.prepare(&statement)?;
+    let rows = statement
+        .query_map(params_from_iter(filters.params), head)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 pub(super) fn search_files(

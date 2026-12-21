@@ -3147,3 +3147,238 @@ async fn export_search_bypasses_100_row_cap_with_query_and_cost_filter() {
 
     runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn export_handles_days_zero_unknown_costs_and_all_dashboard_models() {
+    use codesesh_core::{
+        agents::{ParsedSession, parse_codex},
+        model::CostSource,
+        pricing::Pricing,
+        storage::Cache,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut sessions = Vec::new();
+
+    // 1. Old session (outside default 7-day window) with unknown cost & missing cache counts
+    let old_source = dir.path().join("rollout-old.jsonl");
+    std::fs::write(
+        &old_source,
+        concat!(
+            "{\"timestamp\":\"2026-01-10T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/fixture/old\"}}\n",
+            "{\"timestamp\":\"2026-01-10T10:00:01Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"text\":\"HistoricNeedle session\"}]}}\n"
+        ),
+    )
+    .unwrap();
+    let mut old_data = parse_codex(&old_source, &Default::default(), &Pricing::bundled())
+        .unwrap()
+        .unwrap();
+    old_data.head.reference.session_id = "old-unpriced".into();
+    old_data.head.title = "HistoricNeedle session".into();
+    old_data.head.stats.total_input_tokens = 1_000.0;
+    old_data.head.stats.total_output_tokens = 250.0;
+    old_data.head.stats.total_tokens = None;
+    old_data.head.stats.total_cache_read_tokens = None;
+    old_data.head.stats.total_cache_create_tokens = None;
+    old_data.head.stats.total_cost = 0.0;
+    old_data.head.stats.cost_source = None;
+    old_data.head.model_usage = Some(std::collections::BTreeMap::from([(
+        "custom/unpriced-model".into(),
+        1_250.0,
+    )]));
+    sessions.push(ParsedSession {
+        head: old_data.head.clone(),
+        detail: old_data,
+        source: old_source,
+    });
+
+    // 2. 22 recent priced sessions on distinct models (to exceed the top-20 dashboard modelCost cap)
+    for idx in 0..22usize {
+        let model_name = format!("test-model-{idx:02}");
+        let source = dir.path().join(format!("rollout-m{idx:02}.jsonl"));
+        std::fs::write(
+            &source,
+            format!(
+                concat!(
+                    "{{\"timestamp\":\"2026-09-10T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{{\"cwd\":\"/fixture/recent\"}}}}\n",
+                    "{{\"timestamp\":\"2026-09-10T10:00:01Z\",\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"text\":\"HistoricNeedle model {idx}\"}}]}}}}\n"
+                ),
+                idx = idx,
+            ),
+        )
+        .unwrap();
+        let mut data = parse_codex(&source, &Default::default(), &Pricing::bundled())
+            .unwrap()
+            .unwrap();
+        data.head.reference.session_id = format!("recent-{idx:02}");
+        data.head.title = format!("HistoricNeedle model {idx}");
+        data.head.stats.total_input_tokens = 500.0;
+        data.head.stats.total_output_tokens = 100.0;
+        data.head.stats.total_tokens = None;
+        data.head.stats.total_cache_read_tokens = Some(200.0);
+        data.head.stats.total_cache_create_tokens = Some(50.0);
+        data.head.stats.total_cost = (25 - idx) as f64;
+        data.head.stats.cost_source = Some(CostSource::Recorded);
+        data.head.model_usage = Some(std::collections::BTreeMap::from([(
+            model_name.clone(),
+            600.0,
+        )]));
+        for message in &mut data.messages {
+            message.model = Some(model_name.clone());
+            message.cost = Some((25 - idx) as f64);
+            message.cost_source = Some(CostSource::Recorded);
+        }
+        sessions.push(ParsedSession {
+            head: data.head.clone(),
+            detail: data,
+            source,
+        });
+    }
+
+    let db_path = dir.path().join("cache.db");
+    let mut external = Cache::open(Some(&db_path)).unwrap();
+    external.publish(&mut sessions).unwrap();
+    let runtime = Runtime::start(db_path, vec![], 1).await.unwrap();
+
+    // Configure a default 7-day window starting 2026-09-05 (excluding the 2026-01-10 session)
+    let default_from = chrono::DateTime::parse_from_rfc3339("2026-09-05T00:00:00Z")
+        .unwrap()
+        .timestamp_millis() as f64;
+    let state = Arc::new(State::new(
+        runtime.clone(),
+        codesesh_core::pricing::PricingController::load(dir.path()),
+        Some(StateStore::memory().unwrap()),
+        Options {
+            token: Some("secret".into()),
+            hosts: vec!["127.0.0.1".into()],
+            port: 4521,
+            tls: false,
+            trust_proxy: false,
+            public_origin: None,
+            loopback_authority: true,
+            default_from: Some(default_from),
+            default_to: None,
+            default_days: Some(7),
+            enabled_agents: vec!["codex".into()],
+            cwd: None,
+        },
+    ));
+    let app = router(state);
+    let auth = [("authorization", "Bearer secret")];
+
+    // Without days=0, sessions & search export respect default_from (22 recent sessions only)
+    let (status, _, bytes) = request_raw(
+        &app,
+        Method::GET,
+        "/api/export?dataset=sessions&format=json",
+        &auth,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let default_sessions: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(default_sessions["count"], 22);
+
+    // With days=0, sessions export includes all history (23 sessions including 2026-01-10)
+    let (status, _, bytes) = request_raw(
+        &app,
+        Method::GET,
+        "/api/export?dataset=sessions&format=json&days=0",
+        &auth,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let all_sessions: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(all_sessions["count"], 23);
+    let old_row = all_sessions["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["sessionId"] == "old-unpriced")
+        .expect("old-unpriced session must be present with days=0");
+    assert_eq!(old_row["totalTokens"], 1250.0);
+    assert!(old_row.get("cacheReadTokens").is_none());
+    assert!(old_row.get("cacheCreateTokens").is_none());
+    assert!(old_row.get("totalCost").is_none());
+
+    // Cache-bearing session does not double-count cache tokens in fallback totalTokens
+    let recent_row = all_sessions["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["sessionId"] == "recent-00")
+        .unwrap();
+    assert_eq!(recent_row["totalTokens"], 600.0);
+    assert_eq!(recent_row["cacheReadTokens"], 200.0);
+    assert_eq!(recent_row["cacheCreateTokens"], 50.0);
+
+    // With days=0, search export also includes all history (23 sessions)
+    let (status, _, bytes) = request_raw(
+        &app,
+        Method::GET,
+        "/api/export?dataset=search&format=json&q=HistoricNeedle&days=0",
+        &auth,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let all_search: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(all_search["count"], 23);
+
+    // Sessions CSV leaves unknown cost and missing cache cells blank (not 0)
+    let (status, _, csv_bytes) = request_raw(
+        &app,
+        Method::GET,
+        "/api/export?dataset=sessions&format=csv&days=0",
+        &auth,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let csv = String::from_utf8(csv_bytes).unwrap();
+    let old_csv_line = csv
+        .lines()
+        .find(|line| line.starts_with("old-unpriced,"))
+        .expect("old-unpriced row in CSV");
+    let cols: Vec<&str> = old_csv_line.split(',').collect();
+    assert_eq!(cols[12], "1250"); // total_tokens
+    assert_eq!(cols[15], ""); // cache_read_tokens
+    assert_eq!(cols[16], ""); // cache_create_tokens
+    assert_eq!(cols[17], ""); // total_cost
+
+    // /api/dashboard still caps modelCost at 20, while Dashboard CSV includes all 22 priced + 1 unpriced model
+    let (dash_status, dash_body) = request(
+        &app,
+        Method::GET,
+        "/api/dashboard?days=0&timeZone=UTC",
+        &auth,
+        "",
+    )
+    .await;
+    assert_eq!(dash_status, StatusCode::OK);
+    assert_eq!(dash_body["modelCost"].as_array().unwrap().len(), 20);
+
+    let (csv_status, _, dash_csv_bytes) = request_raw(
+        &app,
+        Method::GET,
+        "/api/export?dataset=dashboard&format=csv&days=0&tz=UTC",
+        &auth,
+    )
+    .await;
+    assert_eq!(csv_status, StatusCode::OK);
+    let dash_csv = String::from_utf8(dash_csv_bytes).unwrap();
+    let model_rows: Vec<&str> = dash_csv
+        .lines()
+        .filter(|line| line.starts_with("model_cost,"))
+        .collect();
+    assert_eq!(model_rows.len(), 23);
+    assert!(
+        model_rows
+            .iter()
+            .any(|line| line.starts_with("model_cost,test-model-21,"))
+    );
+    let unpriced_row = model_rows
+        .iter()
+        .find(|line| line.starts_with("model_cost,custom/unpriced-model,"))
+        .expect("unpriced model must be present in dashboard CSV");
+    let unpriced_cols: Vec<&str> = unpriced_row.split(',').collect();
+    assert_eq!(unpriced_cols[11], ""); // cost is empty, not 0
+
+    runtime.shutdown().await.unwrap();
+}

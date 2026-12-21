@@ -420,7 +420,7 @@ pub(crate) fn build_dashboard(
     let facts = options
         .cost_facts
         .map_or(FactsSource::None, FactsSource::Index);
-    build_dashboard_with_tree(&refs, &view, options, facts)
+    build_dashboard_with_tree(&refs, &view, options, facts, Some(20))
 }
 
 pub(crate) fn build_dashboard_with_tree(
@@ -428,6 +428,7 @@ pub(crate) fn build_dashboard_with_tree(
     tree: &SessionTreeView<'_>,
     options: &DashboardOptions<'_>,
     facts: FactsSource<'_>,
+    model_cost_limit: Option<usize>,
 ) -> anyhow::Result<DashboardAggregate> {
     let project_names = crate::projects::preferred_project_display_names_borrowed(sessions);
     let mut acc = accumulate(tree, options, facts, options.from, options.to, true);
@@ -526,7 +527,7 @@ pub(crate) fn build_dashboard_with_tree(
     let model_cost = has_facts.then(|| {
         acc.model_costs
             .iter()
-            .take(20)
+            .take(model_cost_limit.unwrap_or(usize::MAX))
             .map(|m| ModelCostEntry {
                 model: m.model.clone(),
                 cost: m.cost,

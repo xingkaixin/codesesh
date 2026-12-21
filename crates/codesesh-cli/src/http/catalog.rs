@@ -667,6 +667,50 @@ pub(super) fn resolve_dashboard_window(
     })
 }
 
+pub(super) fn resolve_window_with_days(
+    query: &Params,
+    options: &super::Options,
+) -> Result<(Option<f64>, Option<f64>), String> {
+    if query.optional("from").is_some() {
+        return query.window(options);
+    }
+    let Some(raw_days) = query.optional("days") else {
+        return query.window(options);
+    };
+    let days = raw_days
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| raw_days.parse::<i64>().ok())
+        .flatten()
+        .filter(|v| {
+            v.checked_mul(86_400_000)
+                .is_some_and(|x| x.unsigned_abs() <= 9_007_199_254_740_991)
+        })
+        .ok_or_else(|| "days must be a non-negative integer".to_owned())?;
+    let explicit_to = match query.optional("to") {
+        None => None,
+        Some(v) => Some(
+            super::params::date(v)
+                .map(|ms| ms as f64)
+                .ok_or_else(|| "to must be a valid date".to_owned())?,
+        ),
+    };
+    if days == 0 {
+        return Ok((None, explicit_to));
+    }
+    let zone: analytics::DashboardTimeZone = query
+        .optional("timeZone")
+        .or_else(|| query.optional("tz"))
+        .map(str::to_owned)
+        .unwrap_or_else(|| iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".into()))
+        .parse()
+        .map_err(str::to_owned)?;
+    let to_opt = explicit_to.or(options.default_to);
+    let to_ms = to_opt.unwrap_or_else(|| chrono::Utc::now().timestamp_millis() as f64);
+    let from = zone.add_days(zone.start_of_day(to_ms), -(days - 1));
+    Ok((from, to_opt))
+}
+
 enum DashboardLookup {
     NotModified {
         etag: String,
@@ -681,27 +725,30 @@ enum DashboardLookup {
     },
 }
 
-pub async fn dashboard(
-    AxumState(state): AxumState<Arc<State>>,
-    RawQuery(raw): RawQuery,
-    headers: HeaderMap,
-    Extension(context): Extension<crate::logging::LogContext>,
-) -> Response {
-    let query = Params::new(raw.as_deref());
-    let project = match query.project() {
-        Ok(v) => v,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e),
-    };
+struct DashboardLoadResult {
+    lookup: DashboardLookup,
+    published_revision: u64,
+    published_analytics_revision: i64,
+}
+
+async fn load_dashboard_inner(
+    state: &State,
+    query: &Params,
+    headers: Option<&HeaderMap>,
+    include_all_model_costs: bool,
+    started: Instant,
+) -> Result<DashboardLoadResult, Response> {
+    let project = query
+        .project()
+        .map_err(|e| error(StatusCode::BAD_REQUEST, &e))?;
     let DashboardWindow {
         from,
         to,
         base_to,
         days,
         zone,
-    } = match resolve_dashboard_window(&query, &state.options) {
-        Ok(v) => v,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e),
-    };
+    } = resolve_dashboard_window(query, &state.options)
+        .map_err(|e| error(StatusCode::BAD_REQUEST, &e))?;
     let compare = from.and_then(|from| {
         zone.add_days(from, -days)
             .map(|previous| (previous, from - 1.0))
@@ -733,11 +780,12 @@ pub async fn dashboard(
         cache_to,
         compare,
         days,
-        zone.name()
+        zone.name(),
+        include_all_model_costs
     ]);
     let (aliases, aliases_fp) = state.aliases_with_fingerprint().await;
     let etag_namespace = state.etag_namespace;
-    let started = Instant::now();
+    let headers = headers.cloned();
     let result = state
         .runtime
         .read(move |conn| {
@@ -752,7 +800,9 @@ pub async fn dashboard(
                 etag_namespace,
                 &json!([revision, &key, aliases_fp.as_str()]),
             );
-            if etag::matches_if_none_match(&headers, &tag) {
+            if let Some(ref headers) = headers
+                && etag::matches_if_none_match(headers, &tag)
+            {
                 return Ok(DashboardLookup::NotModified {
                     etag: tag,
                     analytics_revision: revision,
@@ -806,6 +856,7 @@ pub async fn dashboard(
                                     },
                                     days,
                                     query_scope: Some(query_scope),
+                                    include_all_model_costs,
                                 },
                                 preloaded.as_deref(),
                             )?;
@@ -846,6 +897,7 @@ pub async fn dashboard(
                                 },
                                 days,
                                 query_scope: Some(query_scope),
+                                include_all_model_costs,
                             },
                         )?;
                         let total_ms = phase.elapsed().as_secs_f64() * 1000.0;
@@ -868,32 +920,20 @@ pub async fn dashboard(
                 etag: tag,
             })
         })
-        .await;
-    match result {
-        Ok(DashboardLookup::NotModified {
-            etag: tag,
-            analytics_revision,
-            timings,
-        }) => {
-            log_query(context, "/api/dashboard", started, timings);
-            let mut response = etag::not_modified(&tag);
-            apply_revision_header(
-                &mut response,
-                resolve_response_revision(
-                    &state,
-                    published_revision,
-                    published_analytics_revision,
-                    analytics_revision,
-                ),
-            );
-            response
-        }
-        Ok(DashboardLookup::Loaded {
+        .await
+        .map_err(|_| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to load dashboard",
+            )
+        })?;
+    let lookup = match result {
+        DashboardLookup::Loaded {
             mut value,
             analytics_revision,
             timings,
-            etag: tag,
-        }) => {
+            etag,
+        } => {
             value.window.to = to;
             for row in &mut value.aggregate.recent_sessions {
                 decorate_wire(&mut row.session, &aliases);
@@ -901,24 +941,73 @@ pub async fn dashboard(
             for row in &mut value.recent_file_activities {
                 decorate_wire(&mut row.session, &aliases);
             }
+            DashboardLookup::Loaded {
+                value,
+                analytics_revision,
+                timings,
+                etag,
+            }
+        }
+        other => other,
+    };
+    Ok(DashboardLoadResult {
+        lookup,
+        published_revision,
+        published_analytics_revision,
+    })
+}
+
+pub async fn dashboard(
+    AxumState(state): AxumState<Arc<State>>,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    Extension(context): Extension<crate::logging::LogContext>,
+) -> Response {
+    let query = Params::new(raw.as_deref());
+    let started = Instant::now();
+    let loaded = match load_dashboard_inner(&state, &query, Some(&headers), false, started).await {
+        Ok(loaded) => loaded,
+        Err(response) => return response,
+    };
+    match loaded.lookup {
+        DashboardLookup::NotModified {
+            etag: tag,
+            analytics_revision,
+            timings,
+        } => {
+            log_query(context, "/api/dashboard", started, timings);
+            let mut response = etag::not_modified(&tag);
+            apply_revision_header(
+                &mut response,
+                resolve_response_revision(
+                    &state,
+                    loaded.published_revision,
+                    loaded.published_analytics_revision,
+                    analytics_revision,
+                ),
+            );
+            response
+        }
+        DashboardLookup::Loaded {
+            value,
+            analytics_revision,
+            timings,
+            etag: tag,
+        } => {
             log_query(context, "/api/dashboard", started, timings);
             let mut response = Json(*value).into_response();
             apply_revision_header(
                 &mut response,
                 resolve_response_revision(
                     &state,
-                    published_revision,
-                    published_analytics_revision,
+                    loaded.published_revision,
+                    loaded.published_analytics_revision,
                     analytics_revision,
                 ),
             );
             etag::apply_headers(&mut response, &tag);
             response
         }
-        Err(_) => error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to load dashboard",
-        ),
     }
 }
 
@@ -926,155 +1015,10 @@ pub(super) async fn load_dashboard_data(
     state: &State,
     query: &Params,
 ) -> Result<Box<codesesh_core::wire::DashboardData>, Response> {
-    let project = query
-        .project()
-        .map_err(|e| error(StatusCode::BAD_REQUEST, &e))?;
-    let DashboardWindow {
-        from,
-        to,
-        base_to,
-        days,
-        zone,
-    } = resolve_dashboard_window(query, &state.options)
-        .map_err(|e| error(StatusCode::BAD_REQUEST, &e))?;
-    let compare = from.and_then(|from| {
-        zone.add_days(from, -days)
-            .map(|previous| (previous, from - 1.0))
-    });
-    let scope = analytics::DashboardScope {
-        agent: query.optional("agent").map(str::to_lowercase),
-        project_kind: project.map(|(kind, _)| kind.to_owned()),
-        project_key: project.map(|(_, key)| key.to_owned()),
-    };
-    let names = state.options.enabled_agents.clone();
-    let query_scope = state.scope(query.optional("sourceNodeId"));
-    let unfiltered_snapshot = state.all_agents_enabled
-        && state.query_scope.project_scope.is_none()
-        && query_scope.source_node_id.is_none();
-    let cache = state.dashboard_cache.clone();
-    let all_facts_cache = state.all_facts_cache.clone();
-    let published = state.runtime.snapshot_view();
-    let cache_to = base_to.unwrap_or_else(|| zone.start_of_day(to));
-    let key = json!([
-        "dashboard",
-        query_scope.source_node_id,
-        scope.agent,
-        scope.project_kind,
-        scope.project_key,
-        from,
-        cache_to,
-        compare,
-        days,
-        zone.name()
-    ]);
-    let (aliases, _) = state.aliases_with_fingerprint().await;
-    let result = state
-        .runtime
-        .read(move |conn| {
-            let revision =
-                conn.query_row(ANALYTICS_REVISION_QUERY, [], |row| row.get::<_, i64>(0))?;
-            let value = cached_catalog(&cache, revision, key, || {
-                let info = agent_info_map();
-                let value = if published.analytics_revision == revision && unfiltered_snapshot {
-                    let tree_index = published.tree_index();
-                    let effective_from = compare.map(|(f, _)| f).or(from);
-                    let preloaded = if effective_from.is_none() {
-                        Some(cached_catalog(
-                            &all_facts_cache,
-                            revision,
-                            json!(published.revision),
-                            || {
-                                Ok(Arc::new(analytics::load_compact_all_cost_facts(
-                                    conn,
-                                    &published.heads,
-                                    tree_index,
-                                )?))
-                            },
-                        )?)
-                    } else {
-                        all_facts_cache
-                            .lock()
-                            .ok()
-                            .and_then(|mut guard| guard.get(revision, &json!(published.revision)))
-                    };
-                    let (value, _, _) = analytics::dashboard_response_for_snapshot(
-                        conn,
-                        &published.heads,
-                        tree_index,
-                        &analytics::DashboardResponseOptions {
-                            aggregate: analytics::DashboardOptions {
-                                by_agent_names: &names,
-                                scope: &scope,
-                                from,
-                                to,
-                                agent_info: Some(info),
-                                compare,
-                                cost_facts: None,
-                                time_zone: &zone,
-                            },
-                            days,
-                            query_scope: Some(query_scope),
-                        },
-                        preloaded.as_deref(),
-                    )?;
-                    value
-                } else {
-                    let owned_heads;
-                    let sessions: Vec<&codesesh_core::model::SessionHead> =
-                        if published.analytics_revision == revision {
-                            published
-                                .heads
-                                .iter()
-                                .map(Arc::as_ref)
-                                .filter(|s| super::matches_scope(s, &query_scope))
-                                .collect()
-                        } else {
-                            owned_heads = codesesh_core::storage::snapshot_from_connection(conn)?;
-                            owned_heads
-                                .iter()
-                                .filter(|s| super::matches_scope(s, &query_scope))
-                                .collect()
-                        };
-                    let (value, _) = analytics::dashboard_response_refs(
-                        conn,
-                        &sessions,
-                        &analytics::DashboardResponseOptions {
-                            aggregate: analytics::DashboardOptions {
-                                by_agent_names: &names,
-                                scope: &scope,
-                                from,
-                                to,
-                                agent_info: Some(info),
-                                compare,
-                                cost_facts: None,
-                                time_zone: &zone,
-                            },
-                            days,
-                            query_scope: Some(query_scope),
-                        },
-                    )?;
-                    value
-                };
-                Ok(value)
-            })?;
-            Ok(Box::new(value))
-        })
-        .await;
-    match result {
-        Ok(mut value) => {
-            value.window.to = to;
-            for row in &mut value.aggregate.recent_sessions {
-                decorate_wire(&mut row.session, &aliases);
-            }
-            for row in &mut value.recent_file_activities {
-                decorate_wire(&mut row.session, &aliases);
-            }
-            Ok(value)
-        }
-        Err(_) => Err(error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to load dashboard",
-        )),
+    let loaded = load_dashboard_inner(state, query, None, true, Instant::now()).await?;
+    match loaded.lookup {
+        DashboardLookup::Loaded { value, .. } => Ok(value),
+        DashboardLookup::NotModified { .. } => unreachable!("headers omitted"),
     }
 }
 fn count_days(zone: &analytics::DashboardTimeZone, from: f64, to: f64) -> i64 {
