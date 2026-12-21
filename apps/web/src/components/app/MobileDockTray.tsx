@@ -10,7 +10,7 @@ export interface MobileDockTrayProps {
   onOpenChange: (open: boolean) => void;
   title: string;
   titleBadge?: ReactNode;
-  initialFocus?: Dialog.Popup.Props["initialFocus"];
+  headerAction?: ReactNode;
   finalFocusRef?: RefObject<HTMLElement | null>;
   className?: string;
   children: ReactNode;
@@ -21,7 +21,7 @@ export function MobileDockTray({
   onOpenChange,
   title,
   titleBadge,
-  initialFocus,
+  headerAction,
   finalFocusRef,
   className,
   children,
@@ -54,7 +54,6 @@ export function MobileDockTray({
     >
       <Dialog.Portal>
         <Dialog.Popup
-          initialFocus={initialFocus}
           finalFocus={() => {
             const shouldRestore = restoreFocusOnCloseRef.current;
             restoreFocusOnCloseRef.current = false;
@@ -73,12 +72,15 @@ export function MobileDockTray({
               </Dialog.Title>
               {titleBadge}
             </div>
-            <Dialog.Close
-              aria-label={t("Close")}
-              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--console-muted)] motion-press hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-            >
-              <X aria-hidden="true" className="size-4" />
-            </Dialog.Close>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {headerAction}
+              <Dialog.Close
+                aria-label={t("Close")}
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--console-muted)] motion-press hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+              >
+                <X aria-hidden="true" className="size-4" />
+              </Dialog.Close>
+            </div>
           </div>
           {children}
         </Dialog.Popup>

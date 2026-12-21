@@ -77,11 +77,19 @@ export function MobileBottomNav({
   useLocale();
   const location = useLocation();
   const routeKey = `${location.pathname}?${location.search}`;
+  const useSessionBar = Boolean(sessionDock) && !model.isSearchMode;
   const trayScopeKey = `${routeKey}:${model.isSearchMode ? "1" : "0"}`;
   const [trayState, setTrayState] = useState<{
     scope: string;
     tray: Exclude<OpenTray, null>;
   } | null>(null);
+  const [prevQuickNavOpen, setPrevQuickNavOpen] = useState(quickNavOpen);
+  if (prevQuickNavOpen !== quickNavOpen) {
+    setPrevQuickNavOpen(quickNavOpen);
+    if (!quickNavOpen && trayState !== null) {
+      setTrayState(null);
+    }
+  }
   const openTray: OpenTray = trayState?.scope === trayScopeKey ? trayState.tray : null;
   const setOpenTray = (next: OpenTray | ((current: OpenTray) => OpenTray)) => {
     setTrayState((prev) => {
@@ -116,13 +124,13 @@ export function MobileBottomNav({
     return list;
   }, [model.projects, activeProject]);
 
-  const useSessionBar = Boolean(sessionDock) && !model.isSearchMode;
-  const effectiveTray: OpenTray =
-    useSessionBar && quickNavOpen
+  const effectiveTray: OpenTray = useSessionBar
+    ? quickNavOpen
       ? openTray === "bookmarks"
         ? "bookmarks"
         : "quick-nav"
-      : openTray;
+      : null
+    : openTray;
   const anyTrayOpen = useSessionBar
     ? Boolean(sessionDock?.trayOpen) || quickNavOpen
     : openTray !== null;
@@ -430,6 +438,7 @@ export function MobileBottomNav({
                       }
                       onRename={() => {
                         setOpenTray(null);
+                        onCloseQuickNav?.();
                         actions.onRenameBookmarkedSession(bookmark);
                       }}
                       onToggleBookmark={() => actions.onToggleBookmark(bookmark)}

@@ -99,14 +99,24 @@ export function SessionMobileDockBridge({
             if (!nextOpen) setTray(null);
           }}
           title={t("Content filters")}
+          headerAction={
+            <button
+              type="button"
+              onClick={actions.resetAll}
+              className="console-mono motion-hover rounded-sm px-1.5 py-0.5 text-[10.5px] text-[var(--brand-ink)] hover:bg-[var(--brand-soft)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+            >
+              {t("Reset")}
+            </button>
+          }
           finalFocusRef={filtersTriggerRef}
         >
-          <div className="console-scrollbar overflow-y-auto overscroll-contain p-2">
+          <div className="console-scrollbar overflow-y-auto overscroll-contain">
             <SessionFilterPanel
               toc={toc}
               state={state}
               actions={actions}
               visibleUnitCount={visibleUnitCount}
+              embedded
             />
           </div>
         </MobileDockTray>
@@ -116,9 +126,16 @@ export function SessionMobileDockBridge({
             if (!nextOpen) setTray(null);
           }}
           title={t("File Tracker")}
+          titleBadge={
+            fileCount > 0 ? (
+              <span className="console-mono inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--console-surface-muted)] px-1.5 text-[10.5px] font-semibold text-[var(--console-muted)]">
+                {fileCount}
+              </span>
+            ) : null
+          }
           finalFocusRef={filesTriggerRef}
         >
-          <div className="console-scrollbar overflow-y-auto overscroll-contain p-2">
+          <div className="console-scrollbar overflow-y-auto overscroll-contain">
             <FileChangeTracker
               summary={fileChangeSummary}
               baseDirectory={baseDirectory}
@@ -126,6 +143,7 @@ export function SessionMobileDockBridge({
                 setTray(null);
                 onJumpToAnchor(anchorId, behavior);
               }}
+              embedded
             />
           </div>
         </MobileDockTray>

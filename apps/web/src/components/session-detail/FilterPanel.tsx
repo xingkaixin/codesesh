@@ -41,6 +41,7 @@ export interface SessionFilterPanelProps {
   state: SessionFilterState;
   actions: SessionFilterActions;
   visibleUnitCount: number;
+  embedded?: boolean;
 }
 
 export function SessionFilterPanel({
@@ -48,10 +49,51 @@ export function SessionFilterPanel({
   state,
   actions,
   visibleUnitCount,
+  embedded = false,
 }: SessionFilterPanelProps) {
   useLocale();
 
   const hiddenTools = deriveHiddenTools(toc, state);
+
+  const body = (
+    <div className="flex flex-1 flex-col gap-2 px-3 py-2.5">
+      <div className="flex flex-col gap-0.5">
+        {TOC_CONTENT_FILTER_IDS.filter((id) => toc.counts[id] > 0).map((id) => (
+          <div key={id} className="flex items-center gap-2.5 rounded-sm px-1 py-1">
+            <TriStateCheckbox
+              size={15}
+              label={t(CONTENT_LABEL[id])}
+              state={state.excluded.has(id) ? "unchecked" : "checked"}
+              onToggle={() => actions.toggleContentKind(id)}
+            />
+            <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--console-text)]">
+              {t(CONTENT_LABEL[id])}
+            </span>
+            <span className="console-mono shrink-0 text-[10.5px] text-[var(--console-muted)]">
+              {toc.counts[id]}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      {toc.tools.length > 0 ? <ToolGroup toc={toc} state={state} actions={actions} /> : null}
+
+      <Collapsible open={visibleUnitCount < toc.totalUnitCount} className="mt-auto">
+        {() => (
+          <p className="px-1 pt-0.5 text-[11px] leading-relaxed text-[var(--console-muted)]">
+            {t("Showing")}{" "}
+            <b className="console-mono text-[var(--console-text)]">{visibleUnitCount}</b> /{" "}
+            <span className="console-mono">{toc.totalUnitCount}</span>
+            {hiddenTools.length > 0
+              ? t(" · hiding {0}", [hiddenTools.map((tool) => tool.label).join(", ")])
+              : null}
+          </p>
+        )}
+      </Collapsible>
+    </div>
+  );
+
+  if (embedded) return body;
 
   return (
     <section
@@ -69,41 +111,7 @@ export function SessionFilterPanel({
         </button>
       </div>
 
-      <div className="flex flex-1 flex-col gap-2 px-3 py-2.5">
-        <div className="flex flex-col gap-0.5">
-          {TOC_CONTENT_FILTER_IDS.filter((id) => toc.counts[id] > 0).map((id) => (
-            <div key={id} className="flex items-center gap-2.5 rounded-sm px-1 py-1">
-              <TriStateCheckbox
-                size={15}
-                label={t(CONTENT_LABEL[id])}
-                state={state.excluded.has(id) ? "unchecked" : "checked"}
-                onToggle={() => actions.toggleContentKind(id)}
-              />
-              <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--console-text)]">
-                {t(CONTENT_LABEL[id])}
-              </span>
-              <span className="console-mono shrink-0 text-[10.5px] text-[var(--console-muted)]">
-                {toc.counts[id]}
-              </span>
-            </div>
-          ))}
-        </div>
-
-        {toc.tools.length > 0 ? <ToolGroup toc={toc} state={state} actions={actions} /> : null}
-
-        <Collapsible open={visibleUnitCount < toc.totalUnitCount} className="mt-auto">
-          {() => (
-            <p className="px-1 pt-0.5 text-[11px] leading-relaxed text-[var(--console-muted)]">
-              {t("Showing")}{" "}
-              <b className="console-mono text-[var(--console-text)]">{visibleUnitCount}</b> /{" "}
-              <span className="console-mono">{toc.totalUnitCount}</span>
-              {hiddenTools.length > 0
-                ? t(" · hiding {0}", [hiddenTools.map((tool) => tool.label).join(", ")])
-                : null}
-            </p>
-          )}
-        </Collapsible>
-      </div>
+      {body}
     </section>
   );
 }

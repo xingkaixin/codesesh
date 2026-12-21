@@ -30,10 +30,12 @@ export function FileChangeTracker({
   summary,
   baseDirectory,
   onJumpToAnchor,
+  embedded = false,
 }: {
   summary: FileChangeSummary;
   baseDirectory: string;
   onJumpToAnchor: SessionAnchorScrollHandler;
+  embedded?: boolean;
 }) {
   useLocale();
 
@@ -51,6 +53,23 @@ export function FileChangeTracker({
 
   if (sections.length === 0) return null;
 
+  const body = (
+    <div className="divide-y divide-[var(--console-border)]">
+      {sections.map(({ key, label, Icon, items }) => (
+        <FileTrackerSection
+          key={key}
+          label={label}
+          Icon={Icon}
+          items={items}
+          baseDirectory={baseDirectory}
+          onJumpToAnchor={onJumpToAnchor}
+        />
+      ))}
+    </div>
+  );
+
+  if (embedded) return body;
+
   const totalItems = getFileTrackerItemCount(summary);
 
   return (
@@ -62,18 +81,7 @@ export function FileChangeTracker({
         </span>
         <span className="console-mono text-[10.5px] text-[var(--console-muted)]">{totalItems}</span>
       </div>
-      <div className="divide-y divide-[var(--console-border)]">
-        {sections.map(({ key, label, Icon, items }) => (
-          <FileTrackerSection
-            key={key}
-            label={label}
-            Icon={Icon}
-            items={items}
-            baseDirectory={baseDirectory}
-            onJumpToAnchor={onJumpToAnchor}
-          />
-        ))}
-      </div>
+      {body}
     </div>
   );
 }

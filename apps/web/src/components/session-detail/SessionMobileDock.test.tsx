@@ -308,4 +308,67 @@ describe("SessionMobileDock", () => {
     expect(foldedButton.getAttribute("aria-expanded")).toBe("false");
     expect(foldedButton.getAttribute("aria-label")).toBe("Filters, expand navigation");
   });
+
+  it("closes Bookmarks cleanly when switching to Filters, Navigation, or Find from Quick Nav", async () => {
+    render(<SessionDockHarness />);
+
+    const navButton = await screen.findByRole("button", { name: "Navigation" });
+    const filtersButton = screen.getByRole("button", { name: "Filters" });
+    const findButton = screen.getByRole("button", { name: "Find" });
+
+    fireEvent.click(navButton);
+    const quickNavDialog = screen.getByRole("dialog", { name: "Navigation" });
+    fireEvent.click(within(quickNavDialog).getByRole("button", { name: "Bookmarks" }));
+    expect(screen.getByRole("dialog", { name: "Bookmarks" })).toBeTruthy();
+
+    // Switching to Filters must close Bookmarks so only Filters is open.
+    fireEvent.click(filtersButton);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Bookmarks" })).toBeNull();
+      expect(screen.getAllByRole("dialog")).toHaveLength(1);
+      expect(screen.getByRole("dialog", { name: "Content filters" })).toBeTruthy();
+    });
+
+    // Reopening Navigation opens Quick Nav rather than stale Bookmarks, and toggling Navigation closes Bookmarks.
+    fireEvent.click(navButton);
+    const reopenedQuickNav = screen.getByRole("dialog", { name: "Navigation" });
+    fireEvent.click(within(reopenedQuickNav).getByRole("button", { name: "Bookmarks" }));
+    expect(screen.getByRole("dialog", { name: "Bookmarks" })).toBeTruthy();
+
+    fireEvent.click(navButton);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    // Switching from Quick Nav -> Bookmarks -> Find closes Bookmarks cleanly.
+    fireEvent.click(navButton);
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Navigation" })).getByRole("button", {
+        name: "Bookmarks",
+      }),
+    );
+    expect(screen.getByRole("dialog", { name: "Bookmarks" })).toBeTruthy();
+
+    fireEvent.click(findButton);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByRole("searchbox", { name: "Find in session" })).toBeTruthy();
+    });
+  });
+
+  it("renders a single header bar for embedded Filters and Files trays", async () => {
+    render(<SessionDockHarness />);
+
+    const filtersButton = await screen.findByRole("button", { name: "Filters" });
+    const filesButton = screen.getByRole("button", { name: /Files/ });
+
+    fireEvent.click(filtersButton);
+    const filtersDialog = screen.getByRole("dialog", { name: "Content filters" });
+    expect(within(filtersDialog).getAllByText("Content filters")).toHaveLength(1);
+    expect(within(filtersDialog).getByRole("button", { name: "Reset" })).toBeTruthy();
+
+    fireEvent.click(filesButton);
+    const filesDialog = screen.getByRole("dialog", { name: "File Tracker" });
+    expect(within(filesDialog).getAllByText("File Tracker")).toHaveLength(1);
+  });
 });
