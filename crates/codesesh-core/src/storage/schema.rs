@@ -127,7 +127,7 @@ fn migrate(
         }
         // A full table migration drops the indexes installed by this patch and resets derived flags.
         db.execute(
-            "DELETE FROM cache_meta WHERE key IN ('covering_read_indexes_v1','visible_sessions_index_v1','unmatched_pricing_meta_index_v1','unmatched_pricing_meta_v1','unmatched_pricing_meta_v1_cursor','message_locator_v1','unpriced_bucket_index_v1','pricing_flags_v1','pricing_flags_v1_cursor','source_fingerprints_v1')",
+            "DELETE FROM cache_meta WHERE key IN ('covering_read_indexes_v1','visible_sessions_index_v1','unmatched_pricing_meta_index_v1','unmatched_pricing_meta_v1','unmatched_pricing_meta_v1_cursor','message_locator_v1','unpriced_bucket_index_v1','model_usage_bucket_index_v1','pricing_flags_v1','pricing_flags_v1_cursor','source_fingerprints_v1')",
             [],
         )?;
         super::search_text::reset_index(db)?;

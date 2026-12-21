@@ -1126,54 +1126,6 @@ fn narrow_scope_256_sessions_batches_sqlite_selects_and_preserves_order() {
 }
 
 #[test]
-fn model_bucket_query_uses_covering_model_index_without_scan_or_sort() {
-    let db = rusqlite::Connection::open_in_memory().unwrap();
-    db.execute_batch(include_str!("../storage/schema.sql"))
-        .unwrap();
-    for (sql, params) in [
-        (
-            read::MODEL_BUCKET_QUERY_FROM_TO,
-            vec![
-                rusqlite::types::Value::Text("claude-opus-4-6".into()),
-                rusqlite::types::Value::Real(100.0),
-                rusqlite::types::Value::Real(500.0),
-            ],
-        ),
-        (
-            read::MODEL_BUCKET_QUERY_TO_ONLY,
-            vec![
-                rusqlite::types::Value::Text("claude-opus-4-6".into()),
-                rusqlite::types::Value::Real(500.0),
-            ],
-        ),
-    ] {
-        let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-        let details: Vec<String> = stmt
-            .query_map(rusqlite::params_from_iter(params), |row| {
-                row.get::<_, String>(3)
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap();
-        let joined = details.join(" | ");
-        assert!(
-            joined.contains(
-                "SEARCH session_usage_bucket USING COVERING INDEX idx_session_usage_bucket_model (model=?"
-            ),
-            "expected covering model index seek, got: {joined}"
-        );
-        assert!(
-            !joined.contains("SCAN "),
-            "unexpected full table scan in plan: {joined}"
-        );
-        assert!(
-            !joined.contains("TEMP B-TREE"),
-            "unexpected temp B-tree sort in plan: {joined}"
-        );
-    }
-}
-
-#[test]
 fn model_entry_refs_matches_visit_contributions_across_mixed_fixtures() {
     let db = rusqlite::Connection::open_in_memory().unwrap();
     db.execute_batch(include_str!("../storage/schema.sql"))

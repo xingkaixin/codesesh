@@ -6,6 +6,7 @@ use rusqlite::{Connection, types::Value};
 pub struct Filters {
     pub clauses: Vec<String>,
     pub params: Vec<Value>,
+    pub has_dynamic_sql: bool,
 }
 impl Filters {
     pub fn text(&mut self, clause: &str, value: &str) {
@@ -76,6 +77,7 @@ impl FilterParts {
     pub fn into_filters(mut self) -> Filters {
         self.session_cheap.clauses.extend(self.extra.clauses);
         self.session_cheap.params.extend(self.extra.params);
+        self.session_cheap.has_dynamic_sql |= self.extra.has_dynamic_sql;
         self.session_cheap
     }
 }
@@ -178,6 +180,7 @@ pub fn build_parts(
             parts.session_cheap.clauses.push(format!(
                 "(s.source_node_id,s.agent_name,s.session_id) IN (VALUES {placeholders})"
             ));
+            parts.session_cheap.has_dynamic_sql = true;
         } else {
             let encoded = analytics::encode_references(references.iter());
             parts

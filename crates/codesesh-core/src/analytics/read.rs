@@ -894,12 +894,12 @@ fn read_model_session_node(
     })
 }
 
-pub(crate) const MODEL_BUCKET_QUERY_FROM_TO: &str = "SELECT source_node_id,agent_name,session_id,input_tokens,output_tokens,reasoning_tokens \
+const MODEL_BUCKET_QUERY_FROM_TO: &str = "SELECT source_node_id,agent_name,session_id,input_tokens,output_tokens,reasoning_tokens \
      FROM session_usage_bucket \
      WHERE model=? AND model<>'' AND bucket_start>=? AND bucket_start<=? \
        AND (input_tokens+output_tokens+reasoning_tokens)>0";
 
-pub(crate) const MODEL_BUCKET_QUERY_TO_ONLY: &str = "SELECT source_node_id,agent_name,session_id,input_tokens,output_tokens,reasoning_tokens \
+const MODEL_BUCKET_QUERY_TO_ONLY: &str = "SELECT source_node_id,agent_name,session_id,input_tokens,output_tokens,reasoning_tokens \
      FROM session_usage_bucket \
      WHERE model=? AND model<>'' AND bucket_start<=? \
        AND (input_tokens+output_tokens+reasoning_tokens)>0";

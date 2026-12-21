@@ -40,27 +40,49 @@ enum MessageRowidBounds {
     Range(i64, i64),
 }
 
+fn with_session_cheap_stmt<T>(
+    connection: &Connection,
+    sql: &str,
+    dynamic_sql: bool,
+    run: impl FnOnce(&mut rusqlite::Statement<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    if dynamic_sql {
+        let mut stmt = connection.prepare(sql)?;
+        run(&mut stmt)
+    } else {
+        let mut stmt = connection.prepare_cached(sql)?;
+        run(&mut stmt)
+    }
+}
+
 impl EligibleSessions {
     fn load(connection: &Connection, parts: &sql::FilterParts) -> Result<Self> {
         let sql = format!(
             "SELECT s.rowid, s.activity_time FROM sessions s WHERE s.publication_id IS NULL {}",
             parts.session_cheap.where_sql()
         );
-        let mut stmt = connection.prepare_cached(&sql)?;
-        let mut rows = stmt.query(params_from_iter(parts.session_cheap.params.iter()))?;
-        let mut pairs: Vec<(i64, f64)> = Vec::new();
-        let mut max_rowid: i64 = 0;
-        let mut non_negative = true;
-        while let Some(row) = rows.next()? {
-            let rowid: i64 = row.get(0)?;
-            let time: f64 = row.get(1)?;
-            if rowid < 0 {
-                non_negative = false;
-            } else if rowid > max_rowid {
-                max_rowid = rowid;
-            }
-            pairs.push((rowid, time));
-        }
+        let (pairs, max_rowid, non_negative) = with_session_cheap_stmt(
+            connection,
+            &sql,
+            parts.session_cheap.has_dynamic_sql,
+            |stmt| {
+                let mut rows = stmt.query(params_from_iter(parts.session_cheap.params.iter()))?;
+                let mut pairs: Vec<(i64, f64)> = Vec::new();
+                let mut max_rowid: i64 = 0;
+                let mut non_negative = true;
+                while let Some(row) = rows.next()? {
+                    let rowid: i64 = row.get(0)?;
+                    let time: f64 = row.get(1)?;
+                    if rowid < 0 {
+                        non_negative = false;
+                    } else if rowid > max_rowid {
+                        max_rowid = rowid;
+                    }
+                    pairs.push((rowid, time));
+                }
+                Ok((pairs, max_rowid, non_negative))
+            },
+        )?;
         let index = if non_negative && (max_rowid as usize) < DENSE_ROWID_LIMIT {
             let mut activity = vec![f64::NAN; max_rowid as usize + 1];
             for &(rowid, time) in &pairs {
@@ -117,11 +139,16 @@ impl EligibleSessions {
              WHERE s.publication_id IS NULL {}",
             parts.session_cheap.where_sql()
         );
-        let mut stmt = connection.prepare_cached(&sql)?;
-        let (min_r, max_r): (Option<i64>, Option<i64>) = stmt
-            .query_row(params_from_iter(parts.session_cheap.params.iter()), |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
+        let (min_r, max_r): (Option<i64>, Option<i64>) = with_session_cheap_stmt(
+            connection,
+            &sql,
+            parts.session_cheap.has_dynamic_sql,
+            |stmt| {
+                stmt.query_row(params_from_iter(parts.session_cheap.params.iter()), |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+            },
+        )?;
         Ok(match (min_r, max_r) {
             (Some(lo), Some(hi)) if lo <= hi => MessageRowidBounds::Range(lo, hi),
             _ => MessageRowidBounds::Empty,
