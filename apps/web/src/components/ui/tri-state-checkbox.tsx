@@ -41,12 +41,12 @@ export function TriStateCheckbox({
           playSound(state === "unchecked" ? "toggle.on" : "toggle.off");
           onToggle();
         }}
-        className="absolute inset-0 z-10 size-full cursor-pointer opacity-0"
+        className="peer absolute inset-0 z-10 size-full cursor-pointer opacity-0"
       />
       <span
         aria-hidden="true"
         className={cn(
-          "flex size-full items-center justify-center rounded-[4px] border",
+          "flex size-full items-center justify-center rounded-[4px] border peer-focus-visible:shadow-[0_0_0_2px_var(--console-surface)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--focus-ring)]",
           state === "unchecked"
             ? "border-[var(--console-border-strong)] bg-transparent text-transparent"
             : "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-fg)]",

@@ -137,4 +137,21 @@ describe("SessionFilterPanel", () => {
     act(() => result.current.actions.resetAll());
     expect(deriveSelectedFilters(toc, result.current.state.excluded)).toEqual(toc.filterIds);
   });
+
+  it("renders peer focus ring classes on content, parent tool, and per-tool checkboxes", () => {
+    render(<Harness />);
+
+    for (const name of ["Your messages", "All tools", "Bash"]) {
+      const input = checkbox(name);
+      expect(input.className).toContain("peer");
+      const indicator = input.nextElementSibling;
+      expect(indicator).toBeInstanceOf(HTMLElement);
+      expect(indicator?.className).toContain("peer-focus-visible:outline-2");
+      expect(indicator?.className).toContain("peer-focus-visible:outline-offset-2");
+      expect(indicator?.className).toContain("peer-focus-visible:outline-[var(--focus-ring)]");
+      expect(indicator?.className).toContain(
+        "peer-focus-visible:shadow-[0_0_0_2px_var(--console-surface)]",
+      );
+    }
+  });
 });
