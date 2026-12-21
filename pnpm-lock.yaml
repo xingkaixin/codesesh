@@ -312,6 +312,9 @@ importers:
       '@codesesh/contract':
         specifier: workspace:*
         version: link:../../packages/contract
+      '@codesesh/sound':
+        specifier: workspace:*
+        version: link:../../packages/sound
       '@tailwindcss/vite':
         specifier: 'catalog:'
         version: 4.3.5(vite@8.4.3(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
@@ -364,6 +367,9 @@ importers:
       '@codesesh/contract':
         specifier: workspace:*
         version: link:../../packages/contract
+      '@codesesh/sound':
+        specifier: workspace:*
+        version: link:../../packages/sound
       '@hugeicons/core-free-icons':
         specifier: 'catalog:'
         version: 4.5.0
@@ -412,6 +418,18 @@ importers:
       tsup:
         specifier: 'catalog:'
         version: 9.0.0(@typescript/typescript6@6.0.2)(jiti@2.7.0)(postcss@8.5.33)(yaml@2.9.1)
+      typescript:
+        specifier: 'catalog:'
+        version: '@typescript/typescript6@6.0.2'
+
+  packages/sound:
+    devDependencies:
+      '@typescript/native':
+        specifier: 'catalog:'
+        version: typescript@7.0.2
+      happy-dom:
+        specifier: ^21.0.4
+        version: 21.0.4
       typescript:
         specifier: 'catalog:'
         version: '@typescript/typescript6@6.0.2'
