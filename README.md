@@ -318,7 +318,7 @@ Pass `--no-cache` to scan local agent sources into an ephemeral cache without wr
 
 ### CLI options reference (default command)
 
-These flags and defaults apply when running `codesesh` without a subcommand (`search` and `show` define their own defaults and `--json` output shapes as shown above; `mcp` communicates over stdio JSON-RPC):
+These flags and defaults apply when running `codesesh` without a subcommand (`search`, `show`, and `usage` define their own defaults and `--json` output shapes as shown above; `mcp` communicates over stdio JSON-RPC):
 
 | Flag | Alias | Default | Description |
 |------|-------|---------|-------------|

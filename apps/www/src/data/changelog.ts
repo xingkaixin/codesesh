@@ -101,6 +101,37 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.6.0",
+        date: "2026-12-21",
+        title: "Terminal usage reports, sharper agent replay, faster queries, and WCAG 2.2 polish",
+        summary:
+          "CodeSesh 1.6.0 adds a read-only codesesh usage CLI command for terminal token and cost tables, improves transcript fidelity across seven coding agents, speeds up search, scanning, model breakdowns, and Hub delta sync, adds memory and quota bounds against oversized archives or uploads, and refines the Web UI with calmer layouts, optional tactile audio, and stronger WCAG 2.2 accessibility.",
+        direction:
+          "Keep local coding history accurate across every supported agent, fast as archives grow, safe against malformed inputs, and comfortable to navigate from both the terminal and the browser.",
+        highlights: [
+          {
+            title: "Daily, weekly, monthly, and session usage from the terminal",
+            description:
+              "Run codesesh usage directly from your shell to print formatted token and cost tables or machine-readable JSON with optional per-model breakdowns, timezone selection, and agent or project filters that match the Web Dashboard without starting the server.",
+          },
+          {
+            title: "More complete transcripts across seven coding agents",
+            description:
+              "Codex reconciles async tools, background PTYs, and multi-agent messages; Antigravity captures planner reasoning and error notices; Grok links subagents and fixes rewind stats; Pi handles context edits, reasoning, images, and codemode; OpenCode V2 reads session parts; DeepChat resolves cached images and subagents; and T3 prompt wrappers and synthetic zero-token records are cleaned up.",
+          },
+          {
+            title: "Faster search, scanning, model drill-downs, and safer sync",
+            description:
+              "Full-text, CJK, and model-filtered queries avoid redundant scans, Codex and Claude Code parse and scan in parallel, Hub commits deltas incrementally without re-reading unchanged history, and bounded Zstd decompression plus Hub upload quotas protect local memory and disk.",
+          },
+          {
+            title: "Cleaner panels, tactile feedback, and WCAG 2.2 accessibility",
+            description:
+              "Pricing, Nodes, Search, and Session panels cut visual clutter alongside flip-aware menus, tactile illustrations, and toggleable Web Audio feedback. Light-mode contrast meets WCAG AA, focus rings stay consistent, mobile dock trays trap focus properly, and single-key shortcuts can be toggled in preferences.",
+          },
+        ],
+      },
+      {
         version: "1.5.5",
         date: "2026-12-11",
         title: "CLI queries, local MCP server, instant command palette, and sharper workspaces",
@@ -1253,6 +1284,37 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.6.0",
+        date: "2026-12-21",
+        title: "命令行用量报表、七款 Agent 解析增强、检索与同步提速及无障碍升级",
+        summary:
+          "CodeSesh 1.6.0 新增只读的 codesesh usage 命令行用量报表，全面补强七款主流 Agent 的工具、推理、图片与子会话还原，显著加快全文搜索、批量扫描、模型维度筛选与 Hub 增量同步，为压缩日志与同步分片加上内存和容量保护边界，并从界面层级、触感音效到 WCAG 2.2 无障碍细节打磨了 Web 控制台与产品站。",
+        direction:
+          "让本地编码历史在更多 Agent 上还原更完整，在历史规模扩大后依然响应轻快、安全可靠，同时无论在终端还是浏览器里都顺手易用。",
+        highlights: [
+          {
+            title: "在终端直接查看日/周/月与单会话用量报表",
+            description:
+              "无需启动 Web 服务，直接运行 codesesh usage 即可输出与首页总览同口径的 Token 和费用表格或 JSON，支持按模型展开明细、指定时区以及按 Agent、项目和时间段筛选。",
+          },
+          {
+            title: "七款 Agent 的对话与工具细节更完整、更干净",
+            description:
+              "补齐 Codex 异步工具/后台终端与多 Agent 同级消息、Antigravity 规划推理与报错、Grok 子会话与回退统计、Pi 上下文编辑/图片/codemode、OpenCode V2 分片正文以及 DeepChat 图片与子会话关联，同时剥离 T3 包装标签并避免合成空记录误报未匹配定价。",
+          },
+          {
+            title: "搜索、扫描与模型统计更快，解压与同步更稳",
+            description:
+              "全文与中文检索减少重复扫描，模型筛选与下钻走专用索引，Codex 和 Claude Code 支持并行批扫描，Hub 增量同步不再反复读回历史消息；同时为 Zstd 流式解压与 Hub 快照分片设置明确上限，防止异常文件耗尽内存或磁盘。",
+          },
+          {
+            title: "界面更清爽，补齐轻触反馈与 WCAG 2.2 无障碍支持",
+            description:
+              "精简定价、节点、搜索与会话面板的嵌套边框，优化菜单避让和空状态微动效，并加入可随时关闭的轻量交互音效；浅色模式文字对比度达 WCAG AA 标准，统一高对比焦点环与移动端托盘焦点管理，并支持在偏好中开关单键快捷键。",
+          },
+        ],
+      },
+      {
         version: "1.5.5",
         date: "2026-12-11",
         title: "只读 CLI 查询、本地 MCP 服务、悬浮即时命令面板与更利落的界面",
@@ -2378,6 +2440,37 @@ export const changelogCopy = {
       itemsOne: "{count} 件",
     },
     releases: [
+      {
+        version: "1.6.0",
+        date: "2026-12-21",
+        title: "CLI 利用量レポート、7 エージェントの解析強化、高速化と WCAG 2.2 対応",
+        summary:
+          "CodeSesh 1.6.0 では、ターミナルからトークンとコストを集計できる codesesh usage コマンドを追加し、7 つのエージェントでツール・推論・画像・サブセッションの再現精度を引き上げました。検索や並列スキャン、モデル別集計、Hub の差分同期を高速化しつつ展開・アップロード量の上限保護を導入し、Web UI も整理されたレイアウトと WCAG 2.2 準拠のアクセシビリティへ磨き上げています。",
+        direction:
+          "履歴が増えても軽快かつ安全に扱え、どのエージェントのセッションも細部まで正確に振り返れる環境を、ターミナルとブラウザの両面から育てていきます。",
+        highlights: [
+          {
+            title: "ターミナルで日次・週次・月次・セッション別の利用量を確認",
+            description:
+              "サーバーを起動せずに codesesh usage で Web ダッシュボードと同じ基準のトークン・コスト表や JSON を出力できます。モデル別の内訳表示、タイムゾーン指定、エージェント・プロジェクト・期間での絞り込みにも対応しました。",
+          },
+          {
+            title: "7 つのコーディングエージェントで履歴の再現性を向上",
+            description:
+              "Codex の非同期ツールやバックグラウンド PTY・マルチエージェント発言、Antigravity の推論とエラー通知、Grok のサブエージェント紐付けと巻き戻し統計、Pi の文脈編集・画像・codemode、OpenCode V2 のパート本文、DeepChat の画像と子セッションに対応し、T3 ラッパーや合成ゼロ使用量の誤計上も整理しました。",
+          },
+          {
+            title: "検索・スキャン・モデル絞り込みを高速化し、同期と展開を保護",
+            description:
+              "全文・日本語検索の重複走査を省き、モデル別インデックスと並列バッチスキャン、Hub の差分コミットで応答を軽快にしました。Zstd のストリーミング展開や Hub 受信チャンクには明確な上限を設け、異常データによるメモリ・ディスク圧迫を防ぎます。",
+          },
+          {
+            title: "見通しのよいレイアウト、控えめな効果音、WCAG 2.2 アクセシビリティ",
+            description:
+              "料金・ノード・検索・セッション各パネルの枠線を整理し、メニューの自動反転や空状態モーション、オン/オフ可能な Web Audio 効果音を追加しました。ライトモードのコントラストを WCAG AA へ調整し、一貫したフォーカスリング、モバイルトレイのフォーカストラップ、単一キーショートカットの切り替えにも対応しています。",
+          },
+        ],
+      },
       {
         version: "1.5.5",
         date: "2026-12-11",

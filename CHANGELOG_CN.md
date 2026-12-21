@@ -1,5 +1,62 @@
 # Changelog
 
+## [1.6.0] - 2026-12-21
+
+本版新增 `codesesh usage` CLI 用量报表命令，全面补强 Codex、Antigravity、Grok、Pi、OpenCode V2、DeepChat 与 Claude Code 七款 Agent 的历史解析，从扫描解析、FTS/CJK 搜索、模型统计到 Hub 增量提交与 HTTP 状态读取全链路提速，加固 Zstd 解压与 Hub 上传配额边界，并为 Web 界面与产品站带来更清爽的布局、微动效图标、轻量 Web Audio 触感音效及 WCAG 2.2 无障碍升级。（#1005–#1027、#1029–#1030、#1032–#1039、#1042、#1044–#1048）
+
+### 功能
+
+- 新增 `codesesh usage` CLI 子命令（支持 `daily`、`weekly`、`monthly` 与 `session` 四种视图），输出对齐的终端表格或 `--json` 数据，支持 `--breakdown` 分模型明细、`--timezone`、`--agent`、`--cwd`、`--limit` 与 `--days`/`--from`/`--to` 时间过滤，底层复用 `codesesh-core` 统计逻辑，与 Web Dashboard 口径一致。（#1046）
+- 增强 Codex 解析：将 `event_msg.item_completed` 工具事件（`CommandExecution`、`FileChange`、`McpToolCall`、`ImageView`、`Extension`、`SubAgentActivity` 与 `CollabAgentToolCall`）与 V8 `exec` 占位、后台 PTY PID 池及异步 `cell_id`/`wait` 作用域原地对齐，并提取明文多 Agent 同级消息而不重复计入父会话 Token/费用（`rust-parser-v12`）。（#1010）
+- 增强 Antigravity 解析：提取规划推理（step 15）、自动通知（step 101）与 API 错误提示（step 17），将 `pending`（1）映射为 `running`、`canceled`（6）映射为 `error`，拦截 Go 零值摘要时间，并在 Agent 目录与文档中标记支持推理展示（`rust-parser-v14` -> `rust-parser-v15`）。（#1006）
+- 为 Web 应用与产品站新增零资源依赖的 Web Audio 交互音效系统（`@codesesh/sound`），默认开启，在偏好设置与产品站顶栏提供持久化开关，并自动遵循 `prefers-reduced-motion`。（#1036、#1039）
+- 优化 Web 界面与产品站的交互细节和视觉层级：抽屉头部吸顶并带滚动分隔线、自动避让视口边界的 `PopupMenu` 与 `SessionTreeSidebar`、区分用户 Toast 与系统提示、`Popconfirm` 轻量确认、分层 `EmptyState` 与可折叠错误详情；精简定价、节点、搜索与会话详情面板的嵌套边框，在空状态、搜索快捷贴纸与产品站区块加入微动效图标，并移除多余的每日 Token 缓存筛选项。（#1011、#1012、#1019、#1020）
+
+### 无障碍
+
+- 在 Web 偏好设置与快捷键帮助弹窗（`ShortcutHelpDialog`）中新增持久化的**单键快捷键**开关（开启/关闭），满足 WCAG 2.2 SC 2.1.4 字符键快捷键要求。（#1044）
+- 抽离基于 Base UI 的共享 `MobileDockTray` 对话框组件（`modal="trap-focus"`）统一包裹五个移动端底部托盘（项目、快捷导航、收藏、筛选、文件），避免托盘重叠并满足 WCAG 2.2 焦点顺序与 ARIA 命名要求。（#1048）
+- 更新 `apps/web` 与 `apps/www` 的浅色模式共享 CSS Token 以满足 WCAG 2.2 AA（>= 4.5:1）对比度，引入高对比 `--focus-ring` 与通用焦点样式工具（含 `TriStateCheckbox`），并使侧边栏、页脚与产品站导览标签的可访问名称与可见文本一致。（#1030、#1033、#1035、#1047）
+
+### 修复
+
+- OpenCode V2 支持读取 `session_part` 表（兼容回退至旧库的 `session_message.data.content`）并纳入 V2 指纹，跳过 `model-switched` 记录以避免将原始 JSON 渲染为助手消息，同时过滤仅来自 `api/t3-code` 的系统指令提示（`rust-parser-v9`）。（#1005、#1009）
+- 修复 Pi 活跃分支 `context_edit` 删除与内容替换，将 `usage.reasoning` 从输出 Token 中拆分避免重复计费，将用户与工具结果中的图片保留为 `MessagePart::Image`，把 `codemode` 嵌套调用展开为结构化工具记录，保留未裁剪错误正文并跳过零用量计价（`rust-parser-v10`）。（#1007）
+- Grok 在全量与增量扫描中从父会话 `subagent_spawned` 事件反向关联子会话（含父会话删除后重解析），归一化 `x_search` / `web_search` 工具名与标题，按回退后存活记录计算会话摘要统计，忽略无 `summary.json` 的孤立 `updates.jsonl`，并在缺失毫秒时间戳时回退微秒时间戳（`rust-parser-v13`）。（#1008）
+- 在 Antigravity、Grok、Claude Code 与 OpenCode V2 中统一剥离 T3 Code 提示词包装标签（`<t3_code_instructions>`、`<runtime_info>`、`<user_request>`）；Claude Code 跳过 `<synthetic>` 与全零用量的误报计价（`rust-parser-v7`）；DeepChat 安全解析 `imgcache://` 本地图片并纳入文件监听/指纹，同时通过 `live_delegations` 关联子 Agent 会话（`rust-parser-v7`）。（#1009）
+
+### 性能
+
+- 在 `session_usage_bucket` 上新增部分覆盖索引 `idx_session_usage_bucket_model`，以定向模型查询和按需根会话汇总替代全表扫描，显著加速 `model:` 搜索与总览模型下钻；窄范围 SQLite 统计查询改为分块 `VALUES` 批处理。（#1023、#1045）
+- 消除 `search/cjk.rs` 中重复的全量历史 FTS5 扫描，新增高频前缀自适应直接扫描路径与窄时间窗口 rowid 边界，并为会话内查找启用 UTF-8 / CJK 字节预过滤。（#1013）
+- 将 Codex 与 Claude Code 解析改为单遍强类型反序列化并快速跳过内部记录，通过有界工作池并行化多文件批扫描与扫描后投影，并减少智能标签和文件活动统计热路径的内存分配。（#1014）
+- 为 Hub `SnapshotCommit` 新增 `O(Δ)` 增量提交路径（`Cache::write_delta_session` 与 `reprice_delta_tail`），零 DOM 流式写出 JSON 与游标链哈希，并将 Worker 上传的鉴权、认领与写入合并为单次 SQLite 写入线程往返并配合有界并发许可。（#1015）
+- 将 HTTP 层同步 SQLite `StateStore` 读取迁移至 `tokio::task::spawn_blocking`，并稳定 Web 侧边栏回调与 memo 依赖以减少无效重渲染。（#1021、#1034）
+
+### 安全
+
+- 在 DSH 与 Codex 解析器中强制使用有界流式 Zstd 解压（单帧上限 `64 MiB`、单会话上限 `256 MiB`）与单行 JSONL 字节上限，防范解压炸弹耗尽内存。（#1029）
+- 在 Hub 接收路径中为快照分片存储和提交分配加入明确的单分片（解码后 `256 KiB`）、单次传输与单节点配额上限。（#1032）
+
+### 重构
+
+- 将 Rust Agent 公共逻辑收敛至 `agents/parallel.rs`、`agents/jsonl.rs` 与 `agents/message_text.rs`；统一使用 `getSessionReferenceKey` 作为会话键；将 `SearchControls` 迁移至 React 19 `ref` prop；清理已无引用的契约、Rust 与 Web UI 代码。（#1022、#1024–#1027、#1037、#1038、#1042）
+
+### 构建
+
+- 更新 Rust、pnpm、npm 与 GitHub Actions 依赖：升级 `rusqlite` 至 0.44.0、`walkdir` 至 3.1、`pnpm` 至 12.29.0、`astro` 至 7.5.1、`vite` 至 8.4.3、`@tanstack/react-query` 至 5.108.7、`@hugeicons/core-free-icons` 至 4.5.0、`oxlint` 至 1.98.0、`oxfmt` 至 0.83.0、`playwright` 至 1.66.0、`eslint` 至 10.17.0、`typescript-eslint` 至 8.76.0、`jdx/mr-boxington-action` 至 v1.10.1 与 `softprops/action-gh-release` 至 v3.0.6。（#1016）
+- 精简 CI 中 macOS runner，仅保留平台相关 Rust 检查，Release 工作流继续负责全部四个原生目标的完整构建、安装验收与校验。（#1017）
+
+### 文档
+
+- 优化产品站英/中/日三语指南的 SEO 元数据，收敛 `session-history` 总览页以减少关键词同类竞争，并在单 Agent 指南顶部补充紧凑速查块与转化埋点。（#1018）
+- 在 `README.md`、`README_CN.md`、`crates/codesesh-cli/README.md`、`docs/architecture.md` 与 `docs/product.md` 中同步 `codesesh usage` 用法说明。（#1046）
+
+### 兼容性
+
+- `cache.db` 保持 schema 42，启动时原地创建 `idx_session_usage_bucket_model` 索引，无需重建数据表或重新扫描历史。（#1045）
+- 已缓存的 Antigravity（`rust-parser-v15`）、Grok（`rust-parser-v13`）、Codex（`rust-parser-v12`）、Pi（`rust-parser-v10`）、OpenCode（`rust-parser-v9`）、Claude Code（`rust-parser-v7`）与 DeepChat（`rust-parser-v7`）会话将在刷新时自动重新解析以应用新版解析器。（#1005–#1010）
+
 ## [1.5.5] - 2026-12-11
 
 本版新增只读 CLI 查询命令（`codesesh search`、`codesesh show`）与本地 stdio MCP 服务（`codesesh mcp`），将 Web 界面全局搜索升级为悬浮即时命令面板，在首页总览补充「最近会话」与「工作类型」分布卡片，将会话详情顶部统计压缩为紧凑信息条并全面优化文本溢出体验；同时限制了 SQLite WAL 文件残留体积、补齐 Hub/Worker 状态 `--json` 输出，并减少了项目识别阶段多余的 `git` 子进程调用。（#983、#985–#992、#994–#1003）
