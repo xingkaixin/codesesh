@@ -84,4 +84,32 @@ describe("SessionTagsDialog", () => {
     await waitFor(() => expect(screen.getByText("State database unavailable")).toBeTruthy());
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it("rejects built-in smart tag names", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+
+    renderWithQueryClient(
+      <SessionTagsDialog
+        target={{
+          agentKey: "codex",
+          sessionId: "session-3",
+          title: "Smart tag check",
+          customTags: [],
+        }}
+        availableTags={[]}
+        onClose={onClose}
+        onSave={onSave}
+      />,
+    );
+
+    const input = screen.getByRole("textbox", { name: "Add tag" });
+    fireEvent.change(input, { target: { value: "Bugfix" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(
+      screen.getByText("Built-in smart tag names cannot be used as custom tags."),
+    ).toBeTruthy();
+    expect(onSave).not.toHaveBeenCalled();
+  });
 });

@@ -2991,15 +2991,14 @@ async fn custom_tags_endpoints_search_and_etag_invalidation() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["tags"], json!(["remote-tag"]));
 
-    // GET /api/tags returns distinct tags with session counts.
+    // GET /api/tags returns distinct tags scoped to live snapshot sessions (excluding orphans).
     let (status, body) = request(&app, Method::GET, "/api/tags", &[], "").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body["tags"],
         json!([
             {"tag": "jira-482", "count": 2},
-            {"tag": "acme", "count": 1},
-            {"tag": "remote-tag", "count": 1}
+            {"tag": "acme", "count": 1}
         ])
     );
 
@@ -3087,6 +3086,81 @@ async fn custom_tags_endpoints_search_and_etag_invalidation() {
     let (status, body) = request(&app, Method::GET, "/api/search?tag=acme", &[], "").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body["results"].as_array().unwrap().is_empty());
+
+    // Reject SmartTag collisions and commas via HTTP API.
+    let json_headers = [("content-type", "application/json")];
+    let (status, _) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/session-tags/codex/{id1}"),
+        &json_headers,
+        r#"{"tags":["bugfix"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/session-tags/codex/{id1}"),
+        &json_headers,
+        r#"{"tags":["foo,bar"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Orphan tags on non-existent sessions must not inflate GET /api/tags counts,
+    // and unavailable bookmarks must still expose their stored custom_tags.
+    let (status, _) = request(
+        &app,
+        Method::PUT,
+        "/api/session-tags/codex/missing-session",
+        &json_headers,
+        r#"{"tags":["orphan-only","jira-482"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = request(&app, Method::GET, "/api/tags", &[], "").await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = body["tags"].as_array().unwrap();
+    assert_eq!(listed, &vec![json!({"tag": "jira-482", "count": 2})]);
+
+    // Scoping GET /api/tags to a non-matching sourceNodeId returns empty.
+    let (status, body) = request(
+        &app,
+        Method::GET,
+        "/api/tags?sourceNodeId=remote-other",
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["tags"].as_array().unwrap().is_empty());
+
+    let (status, _) = request(
+        &app,
+        Method::PUT,
+        "/api/bookmarks",
+        &json_headers,
+        r#"{"agentKey":"codex","sessionId":"missing-session"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = request(&app, Method::GET, "/api/bookmarks", &[], "").await;
+    assert_eq!(status, StatusCode::OK);
+    let unavailable_bookmark = body["bookmarks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["reference"]["sessionId"] == "missing-session")
+        .unwrap();
+    assert_eq!(unavailable_bookmark["availability"], "session-unavailable");
+    assert_eq!(
+        unavailable_bookmark["custom_tags"],
+        json!(["orphan-only", "jira-482"])
+    );
 
     runtime.shutdown().await.unwrap();
 }

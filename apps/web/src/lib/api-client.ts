@@ -488,8 +488,13 @@ export function createApiClient(access: RemoteAccess) {
     );
   }
 
-  async function fetchCustomTags(options?: FetchOptions): Promise<{ tags: CustomTagSummary[] }> {
-    return fetchJson("/api/tags", options);
+  async function fetchCustomTags(
+    options?: FetchOptions & { sourceNodeId?: string },
+  ): Promise<{ tags: CustomTagSummary[] }> {
+    const params = new URLSearchParams();
+    if (options?.sourceNodeId) params.set("sourceNodeId", options.sourceNodeId);
+    const suffix = params.toString();
+    return fetchJson(suffix ? `/api/tags?${suffix}` : "/api/tags", options);
   }
 
   async function setSessionTags(

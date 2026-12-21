@@ -1230,4 +1230,36 @@ fn parse_query_accepts_custom_tags_alongside_smart_tags() {
     assert_eq!(parsed_long.text, too_long);
     assert!(!parsed_long.has_qualifiers);
     assert!(parsed_long.filters.custom_tags.is_empty());
+
+    let parsed_comma = parse_query("tag:foo,bar");
+    assert_eq!(parsed_comma.text, "tag:foo,bar");
+    assert!(!parsed_comma.has_qualifiers);
+    assert!(parsed_comma.filters.custom_tags.is_empty());
+}
+
+#[test]
+fn search_fails_closed_without_allowed_references_and_filters_when_provided() {
+    let db = database();
+    let one = SessionReference {
+        source_node_id: crate::model::local_source_node_id(),
+        agent_name: "codex".into(),
+        session_id: "one".into(),
+    };
+
+    // Without allowed_references, custom_tags fails closed instead of ignoring tag:.
+    let without_refs = execute(&db, "tag:jira-482 Rust", &SearchOptions::default()).unwrap();
+    assert!(without_refs.is_empty());
+
+    // With allowed_references, SQL filters to only matching sessions.
+    let with_refs = execute(
+        &db,
+        "tag:jira-482 Rust",
+        &SearchOptions {
+            allowed_references: Some(vec![one.clone()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(with_refs.len(), 1);
+    assert_eq!(with_refs[0].reference, one);
 }

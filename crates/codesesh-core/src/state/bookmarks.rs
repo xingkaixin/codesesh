@@ -62,6 +62,7 @@ pub fn materialize_bookmarks(
                 availability,
                 bookmark,
                 display_title: None,
+                custom_tags: None,
             };
             (bookmarked_at, BookmarkView::Unavailable(view))
         };

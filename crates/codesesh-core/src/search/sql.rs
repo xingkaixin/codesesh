@@ -181,6 +181,26 @@ pub fn build_parts(
             .extra
             .text("s.smart_tags_json LIKE ?", &format!("%\"{tag}\"%"));
     }
+    if let Some(allowed) = &options.allowed_references {
+        if allowed.is_empty() {
+            parts.impossible = true;
+            parts.session_cheap.clauses.push("0".into());
+        } else {
+            let refs_json = serde_json::to_string(
+                &allowed
+                    .iter()
+                    .map(|r| (&r.source_node_id, &r.agent_name, &r.session_id))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap_or_else(|_| "[]".into());
+            parts
+                .session_cheap
+                .text(&analytics::reference_condition("s"), &refs_json);
+        }
+    } else if !options.custom_tags.is_empty() {
+        parts.impossible = true;
+        parts.session_cheap.clauses.push("0".into());
+    }
     for tool in &options.tools {
         let tool = tool.trim().to_lowercase();
         if !tool.is_empty() {

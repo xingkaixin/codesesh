@@ -316,6 +316,9 @@ fn custom_tags_normalize_deduplicate_isolate_nodes_and_count() {
         Some(200)
     );
     assert_eq!(normalize_session_tag(&"a".repeat(201)), None);
+    assert_eq!(normalize_session_tag("foo,bar"), None);
+    assert_eq!(normalize_session_tag("bugfix"), None);
+    assert_eq!(normalize_session_tag("Testing"), None);
 
     let local = reference("s1");
     let mut remote = local.clone();
@@ -323,6 +326,8 @@ fn custom_tags_normalize_deduplicate_isolate_nodes_and_count() {
 
     assert!(state.set_session_tags(&local, &["   "]).is_err());
     assert!(state.set_session_tags(&local, &[&"x".repeat(201)]).is_err());
+    assert!(state.set_session_tags(&local, &["foo,bar"]).is_err());
+    assert!(state.set_session_tags(&local, &["bugfix"]).is_err());
 
     let local_tags = state
         .set_session_tags(&local, &[" Jira-482 ", "ACME", "jira-482"])

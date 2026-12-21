@@ -1,17 +1,17 @@
-use super::{State, decorate_wire, error, etag};
+use super::{State, decorate_wire, error, etag, params::Params};
 use axum::{
     Json,
     body::Bytes,
-    extract::{Path, State as AxumState},
+    extract::{Path, RawQuery, State as AxumState},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use codesesh_core::{
     model::SessionReference,
     state::{
-        BookmarkRecord, MAX_SESSION_TAG_LENGTH, StateStore, materialize_bookmarks,
-        normalize_session_alias, normalize_session_tag, normalize_session_tags,
-        parse_bookmark_import, parse_bookmark_reference,
+        BookmarkRecord, CustomTagSummary, MAX_SESSION_TAG_LENGTH, StateStore,
+        materialize_bookmarks, normalize_session_alias, normalize_session_tag,
+        normalize_session_tags, parse_bookmark_import, parse_bookmark_reference,
     },
     wire::BookmarkView,
 };
@@ -117,6 +117,10 @@ async fn materialize(state: &State, records: Vec<BookmarkRecord>) -> anyhow::Res
             BookmarkView::Available(view) => decorate_wire(&mut view.session, &aliases, &tags),
             BookmarkView::Unavailable(view) => {
                 view.display_title = aliases.get(&view.bookmark.reference).cloned();
+                view.custom_tags = tags
+                    .get(&view.bookmark.reference)
+                    .filter(|session_tags| !session_tags.is_empty())
+                    .cloned();
             }
         }
     }
@@ -261,11 +265,34 @@ pub async fn alias_delete(
         Err(_) => unavailable(true),
     }
 }
-pub async fn tags_list(AxumState(state): AxumState<Arc<State>>) -> Response {
-    match perform(&state, |s| s.list_tag_counts()).await {
-        Ok(tags) => Json(json!({"tags": tags, "storageAvailable": true})).into_response(),
-        Err(_) => tags_unavailable(),
+pub async fn tags_list(
+    AxumState(state): AxumState<Arc<State>>,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    if perform(&state, |_| Ok(())).await.is_err() {
+        return tags_unavailable();
     }
+    let params = Params::new(raw.as_deref());
+    let scope = state.scope(params.optional("sourceNodeId"));
+    let all_tags = state.tags().await;
+    let snapshot = state.runtime.snapshot();
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for head in snapshot.iter() {
+        if !super::matches_scope(head, &scope) {
+            continue;
+        }
+        if let Some(session_tags) = all_tags.get(&head.reference) {
+            for tag in session_tags {
+                *counts.entry(tag.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut tags: Vec<CustomTagSummary> = counts
+        .into_iter()
+        .map(|(tag, count)| CustomTagSummary { tag, count })
+        .collect();
+    tags.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.tag.cmp(&b.tag)));
+    Json(json!({"tags": tags, "storageAvailable": true})).into_response()
 }
 pub async fn tags_put(
     AxumState(state): AxumState<Arc<State>>,
@@ -293,7 +320,7 @@ pub async fn tags_put(
             return error(
                 StatusCode::BAD_REQUEST,
                 &format!(
-                    "Session tags must be non-empty and at most {MAX_SESSION_TAG_LENGTH} characters"
+                    "Session tags must be non-empty, at most {MAX_SESSION_TAG_LENGTH} characters, contain no commas, and not match built-in smart tags"
                 ),
             );
         }
@@ -318,7 +345,7 @@ pub async fn tags_delete(
         return error(
             StatusCode::BAD_REQUEST,
             &format!(
-                "Session tag must be non-empty and at most {MAX_SESSION_TAG_LENGTH} characters"
+                "Session tag must be non-empty, at most {MAX_SESSION_TAG_LENGTH} characters, contain no commas, and not match built-in smart tags"
             ),
         );
     };

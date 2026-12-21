@@ -5,6 +5,7 @@ import type { UnavailableBookmarkReason } from "./UnavailableBookmarkReason";
 export type UnavailableBookmarkView = {
   availability: UnavailableBookmarkReason;
   display_title?: string;
+  custom_tags?: Array<string>;
   reference: SessionReference;
   bookmarkedAt: number;
 };

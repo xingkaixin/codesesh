@@ -1,4 +1,4 @@
-import type { CustomTagSummary } from "@codesesh/contract";
+import { SMART_TAGS, type CustomTagSummary } from "@codesesh/contract";
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useCustomTags } from "../hooks/useCustomTags";
@@ -23,6 +23,7 @@ import { BusyButtonLabel } from "./ui/stable-button-label";
 
 export const MAX_CUSTOM_TAG_LENGTH = 200;
 const EMPTY_AVAILABLE_TAGS: CustomTagSummary[] = [];
+const RESERVED_SMART_TAGS = new Set<string>(SMART_TAGS);
 
 export interface SessionTagsTarget {
   sourceNodeId?: string;
@@ -105,13 +106,27 @@ function SessionTagsDialogState({
       .slice(0, 8);
   }, [availableTags, draft, tags]);
 
+  const validateTag = (normalized: string): string | null => {
+    if (normalized.length > MAX_CUSTOM_TAG_LENGTH) {
+      return "Tag must be 200 characters or fewer.";
+    }
+    if (normalized.includes(",")) {
+      return "Tags cannot contain commas.";
+    }
+    if (RESERVED_SMART_TAGS.has(normalized)) {
+      return "Built-in smart tag names cannot be used as custom tags.";
+    }
+    return null;
+  };
+
   const addTag = (raw: string): boolean => {
     const normalized = normalizeTag(raw);
     if (!normalized) return false;
-    if (normalized.length > MAX_CUSTOM_TAG_LENGTH) {
+    const validationError = validateTag(normalized);
+    if (validationError) {
       setSubmission({
         status: "failed",
-        message: "Tag must be 200 characters or fewer.",
+        message: validationError,
       });
       return false;
     }
@@ -129,12 +144,15 @@ function SessionTagsDialogState({
   const saveTags = async () => {
     if (!target || activeRequest.current) return;
     const pending = normalizeTag(draft);
-    if (pending.length > MAX_CUSTOM_TAG_LENGTH) {
-      setSubmission({
-        status: "failed",
-        message: "Tag must be 200 characters or fewer.",
-      });
-      return;
+    if (pending) {
+      const validationError = validateTag(pending);
+      if (validationError) {
+        setSubmission({
+          status: "failed",
+          message: validationError,
+        });
+        return;
+      }
     }
     const nextTags = pending && !tags.includes(pending) ? [...tags, pending] : tags;
 

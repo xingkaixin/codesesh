@@ -45,14 +45,15 @@ pub async fn search(
     let mut smart_tags = Vec::new();
     let mut custom_tags = Vec::new();
     for raw_tag in params.values(&["tag", "tags", "signal"]) {
-        if let Some(normalized) = normalize_session_tag(&raw_tag) {
-            if SmartTag::parse(&normalized).is_some() {
-                if !smart_tags.contains(&normalized) {
-                    smart_tags.push(normalized);
-                }
-            } else if !custom_tags.contains(&normalized) {
-                custom_tags.push(normalized);
+        let lower = raw_tag.trim().to_lowercase();
+        if SmartTag::parse(&lower).is_some() {
+            if !smart_tags.contains(&lower) {
+                smart_tags.push(lower);
             }
+        } else if let Some(normalized) = normalize_session_tag(&raw_tag)
+            && !custom_tags.contains(&normalized)
+        {
+            custom_tags.push(normalized);
         }
     }
     let options = SearchOptions {
@@ -152,10 +153,10 @@ pub async fn search(
                     .collect()
             };
             let mut search_options = options.clone();
-            if uses_sql_search && custom_tag_matches.is_some() {
-                search_options.limit = Some(10_000);
-            }
-            let mut ranked = if uses_sql_search {
+            search_options.allowed_references = custom_tag_matches
+                .as_ref()
+                .map(|allowed| allowed.iter().cloned().collect());
+            let ranked = if uses_sql_search {
                 search::execute_with_snapshot(conn, &query, &search_options, &[])?
             } else {
                 let snapshot = scoped
@@ -169,9 +170,6 @@ pub async fn search(
                     .collect::<Vec<_>>();
                 search::execute_with_snapshot(conn, &query, &search_options, &snapshot)?
             };
-            if let Some(ref allowed) = custom_tag_matches {
-                ranked.retain(|r| allowed.contains(&r.reference));
-            }
             let needle = parsed.text.trim().to_lowercase();
             let mut candidates = Vec::new();
             if !needle.is_empty() {
@@ -200,6 +198,10 @@ pub async fn search(
                     }
                 }
             }
+            let mut alias_options = options.clone();
+            alias_options.allowed_references = custom_tag_matches
+                .as_ref()
+                .map(|allowed| allowed.iter().cloned().collect());
             let mut alias_results = if candidates.is_empty() {
                 Vec::new()
             } else {
@@ -212,9 +214,9 @@ pub async fn search(
                         .into_iter()
                         .filter(|s| super::matches_scope(s, &query_scope))
                         .collect::<Vec<_>>();
-                    search::filter_candidates(conn, candidates, &query, &options, &snapshot)?
+                    search::filter_candidates(conn, candidates, &query, &alias_options, &snapshot)?
                 } else {
-                    search::filter_candidates(conn, candidates, &query, &options, &[])?
+                    search::filter_candidates(conn, candidates, &query, &alias_options, &[])?
                 }
             };
             alias_results.sort_by(|a, b| {

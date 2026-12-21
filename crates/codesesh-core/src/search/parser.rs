@@ -99,12 +99,11 @@ pub fn parse_query(input: &str) -> ParsedQuery {
                 filters.file_kind = Some(value.into())
             }
             "tag" | "signal" => {
-                if let Some(normalized) = crate::state::normalize_session_tag(value) {
-                    if crate::model::SmartTag::parse(&normalized).is_some() {
-                        unique(&mut filters.tags, normalized);
-                    } else {
-                        unique(&mut filters.custom_tags, normalized);
-                    }
+                let lower = crate::state::js_trim(value).to_lowercase();
+                if crate::model::SmartTag::parse(&lower).is_some() {
+                    unique(&mut filters.tags, lower);
+                } else if let Some(normalized) = crate::state::normalize_session_tag(value) {
+                    unique(&mut filters.custom_tags, normalized);
                 } else {
                     consumed = false;
                 }

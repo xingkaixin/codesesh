@@ -24,6 +24,7 @@ export const queryKeys = {
   nodeSessions: ["node-sessions"] as const,
   bookmarks: ["bookmarks"] as const,
   customTags: ["custom-tags"] as const,
+  customTagsScoped: (sourceNodeId?: string) => ["custom-tags", sourceNodeId ?? "all"] as const,
   config: ["config"] as const,
   dashboards: ["dashboard"] as const,
   dashboard: (window: TimeWindow, filters: DashboardFilters) =>

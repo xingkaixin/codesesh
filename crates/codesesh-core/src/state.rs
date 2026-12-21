@@ -90,6 +90,9 @@ pub fn normalize_session_tag(value: &str) -> Option<String> {
         return None;
     }
     let normalized = trimmed.to_lowercase();
+    if normalized.contains(',') || crate::model::SmartTag::parse(&normalized).is_some() {
+        return None;
+    }
     (normalized.encode_utf16().count() <= MAX_SESSION_TAG_LENGTH).then_some(normalized)
 }
 
@@ -98,7 +101,9 @@ pub fn normalize_session_tags<S: AsRef<str>>(values: &[S]) -> Result<Vec<String>
     let mut normalized = Vec::with_capacity(values.len());
     for raw in values {
         let Some(tag) = normalize_session_tag(raw.as_ref()) else {
-            bail!("Session tag must be non-empty and at most {MAX_SESSION_TAG_LENGTH} characters");
+            bail!(
+                "Session tag must be non-empty, at most {MAX_SESSION_TAG_LENGTH} characters, contain no commas, and not match a built-in smart tag"
+            );
         };
         if seen.insert(tag.clone()) {
             normalized.push(tag);
@@ -270,25 +275,25 @@ impl StateStore {
     }
 
     pub fn list_all_session_tags(&self) -> Result<HashMap<SessionReference, Vec<String>>> {
-        let mut stmt = self.db.prepare(
-            "SELECT source_node_id,agent_name,session_id,tag FROM session_tags ORDER BY created_at ASC, tag ASC",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                normalize_reference(&SessionReference {
-                    source_node_id: r.get(0)?,
-                    agent_name: r.get(1)?,
-                    session_id: r.get(2)?,
-                }),
-                r.get::<_, String>(3)?,
-            ))
-        })?;
-        let mut grouped: HashMap<SessionReference, Vec<String>> = HashMap::new();
-        for row in rows {
-            let (reference, tag) = row?;
-            grouped.entry(reference).or_default().push(tag);
+        list_all_session_tags_from(&self.db)
+    }
+
+    pub fn list_all_session_tags_read_only(
+        home: &Path,
+    ) -> Result<HashMap<SessionReference, Vec<String>>> {
+        if std::env::var("CODESESH_STATE_STORE").as_deref() == Ok("memory") {
+            return Ok(HashMap::new());
         }
-        Ok(grouped)
+        let path = state_directory(home, std::env::consts::OS, |key| std::env::var(key).ok())
+            .join("state.db");
+        if !path.exists() {
+            return Ok(HashMap::new());
+        }
+        let db = database::open_read_only(&path)?;
+        if !database::exists(&db, "session_tags")? {
+            return Ok(HashMap::new());
+        }
+        list_all_session_tags_from(&db)
     }
 
     pub fn list_session_tags(&self, reference: &SessionReference) -> Result<Vec<String>> {
@@ -529,6 +534,28 @@ fn bookmark_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BookmarkRecord> {
         }),
         bookmarked_at: row.get(2)?,
     })
+}
+
+fn list_all_session_tags_from(db: &Connection) -> Result<HashMap<SessionReference, Vec<String>>> {
+    let mut stmt = db.prepare(
+        "SELECT source_node_id,agent_name,session_id,tag FROM session_tags ORDER BY created_at ASC, tag ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            normalize_reference(&SessionReference {
+                source_node_id: r.get(0)?,
+                agent_name: r.get(1)?,
+                session_id: r.get(2)?,
+            }),
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    let mut grouped: HashMap<SessionReference, Vec<String>> = HashMap::new();
+    for row in rows {
+        let (reference, tag) = row?;
+        grouped.entry(reference).or_default().push(tag);
+    }
+    Ok(grouped)
 }
 
 #[cfg(test)]

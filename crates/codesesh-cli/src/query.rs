@@ -14,7 +14,7 @@ use codesesh_core::{
     storage::Cache,
 };
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const DEFAULT_SEARCH_LIMIT: usize = 20;
 pub const MAX_SEARCH_LIMIT: usize = 100;
@@ -39,6 +39,7 @@ const VALID_FILE_KINDS: &[&str] = &["read", "edit", "write", "delete"];
 
 pub struct QueryCache {
     cache: Cache,
+    home: PathBuf,
     _temporary: Option<cache_open::TemporaryDirectory>,
 }
 
@@ -443,6 +444,7 @@ pub fn open_query_cache(
         let cache = Cache::open_read_only(&path)?;
         return Ok(QueryCache {
             cache,
+            home: environment.home.clone(),
             _temporary: Some(temporary),
         });
     }
@@ -473,6 +475,7 @@ pub fn open_query_cache(
                 Ok(cache) => {
                     return Ok(QueryCache {
                         cache,
+                        home: environment.home.clone(),
                         _temporary: None,
                     });
                 }
@@ -481,6 +484,7 @@ pub fn open_query_cache(
                     drop(upgraded);
                     return Ok(QueryCache {
                         cache: Cache::open_read_only(&persistent)?,
+                        home: environment.home.clone(),
                         _temporary: None,
                     });
                 }
@@ -488,6 +492,7 @@ pub fn open_query_cache(
         }
         return Ok(QueryCache {
             cache: Cache::open_read_only(&persistent)?,
+            home: environment.home.clone(),
             _temporary: None,
         });
     }
@@ -497,6 +502,7 @@ pub fn open_query_cache(
         let cache = Cache::open(None)?;
         return Ok(QueryCache {
             cache,
+            home: environment.home.clone(),
             _temporary: None,
         });
     }
@@ -512,6 +518,7 @@ pub fn open_query_cache(
         if persistent.exists() {
             return Ok(QueryCache {
                 cache: Cache::open_read_only(&persistent)?,
+                home: environment.home.clone(),
                 _temporary: None,
             });
         }
@@ -522,6 +529,7 @@ pub fn open_query_cache(
     discover_into(&fallback, environment, &sources, overrides)?;
     Ok(QueryCache {
         cache: Cache::open_read_only(&fallback)?,
+        home: environment.home.clone(),
         _temporary: Some(temporary),
     })
 }
@@ -556,11 +564,21 @@ fn to_search_hit(result: SearchResult) -> SearchHitView {
 
 pub fn execute_search(cache: &QueryCache, request: &SearchQueryRequest) -> Result<SearchResponse> {
     let (single_agent, scoped_agents) = parse_agent_filter(request.agent.as_deref());
-    let tags = request
-        .tags
-        .iter()
-        .map(|tag| normalize_tag(tag))
-        .collect::<Result<Vec<_>>>()?;
+    let mut tags = Vec::new();
+    let mut custom_tags = Vec::new();
+    for raw_tag in &request.tags {
+        if let Ok(smart) = normalize_tag(raw_tag) {
+            if !tags.contains(&smart) {
+                tags.push(smart);
+            }
+        } else if let Some(custom) = codesesh_core::state::normalize_session_tag(raw_tag) {
+            if !custom_tags.contains(&custom) {
+                custom_tags.push(custom);
+            }
+        } else {
+            normalize_tag(raw_tag)?;
+        }
+    }
     let tools = request
         .tools
         .iter()
@@ -577,6 +595,36 @@ pub fn execute_search(cache: &QueryCache, request: &SearchQueryRequest) -> Resul
         agents: scoped_agents,
         project_scope: None,
     });
+    let trimmed_query = request.query.trim();
+    let parsed = codesesh_core::search::parse_query(trimmed_query);
+    let mut required_custom_tags = custom_tags.clone();
+    for custom_tag in &parsed.filters.custom_tags {
+        if !required_custom_tags.contains(custom_tag) {
+            required_custom_tags.push(custom_tag.clone());
+        }
+    }
+    let allowed_references = if required_custom_tags.is_empty() {
+        None
+    } else {
+        let all_tags = match StateStore::list_all_session_tags_read_only(&cache.home) {
+            Ok(all) => all,
+            Err(error) => {
+                eprintln!("Warning: custom session tags unavailable: {error:#}");
+                std::collections::HashMap::new()
+            }
+        };
+        Some(
+            all_tags
+                .into_iter()
+                .filter(|(_, session_tags)| {
+                    required_custom_tags
+                        .iter()
+                        .all(|req| session_tags.contains(req))
+                })
+                .map(|(reference, _)| reference)
+                .collect(),
+        )
+    };
     let options = SearchOptions {
         agent: single_agent,
         project: request
@@ -588,6 +636,8 @@ pub fn execute_search(cache: &QueryCache, request: &SearchQueryRequest) -> Resul
         cwd: request.cwd.clone(),
         query_scope,
         tags,
+        custom_tags,
+        allowed_references,
         tools,
         file_kind,
         from: request.from,
@@ -595,10 +645,10 @@ pub fn execute_search(cache: &QueryCache, request: &SearchQueryRequest) -> Resul
         limit: Some(request.limit),
         ..Default::default()
     };
-    let hits = cache.cache().search(request.query.trim(), &options)?;
+    let hits = cache.cache().search(trimmed_query, &options)?;
     let results: Vec<SearchHitView> = hits.into_iter().map(to_search_hit).collect();
     Ok(SearchResponse {
-        query: request.query.trim().to_owned(),
+        query: trimmed_query.to_owned(),
         count: results.len(),
         results,
     })

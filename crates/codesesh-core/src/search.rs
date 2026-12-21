@@ -36,6 +36,7 @@ pub struct SearchOptions {
     pub cwd: Option<String>,
     pub tags: Vec<String>,
     pub custom_tags: Vec<String>,
+    pub allowed_references: Option<Vec<SessionReference>>,
     pub tools: Vec<String>,
     pub file: Option<String>,
     pub file_kind: Option<String>,
@@ -267,6 +268,13 @@ pub(crate) fn matches_head(
         .iter()
         .all(|tag| session.smart_tags.contains(tag))
     {
+        return false;
+    }
+    if let Some(allowed) = &options.allowed_references {
+        if !allowed.contains(&session.reference) {
+            return false;
+        }
+    } else if !options.custom_tags.is_empty() {
         return false;
     }
     if options.cost_min.is_some_and(|cost| {

@@ -15,6 +15,7 @@ import { COST_RANGE_OPTIONS } from "../../lib/search";
 import type { SearchFilterState, SearchProjectOption } from "./types";
 
 export const SEARCH_TOOL_OPTIONS = ["apply_patch", "bash", "read", "edit", "grep"] as const;
+const MAX_VISIBLE_CUSTOM_TAG_CHIPS = 15;
 
 export const FILE_ACTIVITY_OPTIONS: Array<{ kind: FileActivityKind; label: string }> = [
   { kind: "read", label: "Read" },
@@ -63,12 +64,19 @@ export function SearchFilterBar({
 }) {
   useLocale();
   const nodes = useNodes();
-  const customTagsQuery = useCustomTags();
+  const customTagsQuery = useCustomTags(true, filters.sourceNodeId);
   const customTags = customTagsQuery.data ?? [];
+  const topCustomTags = customTags.slice(0, MAX_VISIBLE_CUSTOM_TAG_CHIPS);
+  const selectedCustomTagItem = filters.customTag
+    ? (customTags.find((item) => item.tag === filters.customTag) ?? {
+        tag: filters.customTag,
+        count: 0,
+      })
+    : undefined;
   const customTagOptions =
-    filters.customTag && !customTags.some((item) => item.tag === filters.customTag)
-      ? [{ tag: filters.customTag, count: 0 }, ...customTags]
-      : customTags;
+    selectedCustomTagItem && !topCustomTags.some((item) => item.tag === selectedCustomTagItem.tag)
+      ? [selectedCustomTagItem, ...topCustomTags]
+      : topCustomTags;
 
   const activeCount = Object.values(filters).filter(Boolean).length;
   const selectedProjectKey = filters.project ? getProjectIdentityKey(filters.project) : undefined;
@@ -158,7 +166,11 @@ export function SearchFilterBar({
           ))}
         </FilterRow>
         {customTagOptions.length > 0 ? (
-          <FilterRow label={t("Custom Tags")}>
+          <FilterRow
+            label={t("Custom Tags")}
+            scroll
+            activeKey={filters.customTag ?? customTagOptions[0]?.tag}
+          >
             {customTagOptions.map((item) => (
               <FilterChip
                 key={item.tag}

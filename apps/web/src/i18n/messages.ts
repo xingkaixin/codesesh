@@ -1212,4 +1212,38 @@ export const messages = {
     "请确认 CodeSesh 正在运行后重试。",
     "CodeSesh が起動しているか確認してから再試行してください。",
   ],
+  "Manage tags": ["管理标签", "タグを管理"],
+  "Custom tags stay in CodeSesh and never change the original session file.": [
+    "自定义标签仅保存在 CodeSesh 中，不会修改原始会话文件。",
+    "カスタムタグは CodeSesh 内に保存され、元のセッションファイルは変更されません。",
+  ],
+  "Session tags": ["会话标签", "セッションタグ"],
+  "Remove tag {0}": ["移除标签 {0}", "タグ {0} を削除"],
+  "No custom tags yet. Add a tag below to organize this session.": [
+    "暂无自定义标签。在下方添加标签以整理此会话。",
+    "カスタムタグはまだありません。下からタグを追加してこのセッションを整理できます。",
+  ],
+  "Add tag": ["添加标签", "タグを追加"],
+  "e.g. sprint-42, release-blocker": [
+    "例如 sprint-42、release-blocker",
+    "例: sprint-42、release-blocker",
+  ],
+  Add: ["添加", "追加"],
+  "Existing tags": ["已有标签", "既存のタグ"],
+  "Clear tags": ["清空标签", "タグをクリア"],
+  "Save tags": ["保存标签", "タグを保存"],
+  "Custom Tags": ["自定义标签", "カスタムタグ"],
+  "Tag must be 200 characters or fewer.": [
+    "标签不能超过 200 个字符。",
+    "タグは 200 文字以内にしてください。",
+  ],
+  "Tags cannot contain commas.": ["标签不能包含逗号。", "タグにカンマは含められません。"],
+  "Built-in smart tag names cannot be used as custom tags.": [
+    "不能使用内置智能标签名称作为自定义标签。",
+    "組み込みのスマートタグ名はカスタムタグとして使用できません。",
+  ],
+  "Could not update session tags.": [
+    "无法更新会话标签。",
+    "セッションタグを更新できませんでした。",
+  ],
 } as const;

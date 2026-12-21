@@ -27,7 +27,10 @@ export function useSessionTagsDialog(refreshViews: () => Promise<void>) {
         bookmark.availability === "available"
           ? (bookmark.session.display_title ?? bookmark.session.title)
           : (bookmark.display_title ?? bookmark.reference.sessionId),
-      customTags: bookmark.availability === "available" ? (bookmark.session.custom_tags ?? []) : [],
+      customTags:
+        bookmark.availability === "available"
+          ? (bookmark.session.custom_tags ?? [])
+          : (bookmark.custom_tags ?? []),
     });
   }, []);
 
