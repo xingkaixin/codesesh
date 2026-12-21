@@ -319,7 +319,7 @@ pub fn resolve_time_window(
     Ok((from, to))
 }
 
-fn parse_cli_days(raw: Option<&str>) -> Result<Option<u32>> {
+pub(crate) fn parse_cli_days(raw: Option<&str>) -> Result<Option<u32>> {
     let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
@@ -331,7 +331,7 @@ fn parse_cli_days(raw: Option<&str>) -> Result<Option<u32>> {
     Ok((parsed > 0).then_some(parsed))
 }
 
-fn resolve_cwd(raw: Option<&str>) -> Result<Option<String>> {
+pub(crate) fn resolve_cwd(raw: Option<&str>) -> Result<Option<String>> {
     let Some(cwd) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
@@ -344,7 +344,7 @@ fn resolve_cwd(raw: Option<&str>) -> Result<Option<String>> {
     }
 }
 
-fn parse_agent_filter(raw: Option<&str>) -> (Option<String>, Vec<String>) {
+pub(crate) fn parse_agent_filter(raw: Option<&str>) -> (Option<String>, Vec<String>) {
     let mut agents = Vec::new();
     if let Some(raw) = raw {
         for part in raw.split(',') {

@@ -133,6 +133,21 @@ pub enum Role {
         #[arg(long)]
         no_tools: bool,
     },
+    /// Show token and cost usage reports (daily, weekly, monthly, or per-session).
+    Usage {
+        /// Aggregation period or view mode (default: daily).
+        #[arg(value_enum, default_value_t = UsageModeArg::Daily)]
+        mode: UsageModeArg,
+        /// Show per-model token and cost breakdowns within each period or session.
+        #[arg(long)]
+        breakdown: bool,
+        /// IANA time zone for period grouping (default: local system time zone).
+        #[arg(long)]
+        timezone: Option<String>,
+        /// Maximum number of sessions to display in session mode.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
     /// Run a local read-only stdio MCP server (JSON-RPC 2.0 over stdin/stdout).
     Mcp,
 }
@@ -141,6 +156,16 @@ impl Role {
     pub fn is_distributed(&self) -> bool {
         matches!(self, Self::Hub { .. } | Self::Worker { .. })
     }
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize,
+)]
+pub enum UsageModeArg {
+    Daily,
+    Weekly,
+    Monthly,
+    Session,
 }
 
 #[derive(
@@ -567,5 +592,61 @@ mod tests {
 
         let search_default = Args::parse_from(["codesesh", "search"]);
         assert_eq!(search_default.days, None);
+    }
+
+    #[test]
+    fn parses_usage_subcommand_modes_and_flags() {
+        let default_usage = Args::parse_from(["codesesh", "usage"]);
+        assert!(matches!(
+            default_usage.command,
+            Some(Role::Usage {
+                mode: UsageModeArg::Daily,
+                breakdown: false,
+                timezone: None,
+                limit: None,
+            })
+        ));
+
+        let weekly = Args::parse_from([
+            "codesesh",
+            "usage",
+            "weekly",
+            "--breakdown",
+            "--timezone",
+            "Asia/Tokyo",
+            "--agent",
+            "claudecode",
+            "--cwd",
+            ".",
+            "--days",
+            "14",
+            "--json",
+            "--no-cache",
+        ]);
+        assert!(weekly.json);
+        assert!(weekly.no_cache);
+        assert_eq!(weekly.agent.as_deref(), Some("claudecode"));
+        assert_eq!(weekly.cwd.as_deref(), Some("."));
+        assert_eq!(weekly.days.as_deref(), Some("14"));
+        assert!(matches!(
+            weekly.command,
+            Some(Role::Usage {
+                mode: UsageModeArg::Weekly,
+                breakdown: true,
+                timezone: Some(ref tz),
+                limit: None,
+            }) if tz == "Asia/Tokyo"
+        ));
+
+        let session = Args::parse_from(["codesesh", "usage", "session", "--limit", "5"]);
+        assert!(matches!(
+            session.command,
+            Some(Role::Usage {
+                mode: UsageModeArg::Session,
+                breakdown: false,
+                timezone: None,
+                limit: Some(5),
+            })
+        ));
     }
 }

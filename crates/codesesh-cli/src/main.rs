@@ -10,6 +10,7 @@ mod pricing_refresh;
 mod query;
 mod service;
 mod trace;
+mod usage;
 mod worker;
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -116,6 +117,22 @@ async fn run() -> Result<()> {
                 *limit,
                 *role,
                 *no_tools,
+            )
+            .await;
+        }
+        Some(options::Role::Usage {
+            mode,
+            breakdown,
+            timezone,
+            limit,
+        }) => {
+            return usage::run_usage_cli(
+                &args,
+                &environment,
+                *mode,
+                *breakdown,
+                timezone.as_deref(),
+                *limit,
             )
             .await;
         }
