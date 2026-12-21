@@ -2,7 +2,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Message, SessionDetail as Detail } from "@codesesh/contract";
 import { createAgentCatalog } from "../../lib/agents";
+import * as searchHighlightHelpers from "../../lib/search-highlight";
 import { SessionDetail } from "../SessionDetail";
+import { buildSessionDetailDisplayModel } from "./display-model";
+import * as expandedItemsHelpers from "./ExpandedItemsRegistry";
+import * as sessionFindHelpers from "./session-find";
+import * as sessionFindBarHelpers from "./SessionFindBar";
 
 afterEach(() => {
   cleanup();
@@ -218,5 +223,240 @@ describe("Find in Session", () => {
     await waitFor(() => expect(scrolled).toContain("tool-3-0"));
     expect(view.container.textContent).toContain("Deep page needleToken hit");
     expect(screen.getByText("2 / 2")).toBeTruthy();
+  });
+
+  it("performs a single scan per settled query on 500 loaded messages without running collectMatchedCollapsibleKeys", () => {
+    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+
+    const messages: Message[] = Array.from({ length: 500 }, (_, index) => ({
+      id: `m${index}`,
+      role: "assistant" as const,
+      time_created: index + 1,
+      parts: [
+        {
+          type: "tool" as const,
+          tool: "Bash",
+          state: {
+            status: "completed" as const,
+            input: { command: `run step ${index}` },
+            output: index % 20 === 0 ? `matched needle500 in message ${index}` : `ok ${index}`,
+          },
+        },
+      ],
+    }));
+
+    const scanSpy = vi.spyOn(sessionFindHelpers, "scanLoadedSessionFind");
+    const collectKeysSpy = vi.spyOn(expandedItemsHelpers, "collectMatchedCollapsibleKeys");
+
+    const session = buildSession(messages, {
+      reference: { agentName: "claudecode", sessionId: "find-500" },
+    });
+
+    render(<SessionDetail session={session} agentCatalog={createAgentCatalog([])} />);
+
+    fireEvent.keyDown(window, { key: "f" });
+    const input = screen.getByRole("searchbox", { name: "Find in session" });
+
+    scanSpy.mockClear();
+    collectKeysSpy.mockClear();
+
+    fireEvent.change(input, { target: { value: "needle500" } });
+
+    expect(screen.getByText("1 / 25")).toBeTruthy();
+    expect(scanSpy).toHaveBeenCalledTimes(1);
+    expect(collectKeysSpy).not.toHaveBeenCalled();
+
+    // Stepping through matches reuses the already-collected collapsible keys with zero additional scans.
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText("2 / 25")).toBeTruthy();
+    expect(scanSpy).toHaveBeenCalledTimes(1);
+    expect(collectKeysSpy).not.toHaveBeenCalled();
+  });
+
+  it("preserves exact semantics for quoted phrases, OR queries, tool object keys, and MAX_NON_TARGET_AUTO_EXPAND", () => {
+    const messages: Message[] = [
+      {
+        id: "m0",
+        role: "assistant",
+        time_created: 1,
+        parts: [
+          {
+            type: "tool",
+            tool: "Bash",
+            state: {
+              status: "completed",
+              input: { secretObjectKey: "plain value" },
+              output: "quoted exact phrase and alphaToken",
+            },
+          },
+        ],
+      },
+      ...Array.from({ length: 24 }, (_, idx) => ({
+        id: `m${idx + 1}`,
+        role: "assistant" as const,
+        time_created: idx + 2,
+        parts: [
+          {
+            type: "tool" as const,
+            tool: "Read",
+            state: {
+              status: "completed" as const,
+              input: { file_path: `/repo/file-${idx}.ts` },
+              output: `betaToken card ${idx}`,
+            },
+          },
+        ],
+      })),
+    ];
+
+    const displayModel = buildSessionDetailDisplayModel({
+      messages,
+      agentName: "claudecode",
+    });
+    const filteredMessages = displayModel.select(displayModel.toc.filterIds).messages;
+
+    // Quoted phrase match
+    const quotedScan = sessionFindHelpers.scanLoadedSessionFind(filteredMessages, '"exact phrase"');
+    expect(quotedScan.matches.map((m) => m.displayMessageIndex)).toEqual([0]);
+    expect(
+      expandedItemsHelpers.selectMatchedCollapsibleKeys(
+        quotedScan.matchedCollapsibleKeysByMessage,
+        0,
+      ),
+    ).toEqual(
+      expandedItemsHelpers.collectMatchedCollapsibleKeys(filteredMessages, '"exact phrase"', 0),
+    );
+
+    // OR query + MAX_NON_TARGET_AUTO_EXPAND (20 non-target + target priority)
+    const orScan = sessionFindHelpers.scanLoadedSessionFind(
+      filteredMessages,
+      "alphaToken OR betaToken",
+    );
+    expect(orScan.matches).toHaveLength(25);
+    const keysForTarget24 = expandedItemsHelpers.selectMatchedCollapsibleKeys(
+      orScan.matchedCollapsibleKeysByMessage,
+      24,
+    );
+    expect(keysForTarget24).toEqual(
+      expandedItemsHelpers.collectMatchedCollapsibleKeys(
+        filteredMessages,
+        "alphaToken OR betaToken",
+        24,
+      ),
+    );
+    // 1 target card (message 24) + 20 non-target cards = 21 total
+    expect(keysForTarget24).toHaveLength(21);
+    expect(keysForTarget24[0]).toBe("tool-24-0");
+
+    // Object key matching in tool payload auto-expands the tool card just like collectMatchedCollapsibleKeys
+    const keyScan = sessionFindHelpers.scanLoadedSessionFind(filteredMessages, "secretObjectKey");
+    expect(keyScan.matches).toHaveLength(0);
+    expect(
+      expandedItemsHelpers.selectMatchedCollapsibleKeys(
+        keyScan.matchedCollapsibleKeysByMessage,
+        undefined,
+      ),
+    ).toEqual(
+      expandedItemsHelpers.collectMatchedCollapsibleKeys(
+        filteredMessages,
+        "secretObjectKey",
+        undefined,
+      ),
+    );
+    expect(keyScan.matchedCollapsibleKeysByMessage).toEqual([
+      { displayMessageIndex: 0, keys: ["tool-0-0"] },
+    ]);
+  });
+
+  it("defers highlightQuery to MarkdownContent and shows pending searching state until deferred query settles", () => {
+    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+
+    const findBarRenders: Array<{ query: string; searching: boolean; matchCount: number }> = [];
+    const originalFindBar = sessionFindBarHelpers.SessionFindBar;
+    vi.spyOn(sessionFindBarHelpers, "SessionFindBar").mockImplementation((props) => {
+      findBarRenders.push({
+        query: props.query,
+        searching: props.searching,
+        matchCount: props.matchCount,
+      });
+      return originalFindBar(props);
+    });
+
+    const highlightPatternCalls: Array<string | undefined> = [];
+    const originalBuildHighlightPattern = searchHighlightHelpers.buildHighlightPattern;
+    vi.spyOn(searchHighlightHelpers, "buildHighlightPattern").mockImplementation((query) => {
+      highlightPatternCalls.push(query);
+      return originalBuildHighlightPattern(query);
+    });
+
+    const session = buildSession([
+      {
+        id: "m0",
+        role: "user",
+        time_created: 1,
+        parts: [{ type: "text", text: "Deferred highlight needleToken in markdown body" }],
+      },
+    ]);
+
+    const view = render(<SessionDetail session={session} agentCatalog={createAgentCatalog([])} />);
+
+    fireEvent.keyDown(window, { key: "f" });
+    const input = screen.getByRole("searchbox", { name: "Find in session" });
+
+    findBarRenders.length = 0;
+    highlightPatternCalls.length = 0;
+
+    fireEvent.change(input, { target: { value: "needleToken" } });
+
+    // Urgent render shows synchronous query with searching=true while deferredQuery is still "";
+    // deferred render settles with searching=false and matchCount=1.
+    expect(findBarRenders[0]).toEqual({ query: "needleToken", searching: true, matchCount: 0 });
+    expect(findBarRenders.at(-1)).toEqual({
+      query: "needleToken",
+      searching: false,
+      matchCount: 1,
+    });
+
+    // MarkdownContent only built highlight patterns for the settled deferred query (not during the urgent render).
+    expect(highlightPatternCalls.filter((q) => q === "needleToken").length).toBeGreaterThanOrEqual(
+      1,
+    );
+    expect(view.container.querySelectorAll("mark").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("preserves standalone collectMatchedCollapsibleKeys for global search highlightQuery when find is inactive", () => {
+    const collectKeysSpy = vi.spyOn(expandedItemsHelpers, "collectMatchedCollapsibleKeys");
+
+    const session = buildSession([
+      {
+        id: "m0",
+        role: "assistant",
+        time_created: 1,
+        parts: [
+          {
+            type: "tool",
+            tool: "Bash",
+            state: {
+              status: "completed",
+              input: { command: "echo test" },
+              output: "globalSearchHit output",
+            },
+          },
+        ],
+      },
+    ]);
+
+    const view = render(
+      <SessionDetail
+        session={session}
+        agentCatalog={createAgentCatalog([])}
+        highlightQuery="globalSearchHit"
+      />,
+    );
+
+    expect(collectKeysSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("searchbox", { name: "Find in session" })).toBeNull();
+    expect(view.container.textContent).toContain("globalSearchHit output");
+    expect(view.container.querySelectorAll("mark").length).toBeGreaterThanOrEqual(1);
   });
 });

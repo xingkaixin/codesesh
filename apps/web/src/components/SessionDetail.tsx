@@ -23,12 +23,16 @@ import { buildSessionDetailDisplayModel } from "./session-detail/display-model";
 import { SessionFilterAside } from "./session-detail/FilterPanel";
 import { SessionFilterChips } from "./session-detail/FilterChips";
 import {
+  collectCollapsibleItemKeys,
   collectMatchedCollapsibleKeys,
   createExpandedItemsRegistry,
-  deriveExpandedSummary,
+  deriveExpandedSummaryFromKeys,
   ExpandedItemsProvider,
+  selectMatchedCollapsibleKeys,
   useExpandedItemsSnapshot,
+  type ExpandedItemsRegistry,
 } from "./session-detail/ExpandedItemsRegistry";
+import type { FilteredSessionMessage } from "./session-detail/toc";
 import {
   deriveHiddenCount,
   deriveHiddenTools,
@@ -228,12 +232,6 @@ export function SessionDetail({
     () => createExpandedItemsRegistry(sessionReference),
     [sessionReference],
   );
-  const expandedSnapshot = useExpandedItemsSnapshot(expandedItems);
-  const { hasCollapsible, allExpanded } = useMemo(
-    () =>
-      deriveExpandedSummary(filteredMessages, expandedSnapshot, sessionAgentKey, session.directory),
-    [filteredMessages, expandedSnapshot, sessionAgentKey, session.directory],
-  );
   const detailRef = useRef<HTMLDivElement>(null);
   const virtualListRef = useRef<MessageListHandle | null>(null);
   const scrollRequestRef = useRef(0);
@@ -269,7 +267,7 @@ export function SessionDetail({
     effectiveHighlightQuery,
     onJumpToLoadedMatch: handleJumpToFindMatch,
   });
-  const activeHighlightQuery = sessionFind.trimmedQuery || effectiveHighlightQuery;
+  const activeHighlightQuery = sessionFind.deferredQuery || effectiveHighlightQuery;
   const targetDisplayMessageIndex = useMemo(
     () =>
       targetMessageIndex == null
@@ -279,15 +277,26 @@ export function SessionDetail({
   );
   const activeTargetDisplayMessageIndex =
     sessionFind.activeDisplayMessageIndex ?? targetDisplayMessageIndex;
-  const matchedCollapsibleKeys = useMemo(
-    () =>
-      collectMatchedCollapsibleKeys(
-        filteredMessages,
-        activeHighlightQuery,
+  const matchedCollapsibleKeys = useMemo(() => {
+    if (sessionFind.deferredQuery) {
+      return selectMatchedCollapsibleKeys(
+        sessionFind.matchedCollapsibleKeysByMessage,
         activeTargetDisplayMessageIndex,
-      ),
-    [activeHighlightQuery, activeTargetDisplayMessageIndex, filteredMessages],
-  );
+      );
+    }
+    if (!effectiveHighlightQuery) return [];
+    return collectMatchedCollapsibleKeys(
+      filteredMessages,
+      effectiveHighlightQuery,
+      activeTargetDisplayMessageIndex,
+    );
+  }, [
+    activeTargetDisplayMessageIndex,
+    effectiveHighlightQuery,
+    filteredMessages,
+    sessionFind.deferredQuery,
+    sessionFind.matchedCollapsibleKeysByMessage,
+  ]);
   const autoExpandedRef = useRef<{ scope: string; keys: Set<string> }>({
     scope: "",
     keys: new Set(),
@@ -523,26 +532,12 @@ export function SessionDetail({
                     <Kbd>F</Kbd>
                   </span>
                 </button>
-                {hasCollapsible ? (
-                  <button
-                    type="button"
-                    aria-pressed={allExpanded}
-                    title={allExpanded ? t("Collapse all") : t("Expand all")}
-                    onClick={() =>
-                      allExpanded ? expandedItems.collapseAll() : expandedItems.expandAll()
-                    }
-                    className="motion-hover inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none @max-[380px]/session-actions:px-2"
-                  >
-                    <ChevronsUpDown className="size-3.5 shrink-0 text-[var(--console-muted)]" />
-                    <span className="@max-[380px]/session-actions:sr-only">
-                      <StableSwapLabel
-                        active={allExpanded}
-                        activeLabel={t("Collapse all")}
-                        inactiveLabel={t("Expand all")}
-                      />
-                    </span>
-                  </button>
-                ) : null}
+                <ExpandAllToggleButton
+                  registry={expandedItems}
+                  messages={filteredMessages}
+                  agent={sessionAgentKey}
+                  directory={session.directory}
+                />
               </div>
             </div>
           </div>
@@ -653,6 +648,53 @@ export function SessionDetail({
 }
 
 // ---------------------------------------------------------------------------
+// ExpandAllToggleButton
+// ---------------------------------------------------------------------------
+
+function ExpandAllToggleButton({
+  registry,
+  messages,
+  agent,
+  directory,
+}: {
+  registry: ExpandedItemsRegistry;
+  messages: FilteredSessionMessage[];
+  agent: string;
+  directory: string;
+}) {
+  useLocale();
+
+  const collapsibleItemKeys = useMemo(
+    () => collectCollapsibleItemKeys(messages, agent, directory),
+    [messages, agent, directory],
+  );
+  const expandedSnapshot = useExpandedItemsSnapshot(registry);
+  const { hasCollapsible, allExpanded } = useMemo(
+    () => deriveExpandedSummaryFromKeys(collapsibleItemKeys, expandedSnapshot),
+    [collapsibleItemKeys, expandedSnapshot],
+  );
+
+  if (!hasCollapsible) return null;
+
+  return (
+    <button
+      type="button"
+      aria-pressed={allExpanded}
+      title={allExpanded ? t("Collapse all") : t("Expand all")}
+      onClick={() => (allExpanded ? registry.collapseAll() : registry.expandAll())}
+      className="motion-hover inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none @max-[380px]/session-actions:px-2"
+    >
+      <ChevronsUpDown className="size-3.5 shrink-0 text-[var(--console-muted)]" />
+      <span className="@max-[380px]/session-actions:sr-only">
+        <StableSwapLabel
+          active={allExpanded}
+          activeLabel={t("Collapse all")}
+          inactiveLabel={t("Expand all")}
+        />
+      </span>
+    </button>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // SessionSummarySection

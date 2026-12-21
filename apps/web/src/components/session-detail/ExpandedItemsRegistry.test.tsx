@@ -3,7 +3,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { SessionDetail as Detail } from "@codesesh/contract";
 import { createAgentCatalog } from "../../lib/agents";
 import { SessionDetail } from "../SessionDetail";
+import {
+  collectCollapsibleItemKeys,
+  createExpandedItemsRegistry,
+  deriveExpandedSummaryFromKeys,
+} from "./ExpandedItemsRegistry";
+import { buildSessionDetailDisplayModel } from "./display-model";
+import * as filterStateHelpers from "./filter-state";
 import { VIRTUALIZED_MESSAGE_THRESHOLD } from "./MessageList";
+import * as toolStrategyHelpers from "./tool-strategy";
+import * as transcriptScrollHelpers from "./useTranscriptScroll";
 
 afterEach(() => {
   cleanup();
@@ -258,4 +267,96 @@ it("auto-expands matched collapsed cards, highlights tool output, and clears hig
   expect(onClearHighlight).toHaveBeenCalledOnce();
   expect(view.queryByRole("button", { name: /Clear highlights/i })).toBeNull();
   expect(view.container.querySelectorAll("mark")).toHaveLength(0);
+});
+
+it("triggers zero SessionDetail and MessageList re-renders when toggling a single collapsible block", () => {
+  const catalog = createAgentCatalog([]);
+  const session = buildSession("isolated-toggle", 3);
+
+  const sessionDetailRenderSpy = vi.spyOn(filterStateHelpers, "deriveHiddenCount");
+  const messageListRenderSpy = vi.spyOn(transcriptScrollHelpers, "useTranscriptScroll");
+  const toolStrategySpy = vi.spyOn(toolStrategyHelpers, "getToolDisplayStrategy");
+
+  const view = render(<SessionDetail session={session} agentCatalog={catalog} />);
+
+  const initialSessionDetailRenders = sessionDetailRenderSpy.mock.calls.length;
+  const initialMessageListRenders = messageListRenderSpy.mock.calls.length;
+  expect(initialSessionDetailRenders).toBeGreaterThan(0);
+  expect(initialMessageListRenders).toBeGreaterThan(0);
+
+  sessionDetailRenderSpy.mockClear();
+  messageListRenderSpy.mockClear();
+  toolStrategySpy.mockClear();
+
+  const reasoningButton = view.getByRole("button", { name: /Thinking/i });
+  const planButton = view.getByRole("button", { name: /^plan$/i });
+  const toolButton = view.getByRole("button", { name: /read.*src\/main\.ts/i });
+
+  // Toggling a single reasoning card must not re-render SessionDetail, MessageList, or re-evaluate tool strategies.
+  fireEvent.click(reasoningButton);
+  expect(view.container.textContent).toContain("Reasoning detail isolated-toggle");
+  expect(sessionDetailRenderSpy).not.toHaveBeenCalled();
+  expect(messageListRenderSpy).not.toHaveBeenCalled();
+  expect(toolStrategySpy).not.toHaveBeenCalled();
+  expect(view.getByRole("button", { name: "Expand all" }).getAttribute("aria-pressed")).toBe(
+    "false",
+  );
+
+  // Expanding the remaining two cards flips Expand all -> Collapse all with zero SessionDetail/MessageList re-renders.
+  fireEvent.click(planButton);
+  fireEvent.click(toolButton);
+  expect(view.container.textContent).toContain("Plan body isolated-toggle");
+  expect(view.container.textContent).toContain("Tool output isolated-toggle");
+  expect(sessionDetailRenderSpy).not.toHaveBeenCalled();
+  expect(messageListRenderSpy).not.toHaveBeenCalled();
+  expect(view.getByRole("button", { name: "Collapse all" }).getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+
+  // Collapsing one card flips Collapse all -> Expand all with zero SessionDetail/MessageList re-renders.
+  fireEvent.click(reasoningButton);
+  expect(view.container.textContent).not.toContain("Reasoning detail isolated-toggle");
+  expect(sessionDetailRenderSpy).not.toHaveBeenCalled();
+  expect(messageListRenderSpy).not.toHaveBeenCalled();
+  expect(view.getByRole("button", { name: "Expand all" }).getAttribute("aria-pressed")).toBe(
+    "false",
+  );
+});
+
+it("derives expand-all summary from precomputed collapsible item keys", () => {
+  const session = buildSession("summary-keys", 2);
+  const displayModel = buildSessionDetailDisplayModel({
+    messages: session.messages,
+    agentName: session.reference.agentName,
+  });
+  const selection = displayModel.select(displayModel.toc.filterIds);
+  const keys = collectCollapsibleItemKeys(
+    selection.messages,
+    session.reference.agentName,
+    session.directory,
+  );
+  expect(keys).toHaveLength(3);
+
+  const registry = createExpandedItemsRegistry("summary-keys");
+  expect(deriveExpandedSummaryFromKeys(keys, registry.getSnapshot())).toEqual({
+    hasCollapsible: true,
+    allExpanded: false,
+  });
+
+  registry.expandItems(keys);
+  expect(deriveExpandedSummaryFromKeys(keys, registry.getSnapshot())).toEqual({
+    hasCollapsible: true,
+    allExpanded: true,
+  });
+
+  registry.toggle(keys[0]!);
+  expect(deriveExpandedSummaryFromKeys(keys, registry.getSnapshot())).toEqual({
+    hasCollapsible: true,
+    allExpanded: false,
+  });
+
+  expect(deriveExpandedSummaryFromKeys([], registry.getSnapshot())).toEqual({
+    hasCollapsible: false,
+    allExpanded: false,
+  });
 });
