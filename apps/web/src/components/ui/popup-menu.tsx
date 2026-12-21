@@ -547,10 +547,12 @@ const RadioGroupContext = createContext<RadioGroupContextValue | null>(null);
 function RadioGroup<T extends string>({
   value,
   onValueChange,
+  "aria-label": ariaLabel,
   children,
 }: {
   value: T;
   onValueChange: (value: T) => void;
+  "aria-label"?: string;
   children: ReactNode;
 }) {
   return (
@@ -560,7 +562,9 @@ function RadioGroup<T extends string>({
         onValueChange: onValueChange as (value: string) => void,
       }}
     >
-      <div role="group">{children}</div>
+      <div role="group" aria-label={ariaLabel}>
+        {children}
+      </div>
     </RadioGroupContext.Provider>
   );
 }

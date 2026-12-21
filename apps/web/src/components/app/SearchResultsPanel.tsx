@@ -255,6 +255,7 @@ export function SearchResultsPanel({
   selectedIndex,
   onSelectIndex,
   registerResultRef,
+  singleKeyShortcutsEnabled = true,
 }: {
   query: string;
   state: SearchLoadState;
@@ -271,6 +272,7 @@ export function SearchResultsPanel({
   selectedIndex: number;
   onSelectIndex?: (index: number) => void;
   registerResultRef: (key: string, node: HTMLAnchorElement | null) => void;
+  singleKeyShortcutsEnabled?: boolean;
 }) {
   const locale = useLocale();
   const nodes = useNodes();
@@ -406,8 +408,13 @@ export function SearchResultsPanel({
               : t("{0} sessions", [results.length])}
           </span>
           <span className="pointer-fine-only items-center gap-1.5 text-[var(--console-muted)]">
-            <Kbd>J</Kbd>
-            <Kbd>K</Kbd> {t("Move")} <Kbd>Enter</Kbd> {t("Open")}
+            {singleKeyShortcutsEnabled ? (
+              <>
+                <Kbd>J</Kbd>
+                <Kbd>K</Kbd> {t("Move")}{" "}
+              </>
+            ) : null}
+            <Kbd>Enter</Kbd> {t("Open")}
           </span>
         </div>
         {results.length === SEARCH_RESULT_LIMIT ? (

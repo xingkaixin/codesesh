@@ -21,8 +21,8 @@ import {
   LANGUAGE_OPTIONS,
   LocalSummary,
   NodeSummary,
+  ON_OFF_OPTIONS,
   PricingTriggerButton,
-  SOUND_OPTIONS,
   THEME_OPTIONS,
 } from "./SidebarFooter";
 
@@ -275,7 +275,7 @@ export function MobileUtilityMenu({
                         aria-label={t("Sound")}
                         className="grid grid-cols-2 gap-1 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]"
                       >
-                        {SOUND_OPTIONS.map((option) => {
+                        {ON_OFF_OPTIONS.map((option) => {
                           const selected = option.value === (soundEnabled ? "on" : "off");
                           return (
                             <button

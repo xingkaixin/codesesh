@@ -133,6 +133,7 @@ interface SearchContentModel {
   registerResultRef: (key: string, node: HTMLAnchorElement | null) => void;
   controls: RefObject<SearchControlsHandle | null>;
   onSubmit: (query: string) => void;
+  singleKeyShortcutsEnabled?: boolean;
 }
 
 interface BookmarkContentModel {
@@ -176,6 +177,7 @@ type SessionRouteModel = Extract<ViewState, { mode: "session" }> &
     detailHighlightQuery: string;
     onClearDetailHighlight?: () => void;
     childSessionsByParentRouteKey: ReadonlyMap<string, SessionHead[]>;
+    singleKeyShortcutsEnabled?: boolean;
   };
 
 type MissingAgentRouteModel = Extract<ViewState, { mode: "missingAgent" }> & LandingRouteModel;
@@ -282,6 +284,7 @@ function SearchRouteContent({
           selectedIndex={search.selectedIndex}
           onSelectIndex={search.onSelectIndex}
           registerResultRef={search.registerResultRef}
+          singleKeyShortcutsEnabled={search.singleKeyShortcutsEnabled}
         />
       </LazySurface>
     </RenderProfiler>
@@ -486,6 +489,7 @@ function SessionRouteContent({ route }: { route: SessionRouteModel }) {
           highlightQuery={route.detailHighlightQuery}
           onClearHighlight={route.onClearDetailHighlight}
           childSessions={childSessions}
+          singleKeyShortcutsEnabled={route.singleKeyShortcutsEnabled}
         />
       </LazySurface>
     </RenderProfiler>

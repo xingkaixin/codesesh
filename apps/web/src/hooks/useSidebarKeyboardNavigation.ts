@@ -14,6 +14,7 @@ interface SidebarKeyboardNavigationOptions {
   sessionLookup: SidebarSessionLookup;
   isSearchMode: boolean;
   shortcutHelpOpen: boolean;
+  singleKeyShortcutsEnabled?: boolean;
   onOpenSession: (session: SessionHead) => void;
 }
 
@@ -23,6 +24,7 @@ export function useSidebarKeyboardNavigation({
   sessionLookup,
   isSearchMode,
   shortcutHelpOpen,
+  singleKeyShortcutsEnabled = true,
   onOpenSession,
 }: SidebarKeyboardNavigationOptions) {
   const routeSessionReference =
@@ -63,31 +65,33 @@ export function useSidebarKeyboardNavigation({
       }
     };
 
-    if (event.key === "j") {
-      event.preventDefault();
-      moveSelection(1);
-      return;
-    }
-    if (event.key === "k") {
-      event.preventDefault();
-      moveSelection(-1);
-      return;
-    }
-    if (event.key === "g") {
-      event.preventDefault();
-      const first = sessions[0];
-      if (first) {
-        setSelection({ scope: selectionScope, reference: getSessionHeadReferenceKey(first) });
+    if (singleKeyShortcutsEnabled) {
+      if (event.key === "j") {
+        event.preventDefault();
+        moveSelection(1);
+        return;
       }
-      return;
-    }
-    if (event.key === "G") {
-      event.preventDefault();
-      const last = sessions.at(-1);
-      if (last) {
-        setSelection({ scope: selectionScope, reference: getSessionHeadReferenceKey(last) });
+      if (event.key === "k") {
+        event.preventDefault();
+        moveSelection(-1);
+        return;
       }
-      return;
+      if (event.key === "g") {
+        event.preventDefault();
+        const first = sessions[0];
+        if (first) {
+          setSelection({ scope: selectionScope, reference: getSessionHeadReferenceKey(first) });
+        }
+        return;
+      }
+      if (event.key === "G") {
+        event.preventDefault();
+        const last = sessions.at(-1);
+        if (last) {
+          setSelection({ scope: selectionScope, reference: getSessionHeadReferenceKey(last) });
+        }
+        return;
+      }
     }
     if (event.key !== "Enter" || selectedSessionReference == null) return;
     if (isInteractiveTarget(event.target)) return;

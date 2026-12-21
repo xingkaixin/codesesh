@@ -39,7 +39,7 @@ export const THEME_OPTIONS: { value: Theme; label: string }[] = [
   { value: "system", label: "System" },
 ];
 
-export const SOUND_OPTIONS: { value: "on" | "off"; label: string }[] = [
+export const ON_OFF_OPTIONS: { value: "on" | "off"; label: string }[] = [
   { value: "on", label: "On" },
   { value: "off", label: "Off" },
 ];
@@ -205,12 +205,14 @@ export function PreferencesMenu({
   onChangeTheme,
   soundEnabled = true,
   onChangeSoundEnabled,
+  singleKeyShortcutsEnabled = true,
   onShowShortcuts,
 }: {
   theme: Theme;
   onChangeTheme: (theme: Theme) => void;
   soundEnabled?: boolean;
   onChangeSoundEnabled?: (enabled: boolean) => void;
+  singleKeyShortcutsEnabled?: boolean;
   onShowShortcuts: () => void;
 }) {
   useLocale();
@@ -296,6 +298,7 @@ export function PreferencesMenu({
               <>
                 <div role="separator" className="mx-0.5 my-1 h-px bg-[var(--console-border)]" />
                 <Menu.RadioGroup
+                  aria-label={t("Sound")}
                   value={soundEnabled ? "on" : "off"}
                   onValueChange={(value: "on" | "off") => {
                     const next = value === "on";
@@ -307,7 +310,7 @@ export function PreferencesMenu({
                     {t("Sound")}
                   </Menu.GroupLabel>
                   <div className="mx-1 mt-0.5 mb-1 flex gap-0.5 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]">
-                    {SOUND_OPTIONS.map((option) => {
+                    {ON_OFF_OPTIONS.map((option) => {
                       const selected = option.value === (soundEnabled ? "on" : "off");
                       return (
                         <Menu.RadioItem
@@ -330,7 +333,7 @@ export function PreferencesMenu({
             ) : null}
             <div role="separator" className="mx-0.5 my-1 h-px bg-[var(--console-border)]" />
             <Menu.Item onClick={onShowShortcuts} className={MENU_ITEM_CLASS}>
-              <Kbd>?</Kbd>
+              {singleKeyShortcutsEnabled ? <Kbd>?</Kbd> : null}
               {t("Shortcuts")}
             </Menu.Item>
             <div className="flex items-center justify-between gap-2 px-2 pt-2 pb-1 text-[11px] text-[var(--console-muted)]">
@@ -373,6 +376,7 @@ export function SidebarFooter({
   onChangeTheme,
   soundEnabled,
   onChangeSoundEnabled,
+  singleKeyShortcutsEnabled,
   onShowShortcuts,
 }: {
   hubEnabled: boolean;
@@ -385,6 +389,7 @@ export function SidebarFooter({
   onChangeTheme: (theme: Theme) => void;
   soundEnabled?: boolean;
   onChangeSoundEnabled?: (enabled: boolean) => void;
+  singleKeyShortcutsEnabled?: boolean;
   onShowShortcuts: () => void;
 }) {
   const [nodesOpen, setNodesOpen] = useState(false);
@@ -406,6 +411,7 @@ export function SidebarFooter({
           onChangeTheme={onChangeTheme}
           soundEnabled={soundEnabled}
           onChangeSoundEnabled={onChangeSoundEnabled}
+          singleKeyShortcutsEnabled={singleKeyShortcutsEnabled}
           onShowShortcuts={onShowShortcuts}
         />
         {onOpenPricing ? (

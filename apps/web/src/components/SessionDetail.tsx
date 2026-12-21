@@ -79,6 +79,7 @@ interface SessionDetailProps {
   targetMessageIndex?: number;
   messagePaging?: SessionMessagePaging;
   childSessions?: SessionHead[];
+  singleKeyShortcutsEnabled?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -166,6 +167,7 @@ export function SessionDetail({
   targetMessageIndex,
   messagePaging,
   childSessions = [],
+  singleKeyShortcutsEnabled = true,
 }: SessionDetailProps) {
   const locale = useLocale();
 
@@ -267,6 +269,7 @@ export function SessionDetail({
     displayModel,
     filteredMessages,
     effectiveHighlightQuery,
+    singleKeyShortcutsEnabled,
     onJumpToLoadedMatch: handleJumpToFindMatch,
   });
   const activeHighlightQuery = sessionFind.trimmedQuery || effectiveHighlightQuery;
@@ -519,9 +522,11 @@ export function SessionDetail({
                   <span className="@max-[380px]/session-actions:sr-only">
                     {t("Find in session")}
                   </span>
-                  <span className="hidden sm:inline-flex @max-[460px]/session-actions:hidden">
-                    <Kbd>F</Kbd>
-                  </span>
+                  {singleKeyShortcutsEnabled ? (
+                    <span className="hidden sm:inline-flex @max-[460px]/session-actions:hidden">
+                      <Kbd>F</Kbd>
+                    </span>
+                  ) : null}
                 </button>
                 {hasCollapsible ? (
                   <button

@@ -398,6 +398,7 @@ export const messages = {
   "Custom range": ["自定义范围", "期間を指定"],
   Shortcuts: ["快捷键", "ショートカット"],
   "Keyboard Shortcuts": ["键盘快捷键", "キーボードショートカット"],
+  "Single-key shortcuts": ["单键快捷键", "単一キーショートカット"],
   "Navigate j k · Open Enter": ["j k 导航 · Enter 打开", "j k 移動 · Enter 開く"],
   "Move through sessions or search results": [
     "在会话或搜索结果间移动",

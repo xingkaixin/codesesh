@@ -24,6 +24,7 @@ interface KeyboardShortcutsDeps {
   clearSearchInput: () => void;
   openSearch: () => void;
   closeSearch: () => void;
+  singleKeyShortcutsEnabled?: boolean;
 }
 
 /**
@@ -50,6 +51,7 @@ export function useKeyboardShortcuts(deps: KeyboardShortcutsDeps) {
     clearSearchInput,
     openSearch,
     closeSearch,
+    singleKeyShortcutsEnabled = true,
   } = deps;
 
   const handleGlobalKeydown = useEffectEvent((event: KeyboardEvent) => {
@@ -84,13 +86,13 @@ export function useKeyboardShortcuts(deps: KeyboardShortcutsDeps) {
       return;
     }
 
-    if (key === "?") {
+    if (singleKeyShortcutsEnabled && key === "?") {
       event.preventDefault();
       setShortcutHelpOpen(true);
       return;
     }
 
-    if (key === "/") {
+    if (singleKeyShortcutsEnabled && key === "/") {
       event.preventDefault();
       openSearch();
       return;
@@ -120,25 +122,27 @@ export function useKeyboardShortcuts(deps: KeyboardShortcutsDeps) {
     if (isSearchMode) {
       if (searchResults.length === 0) return;
 
-      if (key === "j") {
-        event.preventDefault();
-        setSelectedSearchIndex((current) => Math.min(current + 1, searchResults.length - 1));
-        return;
-      }
-      if (key === "k") {
-        event.preventDefault();
-        setSelectedSearchIndex((current) => Math.max(current - 1, 0));
-        return;
-      }
-      if (key === "g") {
-        event.preventDefault();
-        setSelectedSearchIndex(0);
-        return;
-      }
-      if (key === "G") {
-        event.preventDefault();
-        setSelectedSearchIndex(searchResults.length - 1);
-        return;
+      if (singleKeyShortcutsEnabled) {
+        if (key === "j") {
+          event.preventDefault();
+          setSelectedSearchIndex((current) => Math.min(current + 1, searchResults.length - 1));
+          return;
+        }
+        if (key === "k") {
+          event.preventDefault();
+          setSelectedSearchIndex((current) => Math.max(current - 1, 0));
+          return;
+        }
+        if (key === "g") {
+          event.preventDefault();
+          setSelectedSearchIndex(0);
+          return;
+        }
+        if (key === "G") {
+          event.preventDefault();
+          setSelectedSearchIndex(searchResults.length - 1);
+          return;
+        }
       }
       if (key === "Enter") {
         if (isInteractiveTarget(target)) return;

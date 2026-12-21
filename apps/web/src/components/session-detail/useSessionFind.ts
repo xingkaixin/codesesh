@@ -28,6 +28,7 @@ interface UseSessionFindParams {
   displayModel: SessionDetailDisplayModel;
   filteredMessages: FilteredSessionMessage[];
   effectiveHighlightQuery: string;
+  singleKeyShortcutsEnabled?: boolean;
   onJumpToLoadedMatch: (
     match: LoadedSessionFindMatch,
     behavior: SessionAnchorScrollBehavior,
@@ -60,6 +61,7 @@ export function useSessionFind({
   displayModel,
   filteredMessages,
   effectiveHighlightQuery,
+  singleKeyShortcutsEnabled = true,
   onJumpToLoadedMatch,
 }: UseSessionFindParams) {
   const { state, setRawState } = findState;
@@ -307,7 +309,7 @@ export function useSessionFind({
       closeFind();
       return;
     }
-    if (!isEditableTarget(event.target) && event.key === "f") {
+    if (singleKeyShortcutsEnabled && !isEditableTarget(event.target) && event.key === "f") {
       event.preventDefault();
       openFind();
     }
