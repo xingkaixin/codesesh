@@ -1,5 +1,62 @@
 # Changelog
 
+## [1.6.0] - 2026-12-21
+
+This release adds the `codesesh usage` CLI subcommand for terminal token and cost reporting, overhauls parser fidelity across Codex, Antigravity, Grok, Pi, OpenCode V2, DeepChat, and Claude Code, speeds up scanning, FTS/CJK search, model analytics, Hub delta commits, and HTTP state reads, hardens Zstd decompression and Hub upload quotas, and upgrades the Web UI and landing page with decluttered layouts, tactile motion icons, procedural Web Audio feedback, and WCAG 2.2 accessibility improvements. (#1005–#1027, #1029–#1030, #1032–#1039, #1042, #1044–#1048)
+
+### Features
+
+- Add the `codesesh usage` CLI subcommand (`daily`, `weekly`, `monthly`, and `session` modes) with formatted terminal tables and `--json` output, `--breakdown` per-model rows, `--timezone`, `--agent`, `--cwd`, `--limit`, and `--days`/`--from`/`--to` filters backed by shared `codesesh-core` analytics so numbers match the Web UI Dashboard. (#1046)
+- Reconcile Codex `event_msg.item_completed` tool items (`CommandExecution`, `FileChange`, `McpToolCall`, `ImageView`, `Extension`, `SubAgentActivity`, and `CollabAgentToolCall`) with V8 `exec` placeholders, background PTY PID pools, and async `cell_id`/`wait` scopes, while extracting plaintext multi-agent peer messages without inflating parent token/cost attribution (`rust-parser-v12`). (#1010)
+- Parse Antigravity planner reasoning (step 15), automated notifications (step 101), and API error notices (step 17), map `pending` (1) to `running` and `canceled` (6) to `error`, reject Go zero summary timestamps, and enable reasoning in the agent catalog and docs (`rust-parser-v14` -> `rust-parser-v15`). (#1006)
+- Add a lightweight zero-asset Web Audio interaction sound system (`@codesesh/sound`) across both the Web UI and product site, enabled by default with persisted Sound toggles in preferences and the site header plus automatic `prefers-reduced-motion` respect. (#1036, #1039)
+- Apply UX and layout polish across the Web UI: pinned drawer headers with inner scroll dividers, flip-aware `PopupMenu` and `SessionTreeSidebar` overlays, separated user toasts and system notices, `Popconfirm` prompts, tiered `EmptyState` views with collapsible error details, decluttered Pricing, Nodes, Search, and Session panels, and tactile motion icons for empty states, search quick-filter stickers, and landing page sections; remove the unused daily token cache filter. (#1011, #1012, #1019, #1020)
+
+### Accessibility
+
+- Add a persisted **Single-key shortcuts** (`On` / `Off`) toggle in Web UI preferences and `ShortcutHelpDialog` to satisfy WCAG 2.2 SC 2.1.4 Character Key Shortcuts. (#1044)
+- Extract a shared Base UI `MobileDockTray` dialog (`modal="trap-focus"`) for all five mobile dock trays (Projects, Quick Nav, Bookmarks, Filters, and Files), preventing overlapping dialogs and meeting WCAG 2.2 focus-order and ARIA naming criteria. (#1048)
+- Update shared light-mode CSS tokens in `apps/web` and `apps/www` for WCAG 2.2 AA (>= 4.5:1) contrast, introduce shared high-contrast `--focus-ring` tokens and focus utilities (including `TriStateCheckbox`), and align accessible names with visible labels across sidebar, footer, and landing tour tabs. (#1030, #1033, #1035, #1047)
+
+### Bug Fixes
+
+- Read OpenCode V2 `session_part` rows (with fallback to `session_message.data.content`), include them in V2 fingerprints, skip `model-switched` records instead of rendering raw JSON blobs, and skip `api/t3-code`-only system notices (`rust-parser-v9`). (#1005, #1009)
+- Fix Pi active-branch `context_edit` deletions and replacements, split `usage.reasoning` from output without double-counting, preserve user and tool-result images as `MessagePart::Image`, expand `codemode` nested calls into structured tool parts, and preserve unpruned error text while skipping zero-usage pricing (`rust-parser-v10`). (#1007)
+- Reverse-link Grok subagent sessions from parent `subagent_spawned` events across full and incremental scans (including parent deletion reparsing), normalize `x_search` / `web_search` tool names and titles, compute head stats from surviving records after rewinds, ignore orphan `updates.jsonl` files, and fall back to microsecond timestamps (`rust-parser-v13`). (#1008)
+- Strip T3 Code prompt wrappers (`<t3_code_instructions>`, `<runtime_info>`, `<user_request>`) cleanly across Antigravity, Grok, Claude Code, and OpenCode V2; skip pricing `<synthetic>` and zero-token Claude Code records (`rust-parser-v7`); resolve DeepChat `imgcache://` images safely with live watch/fingerprint tracking and link `live_delegations` subagent spawns (`rust-parser-v7`). (#1009)
+
+### Performance
+
+- Add the partial covering index `idx_session_usage_bucket_model` on `session_usage_bucket` and replace full-table scans with targeted model lookups and on-demand root session rollups for `model:` search and Dashboard model drill-downs; batch narrow-scope SQLite analytics queries with chunked `VALUES`. (#1023, #1045)
+- Eliminate the duplicate full-history FTS5 scan in `search/cjk.rs`, add an adaptive direct-scan fast path and narrow-window rowid bounds, and enable UTF-8/CJK byte prefiltering in in-session find. (#1013)
+- Move Codex and Claude Code parsing to single-pass typed deserialization with fast-skipped internal records, parallelize multi-file batch scans and post-scan projections with bounded worker pools, and cut hot-path allocations in smart tags and file activity. (#1014)
+- Add an `O(Δ)` Hub `SnapshotCommit` fast path with `Cache::write_delta_session` and `reprice_delta_tail`, stream JSON and cursor chain hashes without intermediate DOM allocations, and collapse Worker upload auth + claim + receive into a single SQLite writer round-trip with bounded concurrency permits. (#1015)
+- Offload synchronous SQLite `StateStore` reads in the HTTP layer to `tokio::task::spawn_blocking`, and stabilize Web UI sidebar callbacks and memo dependencies to avoid unnecessary re-renders. (#1021, #1034)
+
+### Security
+
+- Enforce bounded streaming Zstd decompression (`64 MiB` per frame, `256 MiB` per session) and single-line JSONL byte limits in the DSH and Codex parsers to guard against decompression bombs. (#1029)
+- Enforce explicit per-chunk (`256 KiB` decoded), per-transfer, and per-node upper bounds on snapshot chunk storage and commit allocations in Hub receive. (#1032)
+
+### Refactor
+
+- Consolidate shared Rust agent infrastructure into `agents/parallel.rs`, `agents/jsonl.rs`, and `agents/message_text.rs`; unify session reference keys on `getSessionReferenceKey`; migrate `SearchControls` to React 19 `ref` props; and remove dead contract, Rust, and Web UI helpers. (#1022, #1024–#1027, #1037, #1038, #1042)
+
+### Build
+
+- Refresh Rust, pnpm, npm, and GitHub Actions dependencies: update `rusqlite` to 0.44.0, `walkdir` to 3.1, `pnpm` to 12.29.0, `astro` to 7.5.1, `vite` to 8.4.3, `@tanstack/react-query` to 5.108.7, `@hugeicons/core-free-icons` to 4.5.0, `oxlint` to 1.98.0, `oxfmt` to 0.83.0, `playwright` to 1.66.0, `eslint` to 10.17.0, `typescript-eslint` to 8.76.0, `jdx/mr-boxington-action` to v1.10.1, and `softprops/action-gh-release` to v3.0.6. (#1016)
+- Streamline CI by keeping macOS runners focused on platform Rust checks while the Release workflow continues building, smoke-testing, and verifying all four native targets. (#1017)
+
+### Documentation
+
+- Tighten product site guide SEO metadata across English, Chinese, and Japanese, narrow the `session-history` overview to reduce keyword cannibalization, and add compact quick-reference blocks with conversion analytics. (#1018)
+- Document `codesesh usage` across `README.md`, `README_CN.md`, `crates/codesesh-cli/README.md`, `docs/architecture.md`, and `docs/product.md`. (#1046)
+
+### Compatibility
+
+- `cache.db` stays on schema 42 and installs `idx_session_usage_bucket_model` in place without rebuilding tables or re-scanning history. (#1045)
+- Cached sessions for Antigravity (`rust-parser-v15`), Grok (`rust-parser-v13`), Codex (`rust-parser-v12`), Pi (`rust-parser-v10`), OpenCode (`rust-parser-v9`), Claude Code (`rust-parser-v7`), and DeepChat (`rust-parser-v7`) reparse automatically on refresh to pick up the updated parsers. (#1005–#1010)
+
 ## [1.5.5] - 2026-12-11
 
 This release adds read-only CLI query commands (`codesesh search`, `codesesh show`) and a local stdio MCP server (`codesesh mcp`), upgrades Web UI global search into a floating Instant Command Palette, adds Recent sessions and Work types panels to the Dashboard, compacts the Session Detail header into a Meta Ribbon with structured overflow handling, bounds SQLite WAL retention, adds `--json` output for Hub and Worker status, and trims redundant Git forks during project probing. (#983, #985–#992, #994–#1003)
