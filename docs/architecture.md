@@ -11,7 +11,7 @@
 
 <!-- repo-fact:agent-source-kinds:start -->
 - 文件系统: Claude Code · Qoder · Qoder CN · Codex · Droid · DSH · Gemini CLI · Grok · Kimi-Cli · Kimi-Code · Pi · oh-my-pi
-- SQLite: OpenCode · Cursor · ZCode · DeepChat · Cherry Studio · MiniMax Code · Antigravity Desktop · Antigravity CLI
+- SQLite: OpenCode · Cursor · ZCode · DeepChat · Cherry Studio · MiniMax Code · Antigravity Desktop · Antigravity CLI · Pi Roam
 <!-- repo-fact:agent-source-kinds:end -->
 
 ## 职责与一致性边界
