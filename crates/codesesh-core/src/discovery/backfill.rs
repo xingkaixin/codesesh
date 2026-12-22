@@ -825,10 +825,10 @@ pub fn targeted_items(
             let root = &source.scan_path;
             let mut resolved = Vec::new();
             for path in paths {
-                if path_under_root(root, path).is_none() {
+                let Some(path) = path_under_root(root, path) else {
                     return Ok(None);
-                }
-                let Some(worker_path) = crate::agents::pi_roam::normalize_worker_store_path(path)
+                };
+                let Some(worker_path) = crate::agents::pi_roam::normalize_worker_store_path(&path)
                 else {
                     return Ok(None);
                 };

@@ -700,11 +700,12 @@ fn parses_branched_main_subagents_codemode_usage_and_diagnostics() {
 fn resolves_platform_roots_and_incremental_wal_updates_and_deletions() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
+    let xdg = temp.path().join("xdg");
     let mut env = PathEnvironment {
         home: home.clone(),
         cwd: temp.path().to_path_buf(),
         platform: "darwin".into(),
-        variables: HashMap::from([("XDG_DATA_HOME".into(), "/ignored/xdg".into())]),
+        variables: HashMap::from([("XDG_DATA_HOME".into(), xdg.to_string_lossy().into_owned())]),
     };
     assert_eq!(
         env.source("pi-roam").unwrap().scan_path,
@@ -712,10 +713,7 @@ fn resolves_platform_roots_and_incremental_wal_updates_and_deletions() {
     );
 
     env.platform = "linux".into();
-    assert_eq!(
-        env.source("pi-roam").unwrap().scan_path,
-        PathBuf::from("/ignored/xdg/pi/pis")
-    );
+    assert_eq!(env.source("pi-roam").unwrap().scan_path, xdg.join("pi/pis"));
     env.variables
         .insert("XDG_DATA_HOME".into(), "relative/ignored".into());
     assert_eq!(
