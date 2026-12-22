@@ -1,7 +1,7 @@
 import { t } from "../../i18n/translate";
 import type { MessagePart, ToolPart } from "@codesesh/contract";
 import { classifyToolOperation } from "./file-change";
-import { normalizeToolLabel } from "./tool-normalize";
+import { normalizeToolLabel, toPlainText, toRecord } from "./tool-normalize";
 import type { FilteredSessionMessage } from "./display-model-types";
 
 const TIMELINE_SUMMARY_LENGTH = 48;
@@ -59,9 +59,16 @@ function summarizeParts(parts: MessagePart[]) {
   if (cached !== undefined) return cached;
   const summary = summarizeTimelineText(
     parts
-      .map((part) =>
-        part.type === "text" || part.type === "reasoning" || part.type === "plan" ? part.text : "",
-      )
+      .map((part) => {
+        if (part.type === "text" || part.type === "reasoning" || part.type === "plan") {
+          return part.text;
+        }
+        if (part.type === "tool") {
+          const input = toRecord(part.state.input);
+          return toPlainText(input.name) || normalizeToolLabel(part);
+        }
+        return "";
+      })
       .filter(Boolean)
       .join(" "),
   );
