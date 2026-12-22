@@ -44,6 +44,7 @@ pub(super) fn environment() -> BTreeMap<String, String> {
         "OPENCODE_DB",
         "PI_CODING_AGENT_DIR",
         "PI_CODING_AGENT_SESSION_DIR",
+        "PI_ROAM_DATA_DIR",
         "CODESESH_STATE_DIR",
         "CODESESH_LOG_DIR",
         "TZ",

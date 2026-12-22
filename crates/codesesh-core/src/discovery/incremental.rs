@@ -100,6 +100,24 @@ impl AgentSource {
                 runtime::WatchRoot::recursive(self.data_root.join("kimi.json")),
                 runtime::WatchRoot::recursive(self.data_root.join("config.toml")),
             ],
+            "pi-roam" => {
+                let mut roots = vec![runtime::WatchRoot::shallow(root.clone())];
+                if let Ok(instances) = agents::pi_roam::instance_dirs(root) {
+                    for instance in instances {
+                        if instance != *root {
+                            roots.push(runtime::WatchRoot::shallow(instance.clone()));
+                        }
+                        roots.push(runtime::WatchRoot::recursive(
+                            instance.join("server/store.sqlite"),
+                        ));
+                        roots.push(
+                            runtime::WatchRoot::recursive(instance.join("workers"))
+                                .with_sqlite_polling(),
+                        );
+                    }
+                }
+                roots
+            }
             _ => vec![runtime::WatchRoot::recursive(root.clone())],
         };
         roots.sort();
@@ -108,7 +126,7 @@ impl AgentSource {
     }
 
     pub fn watch_spec(&self) -> runtime::WatchRoots {
-        if self.antigravity_profiles.is_some() {
+        if self.antigravity_profiles.is_some() || self.agent == "pi-roam" {
             let source = self.clone();
             runtime::WatchRoots::Dynamic(Arc::new(move || source.watch_roots()))
         } else {
@@ -790,6 +808,11 @@ impl AgentScanner {
                             }) || path
                                 .file_name()
                                 .is_some_and(|name| name == target.session_id.as_str())
+                                || (self.source.agent == "pi-roam"
+                                    && path
+                                        .parent()
+                                        .and_then(|parent| parent.file_name())
+                                        .is_some_and(|name| name == target_key.as_str()))
                         });
                 }
             }
@@ -1459,7 +1482,7 @@ impl AgentScanner {
                     && promote_changed
                     && matches!(
                         self.source.agent.as_str(),
-                        "antigravity" | "antigravity-cli"
+                        "antigravity" | "antigravity-cli" | "pi-roam"
                     )
                     && let Some(path) = &item.path
                 {
@@ -1839,6 +1862,13 @@ impl AgentScanner {
             }
             "pi" if paths.is_some() => {
                 agents::pi::scan_changed(root, pricing, paths.unwrap(), &self.previous)
+            }
+            "pi-roam" if paths.is_some() => {
+                let paths = paths.unwrap();
+                let upserts = agents::pi_roam::scan_paths(pricing, paths)?;
+                Ok(selected_delta(upserts, &self.previous, |session| {
+                    paths.contains(&session.source)
+                }))
             }
             "omp" if paths.is_some() => {
                 agents::omp::scan_changed(root, pricing, paths.unwrap(), &self.previous)

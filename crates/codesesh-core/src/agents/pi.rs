@@ -194,7 +194,7 @@ fn image_part(item: &Value, time: f64) -> Option<MessagePart> {
     }
 }
 
-fn content_parts(value: &Value, time: f64) -> Vec<MessagePart> {
+pub(super) fn content_parts(value: &Value, time: f64) -> Vec<MessagePart> {
     match value {
         Value::String(s) => text_part(s, time).into_iter().collect(),
         Value::Array(items) => {
@@ -236,7 +236,7 @@ fn effective_content<'a>(original: &'a Value, replacement: Option<&'a Value>) ->
     }
 }
 
-fn parse_codemode_args(raw: &str) -> Value {
+pub(super) fn parse_codemode_args(raw: &str) -> Value {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return json!({});
@@ -415,7 +415,7 @@ fn nested_tool_parts(
     parts
 }
 
-fn assistant_parts(value: &Value, time: f64, is_pi: bool) -> Vec<MessagePart> {
+pub(super) fn assistant_parts(value: &Value, time: f64, is_pi: bool) -> Vec<MessagePart> {
     if is_pi && let Some(s) = value.as_str() {
         return text_part(s, time).into_iter().collect();
     }
@@ -462,16 +462,16 @@ fn assistant_parts(value: &Value, time: f64, is_pi: bool) -> Vec<MessagePart> {
     parts
 }
 
-struct AssistantUsage {
-    tokens: Option<MessageTokens>,
-    cost: Option<f64>,
-    cost_source: Option<CostSource>,
-    cost_inputs: Vec<crate::pricing::CostInput>,
-    model_tokens: f64,
+pub(super) struct AssistantUsage {
+    pub(super) tokens: Option<MessageTokens>,
+    pub(super) cost: Option<f64>,
+    pub(super) cost_source: Option<CostSource>,
+    pub(super) cost_inputs: Vec<crate::pricing::CostInput>,
+    pub(super) model_tokens: f64,
 }
 
 #[derive(Default)]
-struct PrunedUsage {
+pub(super) struct PrunedUsage {
     input: f64,
     output: f64,
     cache_read: f64,
@@ -494,7 +494,7 @@ impl PrunedUsage {
         self.cost_inputs.extend(usage.cost_inputs);
     }
 
-    fn record_assistant(
+    pub(super) fn record_assistant(
         &mut self,
         raw: &Value,
         pricing: &Pricing,
@@ -511,7 +511,7 @@ impl PrunedUsage {
     }
 }
 
-fn assistant_usage(
+pub(super) fn assistant_usage(
     raw: &Value,
     model: Option<&str>,
     pricing: &Pricing,
@@ -1059,28 +1059,7 @@ fn parse_as(
         models,
     );
     if is_pi {
-        // common::stats sums only MessageTokens.output; add reasoning back so session
-        // total_output_tokens matches Pi's total output and analytics attribution reconciles.
-        let reasoning_tokens: f64 = detail
-            .messages
-            .iter()
-            .filter_map(|message| message.tokens.as_ref()?.reasoning)
-            .sum();
-        detail.head.stats.total_input_tokens += pruned.input;
-        detail.head.stats.total_output_tokens += reasoning_tokens + pruned.output;
-        let cache_read =
-            detail.head.stats.total_cache_read_tokens.unwrap_or(0.0) + pruned.cache_read;
-        detail.head.stats.total_cache_read_tokens = (cache_read != 0.0).then_some(cache_read);
-        let cache_create =
-            detail.head.stats.total_cache_create_tokens.unwrap_or(0.0) + pruned.cache_create;
-        detail.head.stats.total_cache_create_tokens = (cache_create != 0.0).then_some(cache_create);
-        detail.head.stats.total_cost += pruned.cost;
-        detail.head.stats.cost_inputs.extend(pruned.cost_inputs);
-        if pruned.estimated {
-            detail.head.stats.cost_source = Some(CostSource::Estimated);
-        } else if detail.head.stats.cost_source.is_none() && detail.head.stats.total_cost > 0.0 {
-            detail.head.stats.cost_source = Some(CostSource::Recorded);
-        }
+        apply_pi_stats(&mut detail, pruned);
     }
     if agent == "omp" {
         detail.head.parent_reference = super::omp::parent(path);
@@ -1088,6 +1067,30 @@ fn parse_as(
         detail.head.parent_reference = parent_reference(&header, path, root);
     }
     Ok(Some(detail))
+}
+
+pub(super) fn apply_pi_stats(detail: &mut SessionDetail, pruned: PrunedUsage) {
+    // common::stats sums only MessageTokens.output; add reasoning back so session
+    // total_output_tokens matches Pi's total output and analytics attribution reconciles.
+    let reasoning_tokens: f64 = detail
+        .messages
+        .iter()
+        .filter_map(|message| message.tokens.as_ref()?.reasoning)
+        .sum();
+    detail.head.stats.total_input_tokens += pruned.input;
+    detail.head.stats.total_output_tokens += reasoning_tokens + pruned.output;
+    let cache_read = detail.head.stats.total_cache_read_tokens.unwrap_or(0.0) + pruned.cache_read;
+    detail.head.stats.total_cache_read_tokens = (cache_read != 0.0).then_some(cache_read);
+    let cache_create =
+        detail.head.stats.total_cache_create_tokens.unwrap_or(0.0) + pruned.cache_create;
+    detail.head.stats.total_cache_create_tokens = (cache_create != 0.0).then_some(cache_create);
+    detail.head.stats.total_cost += pruned.cost;
+    detail.head.stats.cost_inputs.extend(pruned.cost_inputs);
+    if pruned.estimated {
+        detail.head.stats.cost_source = Some(CostSource::Estimated);
+    } else if detail.head.stats.cost_source.is_none() && detail.head.stats.total_cost > 0.0 {
+        detail.head.stats.cost_source = Some(CostSource::Recorded);
+    }
 }
 
 #[cfg(test)]

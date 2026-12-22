@@ -102,6 +102,7 @@ export function createFixture() {
     KIMI_SHARE_DIR: join(root, "kimi"),
     KIMI_CODE_HOME: join(root, "kimi-code"),
     PI_CODING_AGENT_DIR: join(root, "pi"),
+    PI_ROAM_DATA_DIR: join(root, "pi-roam"),
     GROK_HOME: join(root, "grok"),
     DSH_HOME: join(root, "dsh"),
     OPENCODE_DB: join(root, "opencode.db"),

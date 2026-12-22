@@ -101,6 +101,25 @@ impl PathEnvironment {
             "kimi-code" => self.home_path("KIMI_CODE_HOME", ".kimi-code"),
             "grok" => self.home_path("GROK_HOME", ".grok"),
             "pi" => self.home_path("PI_CODING_AGENT_DIR", ".pi/agent"),
+            "pi-roam" => self.read_env_path("PI_ROAM_DATA_DIR").unwrap_or_else(|| {
+                match self.platform.as_str() {
+                    "darwin" => self.home.join("Library/Application Support/Pi/pis"),
+                    "win32" => self
+                        .variables
+                        .get("LOCALAPPDATA")
+                        .and_then(|value| self.expand_home(value))
+                        .filter(|path| path.is_absolute())
+                        .unwrap_or_else(|| self.home.join("AppData/Local"))
+                        .join("Pi/pis"),
+                    _ => self
+                        .variables
+                        .get("XDG_DATA_HOME")
+                        .and_then(|value| self.expand_home(value))
+                        .filter(|path| path.is_absolute())
+                        .unwrap_or_else(|| self.home.join(".local/share"))
+                        .join("pi/pis"),
+                }
+            }),
             "omp" => self.home.join(".omp"),
             "dsh" => self.home_path("DSH_HOME", ".dsh"),
             "cursor" => match self.read_env_path("CURSOR_DATA_PATH") {
@@ -199,7 +218,8 @@ impl PathEnvironment {
             }
             _ => data_root.clone(),
         };
-        let scan_path = if matches!(agent, "claudecode" | "kimi" | "grok" | "pi")
+        let scan_path = if (matches!(agent, "claudecode" | "kimi" | "grok" | "pi")
+            || (agent == "pi-roam" && self.read_env_path("PI_ROAM_DATA_DIR").is_none()))
             && !primary.exists()
             && fallback.exists()
         {
@@ -264,10 +284,14 @@ impl AgentSource {
     }
 
     pub(crate) fn retains_missing_source(&self, path: &Path) -> std::io::Result<bool> {
-        let Some(directory) = path
-            .parent()
-            .filter(|_| matches!(self.agent.as_str(), "antigravity" | "antigravity-cli"))
-        else {
+        let directory = match self.agent.as_str() {
+            "antigravity" | "antigravity-cli" => path.parent(),
+            // Retain cached Pi Roam sessions when an instance or its workers/ dir disappears;
+            // removing an individual session under an existing workers/ dir confirms deletion.
+            "pi-roam" => path.parent().and_then(Path::parent),
+            _ => None,
+        };
+        let Some(directory) = directory else {
             return Ok(false);
         };
         Ok(!directory.try_exists()?)
