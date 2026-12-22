@@ -8,6 +8,7 @@
 - [agents/antigravity-cli.md](./agents/antigravity-cli.md)：Antigravity Desktop / CLI / T3 ACP 逆向格式证据与兼容边界
 - [agents/minimax-code.md](./agents/minimax-code.md)：MiniMax Code 上游表结构证据与兼容边界
 - [agents/opencode-v2.md](./agents/opencode-v2.md)：OpenCode V2 上游迁移游标与兼容边界
+- [agents/pi-roam.md](./agents/pi-roam.md)：Pi Roam 两层 SQLite 存储、子代理会话树与兼容边界
 - [guides/hub-worker.md](./guides/hub-worker.md)：Hub/Worker 部署、后台服务、模式切换与恢复（用户运维）
 - [engineering/testing.md](./engineering/testing.md)：测试取舍与原生平台测试边界
 - [engineering/performance.md](./engineering/performance.md)：性能测量口径与手动基准入口

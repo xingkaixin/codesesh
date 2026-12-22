@@ -48,6 +48,7 @@ function buildIsolatedEnv(home: string): NodeJS.ProcessEnv {
     "LOCALAPPDATA",
     "OPENCODE_DB",
     "PI_CODING_AGENT_DIR",
+    "PI_ROAM_DATA_DIR",
     "QODERCN_CONFIG_DIR",
     "QODER_CONFIG_DIR",
     "USERPROFILE",

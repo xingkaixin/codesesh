@@ -223,6 +223,9 @@ pub(crate) fn inventory_with_antigravity_summaries(
     if source.agent == "codex" {
         return codex_inventory(source);
     }
+    if source.agent == "pi-roam" {
+        return pi_roam_inventory(source);
+    }
     if source.agent == "cursor" {
         return Ok(
             crate::agents::cursor::enumerate_session_keys(&source.scan_path)?
@@ -532,6 +535,25 @@ fn codex_item(
     })
 }
 
+fn pi_roam_inventory(source: &AgentSource) -> Result<Vec<Item>> {
+    let paths = crate::agents::pi_roam::worker_store_paths(&source.scan_path)?;
+    let mut context = crate::agents::pi_roam::ContextFingerprints::default();
+    let mut items = Vec::with_capacity(paths.len());
+    for path in paths {
+        let (activity, fingerprint, bytes) = context.fingerprint(&path)?;
+        items.push(Item {
+            cursor_composer_key: None,
+            key: path.to_string_lossy().into_owned(),
+            path: Some(path),
+            activity,
+            fingerprint,
+            target: false,
+            bytes,
+        });
+    }
+    Ok(items)
+}
+
 fn codex_inventory(source: &AgentSource) -> Result<Vec<Item>> {
     use crate::agents::codex::rollout;
     let titles = codex_titles(&source.data_root)?;
@@ -799,6 +821,47 @@ pub fn targeted_items(
             }
             Ok(Some(items))
         }
+        "pi-roam" => {
+            let root = &source.scan_path;
+            let mut resolved = Vec::new();
+            for path in paths {
+                let Some(path) = path_under_root(root, path) else {
+                    return Ok(None);
+                };
+                let Some(worker_path) = crate::agents::pi_roam::normalize_worker_store_path(&path)
+                else {
+                    return Ok(None);
+                };
+                if !crate::agents::pi_roam::is_worker_store(root, &worker_path) {
+                    return Ok(None);
+                }
+                let Ok(metadata) = std::fs::symlink_metadata(&worker_path) else {
+                    return Ok(None);
+                };
+                if !metadata.file_type().is_file() {
+                    return Ok(None);
+                }
+                let key = worker_path.to_string_lossy().into_owned();
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
+                resolved.push((key, worker_path));
+            }
+            let mut context = crate::agents::pi_roam::ContextFingerprints::default();
+            for (key, worker_path) in resolved {
+                let (activity, fingerprint, bytes) = context.fingerprint(&worker_path)?;
+                items.push(Item {
+                    cursor_composer_key: None,
+                    key,
+                    path: Some(worker_path),
+                    activity,
+                    fingerprint,
+                    target: false,
+                    bytes,
+                });
+            }
+            Ok(Some(items))
+        }
         _ => Ok(None),
     }
 }
@@ -818,6 +881,13 @@ impl ItemScope {
 }
 
 pub fn target_key(source: &AgentSource, target: &str) -> Result<String> {
+    if source.agent == "pi-roam" {
+        return Ok(target
+            .split_once('.')
+            .map(|(session_id, _)| session_id)
+            .unwrap_or(target)
+            .into());
+    }
     if !matches!(source.agent.as_str(), "opencode" | "zcode") {
         return Ok(target.into());
     }

@@ -38,6 +38,7 @@ pub(crate) mod omp;
 pub(crate) mod opencode;
 pub(crate) mod parallel;
 pub(crate) mod pi;
+pub(crate) mod pi_roam;
 mod tool_calls;
 pub(crate) mod zcode;
 
@@ -141,6 +142,7 @@ pub(crate) fn scan_agent(
         "kimi-code" => kimi_code::scan_cached(scan_path, pricing, cached_sources),
         "grok" => grok::scan_cached(scan_path, pricing, cached_sources),
         "pi" => pi::scan(scan_path, pricing),
+        "pi-roam" => pi_roam::scan(scan_path, pricing),
         "omp" => omp::scan(scan_path, pricing),
         "opencode" => opencode::scan_database(scan_path, "opencode", true, pricing),
         "zcode" => zcode::scan(scan_path, pricing),
@@ -197,6 +199,7 @@ pub(crate) fn is_session_file(
                 && (entry.depth() == 2 || claudecode::subagents_dir(path).is_some())
         }
         "pi" | "omp" => name.ends_with(".jsonl"),
+        "pi-roam" => pi_roam::is_worker_store(root, path),
         "antigravity" | "antigravity-cli" => name.ends_with(".db"),
         "gemini-cli" => gemini_cli::is_source(root, path),
         "grok" => name == "summary.json",
@@ -240,7 +243,7 @@ pub(crate) fn complete_projections_with_previous(
     let source_updated_at = session.head.time_updated;
     let ignore_automated = matches!(
         session.head.reference.agent_name.as_str(),
-        "antigravity" | "antigravity-cli"
+        "antigravity" | "antigravity-cli" | "pi-roam"
     );
     tool_calls::settle_interrupted(&mut session.detail.messages, ignore_automated);
     let smart_tags = smart_tags::classify(&session.detail.messages);

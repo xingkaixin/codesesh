@@ -74,6 +74,7 @@ const TOOL_STRATEGY_BUILDERS: Record<string, ToolStrategyBuilder> = {
   droid: buildDroidToolStrategy,
   grok: buildGrokToolStrategy,
   pi: buildPiToolStrategy,
+  "pi-roam": buildPiToolStrategy,
   omp: buildPiToolStrategy,
   zcode: buildZCodeToolStrategy,
   dsh: buildDshToolStrategy,

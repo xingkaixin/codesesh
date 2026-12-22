@@ -66,6 +66,7 @@ CodeSesh 做三件事：
 | Codex           | 已支持   | ✓    | —        | ✓        | ✓    | ✓      | ✓        |
 | Grok            | 已支持   | ✓    | ✓        | ✓        | ✓    | ✓      | ✓        |
 | Pi              | 已支持   | ✓    | ✓        | ✓        | ✓    | ✓      | ✓        |
+| Pi Roam         | 已支持   | ✓    | ✓        | ✓        | ✓    | ✓      | —        |
 | oh-my-pi        | 已支持   | ✓    | ✓        | ✓        | ✓    | ✓      | ✓        |
 | OpenCode        | 已支持   | ✓    | ✓        | ✓        | ✓    | ✓      | ✓        |
 | ZCode           | 已支持   | ◐    | ✓        | ✓        | ✓    | ✓      | —        |
@@ -82,6 +83,8 @@ CodeSesh 做三件事：
 ✓ 可用 · ◐ 部分可用（例如只有输入和输出 Token）· — 不可用。没有记录费用或记录为 0 时，CodeSesh 按模型价格估算。
 
 oh-my-pi 读取默认 profile 的 `~/.omp/agent/sessions`；在 macOS 和 Linux 上，若 `$XDG_DATA_HOME/omp` 存在，则读取 `$XDG_DATA_HOME/omp/sessions`。子 Agent 和 advisor 会话显示为子会话。暂不包含命名 profile 和 `model_usage` 记录（标题生成等对话之外的模型调用）。
+
+Pi Roam 读取多实例的 `server/store.sqlite` 与按会话隔离的 `workers/<id>/store.sqlite`（WAL 模式），默认目录为 macOS 的 `~/Library/Application Support/Pi/pis`、Linux 的 `${XDG_DATA_HOME:-~/.local/share}/pi/pis`、Windows 的 `%LOCALAPPDATA%\Pi\pis`；可通过 `PI_ROAM_DATA_DIR` 指向自定义 `pis` 目录或单个 `--dir` 实例目录。子代理对话作为独立子会话展示且不重复计算 fork 前缀用量，暂不支持恢复命令。详情见[兼容说明](docs/agents/pi-roam.md)。
 
 Antigravity Desktop 自动读取 `~/.gemini/antigravity/conversations/*.db`，可用 `ANTIGRAVITY_CONVERSATIONS_DIR` 指定其他对话目录。Desktop 与 CLI 独立展示，复用相同的 SQLite 解析能力。仅支持新格式，旧 `.pb` 历史不导入。
 

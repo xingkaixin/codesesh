@@ -66,6 +66,7 @@ Run `codesesh hub` for a query-only Web UI and pair an independent `codesesh wor
 | Codex           | Supported       | ✓     | —             | ✓            | ✓         | ✓            | ✓      |
 | Grok            | Supported       | ✓     | ✓             | ✓            | ✓         | ✓            | ✓      |
 | Pi              | Supported       | ✓     | ✓             | ✓            | ✓         | ✓            | ✓      |
+| Pi Roam         | Supported       | ✓     | ✓             | ✓            | ✓         | ✓            | —      |
 | oh-my-pi        | Supported       | ✓     | ✓             | ✓            | ✓         | ✓            | ✓      |
 | OpenCode        | Supported       | ✓     | ✓             | ✓            | ✓         | ✓            | ✓      |
 | ZCode           | Supported       | ◐     | ✓             | ✓            | ✓         | ✓            | —      |
@@ -82,6 +83,8 @@ Run `codesesh hub` for a query-only Web UI and pair an independent `codesesh wor
 ✓ available · ◐ partial (for example, input and output tokens only) · — not available. When an agent records no cost or a cost of 0, CodeSesh estimates cost from model prices.
 
 oh-my-pi reads the default profile from `~/.omp/agent/sessions`, or from `$XDG_DATA_HOME/omp/sessions` on macOS and Linux when `$XDG_DATA_HOME/omp` exists. Subagent and advisor transcripts appear as child sessions. Named profiles and `model_usage` records (model calls outside the transcript, such as title generation) are not included yet.
+
+Pi Roam reads multi-instance `server/store.sqlite` and per-session `workers/<id>/store.sqlite` WAL databases from `~/Library/Application Support/Pi/pis` (macOS), `${XDG_DATA_HOME:-~/.local/share}/pi/pis` (Linux), or `%LOCALAPPDATA%\Pi\pis` (Windows); set `PI_ROAM_DATA_DIR` to target a custom `pis` directory or single `--dir` instance. Subagent conversations appear as child sessions without double-counting forked prefixes. Resume commands are not supported. See the [compatibility notes](docs/agents/pi-roam.md).
 
 Antigravity Desktop automatically reads `~/.gemini/antigravity/conversations/*.db`; `ANTIGRAVITY_CONVERSATIONS_DIR` selects another conversation directory. Desktop and CLI appear as separate agents and share the SQLite parser. Only the new format is supported; legacy `.pb` histories are not imported.
 

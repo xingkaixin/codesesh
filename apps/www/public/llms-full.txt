@@ -80,6 +80,7 @@ CodeSesh currently supports these AI coding agents:
 - Codex
 - Grok
 - Pi
+- Pi Roam
 - oh-my-pi
 - OpenCode
 - ZCode

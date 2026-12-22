@@ -173,4 +173,141 @@ describe("Pi tool execution evidence", () => {
       "/tmp/pi-bash-output.log",
     ]);
   });
+
+  it("renders Pi Roam subagent tools with target name and request details", () => {
+    const part: ToolPart = {
+      type: "tool",
+      tool: "pi__subagents__tools__spawn",
+      state: {
+        status: "completed",
+        input: { name: "reviewer", context: "fork", task: "Inspect parser edge cases" },
+        output: [{ type: "text", text: "Spawned reviewer" }],
+      },
+    };
+    const strategy = getToolDisplayStrategy("pi-roam", part, normalizeToolState(part), "/repo");
+    expect(strategy.title).toBe("subagent · spawn");
+    expect(strategy.secondaryText).toBe("reviewer · fork");
+    expect(strategy.details.map((detail) => detail.value)).toEqual([
+      "reviewer",
+      "fork",
+      "Inspect parser edge cases",
+    ]);
+    expect(strategy.outputContent).toMatchObject({ kind: "plain", text: "Spawned reviewer" });
+  });
+
+  it("renders Pi Roam widget send, make HTML, state updates, and plugin tools cleanly", () => {
+    const sendPart: ToolPart = {
+      type: "tool",
+      tool: "pi__html_widgets__send",
+      state: {
+        status: "completed",
+        input: { widget: "w1", name: "五子棋 · Kevin vs Pi", version: 1 },
+        output: { game: "五子棋", moves: ["H8", "I9", "I8"], winningLine: [], nextKey: "m4" },
+      },
+    };
+    expect(
+      getToolDisplayStrategy("pi-roam", sendPart, normalizeToolState(sendPart), "/repo"),
+    ).toMatchObject({
+      title: "widget · send",
+      secondaryText: "五子棋 · Kevin vs Pi · v1 · game: 五子棋 · moves (3): …, I8",
+      outputContent: {
+        kind: "property-list",
+        items: expect.arrayContaining([
+          { label: "game", value: "五子棋" },
+          { label: "moves", value: ["H8", "I9", "I8"] },
+        ]),
+      },
+    });
+
+    const makePart: ToolPart = {
+      type: "tool",
+      tool: "pi__html_widgets__widget__make",
+      state: {
+        status: "completed",
+        input: { name: "五子棋 · Kevin vs Pi" },
+        metadata: {
+          widgetId: "w1",
+          widgetName: "五子棋 · Kevin vs Pi",
+          version: 1,
+          html: "<!doctype html><h1>五子棋</h1>",
+        },
+      },
+    };
+    expect(
+      getToolDisplayStrategy("pi-roam", makePart, normalizeToolState(makePart), "/repo"),
+    ).toMatchObject({
+      title: "widget · make",
+      secondaryText: "五子棋 · Kevin vs Pi · v1",
+      contentLabel: "HTML",
+      outputContent: {
+        kind: "plain",
+        language: "html",
+        isCode: true,
+        text: "<!doctype html><h1>五子棋</h1>",
+      },
+    });
+
+    const stateUpdatePart: ToolPart = {
+      type: "tool",
+      tool: "pi__html_widgets__widget__change_state",
+      state: {
+        status: "completed",
+        input: { widget: "w1", ops: [["s", ["m2"], "I9"]] },
+        metadata: { widgetName: "五子棋 · Kevin vs Pi" },
+      },
+    };
+    expect(
+      getToolDisplayStrategy(
+        "pi-roam",
+        stateUpdatePart,
+        normalizeToolState(stateUpdatePart),
+        "/repo",
+      ),
+    ).toMatchObject({
+      title: "widget · state",
+      secondaryText: "五子棋 · Kevin vs Pi · m2 = I9",
+      outputContent: {
+        kind: "property-list",
+        items: [{ label: "m2", value: "I9" }],
+      },
+    });
+
+    const readStatePart: ToolPart = {
+      type: "tool",
+      tool: "pi__html_widgets__widget__state",
+      state: {
+        status: "completed",
+        input: { widget: "w1" },
+        metadata: { widgetName: "五子棋 · Kevin vs Pi" },
+      },
+    };
+    expect(
+      getToolDisplayStrategy("pi-roam", readStatePart, normalizeToolState(readStatePart), "/repo"),
+    ).toMatchObject({
+      title: "widget · read state",
+      secondaryText: "五子棋 · Kevin vs Pi",
+      expandable: false,
+    });
+
+    const pluginInstallPart: ToolPart = {
+      type: "tool",
+      tool: "pi__control__plugins__install",
+      state: {
+        status: "completed",
+        input: { source: "/repo/pi-roam-ime-fix", turnOn: ["xingkaixin.ime-fix"] },
+      },
+    };
+    expect(
+      getToolDisplayStrategy(
+        "pi-roam",
+        pluginInstallPart,
+        normalizeToolState(pluginInstallPart),
+        "/repo",
+      ),
+    ).toMatchObject({
+      title: "plugins · install",
+      secondaryText: "pi-roam-ime-fix · xingkaixin.ime-fix",
+      expandable: false,
+    });
+  });
 });

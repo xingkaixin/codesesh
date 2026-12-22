@@ -27,6 +27,7 @@ slug: session-history
 | [Gemini CLI](/zh/guides/gemini-cli-session-history/)   | `~/.gemini/tmp/`                                                                                                           | `GEMINI_CLI_HOME`               | `gemini --resume` |
 | Droid                                                  | `~/.factory/sessions/`                                                                                                     | `FACTORY_HOME_OVERRIDE`         | `droid --resume`  |
 | Pi                                                     | `~/.pi/agent/sessions/`                                                                                                    | `PI_CODING_AGENT_DIR`           | `pi --session`    |
+| Pi Roam                                                | `~/Library/Application Support/Pi/pis/`（macOS）、`~/.local/share/pi/pis/`（Linux）、`%LOCALAPPDATA%\Pi\pis\`（Windows）   | `PI_ROAM_DATA_DIR`              | —                 |
 | Antigravity                                            | `~/.gemini/antigravity/conversations/`                                                                                     | `ANTIGRAVITY_CONVERSATIONS_DIR` | —                 |
 
 请确保启动 CodeSesh 的终端与编码工具使用相同的环境变量。像 `CLAUDE_CONFIG_DIR` 和 `CODEX_HOME` 指向的是工具的根目录，而不是直接指向 `projects/` 或 `sessions/`。各工具的归档目录、保留周期与恢复命令细节请查看上表对应的专题指南。

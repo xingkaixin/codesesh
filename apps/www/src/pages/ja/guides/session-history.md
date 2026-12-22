@@ -27,6 +27,7 @@ slug: session-history
 | [Gemini CLI](/ja/guides/gemini-cli-session-history/)   | `~/.gemini/tmp/`                                                                                                           | `GEMINI_CLI_HOME`               | `gemini --resume`  |
 | Droid                                                  | `~/.factory/sessions/`                                                                                                     | `FACTORY_HOME_OVERRIDE`         | `droid --resume`   |
 | Pi                                                     | `~/.pi/agent/sessions/`                                                                                                    | `PI_CODING_AGENT_DIR`           | `pi --session`     |
+| Pi Roam                                                | `~/Library/Application Support/Pi/pis/`（macOS）、`~/.local/share/pi/pis/`（Linux）、`%LOCALAPPDATA%\Pi\pis\`（Windows）   | `PI_ROAM_DATA_DIR`              | —                  |
 | Antigravity                                            | `~/.gemini/antigravity/conversations/`                                                                                     | `ANTIGRAVITY_CONVERSATIONS_DIR` | —                  |
 
 コーディングツールと同じ環境変数が有効なターミナルから CodeSesh を起動してください。`CLAUDE_CONFIG_DIR` や `CODEX_HOME` はツールのルートディレクトリを指し、`projects/` や `sessions/` を直接指すものではありません。アーカイブ先や保持期間などツール固有の詳細は、上表の各専用ガイドを参照してください。

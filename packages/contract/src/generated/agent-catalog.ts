@@ -162,6 +162,23 @@ export const AGENT_CATALOG = [
     },
   },
   {
+    name: "pi-roam",
+    displayName: "Pi Roam",
+    icon: "/icon/agent/pi-roam.svg",
+    iconColored: true,
+    sourceKind: "sqlite",
+    resumeCommandPrefix: null,
+    toolStrategy: "custom",
+    support: {
+      tier: "full",
+      usage: "full",
+      recordedCost: true,
+      toolResults: true,
+      reasoning: true,
+      sessionTree: true,
+    },
+  },
+  {
     name: "omp",
     displayName: "oh-my-pi",
     icon: "/icon/agent/omp.svg",

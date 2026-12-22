@@ -1,4 +1,5 @@
 import { buildPiCodeExecutionStrategy } from "./pi-code-execution";
+import { buildPiRoamToolStrategy } from "./pi-roam";
 import { t } from "../../../i18n/translate";
 /**
  * Pi tool display strategy — todo/read/write/edit/agent/bash rendering.
@@ -73,6 +74,15 @@ export function buildPiToolStrategy(
   const displayPath = getDisplayPath(filePath, baseDirectory);
 
   if (toolKey === "codemode") return buildPiCodeExecutionStrategy(tool, state, options);
+
+  const piRoamStrategy = buildPiRoamToolStrategy(
+    tool,
+    state,
+    defaultStrategy,
+    baseDirectory,
+    options,
+  );
+  if (piRoamStrategy) return piRoamStrategy;
 
   if (toolKey === "todo") {
     const action = toPlainText(input.action) || toPlainText(metadata.action) || "todo";
