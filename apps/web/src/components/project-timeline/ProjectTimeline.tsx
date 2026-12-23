@@ -16,6 +16,8 @@ import {
 } from "../../lib/session-timeline";
 import { ChevronLeft, ChevronRight } from "../ui/icons";
 import { Panel } from "../ui/panel";
+import { StickyHorizontalScroll } from "../ui/scroll-area";
+import { useRegisterMainScrollTrack } from "../app/MainScrollTrackContext";
 import { SubSessionModeSwitch } from "./SubSessionModeSwitch";
 import { TimelineDayGroup } from "./TimelineDayGroup";
 
@@ -64,14 +66,36 @@ export function ProjectTimeline({
     });
   }, []);
 
+  const resolveGroupLabel = useCallback(
+    (_scrollTop: number, thumbCenterRatio: number, viewport: HTMLElement) => {
+      const groups = viewport.querySelectorAll<HTMLElement>("[data-scroll-group]");
+      if (groups.length === 0) return null;
+      const vpRect = viewport.getBoundingClientRect();
+      const targetY = vpRect.top + thumbCenterRatio * vpRect.height;
+      let active: string | null = null;
+      for (const group of groups) {
+        const rect = group.getBoundingClientRect();
+        if (rect.top <= targetY + 12) {
+          active = group.dataset.scrollGroup ?? active;
+        } else {
+          break;
+        }
+      }
+      return active ?? groups[0]?.dataset.scrollGroup ?? null;
+    },
+    [],
+  );
+  const trackConfig = useMemo(() => ({ resolveGroupLabel }), [resolveGroupLabel]);
+  useRegisterMainScrollTrack(trackConfig);
+
   return (
-    <Panel aria-label={t("{0} timeline", [projectName])} className="min-w-0 overflow-hidden">
+    <Panel aria-label={t("{0} timeline", [projectName])} className="min-w-0 overflow-clip">
       <div className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-[var(--console-border)] px-[18px] py-2.5">
         <h3 className="text-sm font-semibold text-[var(--console-text)]">{t("Timeline")}</h3>
         <SubSessionModeSwitch mode={mode} onChange={setMode} />
       </div>
 
-      <div className="overflow-hidden md:overflow-x-auto">
+      <StickyHorizontalScroll viewportClassName="overflow-hidden md:overflow-x-auto">
         <table className="block w-full border-separate border-spacing-0 text-[13px] md:table md:min-w-[680px]">
           <caption className="sr-only">{t("{0} timeline", [projectName])}</caption>
           <thead className="hidden md:table-header-group">
@@ -99,7 +123,7 @@ export function ProjectTimeline({
             />
           ))}
         </table>
-      </div>
+      </StickyHorizontalScroll>
 
       {paged || timeline.orphanCount > 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--console-border)] px-[18px] py-3 text-xs text-[var(--console-muted)]">

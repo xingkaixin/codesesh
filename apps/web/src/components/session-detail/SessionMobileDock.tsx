@@ -3,6 +3,7 @@ import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
 import { cn } from "../../lib/utils";
 import { MobileDockTray } from "../app/MobileDockTray";
+import { ScrollArea } from "../ui/scroll-area";
 import { useMobileSessionDock } from "../app/MobileSessionDockContext";
 import {
   ChevronDown,
@@ -110,7 +111,11 @@ export function SessionMobileDockBridge({
           }
           finalFocusRef={filtersTriggerRef}
         >
-          <div className="console-scrollbar overflow-y-auto overscroll-contain">
+          <ScrollArea
+            capThumb
+            className="min-h-0 flex-1"
+            viewportClassName="overflow-y-auto overscroll-contain"
+          >
             <SessionFilterPanel
               toc={toc}
               state={state}
@@ -118,7 +123,7 @@ export function SessionMobileDockBridge({
               visibleUnitCount={visibleUnitCount}
               embedded
             />
-          </div>
+          </ScrollArea>
         </MobileDockTray>
         <MobileDockTray
           open={tray === "files"}
@@ -135,7 +140,11 @@ export function SessionMobileDockBridge({
           }
           finalFocusRef={filesTriggerRef}
         >
-          <div className="console-scrollbar overflow-y-auto overscroll-contain">
+          <ScrollArea
+            capThumb
+            className="min-h-0 flex-1"
+            viewportClassName="overflow-y-auto overscroll-contain"
+          >
             <FileChangeTracker
               summary={fileChangeSummary}
               baseDirectory={baseDirectory}
@@ -145,7 +154,7 @@ export function SessionMobileDockBridge({
               }}
               embedded
             />
-          </div>
+          </ScrollArea>
         </MobileDockTray>
       </>
     );

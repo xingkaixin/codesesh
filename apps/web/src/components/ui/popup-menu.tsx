@@ -11,12 +11,14 @@ import {
   type HTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type Ref,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../../lib/utils";
+import { useScrollbarDisplayMode } from "./scroll-area";
 
 type OpenFocusTarget = "menu" | "first" | "last";
 
@@ -279,7 +281,55 @@ function Popup({
   } = useContext(PositionerContext);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const localRef = useRef<HTMLDivElement | null>(null);
+  const vZoneRef = useRef<HTMLDivElement | null>(null);
+  const vTrackRef = useRef<HTMLDivElement | null>(null);
+  const vThumbRef = useRef<HTMLDivElement | null>(null);
+  const scrollDragRef = useRef({
+    dragging: false,
+    startY: 0,
+    startScroll: 0,
+    thumbLen: 32,
+    idleTimer: 0,
+  });
   const setOpenRef = useRef(setOpen);
+  const displayMode = useScrollbarDisplayMode();
+
+  const revealMenuBar = useCallback(() => {
+    if (displayMode !== "when-scrolling") return;
+    vZoneRef.current?.classList.add("is-active");
+    window.clearTimeout(scrollDragRef.current.idleTimer);
+    scrollDragRef.current.idleTimer = window.setTimeout(() => {
+      if (!scrollDragRef.current.dragging) vZoneRef.current?.classList.remove("is-active");
+    }, 800);
+  }, [displayMode]);
+
+  const syncMenuScrollbar = useCallback(() => {
+    const popup = localRef.current;
+    const vZone = vZoneRef.current;
+    const vTrack = vTrackRef.current;
+    const vThumb = vThumbRef.current;
+    if (!popup || !vZone || !vTrack || !vThumb) return;
+    const maxScroll = Math.max(0, popup.scrollHeight - popup.clientHeight);
+    if (maxScroll <= 1 || popup.clientHeight <= 0) {
+      vZone.dataset.overflow = "false";
+      return;
+    }
+    vZone.dataset.overflow = "true";
+    const trackH = vTrack.clientHeight;
+    if (trackH <= 0) return;
+    const ratio = Math.min(popup.clientHeight / popup.scrollHeight, 0.4);
+    const thumbLen = Math.max(32, Math.min(trackH, trackH * ratio));
+    const travel = Math.max(1, trackH - thumbLen);
+    const progress = Math.min(1, Math.max(0, popup.scrollTop / maxScroll));
+    scrollDragRef.current.thumbLen = thumbLen;
+    vThumb.style.height = `${thumbLen.toFixed(1)}px`;
+    vThumb.style.transform = `translate3d(0, ${(progress * travel + 3).toFixed(1)}px, 0)`;
+  }, []);
+
+  useEffect(() => {
+    const drag = scrollDragRef.current;
+    return () => window.clearTimeout(drag.idleTimer);
+  }, []);
 
   useLayoutEffect(() => {
     finalFocusRef.current = finalFocus;
@@ -330,6 +380,7 @@ function Popup({
         const rect = anchorEl.getBoundingClientRect();
         const previousScrollTop = popup.scrollTop;
         popup.style.removeProperty("max-height");
+        popup.style.removeProperty("padding-right");
         const measuredRect = popup.getBoundingClientRect();
         // Use offsetWidth/offsetHeight so starting scaleY(0.94) does not under-measure height.
         const popupWidth = popup.offsetWidth || measuredRect.width;
@@ -353,9 +404,13 @@ function Popup({
         if (popupHeight > availableHeight + 1) {
           popup.style.maxHeight = `${Math.floor(availableHeight)}px`;
           popup.style.overflowY = "auto";
+          popup.style.paddingRight = "10px";
+          popup.classList.add("cs-scroll-viewport");
           if (previousScrollTop > 0) popup.scrollTop = previousScrollTop;
         } else {
           popup.style.removeProperty("overflow-y");
+          popup.style.removeProperty("padding-right");
+          popup.classList.remove("cs-scroll-viewport");
         }
 
         let top =
@@ -375,12 +430,15 @@ function Popup({
         wrapper.style.top = `${top}px`;
         wrapper.style.left = `${left}px`;
         updateScrollFade();
+        syncMenuScrollbar();
       };
 
       const handleOutsideScroll = (event: Event) => {
         const target = event.target as Node | null;
         if (target && popup.contains(target)) {
           updateScrollFade();
+          revealMenuBar();
+          syncMenuScrollbar();
           return;
         }
         setOpenRef.current(false);
@@ -396,7 +454,7 @@ function Popup({
       };
     }
     return undefined;
-  }, [open, anchor, triggerEl, side, align, sideOffset]);
+  }, [open, anchor, triggerEl, side, align, sideOffset, revealMenuBar, syncMenuScrollbar]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -423,7 +481,7 @@ function Popup({
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
-      if (localRef.current?.contains(target)) return;
+      if (wrapperRef.current?.contains(target)) return;
       const anchorEl = anchor?.current ?? triggerEl;
       if (anchorEl?.contains(target)) return;
       setOpen(false);
@@ -472,6 +530,39 @@ function Popup({
     onFocus?.(event);
   };
 
+  const handleMenuThumbPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const popup = localRef.current;
+    if (!popup) return;
+    event.preventDefault();
+    event.stopPropagation();
+    scrollDragRef.current.dragging = true;
+    scrollDragRef.current.startY = event.clientY;
+    scrollDragRef.current.startScroll = popup.scrollTop;
+    vZoneRef.current?.classList.add("is-dragging");
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  };
+
+  const handleMenuThumbPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const popup = localRef.current;
+    const vTrack = vTrackRef.current;
+    if (!scrollDragRef.current.dragging || !popup || !vTrack) return;
+    const travel = Math.max(1, vTrack.clientHeight - scrollDragRef.current.thumbLen);
+    const maxScroll = Math.max(1, popup.scrollHeight - popup.clientHeight);
+    const delta = event.clientY - scrollDragRef.current.startY;
+    popup.scrollTop = Math.max(
+      0,
+      Math.min(maxScroll, scrollDragRef.current.startScroll + (delta / travel) * maxScroll),
+    );
+    syncMenuScrollbar();
+  };
+
+  const endMenuThumbDrag = () => {
+    if (!scrollDragRef.current.dragging) return;
+    scrollDragRef.current.dragging = false;
+    vZoneRef.current?.classList.remove("is-dragging");
+    revealMenuBar();
+  };
+
   return (
     <div
       ref={wrapperRef}
@@ -501,6 +592,25 @@ function Popup({
         }}
       >
         {children}
+      </div>
+      <div
+        ref={vZoneRef}
+        aria-hidden="true"
+        data-mode={displayMode}
+        data-overflow="false"
+        className={cn("cs-sb-vzone is-menu-lane", phase !== "open" && "opacity-0")}
+        onPointerEnter={revealMenuBar}
+        onPointerLeave={revealMenuBar}
+      >
+        <div ref={vTrackRef} className="cs-sb-vtrack" />
+        <div
+          ref={vThumbRef}
+          className="cs-sb-vthumb"
+          onPointerDown={handleMenuThumbPointerDown}
+          onPointerMove={handleMenuThumbPointerMove}
+          onPointerUp={endMenuThumbDrag}
+          onPointerCancel={endMenuThumbDrag}
+        />
       </div>
     </div>
   );

@@ -8,6 +8,7 @@ import {
   type ContentRenderBudget,
 } from "../../lib/content-render-budget";
 import { renderHighlightedText } from "../HighlightedText";
+import { ScrollArea } from "../ui/scroll-area";
 
 interface StructuredDiffOutputProps {
   blocks: DiffBlock[];
@@ -120,7 +121,12 @@ export function StructuredDiffOutput({ blocks, highlightQuery }: StructuredDiffO
                   {renderHighlightedText(block.label, highlightQuery)}
                 </span>
               </div>
-              <pre className="console-mono max-h-[280px] overflow-auto whitespace-pre p-3 text-xs leading-relaxed">
+              <ScrollArea
+                as="pre"
+                capThumb
+                horizontal
+                viewportClassName="console-mono max-h-[280px] overflow-auto whitespace-pre p-3 text-xs leading-relaxed"
+              >
                 {block.lines.map((line, lineIndex) => {
                   return (
                     <span
@@ -132,7 +138,7 @@ export function StructuredDiffOutput({ blocks, highlightQuery }: StructuredDiffO
                     </span>
                   );
                 })}
-              </pre>
+              </ScrollArea>
             </div>
           );
         })}

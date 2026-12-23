@@ -16,6 +16,7 @@ import { formatCompact, formatInt, formatShare, formatUsd } from "../../lib/form
 import { modelColor } from "../../lib/model-breakdown";
 import { cn } from "../../lib/utils";
 import { AgentIcon } from "../AgentIcon";
+import { AnimatedMetricValue, compactUnitKey } from "../ui/animated-number";
 import { Panel } from "../ui/panel";
 import { OverflowTooltip, OverflowTooltipGroup } from "../ui/overflow-tooltip";
 import { SmartMiddleText } from "../ui/smart-middle-text";
@@ -76,7 +77,7 @@ function UsageRing({
   centerLabel,
 }: {
   rows: readonly BreakdownRow[];
-  centerValue: string;
+  centerValue: ReactNode;
   centerLabel: string;
 }) {
   const colors = rows.map((row) => row.color);
@@ -131,7 +132,7 @@ function BreakdownCard({
   meta: string;
   nameHeader: string;
   rows: readonly BreakdownRow[];
-  centerValue: string;
+  centerValue: ReactNode;
   centerLabel: string;
   rowTestId?: string;
   emptyText: string;
@@ -344,7 +345,13 @@ export function OverviewModelBreakdown({
       meta={`${t("{0} models", [ranked.length])} · ${t("by tokens")}`}
       nameHeader={t("Model")}
       rows={rows}
-      centerValue={formatCompact(totals.tokens)}
+      centerValue={
+        <AnimatedMetricValue
+          value={totals.tokens}
+          format={formatCompact}
+          unitKey={compactUnitKey(totals.tokens)}
+        />
+      }
       centerLabel={t("Tokens")}
       rowTestId="overview-model-row"
       emptyText={t("No model data")}
@@ -407,7 +414,7 @@ export function OverviewAgentBreakdown({
       meta={`${t("{0} agents", [perAgent.length])} · ${t("by tokens")}`}
       nameHeader={t("Agent")}
       rows={rows}
-      centerValue={formatInt(totals.sessions)}
+      centerValue={<AnimatedMetricValue value={totals.sessions} format={formatInt} />}
       centerLabel={t("Sessions")}
       rowTestId="overview-agent-row"
       emptyText={t("No data")}

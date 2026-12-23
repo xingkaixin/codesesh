@@ -14,6 +14,7 @@ import { UnifiedDiffOutput } from "./UnifiedDiffOutput";
 import { ProgressiveText } from "../ProgressiveContent";
 import { INITIAL_CONTENT_RENDER_BUDGETS } from "../../lib/content-render-budget";
 import { renderHighlightedText } from "../HighlightedText";
+import { ScrollArea } from "../ui/scroll-area";
 
 interface ToolOutputRendererProps {
   outputContent: ToolOutputContent;
@@ -81,9 +82,14 @@ export function ToolOutputRenderer({ outputContent, highlightQuery }: ToolOutput
         highlightQuery={activeHighlight}
       >
         {(visibleText) => (
-          <pre className="console-mono max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-sunken)] p-3 text-xs leading-relaxed text-[var(--console-text)]">
+          <ScrollArea
+            as="pre"
+            capThumb
+            className="rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-sunken)]"
+            viewportClassName="console-mono max-h-[420px] overflow-auto whitespace-pre-wrap break-words p-3 text-xs leading-relaxed text-[var(--console-text)]"
+          >
             {renderHighlightedText(visibleText, activeHighlight)}
-          </pre>
+          </ScrollArea>
         )}
       </ProgressiveText>
     );
@@ -94,12 +100,16 @@ export function ToolOutputRenderer({ outputContent, highlightQuery }: ToolOutput
   }
 
   return (
-    <div className="max-h-[420px] overflow-auto rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-sunken)]">
+    <ScrollArea
+      capThumb
+      className="rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-sunken)]"
+      viewportClassName="max-h-[420px] overflow-auto"
+    >
       <CodeHighlighter
         language={outputContent.language}
         text={outputText}
         highlightQuery={activeHighlight}
       />
-    </div>
+    </ScrollArea>
   );
 }

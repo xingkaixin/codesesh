@@ -30,6 +30,7 @@ import { ResourceLoadFailure } from "./ResourceLoadFailure";
 import { BUTTON_OUTLINE_CLASS } from "./ui/dialog-styles";
 import { EmptyState } from "./ui/empty-state";
 import { Panel } from "./ui/panel";
+import { StickyHorizontalScroll } from "./ui/scroll-area";
 import { OverflowTooltip, OverflowTooltipGroup } from "./ui/overflow-tooltip";
 import { ScrollFadeStrip } from "./ui/scroll-fade-strip";
 import { SegmentedControl } from "./ui/segmented-control";
@@ -569,101 +570,103 @@ export function ProjectsOverview({
         />
       </div>
 
-      <Panel className="overflow-hidden md:overflow-x-auto">
-        <table className="block w-full text-left text-xs md:table md:min-w-[780px] md:table-fixed">
-          <caption className="sr-only">{t("Projects")}</caption>
-          <colgroup className="hidden md:table-column-group">
-            <col />
-            <col className="w-[140px] lg:w-[22%]" />
-            <col className="w-[84px]" />
-            <col className="w-[88px]" />
-            <col className="w-[96px]" />
-            <col className="w-[124px]" />
-          </colgroup>
-          <thead className="hidden md:table-header-group">
-            <tr className="border-b border-[var(--console-border)] text-[11px] text-[var(--console-muted)]">
-              <th scope="col" className="px-4 py-2.5 font-normal">
-                {t("Project")}
-              </th>
-              <th scope="col" className="px-3 py-2.5 font-normal">
-                {t("Agents")}
-              </th>
-              <th scope="col" className="px-3 py-2.5 text-right font-normal">
-                {t("Sessions")}
-              </th>
-              <th scope="col" className="px-3 py-2.5 text-right font-normal">
-                {t("Tokens")}
-              </th>
-              <th scope="col" className="px-3 py-2.5 text-right font-normal">
-                {t("Cost")}
-              </th>
-              <th scope="col" className="px-4 py-2.5 font-normal">
-                {t("Latest Activity")}
-              </th>
-            </tr>
-          </thead>
-          <OverflowTooltipGroup>
-            <tbody className="block md:table-row-group">
-              {projects.map((project) => {
-                const basePath = getProjectPath({
-                  kind: project.identityKind,
-                  key: project.identityKey,
-                });
-                const projectTo = sourceNodeId
-                  ? `${basePath}?sourceNodeId=${encodeURIComponent(sourceNodeId)}`
-                  : basePath;
-                return (
-                  <tr
-                    key={`${project.identityKind}:${project.identityKey}`}
-                    className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-1.5 border-b border-[var(--console-border)] px-3.5 py-3 last:border-b-0 hover:bg-[var(--console-surface-muted)] md:table-row md:p-0"
-                  >
-                    <th
-                      scope="row"
-                      className="col-span-3 block max-w-none min-w-0 p-0 text-left font-normal md:table-cell md:max-w-0 md:px-4 md:py-2.5"
+      <Panel className="overflow-clip">
+        <StickyHorizontalScroll viewportClassName="overflow-hidden md:overflow-x-auto">
+          <table className="block w-full text-left text-xs md:table md:min-w-[780px] md:table-fixed">
+            <caption className="sr-only">{t("Projects")}</caption>
+            <colgroup className="hidden md:table-column-group">
+              <col />
+              <col className="w-[140px] lg:w-[22%]" />
+              <col className="w-[84px]" />
+              <col className="w-[88px]" />
+              <col className="w-[96px]" />
+              <col className="w-[124px]" />
+            </colgroup>
+            <thead className="hidden md:table-header-group">
+              <tr className="border-b border-[var(--console-border)] text-[11px] text-[var(--console-muted)]">
+                <th scope="col" className="px-4 py-2.5 font-normal">
+                  {t("Project")}
+                </th>
+                <th scope="col" className="px-3 py-2.5 font-normal">
+                  {t("Agents")}
+                </th>
+                <th scope="col" className="px-3 py-2.5 text-right font-normal">
+                  {t("Sessions")}
+                </th>
+                <th scope="col" className="px-3 py-2.5 text-right font-normal">
+                  {t("Tokens")}
+                </th>
+                <th scope="col" className="px-3 py-2.5 text-right font-normal">
+                  {t("Cost")}
+                </th>
+                <th scope="col" className="px-4 py-2.5 font-normal">
+                  {t("Latest Activity")}
+                </th>
+              </tr>
+            </thead>
+            <OverflowTooltipGroup>
+              <tbody className="block md:table-row-group">
+                {projects.map((project) => {
+                  const basePath = getProjectPath({
+                    kind: project.identityKind,
+                    key: project.identityKey,
+                  });
+                  const projectTo = sourceNodeId
+                    ? `${basePath}?sourceNodeId=${encodeURIComponent(sourceNodeId)}`
+                    : basePath;
+                  return (
+                    <tr
+                      key={`${project.identityKind}:${project.identityKey}`}
+                      className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-1.5 border-b border-[var(--console-border)] px-3.5 py-3 last:border-b-0 hover:bg-[var(--console-surface-muted)] md:table-row md:p-0"
                     >
-                      <div className="flex items-baseline justify-between gap-2">
-                        <OverflowTooltip text={project.displayName} className="min-w-0 flex-1">
-                          <Link
-                            to={projectTo}
-                            className="block min-w-0 flex-1 truncate text-[13.5px] font-medium text-[var(--console-text)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none md:text-[13px]"
-                          >
-                            {project.displayName}
-                          </Link>
+                      <th
+                        scope="row"
+                        className="col-span-3 block max-w-none min-w-0 p-0 text-left font-normal md:table-cell md:max-w-0 md:px-4 md:py-2.5"
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <OverflowTooltip text={project.displayName} className="min-w-0 flex-1">
+                            <Link
+                              to={projectTo}
+                              className="block min-w-0 flex-1 truncate text-[13.5px] font-medium text-[var(--console-text)] hover:text-[var(--brand-ink)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none md:text-[13px]"
+                            >
+                              {project.displayName}
+                            </Link>
+                          </OverflowTooltip>
+                          <span className="console-mono shrink-0 text-[11px] text-[var(--console-muted)] md:hidden">
+                            {formatRelativeTime(project.lastActivity)}
+                          </span>
+                        </div>
+                        <OverflowTooltip text={project.identityKey} className="block w-full">
+                          <SmartMiddleText
+                            value={project.identityKey}
+                            mode="path"
+                            trailingSegments={2}
+                            className="console-mono text-[11px] text-[var(--console-muted)]"
+                          />
                         </OverflowTooltip>
-                        <span className="console-mono shrink-0 text-[11px] text-[var(--console-muted)] md:hidden">
-                          {formatRelativeTime(project.lastActivity)}
-                        </span>
-                      </div>
-                      <OverflowTooltip text={project.identityKey} className="block w-full">
-                        <SmartMiddleText
-                          value={project.identityKey}
-                          mode="path"
-                          trailingSegments={2}
-                          className="console-mono text-[11px] text-[var(--console-muted)]"
-                        />
-                      </OverflowTooltip>
-                    </th>
-                    <td className="block p-0 md:table-cell md:px-3 md:py-2.5">
-                      <ProjectAgents agents={project.agentStats} agentCatalog={agentCatalog} />
-                    </td>
-                    <td className="console-mono block p-0 text-right text-[11.5px] text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs">
-                      {formatNumber(project.sessionCount)}
-                    </td>
-                    <td className="console-mono hidden px-3 py-2.5 text-right text-[var(--console-text)] md:table-cell">
-                      {formatCompact(project.tokens)}
-                    </td>
-                    <td className="console-mono block p-0 text-right text-[11.5px] font-medium text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs md:font-normal">
-                      {formatMoney(project.cost)}
-                    </td>
-                    <td className="console-mono hidden px-4 py-2.5 whitespace-nowrap text-[var(--console-muted)] md:table-cell">
-                      {formatRelativeTime(project.lastActivity)}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </OverflowTooltipGroup>
-        </table>
+                      </th>
+                      <td className="block p-0 md:table-cell md:px-3 md:py-2.5">
+                        <ProjectAgents agents={project.agentStats} agentCatalog={agentCatalog} />
+                      </td>
+                      <td className="console-mono block p-0 text-right text-[11.5px] text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs">
+                        {formatNumber(project.sessionCount)}
+                      </td>
+                      <td className="console-mono hidden px-3 py-2.5 text-right text-[var(--console-text)] md:table-cell">
+                        {formatCompact(project.tokens)}
+                      </td>
+                      <td className="console-mono block p-0 text-right text-[11.5px] font-medium text-[var(--console-text)] md:table-cell md:px-3 md:py-2.5 md:text-xs md:font-normal">
+                        {formatMoney(project.cost)}
+                      </td>
+                      <td className="console-mono hidden px-4 py-2.5 whitespace-nowrap text-[var(--console-muted)] md:table-cell">
+                        {formatRelativeTime(project.lastActivity)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </OverflowTooltipGroup>
+          </table>
+        </StickyHorizontalScroll>
       </Panel>
 
       <div className="flex items-center justify-between gap-3 text-xs text-[var(--console-muted)]">

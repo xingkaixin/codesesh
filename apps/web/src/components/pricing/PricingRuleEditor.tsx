@@ -14,6 +14,7 @@ import { queryKeys } from "../../lib/query-keys";
 import { SegmentedControl } from "../ui/segmented-control";
 import { Check, Search } from "../ui/icons";
 import { BusyButtonLabel } from "../ui/stable-button-label";
+import { ScrollArea } from "../ui/scroll-area";
 import { formatRatePerMillion } from "./pricing-format";
 
 const OFFICIAL_MODEL_LIMIT = 20;
@@ -185,7 +186,11 @@ export function PricingRuleEditor({
             />
           </div>
 
-          <div className="console-scrollbar -mx-3.5 h-52 divide-y divide-[var(--console-border)] overflow-y-auto border-y border-[var(--console-border)] bg-[var(--console-surface)]">
+          <ScrollArea
+            capThumb
+            className="-mx-3.5 h-52 border-y border-[var(--console-border)] bg-[var(--console-surface)]"
+            viewportClassName="divide-y divide-[var(--console-border)] overflow-y-auto"
+          >
             {modelsQuery.isLoading ? (
               <p className="flex h-full items-center justify-center px-3.5 text-center text-xs text-[var(--console-muted)]">
                 {t("Loading official models...")}
@@ -242,7 +247,7 @@ export function PricingRuleEditor({
                 );
               })
             )}
-          </div>
+          </ScrollArea>
         </div>
       ) : (
         <div className="space-y-2">

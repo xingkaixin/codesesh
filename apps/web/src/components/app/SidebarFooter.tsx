@@ -17,6 +17,7 @@ import { hasScanStatusIssue } from "../../lib/scan-format";
 import { playSound } from "../../lib/sound";
 import { cn } from "../../lib/utils";
 import { summarizeHubNodes, type HubNodesHealth } from "../nodes/node-status";
+import { OdometerNumber } from "../ui/animated-number";
 import { ChevronsUpDown, Globe } from "../ui/icons";
 import { Kbd } from "../ui/kbd";
 
@@ -111,6 +112,25 @@ export function PricingTriggerButton({
   );
 }
 
+function SessionRangeCount({
+  template,
+  count,
+  disabled = false,
+}: {
+  template: string;
+  count: number;
+  disabled?: boolean;
+}) {
+  const [before = "", after = ""] = t(template, ["\0"]).split("\0");
+  return (
+    <>
+      {before}
+      <OdometerNumber value={count} disabled={disabled} />
+      {after}
+    </>
+  );
+}
+
 export function NodeSummary({
   onManage,
   sessionCount,
@@ -126,12 +146,7 @@ export function NodeSummary({
     summary.health === "error"
       ? t("Node status unavailable")
       : t("Source nodes {0}/{1} online", [summary.onlineCount, summary.activeCount]);
-  const subtitle =
-    summary.attentionCount > 0
-      ? t("{0} need attention", [summary.attentionCount])
-      : sessionCount !== undefined
-        ? t("{0} sessions in range", [formatInt(sessionCount)])
-        : null;
+  const showAttention = summary.attentionCount > 0;
   return (
     <>
       <div className="flex items-center gap-2">
@@ -148,9 +163,13 @@ export function NodeSummary({
           {t("Manage")}
         </button>
       </div>
-      {subtitle !== null ? (
+      {showAttention ? (
         <p className="min-w-0 truncate text-[11px] leading-snug text-[var(--ember-muted)] tabular-nums">
-          {subtitle}
+          {t("{0} need attention", [summary.attentionCount])}
+        </p>
+      ) : sessionCount !== undefined ? (
+        <p className="min-w-0 truncate text-[11px] leading-snug text-[var(--ember-muted)] tabular-nums">
+          <SessionRangeCount template="{0} sessions in range" count={sessionCount} />
         </p>
       ) : null}
     </>
@@ -192,9 +211,11 @@ export function LocalSummary({ sessionCount }: { sessionCount: number }) {
         </span>
       </div>
       <p className="text-[11px] leading-snug text-[var(--ember-muted)] tabular-nums">
-        {scanStatus?.active
-          ? t("Scanning · {0} sessions so far", [formatInt(sessionCount)])
-          : t("{0} sessions in range", [formatInt(sessionCount)])}
+        {scanStatus?.active ? (
+          t("Scanning · {0} sessions so far", [formatInt(sessionCount)])
+        ) : (
+          <SessionRangeCount template="{0} sessions in range" count={sessionCount} />
+        )}
       </p>
     </>
   );

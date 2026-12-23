@@ -8,6 +8,7 @@ import { MarkdownContent } from "../MarkdownContent";
 import { ProgressiveText } from "../ProgressiveContent";
 import { toDisplayText, toPlainText, toRecord } from "../session-detail/tool-normalize";
 import { PropertyListOutput } from "./PropertyListOutput";
+import { ScrollArea } from "../ui/scroll-area";
 import type { ThreadReadToolOutputContent } from "./types";
 
 function ExcerptDetails({
@@ -42,9 +43,13 @@ function RawExcerpt({ value, highlightQuery }: { value: unknown; highlightQuery?
       initialBudget={INITIAL_CONTENT_RENDER_BUDGETS.plain}
     >
       {(text) => (
-        <pre className="console-mono max-h-[420px] overflow-auto whitespace-pre-wrap break-words text-xs leading-relaxed text-[var(--console-text)]">
+        <ScrollArea
+          as="pre"
+          capThumb
+          viewportClassName="console-mono max-h-[420px] overflow-auto whitespace-pre-wrap break-words text-xs leading-relaxed text-[var(--console-text)]"
+        >
           {renderHighlightedText(text, highlightQuery)}
-        </pre>
+        </ScrollArea>
       )}
     </ProgressiveText>
   );

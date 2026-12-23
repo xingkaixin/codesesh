@@ -24,6 +24,7 @@ import { isRenderProfilerEnabled, recordRenderProfileEntry } from "./RenderProfi
 import { SessionActionMenuItems } from "./SessionActionsMenu";
 import { ChevronRight, MoreHorizontal } from "./ui/icons";
 import { OverflowTooltip, OverflowTooltipGroup } from "./ui/overflow-tooltip";
+import { ScrollArea } from "./ui/scroll-area";
 
 interface SessionTreeSidebarProps {
   sessions: SessionHead[];
@@ -744,13 +745,34 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
     ],
   );
 
+  const resolveGroupLabel = useMemo(() => {
+    if (!groupByProject) return undefined;
+    return (scrollTop: number, thumbCenterRatio: number, viewport: HTMLElement) => {
+      if (visibleRows.length === 0) return null;
+      const targetRow = Math.min(
+        visibleRows.length - 1,
+        Math.max(
+          0,
+          Math.floor((scrollTop + thumbCenterRatio * viewport.clientHeight) / TREE_ROW_STRIDE),
+        ),
+      );
+      for (let i = targetRow; i >= 0; i -= 1) {
+        const row = visibleRows[i]!;
+        if (row.item.kind === "group") return row.item.label;
+      }
+      return visibleRows[0]?.item.kind === "group" ? visibleRows[0].item.label : null;
+    };
+  }, [groupByProject, visibleRows]);
+
   return (
     <OverflowTooltipGroup>
-      <div
-        role="tree"
-        ref={treeRef}
-        aria-label={t("Sessions")}
-        className="session-tree h-[min(560px,calc(100vh-410px))] min-h-56 overflow-y-auto"
+      <ScrollArea
+        capThumb
+        resolveGroupLabel={resolveGroupLabel}
+        className="h-[min(560px,calc(100vh-410px))] min-h-56"
+        viewportRef={treeRef}
+        viewportClassName="session-tree overflow-y-auto pr-2.5"
+        viewportProps={{ role: "tree", "aria-label": t("Sessions") }}
         onScroll={() => syncScrollAnchor(visibleRows)}
       >
         <div
@@ -927,7 +949,7 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
             </Menu.Positioner>
           </Menu.Portal>
         </Menu.Root>
-      </div>
+      </ScrollArea>
     </OverflowTooltipGroup>
   );
 });

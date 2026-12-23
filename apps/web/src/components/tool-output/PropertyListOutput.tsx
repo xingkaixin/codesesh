@@ -6,6 +6,7 @@ import { renderHighlightedText } from "../HighlightedText";
 import { buildHighlightPattern, valueMatchesHighlight } from "../../lib/search-highlight";
 import { ProgressiveText } from "../ProgressiveContent";
 import { toDisplayText } from "../session-detail/tool-normalize";
+import { ScrollArea } from "../ui/scroll-area";
 import type { PropertyItem } from "./types";
 
 function displayScalar(value: unknown) {
@@ -51,9 +52,14 @@ function NestedJson({
           initialBudget={INITIAL_CONTENT_RENDER_BUDGETS.plain}
         >
           {(text) => (
-            <pre className="console-mono mt-1 max-h-[420px] overflow-auto whitespace-pre-wrap break-words">
+            <ScrollArea
+              as="pre"
+              capThumb
+              className="mt-1"
+              viewportClassName="console-mono max-h-[420px] overflow-auto whitespace-pre-wrap break-words"
+            >
               {renderHighlightedText(text, highlightQuery)}
-            </pre>
+            </ScrollArea>
           )}
         </ProgressiveText>
       ) : null}

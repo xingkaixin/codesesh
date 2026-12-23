@@ -6,6 +6,8 @@ import { t } from "../../i18n/translate";
  */
 import type * as React from "react";
 
+import { SlideNumber } from "../ui/animated-number";
+import { ScrollArea } from "../ui/scroll-area";
 import { Collapsible } from "../ui/collapsible";
 import { ChevronDown } from "../ui/icons";
 import { OverflowTooltip, OverflowTooltipGroup } from "../ui/overflow-tooltip";
@@ -82,8 +84,10 @@ export function SessionFilterPanel({
         {() => (
           <p className="px-1 pt-0.5 text-[11px] leading-relaxed text-[var(--console-muted)]">
             {t("Showing")}{" "}
-            <b className="console-mono text-[var(--console-text)]">{visibleUnitCount}</b> /{" "}
-            <span className="console-mono">{toc.totalUnitCount}</span>
+            <b className="console-mono text-[var(--console-text)]">
+              <SlideNumber value={visibleUnitCount} />
+            </b>{" "}
+            / <span className="console-mono">{toc.totalUnitCount}</span>
             {hiddenTools.length > 0
               ? t(" · hiding {0}", [hiddenTools.map((tool) => tool.label).join(", ")])
               : null}
@@ -232,7 +236,12 @@ export function SessionFilterAside({
   useLocale();
 
   return (
-    <aside className="console-scrollbar hidden min-[1280px]:sticky min-[1280px]:top-4 min-[1280px]:col-start-2 min-[1280px]:row-start-1 min-[1280px]:block min-[1280px]:max-h-[calc(100dvh-6rem)] min-[1280px]:overflow-y-auto min-[1280px]:overscroll-contain">
+    <ScrollArea
+      as="aside"
+      capThumb
+      className="hidden min-[1280px]:sticky min-[1280px]:top-4 min-[1280px]:col-start-2 min-[1280px]:row-start-1 min-[1280px]:flex min-[1280px]:-mr-3 min-[1280px]:max-h-[calc(100dvh-6rem)]"
+      viewportClassName="min-[1280px]:max-h-[calc(100dvh-6rem)] min-[1280px]:overflow-y-auto min-[1280px]:overscroll-contain min-[1280px]:pr-3"
+    >
       <div className="space-y-4">
         <SessionFilterPanel {...panelProps} />
         <FileChangeTracker
@@ -241,6 +250,6 @@ export function SessionFilterAside({
           onJumpToAnchor={onJumpToAnchor}
         />
       </div>
-    </aside>
+    </ScrollArea>
   );
 }

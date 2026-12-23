@@ -59,12 +59,17 @@ const ranges = [
     agents: 3,
     projects: 6,
     tokens: "412.6M",
+    tokensNum: 412.6,
+    tokensUnit: "M",
+    tokensDec: 1,
     tokensPerDay: "58.9M",
     tokensDelta: "▲ 12%",
     cost: "$286.40",
+    costNum: 286.4,
     costPerDay: "$40.91",
     costDelta: "▲ 8%",
     sessions: "64",
+    sessionsNum: 64,
     messages: "4,812",
     perSession: "75.2",
     sessionsDelta: "▼ 6%",
@@ -82,12 +87,17 @@ const ranges = [
     agents: 4,
     projects: 9,
     tokens: "1.71B",
+    tokensNum: 1.71,
+    tokensUnit: "B",
+    tokensDec: 2,
     tokensPerDay: "56.9M",
     tokensDelta: "▲ 21%",
     cost: "$1,185.52",
+    costNum: 1185.52,
     costPerDay: "$39.52",
     costDelta: "▲ 17%",
     sessions: "251",
+    sessionsNum: 251,
     messages: "19,307",
     perSession: "76.9",
     sessionsDelta: "▲ 4%",
@@ -107,12 +117,17 @@ const ranges = [
     agents: 5,
     projects: 14,
     tokens: "6.94B",
+    tokensNum: 6.94,
+    tokensUnit: "B",
+    tokensDec: 2,
     tokensPerDay: "19.9M",
     tokensDelta: m.all,
     cost: "$4,612.75",
+    costNum: 4612.75,
     costPerDay: "$13.26",
     costDelta: m.all,
     sessions: "1,032",
+    sessionsNum: 1032,
     messages: "78,154",
     perSession: "75.7",
     sessionsDelta: m.all,
@@ -216,6 +231,35 @@ const views = ranges.map((range, index) => {
 });
 const mixColors = ["var(--t-in)", "var(--t-out)", "var(--t-cw)"];
 const mixWidths = ["1.4%", "1.1%", "2.2%"];
+const defaultView = views[0]!;
+const overviewPayload = JSON.stringify(
+  views.map((view) => ({
+    id: view.id,
+    short: view.short,
+    title: view.title,
+    span: view.span,
+    tokens: view.tokens,
+    tokensNum: view.tokensNum,
+    tokensUnit: view.tokensUnit,
+    tokensDec: view.tokensDec,
+    costNum: view.costNum,
+    sessionsNum: view.sessionsNum,
+    kpis: view.kpis.map((kpi) => ({
+      key: kpi.key,
+      value: kpi.value,
+      sub: kpi.sub,
+      delta: kpi.delta,
+      line: kpi.line,
+      area: kpi.area,
+      endY: kpi.endY,
+    })),
+    mix: view.mix,
+    gap: view.gap,
+    showValues: view.showValues,
+    bars: view.bars,
+    line: view.line,
+  })),
+);
 
 const tagColors = {
   fix: "var(--tg-bug)",
@@ -398,19 +442,14 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
             class="appp tour__window"
             aria-label={tour.overview}
             data-overview
+            data-overview-payload={overviewPayload}
           >
             <div class="a-head">
               <span class="cur">{showcase[locale].hero.nav[0]}</span>
               <span class="rt">
-                {views.map((view) => (
-                  <span
-                    class="mono hide-sm a-short"
-                    data-range-view={view.id}
-                    hidden={view.id !== "7d"}
-                  >
-                    {view.short}
-                  </span>
-                ))}
+                <span class="mono hide-sm a-short" data-ov-short>
+                  {defaultView.short}
+                </span>
                 <span class="seg" role="group" aria-label={tour.range}>
                   {views.map((view, i) => (
                     <button
@@ -425,131 +464,154 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
                 </span>
               </span>
             </div>
-            {views.map((view) => (
-              <div
-                class="ov"
-                data-range-view={view.id}
-                hidden={view.id !== "7d"}
-              >
-                <div>
-                  <div class="ov-title">{view.title}</div>
-                  <div class="ov-span">{view.span}</div>
+            <div class="ov" data-ov-live>
+              <div>
+                <div class="ov-title" data-ov-title>
+                  {defaultView.title}
                 </div>
-                <div class="kcard">
-                  <div class="kpis">
-                    {view.kpis.map((kpi) => (
-                      <div class="kpi">
-                        <div class="kpi-l">
-                          {kpi.label}
-                          {kpi.estimate && (
-                            <span class="est">{m.estimate}</span>
-                          )}
-                          <span class="delta">{kpi.delta}</span>
-                        </div>
-                        <div class="kpi-v" data-stat={kpi.key}>
-                          {kpi.value}
-                        </div>
-                        <div class="kpi-s">{kpi.sub}</div>
-                        <div class="spark">
-                          <svg
-                            viewBox="0 0 240 40"
-                            preserveAspectRatio="none"
-                            aria-hidden="true"
-                          >
-                            <path class="ar" d={kpi.area} />
-                            <path class="ln" d={kpi.line} />
-                          </svg>
-                          <span
-                            class="dot"
-                            style={`top:${kpi.endY.toFixed(1)}%`}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                  <div class="comp">
-                    <div class="row-sb">
-                      <span class="ttl">{m.composition}</span>
-                      <span class="mono comp-total">{view.tokens}</span>
-                    </div>
-                    <div class="comp-bar" aria-hidden="true">
-                      {mixColors.map((color, i) => (
-                        <i
-                          style={`width:${mixWidths[i]};background:${color}`}
-                        />
-                      ))}
-                      <i class="stripes" style="flex:1" />
-                    </div>
-                    <div class="comp-leg">
-                      {m.tokenTypes.map((label, i) => (
-                        <div class="leg">
-                          <span
-                            class:list={["sw", i === 3 && "stripes"]}
-                            style={
-                              i < 3 ? `background:${mixColors[i]}` : undefined
-                            }
-                          />
-                          {label}
-                          <b>
-                            {view.mix[i * 2]}
-                            <small>{view.mix[i * 2 + 1]}</small>
-                          </b>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                <div class="ov-span" data-ov-span>
+                  {defaultView.span}
                 </div>
-                <div class="kcard daily">
-                  <div class="row-sb daily-head">
-                    <span class="ttl">{m.daily}</span>
-                    <span class="legend">
-                      {m.tokenTypes.map((label, i) => (
-                        <span>
-                          <span
-                            class:list={["sw", i === 3 && "stripes"]}
-                            style={
-                              i < 3 ? `background:${mixColors[i]}` : undefined
-                            }
-                          />
-                          {label}
+              </div>
+              <div class="kcard">
+                <div class="kpis">
+                  {defaultView.kpis.map((kpi) => (
+                    <div class="kpi" data-ov-kpi={kpi.key}>
+                      <div class="kpi-l">
+                        {kpi.label}
+                        {kpi.estimate && <span class="est">{m.estimate}</span>}
+                        <span class="delta" data-ov-delta={kpi.key}>
+                          {kpi.delta}
                         </span>
-                      ))}
-                      <span>
-                        <span class="lnk" />
-                        {m.kpis[1]}
-                      </span>
+                      </div>
+                      <div class="kpi-v" data-stat={kpi.key}>
+                        {kpi.value}
+                      </div>
+                      <div class="kpi-s" data-ov-sub={kpi.key}>
+                        {kpi.sub}
+                      </div>
+                      <div class="spark">
+                        <svg
+                          viewBox="0 0 240 40"
+                          preserveAspectRatio="none"
+                          aria-hidden="true"
+                        >
+                          <path
+                            class="ar"
+                            d={kpi.area}
+                            data-ov-spark-area={kpi.key}
+                          />
+                          <path
+                            class="ln"
+                            d={kpi.line}
+                            data-ov-spark-line={kpi.key}
+                          />
+                        </svg>
+                        <span
+                          class="dot"
+                          data-ov-spark-dot={kpi.key}
+                          style={`top:${kpi.endY.toFixed(1)}%`}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div class="comp">
+                  <div class="row-sb">
+                    <span class="ttl">{m.composition}</span>
+                    <span class="mono comp-total" data-ov-comp-total>
+                      {defaultView.tokens}
                     </span>
                   </div>
-                  <div class="chart" style={`gap:${view.gap}px`}>
-                    {view.bars.map((bar) => (
-                      <div
-                        class="bar stripes"
-                        data-bar
-                        style={`height:${bar.height}%;animation-delay:${bar.delay}ms`}
-                      >
-                        {view.showValues && <span class="bv">{bar.value}</span>}
-                        <i class="b-cw" />
-                        <i class="b-out" />
-                        <i class="b-in" />
-                      </div>
+                  <div class="comp-bar" aria-hidden="true">
+                    {mixColors.map((color, i) => (
+                      <i style={`width:${mixWidths[i]};background:${color}`} />
                     ))}
-                    <svg
-                      class="cline"
-                      viewBox="0 0 100 100"
-                      preserveAspectRatio="none"
-                      aria-hidden="true"
-                    >
-                      <polyline pathLength="1" points={view.line} />
-                    </svg>
+                    <i class="stripes" style="flex:1" />
                   </div>
-                  <div class="xl" style={`gap:${view.gap}px`}>
-                    {view.bars.map((bar) => (
-                      <span>{bar.label}</span>
+                  <div class="comp-leg">
+                    {m.tokenTypes.map((label, i) => (
+                      <div class="leg">
+                        <span
+                          class:list={["sw", i === 3 && "stripes"]}
+                          style={
+                            i < 3 ? `background:${mixColors[i]}` : undefined
+                          }
+                        />
+                        {label}
+                        <b>
+                          <span data-ov-mix-val={i}>
+                            {defaultView.mix[i * 2]}
+                          </span>
+                          <small data-ov-mix-pct={i}>
+                            {defaultView.mix[i * 2 + 1]}
+                          </small>
+                        </b>
+                      </div>
                     ))}
                   </div>
                 </div>
               </div>
-            ))}
+              <div class="kcard daily">
+                <div class="row-sb daily-head">
+                  <span class="ttl">{m.daily}</span>
+                  <span class="legend">
+                    {m.tokenTypes.map((label, i) => (
+                      <span>
+                        <span
+                          class:list={["sw", i === 3 && "stripes"]}
+                          style={
+                            i < 3 ? `background:${mixColors[i]}` : undefined
+                          }
+                        />
+                        {label}
+                      </span>
+                    ))}
+                    <span>
+                      <span class="lnk" />
+                      {m.kpis[1]}
+                    </span>
+                  </span>
+                </div>
+                <div
+                  class="chart"
+                  data-ov-chart
+                  style={`gap:${defaultView.gap}px`}
+                >
+                  {defaultView.bars.map((bar) => (
+                    <div
+                      class="bar stripes"
+                      data-bar
+                      style={`height:${bar.height}%;animation-delay:${bar.delay}ms`}
+                    >
+                      {defaultView.showValues && (
+                        <span class="bv">{bar.value}</span>
+                      )}
+                      <i class="b-cw" />
+                      <i class="b-out" />
+                      <i class="b-in" />
+                    </div>
+                  ))}
+                  <svg
+                    class="cline"
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                  >
+                    <polyline
+                      pathLength="1"
+                      data-ov-cline
+                      points={defaultView.line}
+                    />
+                  </svg>
+                </div>
+                <div class="xl" data-ov-xl style={`gap:${defaultView.gap}px`}>
+                  {defaultView.bars.map((bar) => (
+                    <span>{bar.label}</span>
+                  ))}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -928,7 +990,55 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
 
 <script>
   import { trackEvent } from "../scripts/analytics";
+  import {
+    expoOut,
+    morphText,
+    shouldSkipMotion,
+    slideCount,
+  } from "../scripts/number-transitions";
   import { playSound } from "../scripts/sound";
+
+  interface OverviewBarPayload {
+    height: string;
+    delay: number;
+    value: string;
+    label: string;
+  }
+
+  interface OverviewKpiPayload {
+    key: "tokens" | "cost" | "sessions";
+    value: string;
+    sub: string;
+    delta: string;
+    line: string;
+    area: string;
+    endY: number;
+  }
+
+  interface OverviewViewPayload {
+    id: string;
+    short: string;
+    title: string;
+    span: string;
+    tokens: string;
+    tokensNum: number;
+    tokensUnit: string;
+    tokensDec: number;
+    costNum: number;
+    sessionsNum: number;
+    kpis: OverviewKpiPayload[];
+    mix: string[];
+    gap: number;
+    showValues: boolean;
+    bars: OverviewBarPayload[];
+    line: string;
+  }
+
+  const formatUsd = (n: number) =>
+    `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const formatInt = (n: number) => Math.round(n).toLocaleString("en-US");
+  const formatTokensUnit = (n: number, unit: string, dec: number) =>
+    `${n.toFixed(dec)}${unit}`;
 
   document.querySelectorAll<HTMLElement>("[data-tour]").forEach((tour) => {
     const tabs = [
@@ -1039,28 +1149,243 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
     }
 
     const overview = tour.querySelector<HTMLElement>("[data-overview]");
-    overview
-      ?.querySelectorAll<HTMLButtonElement>("[data-range]")
-      .forEach((button, index, buttons) => {
-        button.addEventListener("click", () => {
-          const changed = button.getAttribute("aria-pressed") !== "true";
-          buttons.forEach((item) =>
-            item.setAttribute("aria-pressed", String(item === button)),
+    const rawPayload = overview?.dataset.overviewPayload;
+    const overviewViews: OverviewViewPayload[] = rawPayload
+      ? (JSON.parse(rawPayload) as OverviewViewPayload[])
+      : [];
+    const viewById = new Map(overviewViews.map((item) => [item.id, item]));
+    const firstView = overviewViews[0];
+
+    if (overview && firstView) {
+      const shortEl = overview.querySelector<HTMLElement>("[data-ov-short]");
+      const titleEl = overview.querySelector<HTMLElement>("[data-ov-title]");
+      const spanEl = overview.querySelector<HTMLElement>("[data-ov-span]");
+      const tokensValEl = overview.querySelector<HTMLElement>(
+        '[data-stat="tokens"]',
+      );
+      const costValEl =
+        overview.querySelector<HTMLElement>('[data-stat="cost"]');
+      const sessionsValEl = overview.querySelector<HTMLElement>(
+        '[data-stat="sessions"]',
+      );
+      const compTotalEl = overview.querySelector<HTMLElement>(
+        "[data-ov-comp-total]",
+      );
+      const chartEl = overview.querySelector<HTMLElement>("[data-ov-chart]");
+      const xlEl = overview.querySelector<HTMLElement>("[data-ov-xl]");
+
+      const anim = {
+        id: firstView.id,
+        tokensNum: firstView.tokensNum,
+        tokensUnit: firstView.tokensUnit,
+        costNum: firstView.costNum,
+        sessionsNum: firstView.sessionsNum,
+        raf: 0,
+      };
+
+      const renderBars = (view: OverviewViewPayload) => {
+        if (!chartEl || !xlEl) return;
+        chartEl.style.gap = `${view.gap}px`;
+        xlEl.style.gap = `${view.gap}px`;
+        const svg = chartEl.querySelector("svg.cline");
+        const polyline =
+          svg?.querySelector<SVGPolylineElement>("[data-ov-cline]");
+        chartEl.querySelectorAll("[data-bar]").forEach((bar) => bar.remove());
+
+        const frag = document.createDocumentFragment();
+        for (const bar of view.bars) {
+          const el = document.createElement("div");
+          el.className = "bar stripes";
+          el.dataset.bar = "";
+          el.style.height = `${bar.height}%`;
+          el.style.animationDelay = `${bar.delay}ms`;
+          if (view.showValues) {
+            const label = document.createElement("span");
+            label.className = "bv";
+            label.textContent = bar.value;
+            el.appendChild(label);
+          }
+          for (const cls of ["b-cw", "b-out", "b-in"]) {
+            const band = document.createElement("i");
+            band.className = cls;
+            el.appendChild(band);
+          }
+          frag.appendChild(el);
+        }
+        if (svg) chartEl.insertBefore(frag, svg);
+        else chartEl.appendChild(frag);
+
+        if (polyline) {
+          polyline.setAttribute("points", view.line);
+          polyline.style.animation = "none";
+          void polyline.getBoundingClientRect();
+          polyline.style.animation = "";
+        }
+
+        xlEl.textContent = "";
+        for (const bar of view.bars) {
+          const span = document.createElement("span");
+          span.textContent = bar.label;
+          xlEl.appendChild(span);
+        }
+      };
+
+      const applyOverview = (
+        view: OverviewViewPayload,
+        {
+          fromZero = false,
+          animate = true,
+        }: { fromZero?: boolean; animate?: boolean } = {},
+      ) => {
+        window.cancelAnimationFrame(anim.raf);
+        if (shortEl) shortEl.textContent = view.short;
+        if (titleEl) titleEl.textContent = view.title;
+        if (spanEl) spanEl.textContent = view.span;
+
+        for (const kpi of view.kpis) {
+          const subEl = overview.querySelector<HTMLElement>(
+            `[data-ov-sub="${kpi.key}"]`,
           );
-          overview
-            .querySelectorAll<HTMLElement>("[data-range-view]")
-            .forEach((view) => {
-              view.hidden = view.dataset.rangeView !== button.dataset.range;
-            });
-          if (changed && button.dataset.range) {
-            playSound("segment.tick", { index });
-            void trackEvent("tour-interact", {
-              control: "range",
-              value: button.dataset.range,
+          if (subEl) subEl.textContent = kpi.sub;
+          const deltaEl = overview.querySelector<HTMLElement>(
+            `[data-ov-delta="${kpi.key}"]`,
+          );
+          if (deltaEl) {
+            morphText(deltaEl, kpi.delta, {
+              animate: animate && !fromZero,
+              align: "center",
             });
           }
+          const areaEl = overview.querySelector<SVGPathElement>(
+            `[data-ov-spark-area="${kpi.key}"]`,
+          );
+          const lineEl = overview.querySelector<SVGPathElement>(
+            `[data-ov-spark-line="${kpi.key}"]`,
+          );
+          const dotEl = overview.querySelector<HTMLElement>(
+            `[data-ov-spark-dot="${kpi.key}"]`,
+          );
+          areaEl?.setAttribute("d", kpi.area);
+          lineEl?.setAttribute("d", kpi.line);
+          if (dotEl) dotEl.style.top = `${kpi.endY.toFixed(1)}%`;
+        }
+
+        for (let i = 0; i < 4; i += 1) {
+          const valEl = overview.querySelector<HTMLElement>(
+            `[data-ov-mix-val="${i}"]`,
+          );
+          const pctEl = overview.querySelector<HTMLElement>(
+            `[data-ov-mix-pct="${i}"]`,
+          );
+          if (valEl) valEl.textContent = view.mix[i * 2] ?? "";
+          if (pctEl) pctEl.textContent = view.mix[i * 2 + 1] ?? "";
+        }
+
+        if (!fromZero) renderBars(view);
+
+        const skip = !animate || shouldSkipMotion();
+        if (skip) {
+          anim.id = view.id;
+          anim.tokensNum = view.tokensNum;
+          anim.tokensUnit = view.tokensUnit;
+          anim.costNum = view.costNum;
+          anim.sessionsNum = view.sessionsNum;
+          if (tokensValEl)
+            morphText(tokensValEl, view.tokens, { animate: false });
+          if (compTotalEl)
+            morphText(compTotalEl, view.tokens, { animate: false });
+          if (costValEl) costValEl.textContent = formatUsd(view.costNum);
+          if (sessionsValEl)
+            sessionsValEl.textContent = formatInt(view.sessionsNum);
+          return;
+        }
+
+        const unitChanged = !fromZero && anim.tokensUnit !== view.tokensUnit;
+        const startTokens = fromZero ? 0 : anim.tokensNum;
+        const startCost = fromZero ? 0 : anim.costNum;
+        const startSessions = fromZero ? 0 : anim.sessionsNum;
+        anim.id = view.id;
+        anim.tokensUnit = view.tokensUnit;
+
+        if (unitChanged) {
+          if (tokensValEl)
+            morphText(tokensValEl, view.tokens, { animate: true });
+          if (compTotalEl)
+            morphText(compTotalEl, view.tokens, { animate: true });
+          anim.tokensNum = view.tokensNum;
+        }
+
+        const duration = fromZero ? 850 : 750;
+        const startTime = performance.now();
+        const step = (now: number) => {
+          const progress = Math.min(1, (now - startTime) / duration);
+          const eased = expoOut(progress);
+          if (!unitChanged) {
+            anim.tokensNum =
+              startTokens + (view.tokensNum - startTokens) * eased;
+            const formatted = formatTokensUnit(
+              anim.tokensNum,
+              view.tokensUnit,
+              view.tokensDec,
+            );
+            if (tokensValEl)
+              morphText(tokensValEl, formatted, { animate: false });
+            if (compTotalEl)
+              morphText(compTotalEl, formatted, { animate: false });
+          }
+          anim.costNum = startCost + (view.costNum - startCost) * eased;
+          anim.sessionsNum =
+            startSessions + (view.sessionsNum - startSessions) * eased;
+          if (costValEl) costValEl.textContent = formatUsd(anim.costNum);
+          if (sessionsValEl)
+            sessionsValEl.textContent = formatInt(anim.sessionsNum);
+          if (progress < 1) {
+            anim.raf = window.requestAnimationFrame(step);
+          }
+        };
+        anim.raf = window.requestAnimationFrame(step);
+      };
+
+      // First-time viewport entrance: count up from 0 once alongside the bar grow animation.
+      let enteredOnce = false;
+      if (!shouldSkipMotion() && typeof IntersectionObserver !== "undefined") {
+        const enterObserver = new IntersectionObserver(
+          ([entry]) => {
+            if (!entry?.isIntersecting || enteredOnce) return;
+            enteredOnce = true;
+            enterObserver.disconnect();
+            if (anim.id === firstView.id) {
+              applyOverview(firstView, { fromZero: true, animate: true });
+            }
+          },
+          { threshold: 0.3 },
+        );
+        enterObserver.observe(overview);
+      }
+
+      overview
+        .querySelectorAll<HTMLButtonElement>("[data-range]")
+        .forEach((button, index, buttons) => {
+          button.addEventListener("click", () => {
+            const targetId = button.dataset.range;
+            const nextView = targetId ? viewById.get(targetId) : undefined;
+            if (!nextView) return;
+            const changed = button.getAttribute("aria-pressed") !== "true";
+            buttons.forEach((item) =>
+              item.setAttribute("aria-pressed", String(item === button)),
+            );
+            enteredOnce = true;
+            if (changed) {
+              applyOverview(nextView, { animate: true });
+              playSound("segment.tick", { index });
+              void trackEvent("tour-interact", {
+                control: "range",
+                value: targetId!,
+              });
+            }
+          });
         });
-      });
+    }
 
     const projects = tour.querySelector<HTMLElement>("[data-projects]");
     if (projects) {
@@ -1114,6 +1439,10 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
       const status = replay.querySelector<HTMLElement>("[data-visible-count]");
       const filterButtons =
         replay.querySelectorAll<HTMLButtonElement>("[data-filter]");
+      let previousVisibleCount = Number(status?.textContent?.trim() ?? 0);
+      if (status) {
+        slideCount(status, previousVisibleCount, 1, { animate: false });
+      }
       filterButtons.forEach((button) => {
         button.addEventListener("click", () => {
           const active = button.getAttribute("aria-pressed") !== "true";
@@ -1135,7 +1464,11 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
             .forEach((group) => {
               group.hidden = !group.querySelector("[data-step]:not([hidden])");
             });
-          if (status) status.textContent = String(count);
+          if (status) {
+            const direction = count >= previousVisibleCount ? 1 : -1;
+            previousVisibleCount = count;
+            slideCount(status, count, direction, { animate: true });
+          }
           if (button.dataset.filter) {
             playSound(active ? "toggle.on" : "toggle.off");
             void trackEvent("tour-interact", {
@@ -1389,17 +1722,24 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
     font-weight: 500;
   }
   .delta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     margin-left: auto;
     padding: 4px 6px;
     border-radius: 6px;
     background: var(--muted-bg);
     color: var(--text-2);
     font: 500 10px/1 var(--mono);
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
   .kpi-v {
+    display: flex;
+    align-items: baseline;
     margin-top: 10px;
     font: 300 30px/1.1 var(--mono);
+    font-variant-numeric: tabular-nums;
     letter-spacing: -0.03em;
     white-space: nowrap;
   }
@@ -1408,6 +1748,7 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
     overflow: hidden;
     color: var(--muted);
     font: 400 10.5px/1.4 var(--mono);
+    font-variant-numeric: tabular-nums;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -1934,10 +2275,180 @@ const [visibleBefore, visibleAfter] = tour.visibleStatus.split("{count}");
     border-top: 1px solid var(--border);
     color: var(--muted);
     font: 400 10.5px/1.4 var(--mono);
+    font-variant-numeric: tabular-nums;
   }
   .vis b {
     color: var(--text);
     font-weight: 600;
+  }
+
+  :global(.nt-morph-wrap) {
+    position: relative;
+    display: inline-flex;
+    align-items: baseline;
+    white-space: nowrap;
+    transition: width 320ms cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  :global(.nt-morph-wrap.is-center) {
+    justify-content: center;
+  }
+  :global(.nt-morph-current) {
+    display: inline-block;
+    white-space: nowrap;
+  }
+  :global(.nt-morph-ghost) {
+    position: absolute;
+    top: 0;
+    left: 0;
+    white-space: nowrap;
+    pointer-events: none;
+    user-select: none;
+  }
+  :global(.nt-morph-wrap.is-center .nt-morph-ghost) {
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  :global(.nt-morph-in) {
+    animation: nt-morph-in 340ms cubic-bezier(0, 0, 0.2, 1) both;
+  }
+  :global(.nt-morph-out) {
+    animation: nt-morph-out 300ms cubic-bezier(0, 0, 0.2, 1) both;
+  }
+  :global(.nt-morph-wrap.is-center .nt-morph-out) {
+    animation: nt-morph-out-c 300ms cubic-bezier(0, 0, 0.2, 1) both;
+  }
+  :global(.nt-slide-well) {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 1.4em;
+    line-height: 1.4em;
+    overflow: clip;
+    vertical-align: -0.22em;
+    transition: width 240ms cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  :global(.nt-slide-current) {
+    display: inline-block;
+    white-space: nowrap;
+  }
+  :global(.nt-slide-ghost) {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: nowrap;
+    pointer-events: none;
+    user-select: none;
+  }
+  :global(.nt-slide-out-up) {
+    animation: nt-slide-out-up 240ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  }
+  :global(.nt-slide-in-up) {
+    animation: nt-slide-in-up 240ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  }
+  :global(.nt-slide-out-dn) {
+    animation: nt-slide-out-dn 240ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  }
+  :global(.nt-slide-in-dn) {
+    animation: nt-slide-in-dn 240ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  }
+
+  @keyframes nt-morph-in {
+    0% {
+      opacity: 0;
+      filter: blur(5px);
+      transform: scale(1.06);
+    }
+    100% {
+      opacity: 1;
+      filter: blur(0);
+      transform: scale(1);
+    }
+  }
+  @keyframes nt-morph-out {
+    0% {
+      opacity: 1;
+      filter: blur(0);
+      transform: scale(1);
+    }
+    100% {
+      opacity: 0;
+      filter: blur(5px);
+      transform: scale(0.94);
+    }
+  }
+  @keyframes nt-morph-out-c {
+    0% {
+      opacity: 1;
+      filter: blur(0);
+      transform: translateX(-50%) scale(1);
+    }
+    100% {
+      opacity: 0;
+      filter: blur(5px);
+      transform: translateX(-50%) scale(0.94);
+    }
+  }
+  @keyframes nt-slide-out-up {
+    0% {
+      opacity: 1;
+      filter: blur(0);
+      transform: translate(-50%, 0);
+    }
+    65% {
+      opacity: 0;
+    }
+    100% {
+      opacity: 0;
+      filter: blur(1.5px);
+      transform: translate(-50%, -72%);
+    }
+  }
+  @keyframes nt-slide-in-up {
+    0% {
+      opacity: 0;
+      filter: blur(1.5px);
+      transform: translateY(72%);
+    }
+    22% {
+      opacity: 0;
+    }
+    100% {
+      opacity: 1;
+      filter: blur(0);
+      transform: translateY(0);
+    }
+  }
+  @keyframes nt-slide-out-dn {
+    0% {
+      opacity: 1;
+      filter: blur(0);
+      transform: translate(-50%, 0);
+    }
+    65% {
+      opacity: 0;
+    }
+    100% {
+      opacity: 0;
+      filter: blur(1.5px);
+      transform: translate(-50%, 72%);
+    }
+  }
+  @keyframes nt-slide-in-dn {
+    0% {
+      opacity: 0;
+      filter: blur(1.5px);
+      transform: translateY(-72%);
+    }
+    22% {
+      opacity: 0;
+    }
+    100% {
+      opacity: 1;
+      filter: blur(0);
+      transform: translateY(0);
+    }
   }
   .ftrack {
     display: flex;

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
 import type { DashboardTotals } from "@codesesh/contract";
@@ -11,6 +12,7 @@ import {
   formatUsd,
 } from "../../lib/format";
 import { cn } from "../../lib/utils";
+import { AnimatedMetricValue, compactUnitKey } from "../ui/animated-number";
 
 function Kpi({
   label,
@@ -22,7 +24,7 @@ function Kpi({
 }: {
   label: string;
   badge?: string;
-  value: string;
+  value: ReactNode;
   detail: string;
   warning?: boolean;
   className?: string;
@@ -85,7 +87,7 @@ export function OverviewProjectKpis({
     >
       <Kpi
         label={t("Sessions")}
-        value={formatInt(totals.sessions)}
+        value={<AnimatedMetricValue value={totals.sessions} format={formatInt} />}
         detail={join(
           delta(totals.sessions, previous?.sessions),
           rangeDays ? t("{0}/day", [(totals.sessions / rangeDays).toFixed(1)]) : null,
@@ -93,7 +95,7 @@ export function OverviewProjectKpis({
       />
       <Kpi
         label={t("Messages")}
-        value={formatInt(totals.messages)}
+        value={<AnimatedMetricValue value={totals.messages} format={formatInt} />}
         detail={join(
           delta(totals.messages, previous?.messages),
           totals.sessions > 0
@@ -103,7 +105,13 @@ export function OverviewProjectKpis({
       />
       <Kpi
         label={t("Tokens")}
-        value={formatCompact(totals.tokens)}
+        value={
+          <AnimatedMetricValue
+            value={totals.tokens}
+            format={formatCompact}
+            unitKey={compactUnitKey(totals.tokens)}
+          />
+        }
         detail={join(
           delta(totals.tokens, previous?.tokens),
           totals.tokens > 0
@@ -114,7 +122,7 @@ export function OverviewProjectKpis({
       <Kpi
         label={t("Cost")}
         badge={totals.costEstimated > 0 ? t("Estimated") : undefined}
-        value={formatUsd(totals.cost)}
+        value={<AnimatedMetricValue value={totals.cost} format={formatUsd} />}
         detail={join(delta(totals.cost, previous?.cost))}
         warning={previous?.cost !== undefined && totals.cost > previous.cost}
       />

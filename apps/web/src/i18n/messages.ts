@@ -1221,4 +1221,9 @@ export const messages = {
     "请确认 CodeSesh 正在运行后重试。",
     "CodeSesh が起動しているか確認してから再試行してください。",
   ],
+  "{0} more matches in unloaded pages": [
+    "未加载页中还有 {0} 处匹配",
+    "未読み込みページにさらに {0} 件の一致",
+  ],
+  "{0} tool calls": ["{0} 次工具调用", "{0} 件のツール呼び出し"],
 } as const;

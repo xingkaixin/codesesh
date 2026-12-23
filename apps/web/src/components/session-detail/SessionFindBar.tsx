@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
+import { SlideNumber } from "../ui/animated-number";
 import { ChevronDown, ChevronUp, LoaderCircle, Search, X } from "../ui/icons";
 
 const NAV_BUTTON_CLASS =
@@ -67,20 +68,31 @@ export function SessionFindBar({
         className="focus-ring-input min-w-[140px] flex-1 bg-transparent text-xs text-[var(--console-text)] placeholder:text-[var(--console-muted)]"
       />
       {hasQuery ? (
-        <span
-          aria-live="polite"
-          className="console-mono inline-flex items-center gap-1.5 px-1 text-[11px] tabular-nums text-[var(--console-muted)]"
-        >
+        <span className="console-mono inline-flex items-center gap-1.5 px-1 text-[11px] tabular-nums text-[var(--console-muted)]">
           {searching ? <LoaderCircle aria-hidden="true" className="size-3 animate-spin" /> : null}
           {failed ? (
-            <>
+            <span aria-live="polite" className="inline-flex items-center gap-1.5">
               <span>{t('Search failed for "{0}"', [query])}</span>
               <button type="button" className="underline" onClick={onRetry}>
                 {t("Retry")}
               </button>
-            </>
+            </span>
           ) : (
-            counterText
+            <>
+              <span aria-live="polite" className="sr-only">
+                {counterText}
+              </span>
+              <span aria-hidden="true" className="inline-flex items-center gap-1">
+                {matchCount > 0 ? (
+                  <>
+                    <SlideNumber value={activeIndex + 1} className="text-[var(--console-text)]" />
+                    <span>/ {matchCount}</span>
+                  </>
+                ) : (
+                  counterText
+                )}
+              </span>
+            </>
           )}
         </span>
       ) : null}

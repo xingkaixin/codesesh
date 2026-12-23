@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { t } from "../../i18n/translate";
 import { CollectionSources } from "../CollectionStatus";
 import { X } from "../ui/icons";
+import { ScrollArea } from "../ui/scroll-area";
 import { useLocale } from "../../hooks/useLocale";
 import { usePopoverDialog } from "../../hooks/usePopoverDialog";
 import { useScanStatus } from "../../hooks/useScanStatus";
@@ -121,25 +122,32 @@ export function ScanStatusNotice({
                 aria-labelledby={titleId}
                 aria-describedby={descriptionId}
                 style={{ maxHeight: anchor.maxHeight }}
-                className="console-scrollbar w-[min(24rem,calc(100vw-2rem))] overflow-y-auto rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-[var(--shadow-overlay)] focus:outline-none"
+                className="flex w-[min(24rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-[var(--shadow-overlay)] focus:outline-none"
               >
-                <div className="flex items-center justify-between gap-3">
-                  <h2 id={titleId} className="console-display text-sm font-semibold">
-                    {t("Local collection")}
-                  </h2>
-                  <button
-                    type="button"
-                    aria-label={t("Close")}
-                    onClick={() => closePopup(true)}
-                    className="rounded-sm p-1 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                  >
-                    <X aria-hidden="true" className="size-4" />
-                  </button>
-                </div>
-                <p id={descriptionId} className="mb-2 mt-1 text-xs text-muted-foreground">
-                  {t("Available history remains searchable.")}
-                </p>
-                <CollectionSources sources={scanStatus?.sources} />
+                <ScrollArea
+                  capThumb
+                  className="min-h-0 flex-1"
+                  viewportClassName="overflow-y-auto p-4"
+                  viewportProps={{ style: { maxHeight: anchor.maxHeight } }}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <h2 id={titleId} className="console-display text-sm font-semibold">
+                      {t("Local collection")}
+                    </h2>
+                    <button
+                      type="button"
+                      aria-label={t("Close")}
+                      onClick={() => closePopup(true)}
+                      className="rounded-sm p-1 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                    >
+                      <X aria-hidden="true" className="size-4" />
+                    </button>
+                  </div>
+                  <p id={descriptionId} className="mb-2 mt-1 text-xs text-muted-foreground">
+                    {t("Available history remains searchable.")}
+                  </p>
+                  <CollectionSources sources={scanStatus?.sources} />
+                </ScrollArea>
               </div>
             </div>,
             document.body,
