@@ -6,6 +6,7 @@ import { UnifiedDiffOutput } from "./UnifiedDiffOutput";
 import { ProgressiveText } from "../ProgressiveContent";
 import { INITIAL_CONTENT_RENDER_BUDGETS } from "../../lib/content-render-budget";
 import { renderHighlightedText } from "../HighlightedText";
+import { ScrollArea } from "../ui/scroll-area";
 
 interface FileSectionsOutputProps {
   sections: FileSectionItem[];
@@ -25,9 +26,13 @@ function renderSectionContent(section: FileSectionItem, highlightQuery?: string)
         initialBudget={INITIAL_CONTENT_RENDER_BUDGETS.plain}
       >
         {(visibleText) => (
-          <pre className="console-mono max-h-[420px] overflow-auto whitespace-pre-wrap break-all p-3 text-xs leading-relaxed text-[var(--console-text)]">
+          <ScrollArea
+            as="pre"
+            capThumb
+            viewportClassName="console-mono max-h-[420px] overflow-auto whitespace-pre-wrap break-all p-3 text-xs leading-relaxed text-[var(--console-text)]"
+          >
             {renderHighlightedText(visibleText, activeHighlight)}
-          </pre>
+          </ScrollArea>
         )}
       </ProgressiveText>
     );
@@ -38,13 +43,17 @@ function renderSectionContent(section: FileSectionItem, highlightQuery?: string)
   }
 
   return (
-    <div className="max-h-[420px] overflow-auto bg-[var(--console-surface-sunken)]">
+    <ScrollArea
+      capThumb
+      className="bg-[var(--console-surface-sunken)]"
+      viewportClassName="max-h-[420px] overflow-auto"
+    >
       <CodeHighlighter
         language={section.language}
         text={outputText}
         highlightQuery={activeHighlight}
       />
-    </div>
+    </ScrollArea>
   );
 }
 

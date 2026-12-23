@@ -24,6 +24,7 @@ import {
   Search,
 } from "../ui/icons";
 import { MobileDockTray } from "./MobileDockTray";
+import { ScrollArea } from "../ui/scroll-area";
 import type { SessionDockOverride } from "./MobileSessionDockContext";
 
 const MOBILE_PROJECT_LIMIT = 8;
@@ -241,7 +242,11 @@ export function MobileBottomNav({
           </div>
         ) : null}
 
-        <div className="console-scrollbar overflow-y-auto overscroll-contain">
+        <ScrollArea
+          capThumb
+          className="min-h-0 flex-1"
+          viewportClassName="overflow-y-auto overscroll-contain"
+        >
           <Link
             to="/projects"
             onClick={() => {
@@ -334,7 +339,7 @@ export function MobileBottomNav({
               })}
             </ul>
           )}
-        </div>
+        </ScrollArea>
       </MobileDockTray>
 
       <MobileDockTray
@@ -356,7 +361,11 @@ export function MobileBottomNav({
         finalFocusRef={useSessionBar ? sessionDock?.quickNavTriggerRef : bookmarksTriggerRef}
         className="max-h-[min(62dvh,460px)]"
       >
-        <div className="console-scrollbar overflow-y-auto overscroll-contain">
+        <ScrollArea
+          capThumb
+          className="min-h-0 flex-1"
+          viewportClassName="overflow-y-auto overscroll-contain"
+        >
           {model.bookmarksError ? (
             <ResourceLoadFailure
               title={t("Couldn't load bookmarks.")}
@@ -448,7 +457,7 @@ export function MobileBottomNav({
               })}
             </ul>
           )}
-        </div>
+        </ScrollArea>
       </MobileDockTray>
 
       <nav

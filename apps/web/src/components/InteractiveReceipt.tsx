@@ -10,6 +10,7 @@ import {
   type InteractiveReceiptSimulation,
 } from "./interactive-receipt-simulation";
 import { BusyButtonLabel } from "./ui/stable-button-label";
+import { ScrollArea } from "./ui/scroll-area";
 
 interface InteractiveReceiptProps {
   session: SessionDetail;
@@ -114,11 +115,10 @@ export function InteractiveReceipt({
           </BusyButtonLabel>
         </button>
       </div>
-      <div
-        className="console-scrollbar h-[calc(100dvh-8.5rem)] overflow-y-auto"
-        tabIndex={0}
-        role="region"
-        aria-label={t("Session Receipt")}
+      <ScrollArea
+        className="h-[calc(100dvh-8.5rem)]"
+        viewportClassName="overflow-y-auto"
+        viewportProps={{ tabIndex: 0, role: "region", "aria-label": t("Session Receipt") }}
       >
         <div className="sr-only">
           <h2>{payload.title}</h2>
@@ -197,7 +197,7 @@ export function InteractiveReceipt({
             aria-label={t("Interactive thermal receipt with Verlet paper simulation")}
           />
         </div>
-      </div>
+      </ScrollArea>
     </>
   );
 }

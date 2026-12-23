@@ -38,6 +38,7 @@ import { Bookmark, Folder, LayoutDashboard, PanelLeftClose, Search } from "../ui
 import { EmptyState } from "../ui/empty-state";
 import { Kbd } from "../ui/kbd";
 import { OverflowTooltip, OverflowTooltipGroup } from "../ui/overflow-tooltip";
+import { ScrollArea } from "../ui/scroll-area";
 import { Link } from "react-router-dom";
 import type { Theme } from "../../hooks/useUiPreferences";
 import { cn } from "../../lib/utils";
@@ -361,7 +362,7 @@ export function AppSidebar({
         <Kbd>⌘K</Kbd>
       </button>
 
-      <div className="console-scrollbar min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-2">
+      <ScrollArea className="min-h-0 flex-1" viewportClassName="space-y-1.5 overflow-y-auto pr-3.5">
         <nav aria-label={t("Navigation")} className="flex flex-col gap-0.5">
           <Link
             to="/"
@@ -606,7 +607,7 @@ export function AppSidebar({
             )}
           </section>
         ) : null}
-      </div>
+      </ScrollArea>
       <SidebarFooter
         hubEnabled={hubEnabled}
         sessionCount={sessionCount}

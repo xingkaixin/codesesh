@@ -2,6 +2,7 @@ import { type DiffTone, diffToneClass } from "./diff-tone";
 import { ProgressiveText } from "../ProgressiveContent";
 import { INITIAL_CONTENT_RENDER_BUDGETS } from "../../lib/content-render-budget";
 import { renderHighlightedText } from "../HighlightedText";
+import { ScrollArea } from "../ui/scroll-area";
 
 interface UnifiedDiffOutputProps {
   text: string;
@@ -28,7 +29,13 @@ export function UnifiedDiffOutput({ text, highlightQuery }: UnifiedDiffOutputPro
         const lines = visibleText.split("\n");
         const lineOccurrences = new Map<string, number>();
         return (
-          <pre className="console-mono max-h-[420px] overflow-auto whitespace-pre rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-sunken)] p-3 text-xs leading-relaxed">
+          <ScrollArea
+            as="pre"
+            capThumb
+            horizontal
+            className="rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-sunken)]"
+            viewportClassName="console-mono max-h-[420px] overflow-auto whitespace-pre p-3 text-xs leading-relaxed"
+          >
             {lines.map((line) => {
               const occurrence = lineOccurrences.get(line) ?? 0;
               lineOccurrences.set(line, occurrence + 1);
@@ -41,7 +48,7 @@ export function UnifiedDiffOutput({ text, highlightQuery }: UnifiedDiffOutputPro
                 </span>
               );
             })}
-          </pre>
+          </ScrollArea>
         );
       }}
     </ProgressiveText>

@@ -26,6 +26,7 @@ import { CodeHighlighter } from "./tool-output/CodeHighlighter";
 import { CODE_METRICS } from "./tool-output/code-metrics";
 import { ArrowUpRight, Check, Copy } from "./ui/icons";
 import { StableSwapLabel } from "./ui/stable-button-label";
+import { StickyHorizontalScroll } from "./ui/scroll-area";
 
 const remarkPlugins = [remarkGfm];
 const PLAIN_CODE_LANGUAGES = new Set(["text", "plaintext", "txt"]);
@@ -144,7 +145,7 @@ function MarkdownCodeBlock({
           </button>
         )}
       </div>
-      <div className="console-scrollbar overflow-x-auto">
+      <StickyHorizontalScroll>
         {useHighlighter ? (
           <CodeHighlighter language={trimmedLanguage} text={code} highlightQuery={highlightQuery} />
         ) : (
@@ -155,7 +156,7 @@ function MarkdownCodeBlock({
             <code className="console-mono">{renderHighlightedText(code, highlightQuery)}</code>
           </pre>
         )}
-      </div>
+      </StickyHorizontalScroll>
     </div>
   );
 }
@@ -234,14 +235,17 @@ function MarkdownLocalImage({
 
 const baseMarkdownComponents: Components = {
   table: ({ children }) => (
-    <div
-      className="console-scrollbar max-w-full overflow-x-auto rounded-sm border border-[var(--console-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
-      tabIndex={0}
-      role="region"
-      aria-label={t("Markdown table")}
+    <StickyHorizontalScroll
+      className="max-w-full overflow-clip rounded-sm border border-[var(--console-border)]"
+      viewportClassName="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
+      viewportProps={{
+        tabIndex: 0,
+        role: "region",
+        "aria-label": t("Markdown table"),
+      }}
     >
       <table>{children}</table>
-    </div>
+    </StickyHorizontalScroll>
   ),
   img: ({ src, alt, title, width, height }) => {
     const safeSrc = resolveLocalMediaSource(typeof src === "string" ? src : undefined);

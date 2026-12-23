@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { t } from "../../i18n/translate";
 import { buildHighlightPattern, matchesHighlightPattern } from "../../lib/search-highlight";
 import { CopyButton } from "../nodes/CopyButton";
+import { ScrollArea } from "../ui/scroll-area";
 import { CodeHighlighter } from "./CodeHighlighter";
 import type { CodeExecutionToolOutputContent } from "./types";
 
@@ -36,13 +37,17 @@ export function CodeExecutionOutput({
               <div className="flex justify-end">
                 <CopyButton value={content.source} label={t("Copy source")} />
               </div>
-              <div className="max-h-[420px] overflow-auto rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-sunken)]">
+              <ScrollArea
+                capThumb
+                className="rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-sunken)]"
+                viewportClassName="max-h-[420px] overflow-auto"
+              >
                 <CodeHighlighter
                   language={content.language}
                   text={content.source}
                   highlightQuery={highlightQuery}
                 />
-              </div>
+              </ScrollArea>
             </div>
           ) : null}
         </details>

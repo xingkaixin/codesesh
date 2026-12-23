@@ -4,6 +4,7 @@ import { t } from "../i18n/translate";
 import { playSound } from "../lib/sound";
 import { Dialog } from "@base-ui/react/dialog";
 import { X } from "./ui/icons";
+import { ScrollArea } from "./ui/scroll-area";
 
 const VARIANT_STYLES = {
   desktop: {
@@ -93,15 +94,16 @@ export function DrawerDialog({
               <X className="size-4" aria-hidden="true" />
             </Dialog.Close>
           </div>
-          <div
+          <ScrollArea
+            className="min-h-0 flex-1"
+            viewportClassName={`overflow-y-auto pt-1 ${styles.body}`}
             onScroll={(event) => {
               const next = event.currentTarget.scrollTop > 4;
               setBodyScrolled((current) => (current === next ? current : next));
             }}
-            className={`console-scrollbar min-h-0 flex-1 overflow-y-auto pt-1 ${styles.body}`}
           >
             {children}
-          </div>
+          </ScrollArea>
           {footer ? (
             <div className="shrink-0 border-t border-[var(--console-border)] bg-[var(--console-surface)] px-4 py-3">
               {footer}

@@ -24,6 +24,7 @@ import { isRenderProfilerEnabled, recordRenderProfileEntry } from "./RenderProfi
 import { SessionActionMenuItems } from "./SessionActionsMenu";
 import { ChevronRight, MoreHorizontal } from "./ui/icons";
 import { OverflowTooltip, OverflowTooltipGroup } from "./ui/overflow-tooltip";
+import { ScrollArea } from "./ui/scroll-area";
 
 interface SessionTreeSidebarProps {
   sessions: SessionHead[];
@@ -746,11 +747,12 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
 
   return (
     <OverflowTooltipGroup>
-      <div
-        role="tree"
-        ref={treeRef}
-        aria-label={t("Sessions")}
-        className="session-tree h-[min(560px,calc(100vh-410px))] min-h-56 overflow-y-auto"
+      <ScrollArea
+        capThumb
+        className="h-[min(560px,calc(100vh-410px))] min-h-56"
+        viewportRef={treeRef}
+        viewportClassName="session-tree overflow-y-auto pr-2.5"
+        viewportProps={{ role: "tree", "aria-label": t("Sessions") }}
         onScroll={() => syncScrollAnchor(visibleRows)}
       >
         <div
@@ -927,7 +929,7 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
             </Menu.Positioner>
           </Menu.Portal>
         </Menu.Root>
-      </div>
+      </ScrollArea>
     </OverflowTooltipGroup>
   );
 });

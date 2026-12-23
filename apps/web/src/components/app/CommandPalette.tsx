@@ -40,6 +40,7 @@ import {
   XCircle,
 } from "../ui/icons";
 import { Kbd } from "../ui/kbd";
+import { ScrollArea } from "../ui/scroll-area";
 import { MONO_MATCH_TYPES, SEARCH_MATCH_LABELS, renderHighlightedSnippet } from "./SearchMatch";
 
 const SEARCH_DEBOUNCE_MS = 150;
@@ -531,11 +532,11 @@ export function CommandPalette({
           </div>
 
           <div className="flex min-h-0 flex-1 overflow-hidden">
-            <div
-              id={listboxId}
-              role="listbox"
-              aria-label={t("Search results")}
-              className="console-scrollbar flex min-h-[260px] min-w-0 flex-1 flex-col overflow-y-auto bg-[var(--console-surface)] py-2"
+            <ScrollArea
+              capThumb
+              className="min-h-[260px] min-w-0 flex-1 bg-[var(--console-surface)]"
+              viewportClassName="flex flex-col overflow-y-auto py-2"
+              viewportProps={{ id: listboxId, role: "listbox", "aria-label": t("Search results") }}
             >
               {searchFailed ? (
                 <div
@@ -776,7 +777,7 @@ export function CommandPalette({
                   ))}
                 </div>
               )}
-            </div>
+            </ScrollArea>
 
             <aside
               aria-label={t("Result preview")}
@@ -784,7 +785,11 @@ export function CommandPalette({
             >
               {selectedSession ? (
                 <>
-                  <div className="console-scrollbar flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-4">
+                  <ScrollArea
+                    capThumb
+                    className="min-h-0 flex-1"
+                    viewportClassName="flex flex-col gap-3.5 overflow-y-auto p-4"
+                  >
                     <div className="flex items-center gap-2 text-[11px] text-[var(--console-muted)]">
                       {selectedAgent?.icon ? (
                         <AgentIcon
@@ -862,7 +867,7 @@ export function CommandPalette({
                     </dl>
 
                     <SmartTagChips tags={selectedSession.session.smart_tags} limit={6} />
-                  </div>
+                  </ScrollArea>
 
                   <div className="flex shrink-0 flex-col gap-2 border-t border-[var(--console-border)] bg-[var(--console-surface)] p-3.5">
                     <button
