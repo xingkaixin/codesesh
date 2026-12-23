@@ -32,6 +32,7 @@ interface UseSessionFindParams {
   onJumpToLoadedMatch: (
     match: LoadedSessionFindMatch,
     behavior: SessionAnchorScrollBehavior,
+    options?: { skipScroll?: boolean },
   ) => void;
 }
 
@@ -151,7 +152,13 @@ export function useSessionFind({
     const match: LoadedSessionFindMatch =
       matchIndex >= 0
         ? loadedMatches[matchIndex]!
-        : { kind: "loaded", displayMessageIndex: anchor.messageIndex, anchorId: anchor.anchorId };
+        : {
+            kind: "loaded",
+            displayMessageIndex: anchor.messageIndex,
+            anchorId: anchor.anchorId,
+            blockKind: "agent",
+            snippet: "",
+          };
     return {
       key: `${queryScope}\0${state.pendingSourceMessageIndex}`,
       matchIndex,
@@ -227,7 +234,11 @@ export function useSessionFind({
   );
 
   const jumpToMatch = useCallback(
-    (nextIndex: number, behavior: SessionAnchorScrollBehavior) => {
+    (
+      nextIndex: number,
+      behavior: SessionAnchorScrollBehavior,
+      options?: { skipScroll?: boolean },
+    ) => {
       const target = matches[nextIndex];
       if (!target) return;
       if (target.kind === "loaded") {
@@ -239,7 +250,7 @@ export function useSessionFind({
           activeIndex: nextIndex,
           pendingSourceMessageIndex: null,
         }));
-        onJumpToLoadedMatch(target, behavior);
+        onJumpToLoadedMatch(target, behavior, options);
       } else {
         lastScrolledPendingRef.current = "";
         setRawState((previous) => ({
@@ -325,6 +336,13 @@ export function useSessionFind({
     setAttempt((previous) => previous + 1);
   }, []);
 
+  const goToMatch = useCallback(
+    (index: number, options?: { skipScroll?: boolean }) => {
+      jumpToMatch(index, "smooth", options);
+    },
+    [jumpToMatch],
+  );
+
   return {
     failed: Boolean(
       queryScope && isPaged && remoteState.scope === queryScope && remoteState.indices === null,
@@ -335,6 +353,8 @@ export function useSessionFind({
     trimmedQuery,
     inputRef,
     matchCount: matches.length,
+    loadedMatches,
+    unpagedMatchCount: unpagedMatches.length,
     activeIndex: resolvedActiveIndex,
     activeDisplayMessageIndex,
     pendingSourceMessageIndex,
@@ -344,5 +364,6 @@ export function useSessionFind({
     updateQuery,
     goNext,
     goPrev,
+    goToMatch,
   };
 }

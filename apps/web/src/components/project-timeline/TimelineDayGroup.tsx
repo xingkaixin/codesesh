@@ -32,7 +32,7 @@ export function TimelineDayGroup({
 
   return (
     <>
-      <tbody className="block md:table-row-group">
+      <tbody data-scroll-group={day.label} className="block md:table-row-group">
         <tr className="block md:table-row">
           <th
             scope="colgroup"

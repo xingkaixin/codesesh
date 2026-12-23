@@ -17,6 +17,7 @@ import {
 import { ChevronLeft, ChevronRight } from "../ui/icons";
 import { Panel } from "../ui/panel";
 import { StickyHorizontalScroll } from "../ui/scroll-area";
+import { useRegisterMainScrollTrack } from "../app/MainScrollTrackContext";
 import { SubSessionModeSwitch } from "./SubSessionModeSwitch";
 import { TimelineDayGroup } from "./TimelineDayGroup";
 
@@ -64,6 +65,28 @@ export function ProjectTimeline({
       return next;
     });
   }, []);
+
+  const resolveGroupLabel = useCallback(
+    (_scrollTop: number, thumbCenterRatio: number, viewport: HTMLElement) => {
+      const groups = viewport.querySelectorAll<HTMLElement>("[data-scroll-group]");
+      if (groups.length === 0) return null;
+      const vpRect = viewport.getBoundingClientRect();
+      const targetY = vpRect.top + thumbCenterRatio * vpRect.height;
+      let active: string | null = null;
+      for (const group of groups) {
+        const rect = group.getBoundingClientRect();
+        if (rect.top <= targetY + 12) {
+          active = group.dataset.scrollGroup ?? active;
+        } else {
+          break;
+        }
+      }
+      return active ?? groups[0]?.dataset.scrollGroup ?? null;
+    },
+    [],
+  );
+  const trackConfig = useMemo(() => ({ resolveGroupLabel }), [resolveGroupLabel]);
+  useRegisterMainScrollTrack(trackConfig);
 
   return (
     <Panel aria-label={t("{0} timeline", [projectName])} className="min-w-0 overflow-clip">

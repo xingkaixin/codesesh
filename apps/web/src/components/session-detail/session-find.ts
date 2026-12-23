@@ -6,10 +6,14 @@ import {
 import { buildBlockTimelineAnchorId, buildMessageTimelineAnchorId } from "./timeline";
 import type { FilteredSessionMessage } from "./toc";
 
+export type SessionFindBlockKind = "user" | "agent" | "thinking" | "plan" | "tool";
+
 export interface LoadedSessionFindMatch {
   kind: "loaded";
   displayMessageIndex: number;
   anchorId: string;
+  blockKind: SessionFindBlockKind;
+  snippet: string;
 }
 
 export interface UnpagedSessionFindMatch {
@@ -18,6 +22,48 @@ export interface UnpagedSessionFindMatch {
 }
 
 export type SessionFindMatch = LoadedSessionFindMatch | UnpagedSessionFindMatch;
+
+const SNIPPET_BEFORE_CHARS = 30;
+const SNIPPET_AFTER_CHARS = 44;
+
+export function extractMatchSnippet(text: string, pattern: RegExp | null): string {
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  if (!collapsed) return "";
+  if (!pattern) {
+    return collapsed.length > SNIPPET_BEFORE_CHARS + SNIPPET_AFTER_CHARS
+      ? `${collapsed.slice(0, SNIPPET_BEFORE_CHARS + SNIPPET_AFTER_CHARS).trimEnd()}…`
+      : collapsed;
+  }
+
+  const probe = new RegExp(pattern.source, pattern.flags.replace("g", ""));
+  const hit = probe.exec(collapsed);
+  if (!hit || hit.index == null) {
+    return collapsed.length > SNIPPET_BEFORE_CHARS + SNIPPET_AFTER_CHARS
+      ? `${collapsed.slice(0, SNIPPET_BEFORE_CHARS + SNIPPET_AFTER_CHARS).trimEnd()}…`
+      : collapsed;
+  }
+
+  const matchStart = hit.index;
+  const matchEnd = matchStart + hit[0].length;
+  let start = Math.max(0, matchStart - SNIPPET_BEFORE_CHARS);
+  let end = Math.min(collapsed.length, matchEnd + SNIPPET_AFTER_CHARS);
+
+  if (start > 0) {
+    const nextSpace = collapsed.indexOf(" ", start);
+    if (nextSpace !== -1 && nextSpace < matchStart && nextSpace - start <= 12) {
+      start = nextSpace + 1;
+    }
+  }
+  if (end < collapsed.length) {
+    const prevSpace = collapsed.lastIndexOf(" ", end);
+    if (prevSpace > matchEnd && end - prevSpace <= 12) {
+      end = prevSpace;
+    }
+  }
+
+  const body = collapsed.slice(start, end).trim();
+  return `${start > 0 ? "…" : ""}${body}${end < collapsed.length ? "…" : ""}`;
+}
 
 interface ParsedSessionFindQuery {
   terms: string[];
@@ -78,6 +124,17 @@ function matchesParsedQuery(text: string, parsed: ParsedSessionFindQuery): boole
     : parsed.terms.every((term) => lower.includes(term));
 }
 
+function resolveBlockKind(
+  isUser: boolean,
+  blockType: FilteredSessionMessage["blocks"][number]["type"],
+): SessionFindBlockKind {
+  if (isUser) return "user";
+  if (blockType === "tool") return "tool";
+  if (blockType === "reasoning") return "thinking";
+  if (blockType === "plan") return "plan";
+  return "agent";
+}
+
 export function collectLoadedSessionFindMatches(
   messages: FilteredSessionMessage[],
   query: string,
@@ -92,13 +149,20 @@ export function collectLoadedSessionFindMatches(
     const userAnchorId = isUser ? buildMessageTimelineAnchorId(displayMessageIndex) : undefined;
     const messageSegments: string[] = [];
     let firstAnchorId: string | undefined = userAnchorId;
+    let firstBlockKind: SessionFindBlockKind = isUser ? "user" : "agent";
     let matchedAnchorId: string | undefined;
+    let matchedBlockKind: SessionFindBlockKind | undefined;
+    let matchedText: string | undefined;
 
     for (let blockIndex = 0; blockIndex < blocks.length; blockIndex += 1) {
       const block = blocks[blockIndex]!;
       const blockAnchorId =
         userAnchorId ?? buildBlockTimelineAnchorId(displayMessageIndex, blockIndex);
-      if (!firstAnchorId) firstAnchorId = blockAnchorId;
+      const blockKind = resolveBlockKind(isUser, block.type);
+      if (!firstAnchorId) {
+        firstAnchorId = blockAnchorId;
+        firstBlockKind = blockKind;
+      }
 
       if (block.type === "tool") {
         for (let partIndex = 0; partIndex < block.parts.length; partIndex += 1) {
@@ -115,6 +179,8 @@ export function collectLoadedSessionFindMatches(
             messageSegments.push(partText);
             if (!matchedAnchorId && matchesHighlightPattern(partText, parsed.pattern)) {
               matchedAnchorId = userAnchorId ?? block.anchorIds?.[partIndex] ?? blockAnchorId;
+              matchedBlockKind = blockKind;
+              matchedText = partText;
             }
           }
         }
@@ -128,17 +194,26 @@ export function collectLoadedSessionFindMatches(
           messageSegments.push(blockText);
           if (!matchedAnchorId && matchesHighlightPattern(blockText, parsed.pattern)) {
             matchedAnchorId = blockAnchorId;
+            matchedBlockKind = blockKind;
+            matchedText = blockText;
           }
         }
       }
     }
 
     if (messageSegments.length === 0) continue;
-    if (!matchesParsedQuery(messageSegments.join("\n"), parsed)) continue;
+    const joined = messageSegments.join("\n");
+    if (!matchesParsedQuery(joined, parsed)) continue;
 
     const anchorId = matchedAnchorId ?? firstAnchorId;
     if (anchorId) {
-      matches.push({ kind: "loaded", displayMessageIndex, anchorId });
+      matches.push({
+        kind: "loaded",
+        displayMessageIndex,
+        anchorId,
+        blockKind: matchedBlockKind ?? firstBlockKind,
+        snippet: extractMatchSnippet(matchedText ?? joined, parsed.pattern),
+      });
     }
   }
 

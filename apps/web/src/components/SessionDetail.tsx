@@ -55,7 +55,10 @@ import { useSessionFind, useSessionFindState } from "./session-detail/useSession
 import { SessionStats } from "./session-detail/SessionStats";
 import { SessionSubSessions } from "./session-detail/SessionSubSessions";
 import { useMobileSessionDock } from "./app/MobileSessionDockContext";
+import { useRegisterMainScrollTrack } from "./app/MainScrollTrackContext";
 import { SessionMobileDockBridge } from "./session-detail/SessionMobileDock";
+import { SessionScrollTrackOverlay } from "./session-detail/SessionScrollTrackOverlay";
+import type { ScrollTrackOverlayContext } from "./ui/scroll-area";
 import {
   findScrollParent,
   isWindowScrollParent,
@@ -257,7 +260,12 @@ export function SessionDetail({
     [anchorRegistry, selection],
   );
   const handleJumpToFindMatch = useCallback(
-    (match: LoadedSessionFindMatch, behavior: SessionAnchorScrollBehavior) => {
+    (
+      match: LoadedSessionFindMatch,
+      behavior: SessionAnchorScrollBehavior,
+      options?: { skipScroll?: boolean },
+    ) => {
+      if (options?.skipScroll) return;
       handleJumpToMessageAnchor(match.anchorId, match.displayMessageIndex, behavior);
     },
     [handleJumpToMessageAnchor],
@@ -272,6 +280,49 @@ export function SessionDetail({
     singleKeyShortcutsEnabled,
     onJumpToLoadedMatch: handleJumpToFindMatch,
   });
+  const handleSelectTrackFindMatch = useCallback(
+    (index: number) => {
+      const target = sessionFind.loadedMatches[index];
+      const alreadyMounted = target ? Boolean(anchorRegistry.get(target.anchorId)) : false;
+      sessionFind.goToMatch(index, { skipScroll: alreadyMounted });
+    },
+    [anchorRegistry, sessionFind],
+  );
+  const handleJumpToTrackTurn = useCallback(
+    (anchorId: string, displayMessageIndex: number) => {
+      handleJumpToMessageAnchor(anchorId, displayMessageIndex, "smooth");
+    },
+    [handleJumpToMessageAnchor],
+  );
+  const renderTrackOverlay = useCallback(
+    (context: ScrollTrackOverlayContext) => (
+      <SessionScrollTrackOverlay
+        context={context}
+        filteredMessages={filteredMessages}
+        anchorRegistry={anchorRegistry}
+        findOpen={sessionFind.open}
+        findQuery={sessionFind.trimmedQuery}
+        loadedMatches={sessionFind.loadedMatches}
+        activeFindIndex={sessionFind.activeIndex}
+        unpagedMatchCount={sessionFind.unpagedMatchCount}
+        onSelectFindMatch={handleSelectTrackFindMatch}
+        onJumpToTurn={handleJumpToTrackTurn}
+      />
+    ),
+    [
+      anchorRegistry,
+      filteredMessages,
+      handleJumpToTrackTurn,
+      handleSelectTrackFindMatch,
+      sessionFind.activeIndex,
+      sessionFind.loadedMatches,
+      sessionFind.open,
+      sessionFind.trimmedQuery,
+      sessionFind.unpagedMatchCount,
+    ],
+  );
+  const mainScrollTrackConfig = useMemo(() => ({ renderTrackOverlay }), [renderTrackOverlay]);
+  useRegisterMainScrollTrack(mainScrollTrackConfig);
   const activeHighlightQuery = sessionFind.trimmedQuery || effectiveHighlightQuery;
   const targetDisplayMessageIndex = useMemo(
     () =>
@@ -552,7 +603,10 @@ export function SessionDetail({
             </div>
           </div>
           {sessionFind.open || filteredMessages.length > 0 ? (
-            <div className="sticky top-[calc(46px+env(safe-area-inset-top,0px))] z-20 -mx-2 flex flex-col gap-2 bg-[var(--console-bg)] px-2 py-2 min-[1025px]:top-0">
+            <div
+              data-session-sticky-bar=""
+              className="sticky top-[calc(46px+env(safe-area-inset-top,0px))] z-20 -mx-2 flex flex-col gap-2 bg-[var(--console-bg)] px-2 py-2 min-[1025px]:top-0"
+            >
               <div className="hidden min-[1025px]:block">
                 <Collapsible open={sessionFind.open}>
                   {() => (

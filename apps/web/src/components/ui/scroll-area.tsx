@@ -145,6 +145,7 @@ export interface ScrollTrackOverlayContext {
   clientHeight: number;
   zoneHovered: boolean;
   dragging: boolean;
+  pointerY: number | null;
 }
 
 export interface ScrollAreaProps {
@@ -208,6 +209,7 @@ export function ScrollArea({
   const [viewportEl, setViewportEl] = useState<HTMLElement | null>(null);
   const [zoneHovered, setZoneHovered] = useState(false);
   const [draggingV, setDraggingV] = useState(false);
+  const [pointerY, setPointerY] = useState<number | null>(null);
   const [bubbleLabel, setBubbleLabel] = useState<string | null>(null);
   const [overlayMetrics, setOverlayMetrics] = useState<{
     trackHeight: number;
@@ -551,12 +553,24 @@ export function ScrollArea({
           menuLane && "is-menu-lane",
           renderTrackOverlay && "has-overlay",
         )}
-        onPointerEnter={() => {
+        onPointerEnter={(event) => {
           setZoneHovered(true);
+          if (renderTrackOverlay && vTrackRef.current) {
+            setPointerY(event.clientY - vTrackRef.current.getBoundingClientRect().top);
+          }
           revealTemporary();
         }}
+        onPointerMove={
+          renderTrackOverlay
+            ? (event) => {
+                if (!vTrackRef.current) return;
+                setPointerY(event.clientY - vTrackRef.current.getBoundingClientRect().top);
+              }
+            : undefined
+        }
         onPointerLeave={() => {
           setZoneHovered(false);
+          if (renderTrackOverlay) setPointerY(null);
           revealTemporary();
         }}
       >
@@ -578,6 +592,7 @@ export function ScrollArea({
               clientHeight: overlayMetrics.clientHeight,
               zoneHovered,
               dragging: draggingV,
+              pointerY,
             })
           : null}
       </div>
