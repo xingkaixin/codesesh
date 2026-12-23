@@ -1,7 +1,16 @@
 import { useFluidHover } from "../../hooks/useFluidHover";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
-import { lazy, Suspense, useCallback, useMemo, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { sourceName } from "../nodes/SourceBadge";
 import type { BookmarkView, ApiProjectGroup, SessionHead, SourceNode } from "@codesesh/contract";
 import { useScanStatus } from "../../hooks/useScanStatus";
@@ -55,6 +64,32 @@ function navItemClass(isSelected: boolean, size: "md" | "sm" = "md"): string {
 function NavCount({ value }: { value: number }) {
   return (
     <span className="console-mono ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--console-sidebar-accent)] px-[5px] text-[10px] font-semibold text-[var(--console-muted)]">
+      {value}
+    </span>
+  );
+}
+
+function BookmarkCount({ value }: { value: number }) {
+  const prevRef = useRef(value);
+  const [popSeq, setPopSeq] = useState(0);
+
+  useEffect(() => {
+    const prev = prevRef.current;
+    prevRef.current = value;
+    if (value > prev) setPopSeq((seq) => seq + 1);
+  }, [value]);
+
+  useEffect(() => {
+    if (popSeq === 0) return;
+    const timer = window.setTimeout(() => setPopSeq(0), 460);
+    return () => window.clearTimeout(timer);
+  }, [popSeq]);
+
+  return (
+    <span
+      key={popSeq > 0 ? `pop-${popSeq}` : "rest"}
+      className={cn("console-mono", popSeq > 0 && "nt-pop-count")}
+    >
       {value}
     </span>
   );
@@ -399,7 +434,7 @@ export function AppSidebar({
               {t("Bookmarks")}
             </h3>
             {bookmarkedSessions.length > 0 ? (
-              <span className="console-mono">{bookmarkedSessions.length}</span>
+              <BookmarkCount value={bookmarkedSessions.length} />
             ) : null}
           </NavLabel>
           {bookmarksError ? (

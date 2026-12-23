@@ -6,6 +6,7 @@ import { t } from "../../i18n/translate";
  */
 import type * as React from "react";
 
+import { SlideNumber } from "../ui/animated-number";
 import { Collapsible } from "../ui/collapsible";
 import { ChevronDown } from "../ui/icons";
 import { OverflowTooltip, OverflowTooltipGroup } from "../ui/overflow-tooltip";
@@ -82,8 +83,10 @@ export function SessionFilterPanel({
         {() => (
           <p className="px-1 pt-0.5 text-[11px] leading-relaxed text-[var(--console-muted)]">
             {t("Showing")}{" "}
-            <b className="console-mono text-[var(--console-text)]">{visibleUnitCount}</b> /{" "}
-            <span className="console-mono">{toc.totalUnitCount}</span>
+            <b className="console-mono text-[var(--console-text)]">
+              <SlideNumber value={visibleUnitCount} />
+            </b>{" "}
+            / <span className="console-mono">{toc.totalUnitCount}</span>
             {hiddenTools.length > 0
               ? t(" · hiding {0}", [hiddenTools.map((tool) => tool.label).join(", ")])
               : null}

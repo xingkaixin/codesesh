@@ -18,6 +18,7 @@ import {
 } from "../../lib/format";
 import { TOKEN_KINDS, bucketTokens, sumTokenKinds } from "../../lib/token-usage";
 import { cn } from "../../lib/utils";
+import { AnimatedMetricValue, compactUnitKey, MorphText } from "../ui/animated-number";
 import { Panel } from "../ui/panel";
 import { OverflowTooltip } from "../ui/overflow-tooltip";
 
@@ -97,7 +98,7 @@ function Metric({
 }: {
   label: string;
   badge?: ReactNode;
-  value: string;
+  value: ReactNode;
   delta: string | null;
   deltaTone?: "neutral" | "warning" | "positive";
   detail?: string;
@@ -126,7 +127,7 @@ function Metric({
                   : "text-[var(--console-text-secondary)]",
             )}
           >
-            {delta}
+            <MorphText text={delta} align="center" />
           </span>
         )}
       </div>
@@ -183,7 +184,13 @@ export function OverviewSummary({
       <div className="grid md:grid-cols-3">
         <Metric
           label={t("Tokens")}
-          value={formatCompact(totals.tokens)}
+          value={
+            <AnimatedMetricValue
+              value={totals.tokens}
+              format={formatCompact}
+              unitKey={compactUnitKey(totals.tokens)}
+            />
+          }
           delta={delta(totals.tokens, previous?.tokens)}
           detail={join(
             rangeDays ? t("{0}/day", [formatCompact(totals.tokens / rangeDays)]) : null,
@@ -241,7 +248,7 @@ export function OverviewSummary({
               </span>
             ) : null
           }
-          value={formatUsd(totals.cost)}
+          value={<AnimatedMetricValue value={totals.cost} format={formatUsd} />}
           delta={delta(totals.cost, previous?.cost)}
           deltaTone={costTone}
           detail={rangeDays ? t("{0}/day", [formatUsd(totals.cost / rangeDays)]) : undefined}
@@ -255,7 +262,7 @@ export function OverviewSummary({
         </Metric>
         <Metric
           label={t("Sessions")}
-          value={formatInt(totals.sessions)}
+          value={<AnimatedMetricValue value={totals.sessions} format={formatInt} />}
           delta={delta(totals.sessions, previous?.sessions)}
           detail={join(
             t("{0} messages", [formatInt(totals.messages)]),
@@ -279,7 +286,11 @@ export function OverviewSummary({
             {t("Token composition")}
           </h3>
           <span className="console-mono text-[11px] text-[var(--console-muted)]">
-            {formatCompact(kindTotal)}
+            <AnimatedMetricValue
+              value={kindTotal}
+              format={formatCompact}
+              unitKey={compactUnitKey(kindTotal)}
+            />
           </span>
         </div>
         {kindTotal > 0 ? (
@@ -288,7 +299,10 @@ export function OverviewSummary({
               kinds[kind.key] > 0 ? (
                 <span
                   key={kind.key}
-                  className={cn("min-w-[3px] rounded-[3px]", kind.swatch)}
+                  className={cn(
+                    "min-w-[3px] rounded-[3px] transition-[flex-grow] duration-500 ease-[var(--ease-out)] motion-reduce:transition-none",
+                    kind.swatch,
+                  )}
                   style={{ flex: `${kinds[kind.key]} 1 0` }}
                 />
               ) : null,
