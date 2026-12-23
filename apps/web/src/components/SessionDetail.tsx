@@ -280,13 +280,14 @@ export function SessionDetail({
     singleKeyShortcutsEnabled,
     onJumpToLoadedMatch: handleJumpToFindMatch,
   });
+  const { goToMatch: goToFindMatch, loadedMatches: loadedFindMatches } = sessionFind;
   const handleSelectTrackFindMatch = useCallback(
     (index: number) => {
-      const target = sessionFind.loadedMatches[index];
+      const target = loadedFindMatches[index];
       const alreadyMounted = target ? Boolean(anchorRegistry.get(target.anchorId)) : false;
-      sessionFind.goToMatch(index, { skipScroll: alreadyMounted });
+      goToFindMatch(index, { skipScroll: alreadyMounted });
     },
-    [anchorRegistry, sessionFind],
+    [anchorRegistry, goToFindMatch, loadedFindMatches],
   );
   const handleJumpToTrackTurn = useCallback(
     (anchorId: string, displayMessageIndex: number) => {

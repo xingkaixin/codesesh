@@ -376,13 +376,33 @@ export function ScrollArea({
 
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => syncScrollbars(true));
+    const observedChildren = new Set<Element>();
+    const syncObservedChildren = () => {
+      const current = new Set(Array.from(vp.children));
+      for (const el of observedChildren) {
+        if (!current.has(el)) {
+          ro.unobserve(el);
+          observedChildren.delete(el);
+        }
+      }
+      for (const el of current) {
+        if (!observedChildren.has(el)) {
+          ro.observe(el);
+          observedChildren.add(el);
+        }
+      }
+    };
+
     ro.observe(vp);
-    if (vp.firstElementChild) ro.observe(vp.firstElementChild);
+    syncObservedChildren();
     if (vTrackRef.current) ro.observe(vTrackRef.current);
 
     let mo: MutationObserver | null = null;
-    if (typeof MutationObserver !== "undefined" && (capThumb || renderTrackOverlay)) {
-      mo = new MutationObserver(() => syncScrollbars(true));
+    if (typeof MutationObserver !== "undefined") {
+      mo = new MutationObserver(() => {
+        syncObservedChildren();
+        syncScrollbars(true);
+      });
       mo.observe(vp, { childList: true, subtree: Boolean(renderTrackOverlay) });
     }
 
@@ -390,7 +410,7 @@ export function ScrollArea({
       ro.disconnect();
       mo?.disconnect();
     };
-  }, [capThumb, renderTrackOverlay, syncScrollbars]);
+  }, [renderTrackOverlay, syncScrollbars]);
 
   useEffect(() => {
     const metrics = metricsRef.current;
