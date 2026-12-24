@@ -46,6 +46,7 @@ export interface SoundRecipeContext {
   options: PlaySoundOptions;
   playNoiseBurst: (opts: NoiseBurstOptions) => void;
   playTone: (opts: ToneOptions) => void;
+  playSample: (dataUrl: string) => void;
 }
 
 export interface CreateSoundEngineOptions<TExtraId extends string = never> {
@@ -349,6 +350,7 @@ export function createSoundEngine<TExtraId extends string = never>(
   let audioCtx: AudioContext | null = null;
   let masterGain: GainNode | null = null;
   let noiseBuffer: AudioBuffer | null = null;
+  const samples = new Map<string, Promise<AudioBuffer>>();
   let visibilityBound = false;
   const lastPlayedAt = new Map<SharedSoundId | TExtraId, number>();
 
@@ -454,6 +456,22 @@ export function createSoundEngine<TExtraId extends string = never>(
     osc.stop(opts.at + opts.dur + 0.015);
   }
 
+  async function playSample(ctx: AudioContext, dataUrl: string, at: number): Promise<void> {
+    let buffer = samples.get(dataUrl);
+    if (!buffer) {
+      const binary = atob(dataUrl.slice(dataUrl.indexOf(",") + 1));
+      const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+      buffer = ctx.decodeAudioData(bytes.buffer);
+      samples.set(dataUrl, buffer);
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = await buffer;
+    // Samples are already mixed to their final level, unlike the synthesized voices.
+    src.connect(ctx.destination);
+    src.start(at);
+  }
+
   function playSound(id: SharedSoundId | TExtraId, options: PlaySoundOptions = {}): void {
     if (typeof window === "undefined") return;
     if (!options.force && !config.isEnabled()) return;
@@ -479,6 +497,9 @@ export function createSoundEngine<TExtraId extends string = never>(
       options,
       playNoiseBurst: (opts) => playNoiseBurst(ctx, dest, opts),
       playTone: (opts) => playTone(ctx, dest, opts),
+      playSample: (dataUrl) => {
+        void playSample(ctx, dataUrl, t).catch(() => samples.delete(dataUrl));
+      },
     };
 
     if (isSharedSoundId(id)) {
@@ -497,6 +518,7 @@ export function createSoundEngine<TExtraId extends string = never>(
     audioCtx = null;
     masterGain = null;
     noiseBuffer = null;
+    samples.clear();
     lastPlayedAt.clear();
   }
 
