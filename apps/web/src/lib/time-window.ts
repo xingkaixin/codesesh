@@ -41,7 +41,7 @@ function presetFromDefault(window: TimeWindow): TimeWindowPreset {
 }
 
 function presetWindow(preset: Exclude<TimeWindowPreset, "custom">, now: number): TimeWindow {
-  if (preset === "all") return { from: 0, days: 0 };
+  if (preset === "all") return { days: 0 };
   const days = PRESET_DAYS[preset];
   return {
     from: addCalendarDays(startOfCalendarDay(now), -(days - 1)),

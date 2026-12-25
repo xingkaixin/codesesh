@@ -1,17 +1,27 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { SessionDetail as SessionDetailData } from "@codesesh/contract";
 import { fetchSessionMatches } from "../../lib/api";
 import { isEditableTarget } from "../../lib/keyboard";
 import type { SessionDetailDisplayModel } from "./display-model";
 import type { SessionAnchorScrollBehavior } from "./scroll-behavior";
 import {
-  collectLoadedSessionFindMatches,
+  collectLoadedSessionFindResult,
   type LoadedSessionFindMatch,
   type SessionFindMatch,
 } from "./session-find";
 import type { FilteredSessionMessage } from "./toc";
 
 const REMOTE_MATCH_DEBOUNCE_MS = 120;
+const EMPTY_LOADED_MATCHES: LoadedSessionFindMatch[] = [];
+const EMPTY_COLLAPSIBLE_KEYS_MAP: ReadonlyMap<number, string[]> = new Map();
 
 interface SessionFindState {
   sessionReference: string;
@@ -24,6 +34,7 @@ interface SessionFindState {
 interface UseSessionFindParams {
   findState: ReturnType<typeof useSessionFindState>;
   session: SessionDetailData;
+  messageOffset?: number;
   sessionReference: string;
   displayModel: SessionDetailDisplayModel;
   filteredMessages: FilteredSessionMessage[];
@@ -58,6 +69,7 @@ export function useSessionFindState(sessionReference: string) {
 export function useSessionFind({
   findState,
   session,
+  messageOffset = 0,
   sessionReference,
   displayModel,
   filteredMessages,
@@ -75,15 +87,22 @@ export function useSessionFind({
   const lastAutoScrolledScopeRef = useRef("");
   const lastScrolledPendingRef = useRef("");
 
-  const trimmedQuery = state.open ? state.query.trim() : "";
-  const messageTotal = session.message_total ?? session.messages.length;
-  const isPaged = session.messages.length < messageTotal;
+  const rawTrimmedQuery = state.open ? state.query.trim() : "";
+  const deferredTrimmedQuery = useDeferredValue(rawTrimmedQuery);
+  const trimmedQuery = rawTrimmedQuery ? deferredTrimmedQuery : "";
+  const loadedStart = messageOffset;
+  const loadedEnd = messageOffset + session.messages.length;
+  const messageTotal = session.message_total ?? loadedEnd;
+  const isPaged = loadedStart > 0 || loadedEnd < messageTotal;
   const queryScope = trimmedQuery ? `${sessionReference}\0${trimmedQuery}` : "";
 
-  const loadedMatches = useMemo(
-    () => (trimmedQuery ? collectLoadedSessionFindMatches(filteredMessages, trimmedQuery) : []),
+  const loadedFindResult = useMemo(
+    () => (trimmedQuery ? collectLoadedSessionFindResult(filteredMessages, trimmedQuery) : null),
     [filteredMessages, trimmedQuery],
   );
+  const loadedMatches = loadedFindResult?.matches ?? EMPTY_LOADED_MATCHES;
+  const matchedCollapsibleKeysByMessage =
+    loadedFindResult?.matchedCollapsibleKeysByMessage ?? EMPTY_COLLAPSIBLE_KEYS_MAP;
 
   const agentName = session.reference.agentName;
   const sessionId = session.reference.sessionId;
@@ -116,15 +135,14 @@ export function useSessionFind({
 
   const unpagedMatches = useMemo<SessionFindMatch[]>(() => {
     if (!queryScope || !isPaged || remoteState.scope !== queryScope) return [];
-    const loadedCount = session.messages.length;
     const result: SessionFindMatch[] = [];
     for (const index of remoteState.indices ?? []) {
-      if (index >= loadedCount) {
+      if (index < loadedStart || index >= loadedEnd) {
         result.push({ kind: "unpaged", sourceMessageIndex: index });
       }
     }
     return result;
-  }, [isPaged, queryScope, remoteState.indices, remoteState.scope, session.messages.length]);
+  }, [isPaged, loadedEnd, loadedStart, queryScope, remoteState.indices, remoteState.scope]);
 
   const matches = useMemo<SessionFindMatch[]>(
     () => [...loadedMatches, ...unpagedMatches],
@@ -133,14 +151,15 @@ export function useSessionFind({
 
   const pendingSourceMessageIndex =
     state.pendingSourceMessageIndex != null &&
-    state.pendingSourceMessageIndex >= session.messages.length
+    (state.pendingSourceMessageIndex < loadedStart || state.pendingSourceMessageIndex >= loadedEnd)
       ? state.pendingSourceMessageIndex
       : null;
 
   const arrivedPendingTarget = useMemo(() => {
     if (
       state.pendingSourceMessageIndex == null ||
-      state.pendingSourceMessageIndex >= session.messages.length
+      state.pendingSourceMessageIndex < loadedStart ||
+      state.pendingSourceMessageIndex >= loadedEnd
     ) {
       return null;
     }
@@ -166,9 +185,10 @@ export function useSessionFind({
     };
   }, [
     displayModel,
+    loadedEnd,
     loadedMatches,
+    loadedStart,
     queryScope,
-    session.messages.length,
     state.pendingSourceMessageIndex,
   ]);
 
@@ -354,6 +374,7 @@ export function useSessionFind({
     inputRef,
     matchCount: matches.length,
     loadedMatches,
+    matchedCollapsibleKeysByMessage,
     unpagedMatchCount: unpagedMatches.length,
     activeIndex: resolvedActiveIndex,
     activeDisplayMessageIndex,

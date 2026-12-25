@@ -1,12 +1,15 @@
 use super::{State, error, etag, params::Params, retry};
 use axum::{
     Json,
+    body::{Body, Bytes},
     extract::{Path, RawQuery, State as AxumState},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use codesesh_core::model::{SessionHead, SessionReference};
+use codesesh_core::model::{
+    CostSource, Message, Role, SessionFileActivity, SessionHead, SessionReference,
+};
 use codesesh_core::wire::{SessionMessageMatches, WireSessionListPage};
 use codesesh_core::{
     projects,
@@ -15,7 +18,12 @@ use codesesh_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, fmt::Write, sync::Arc};
+use std::{
+    collections::HashMap,
+    fmt::Write,
+    io::{self, Seek, Write as _},
+    sync::Arc,
+};
 
 #[derive(Serialize, Deserialize)]
 struct SessionCursor {
@@ -93,6 +101,48 @@ fn decode_cursor(raw: &str) -> Option<SessionCursor> {
     Some(cursor)
 }
 
+fn resolve_window(
+    query: &Params,
+    options: &super::Options,
+) -> Result<(Option<f64>, Option<f64>), String> {
+    if query.optional("from").is_none()
+        && query.optional("to").is_none()
+        && query.optional("days") == Some("0")
+    {
+        return Ok((None, None));
+    }
+    query.window(options)
+}
+
+fn matches_tag_and_query(
+    head: &SessionHead,
+    tag: Option<&str>,
+    query: Option<&str>,
+    aliases: &HashMap<SessionReference, String>,
+) -> bool {
+    if let Some(t) = tag
+        && !t.is_empty()
+        && !head.smart_tags.iter().any(|candidate| candidate == t)
+    {
+        return false;
+    }
+    if let Some(q) = query {
+        let matches_title = head.title.to_lowercase().contains(q);
+        let matches_alias = !matches_title
+            && aliases
+                .get(&head.reference)
+                .is_some_and(|a| a.to_lowercase().contains(q));
+        if !matches_title && !matches_alias {
+            return false;
+        }
+    }
+    true
+}
+
+fn in_window(time: f64, from: Option<f64>, to: Option<f64>) -> bool {
+    from.is_none_or(|value| time >= value) && to.is_none_or(|value| time <= value)
+}
+
 async fn filter_live_shared(
     state: &State,
     snapshot: &codesesh_core::runtime::SnapshotView,
@@ -102,13 +152,12 @@ async fn filter_live_shared(
     source_node_id: Option<&str>,
     filter: &SessionFilter<'_>,
 ) -> Result<Vec<Arc<SessionHead>>, Response> {
-    if cwd.is_none()
+    let unfiltered_snapshot = cwd.is_none()
         && source_node_id.is_none()
         && state.query_scope.project_scope.is_none()
-        && state.all_agents_enabled
-        && filter.agent.is_none()
-        && filter.project.is_none()
-    {
+        && state.all_agents_enabled;
+
+    if unfiltered_snapshot && filter.agent.is_none() && filter.project.is_none() {
         return Ok(filter_sessions_indexed_shared(
             &snapshot.heads,
             snapshot.root_times(),
@@ -116,36 +165,138 @@ async fn filter_live_shared(
             aliases,
         ));
     }
-    let selected: Vec<Arc<SessionHead>> = if let Some(cwd) = cwd {
-        let raw_snapshot = Arc::clone(&snapshot.heads);
-        match tokio::task::spawn_blocking(move || {
-            let scope = projects::create_project_scope_matcher(&cwd);
-            raw_snapshot
-                .iter()
-                .filter(|s| {
-                    super::matches_scope(s, &query_scope)
-                        && projects::matches_project_scope(s, &scope)
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-        .await
-        {
-            Ok(v) => v,
-            Err(_) => {
-                return Err(error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Project scope unavailable",
-                ));
+
+    let agent_trimmed = filter.agent.map(str::trim);
+    let tag_lower = filter.tag.map(str::to_lowercase);
+    let query_lower = filter.query.map(str::to_lowercase);
+
+    if cwd.is_none() {
+        // Unbounded window needs no SessionTree root-time resolution; filter in one pass.
+        if filter.from.is_none() && filter.to.is_none() {
+            let mut out = Vec::new();
+            for head in snapshot.heads.iter() {
+                if !unfiltered_snapshot && !super::matches_scope(head, &query_scope) {
+                    continue;
+                }
+                if let Some(agent) = agent_trimmed
+                    && !head.reference.agent_name.eq_ignore_ascii_case(agent)
+                {
+                    continue;
+                }
+                if let Some((kind, key)) = filter.project
+                    && (head.project_identity.kind != kind || head.project_identity.key != key)
+                {
+                    continue;
+                }
+                if !matches_tag_and_query(
+                    head,
+                    tag_lower.as_deref(),
+                    query_lower.as_deref(),
+                    aliases,
+                ) {
+                    continue;
+                }
+                out.push(Arc::clone(head));
             }
+            return Ok(out);
         }
-    } else {
-        snapshot
-            .heads
+
+        // Pre-filter to matching agent/project/scope before deciding whether a tree pass is needed.
+        let mut matched_indices: Vec<usize> = Vec::new();
+        let mut has_parent = false;
+        let mut all_parents_same_agent = true;
+        for (idx, head) in snapshot.heads.iter().enumerate() {
+            if !unfiltered_snapshot && !super::matches_scope(head, &query_scope) {
+                continue;
+            }
+            if let Some(agent) = agent_trimmed
+                && !head.reference.agent_name.eq_ignore_ascii_case(agent)
+            {
+                continue;
+            }
+            if let Some((kind, key)) = filter.project
+                && (head.project_identity.kind != kind || head.project_identity.key != key)
+            {
+                continue;
+            }
+            if let Some(parent) = head.parent_reference.as_ref() {
+                has_parent = true;
+                if let Some(agent) = agent_trimmed
+                    && !parent.agent_name.eq_ignore_ascii_case(agent)
+                {
+                    all_parents_same_agent = false;
+                }
+            }
+            matched_indices.push(idx);
+        }
+
+        // If no matched session has a parent, every session is its own root; if only filtering
+        // by agent on an unfiltered snapshot and every parent belongs to the same agent, the
+        // precomputed snapshot root_times remain exact without rebuilding a SessionTree.
+        if !has_parent
+            || (unfiltered_snapshot && filter.project.is_none() && all_parents_same_agent)
+        {
+            let root_times = if has_parent {
+                Some(snapshot.root_times())
+            } else {
+                None
+            };
+            let mut out = Vec::with_capacity(matched_indices.len());
+            for idx in matched_indices {
+                let head = &snapshot.heads[idx];
+                let root_time = root_times.map_or(head.time_updated, |times| times[idx]);
+                if !in_window(root_time, filter.from, filter.to) {
+                    continue;
+                }
+                if !matches_tag_and_query(
+                    head,
+                    tag_lower.as_deref(),
+                    query_lower.as_deref(),
+                    aliases,
+                ) {
+                    continue;
+                }
+                out.push(Arc::clone(head));
+            }
+            return Ok(out);
+        }
+
+        let selected: Vec<Arc<SessionHead>> = matched_indices
+            .into_iter()
+            .map(|idx| Arc::clone(&snapshot.heads[idx]))
+            .collect();
+        let prefiltered = SessionFilter {
+            agent: None,
+            project: None,
+            tag: filter.tag,
+            query: filter.query,
+            from: filter.from,
+            to: filter.to,
+        };
+        return Ok(filter_sessions_shared(&selected, &prefiltered, aliases));
+    }
+
+    let cwd = cwd.expect("checked Some");
+    let raw_snapshot = Arc::clone(&snapshot.heads);
+    let selected = match tokio::task::spawn_blocking(move || {
+        let scope = projects::create_project_scope_matcher(&cwd);
+        raw_snapshot
             .iter()
-            .filter(|s| super::matches_scope(s, &query_scope))
+            .filter(|s| {
+                super::matches_scope(s, &query_scope) && projects::matches_project_scope(s, &scope)
+            })
             .cloned()
-            .collect()
+            .collect::<Vec<_>>()
+    })
+    .await
+    {
+        Ok(v) => v,
+        Err(_) => {
+            return Err(error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Project scope unavailable",
+            ));
+        }
     };
     Ok(filter_sessions_shared(&selected, filter, aliases))
 }
@@ -164,7 +315,7 @@ pub async fn list(
         Ok(v) => v,
         Err(e) => return error(StatusCode::BAD_REQUEST, &e),
     };
-    let (from, to) = match query.window(&state.options) {
+    let (from, to) = match resolve_window(&query, &state.options) {
         Ok(v) => v,
         Err(e) => return error(StatusCode::BAD_REQUEST, &e),
     };
@@ -369,7 +520,7 @@ pub async fn detail(
             &format!("Unknown agent: {}", reference.agent_name),
         );
     }
-    let Ok(_permit) = state.details.clone().try_acquire_owned() else {
+    let Ok(permit) = state.details.clone().try_acquire_owned() else {
         return retry("Session details busy; retry later");
     };
     let query = Params::new(raw.as_deref());
@@ -386,11 +537,55 @@ pub async fn detail(
             }
         },
     };
+    let message_target = match query.get("messageTarget") {
+        None => None,
+        Some(raw) => match raw.trim().parse::<usize>() {
+            Ok(target) => Some(target),
+            Err(_) => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "messageTarget must be a non-negative integer",
+                );
+            }
+        },
+    };
     let pricing = match state.pricing.snapshot() {
         Ok(snapshot) => snapshot.pricing,
         Err(_) => return retry("Pricing unavailable; retry later"),
     };
     let aliases = state.aliases().await;
+    if let Some(target) = message_target {
+        match detail_targeted_with_etag(
+            state.runtime.clone(),
+            pricing.clone(),
+            reference.clone(),
+            cursor.clone(),
+            message_limit,
+            target,
+            aliases.clone(),
+            headers.clone(),
+            state.etag_namespace,
+            permit,
+        )
+        .await
+        {
+            Ok(response) => return response,
+            Err(permit) => {
+                return super::streaming::detail_with_etag(
+                    state.runtime.clone(),
+                    pricing,
+                    reference,
+                    cursor,
+                    message_limit,
+                    aliases,
+                    headers,
+                    state.etag_namespace,
+                    permit,
+                )
+                .await;
+            }
+        }
+    }
     super::streaming::detail_with_etag(
         state.runtime.clone(),
         pricing,
@@ -400,9 +595,640 @@ pub async fn detail(
         aliases,
         headers,
         state.etag_namespace,
-        _permit,
+        permit,
     )
     .await
+}
+
+const DETAIL_CHUNK_BYTES: usize = 64 * 1024;
+const DETAIL_IN_MEMORY_LIMIT: usize = 8 * 1024 * 1024;
+const TARGET_PREFIX_MAX_MESSAGES: usize = 400;
+const TARGET_PREFIX_MAX_STORED_BYTES: usize = 1_500_000;
+const TARGET_WINDOW_CONTEXT_BEFORE: usize = 10;
+const TARGET_PAGE_PARTS_BYTES: usize = 256 * 1024;
+
+#[derive(Serialize)]
+struct TargetedWireMessageRawParts<'a> {
+    id: &'a str,
+    role: &'a Role,
+    agent: &'a Option<String>,
+    time_created: f64,
+    time_completed: &'a Option<f64>,
+    mode: &'a Option<String>,
+    model: &'a Option<String>,
+    provider: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tokens: &'a Option<codesesh_core::model::MessageTokens>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost: &'a Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost_source: &'a Option<CostSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost_breakdown: &'a Option<codesesh_core::pricing::TokenCostBreakdown>,
+    parts: &'a serde_json::value::RawValue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subagent_id: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nickname: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    automated: &'a Option<bool>,
+}
+
+#[derive(Serialize)]
+struct TargetedWireDetailFooter {
+    #[serde(flatten)]
+    head: codesesh_core::wire::WireSessionHead,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_usage: Option<std::collections::BTreeMap<String, f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_identity_input_signature: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_identity_resolver_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    smart_tags_classifier_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    smart_tags_source_updated_at: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail_freshness: Option<codesesh_core::model::DetailFreshness>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_update: Option<codesesh_core::model::MessageUpdate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_total: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_activity: Option<Vec<codesesh_core::wire::WireSessionFileActivity>>,
+}
+
+#[derive(Debug)]
+struct TargetedDetailNotReady;
+impl std::fmt::Display for TargetedDetailNotReady {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("session detail not ready")
+    }
+}
+impl std::error::Error for TargetedDetailNotReady {}
+
+enum TargetedDetailOutcome {
+    Fallback,
+    NotModified(String),
+    Body {
+        data: tempfile::SpooledData,
+        etag: String,
+        message_offset: usize,
+    },
+}
+
+fn parse_detail_cursor(encoded: &str) -> Option<(usize, String)> {
+    if encoded.is_empty() || encoded.len() > 512 {
+        return None;
+    }
+    let decoded = URL_SAFE_NO_PAD.decode(encoded.trim_end_matches('=')).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+    if value["version"].as_u64() != Some(2) {
+        return None;
+    }
+    let count = value["count"].as_f64()?;
+    if count < 0.0 || count.fract() != 0.0 || count > 9_007_199_254_740_991.0 {
+        return None;
+    }
+    let digest = value["digest"].as_str()?;
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    {
+        return None;
+    }
+    Some((count as usize, digest.to_owned()))
+}
+
+fn detail_digest_with_cost_revision(digest: &str, revision: u64) -> String {
+    if revision == 0 {
+        return digest.to_owned();
+    }
+    let hash = Sha256::digest(format!("{digest}:pricing:{revision}"));
+    let mut hex = String::with_capacity(64);
+    for byte in hash {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn encode_detail_cursor(count: usize, digest: &str) -> String {
+    URL_SAFE_NO_PAD.encode(format!(
+        "{{\"version\":2,\"count\":{count},\"digest\":\"{digest}\"}}"
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn detail_targeted_with_etag(
+    runtime: codesesh_core::runtime::Runtime,
+    pricing: codesesh_core::pricing::Pricing,
+    reference: SessionReference,
+    cursor: Option<String>,
+    message_limit: Option<usize>,
+    message_target: usize,
+    aliases: Arc<HashMap<SessionReference, String>>,
+    headers: HeaderMap,
+    etag_namespace: uuid::Uuid,
+    guard: tokio::sync::OwnedSemaphorePermit,
+) -> Result<Response, tokio::sync::OwnedSemaphorePermit> {
+    let result = runtime
+        .read(move |connection| {
+            let _tx = if connection.is_autocommit() {
+                Some(connection.unchecked_transaction()?)
+            } else {
+                None
+            };
+            let head = codesesh_core::storage::head_from_connection(connection, &reference)?
+                .ok_or(TargetedDetailNotReady)?;
+
+            let doc: Option<(i64, String, i64, String)> = connection
+                .prepare_cached(
+                    "SELECT indexed_message_count,content_hash,indexed_at,detail_version \
+                     FROM session_documents WHERE source_node_id=? AND agent_name=? AND session_id=?",
+                )?
+                .query_map(
+                    (
+                        reference.source_node_id.as_str(),
+                        reference.agent_name.as_str(),
+                        reference.session_id.as_str(),
+                    ),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )?
+                .next()
+                .transpose()?;
+            let Some((count_i64, content_hash, indexed_at, detail_version)) = doc else {
+                return Err(TargetedDetailNotReady.into());
+            };
+            let count = usize::try_from(count_i64).unwrap_or(0);
+            if count == 0 {
+                return Ok(TargetedDetailOutcome::Fallback);
+            }
+
+            let stored_tail: Option<String> = connection
+                .prepare_cached(
+                    "SELECT content_chain_digest FROM messages \
+                     WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index=?",
+                )?
+                .query_map(
+                    (
+                        reference.source_node_id.as_str(),
+                        reference.agent_name.as_str(),
+                        reference.session_id.as_str(),
+                        (count - 1) as i64,
+                    ),
+                    |row| row.get::<_, Option<String>>(0),
+                )?
+                .next()
+                .transpose()?
+                .flatten();
+            if stored_tail.is_none() {
+                return Ok(TargetedDetailOutcome::Fallback);
+            }
+
+            let cost_revision: u64 = connection.query_row(
+                "SELECT COALESCE(json_extract(meta_json,'$.rustPricingRevision'),0) \
+                 FROM sessions WHERE source_node_id=? AND agent_name=? AND session_id=?",
+                (
+                    reference.source_node_id.as_str(),
+                    reference.agent_name.as_str(),
+                    reference.session_id.as_str(),
+                ),
+                |row| row.get::<_, i64>(0),
+            )? as u64;
+
+            let pending = connection
+                .prepare_cached(
+                    "SELECT 1 FROM pending_reindex \
+                     WHERE source_node_id=? AND agent_name=? AND session_id=?",
+                )?
+                .query_map(
+                    (
+                        reference.source_node_id.as_str(),
+                        reference.agent_name.as_str(),
+                        reference.session_id.as_str(),
+                    ),
+                    |_| Ok(()),
+                )?
+                .next()
+                .transpose()?
+                .is_some();
+
+            let pricing_generation = pricing.generation();
+            let alias = aliases.get(&head.reference).map(String::as_str);
+            let tag = etag::weak_etag(
+                etag_namespace,
+                &json!([
+                    "session-detail",
+                    &head,
+                    count,
+                    &content_hash,
+                    indexed_at,
+                    &detail_version,
+                    &stored_tail,
+                    cost_revision,
+                    pending,
+                    pricing_generation,
+                    &cursor,
+                    message_limit,
+                    Some(message_target),
+                    alias
+                ]),
+            );
+            if etag::matches_if_none_match(&headers, &tag) {
+                return Ok(TargetedDetailOutcome::NotModified(tag));
+            }
+
+            let mut cursor_start = 0usize;
+            let mut cursor_valid = false;
+            if let Some((previous_count, expected)) = cursor.as_deref().and_then(parse_detail_cursor)
+                && previous_count > 0
+                && previous_count <= count
+            {
+                let actual: Option<String> = connection
+                    .prepare_cached(
+                        "SELECT content_chain_digest FROM messages \
+                         WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index=?",
+                    )?
+                    .query_map(
+                        (
+                            reference.source_node_id.as_str(),
+                            reference.agent_name.as_str(),
+                            reference.session_id.as_str(),
+                            (previous_count - 1) as i64,
+                        ),
+                        |row| row.get::<_, Option<String>>(0),
+                    )?
+                    .next()
+                    .transpose()?
+                    .flatten();
+                if actual.as_deref().is_some_and(|digest| {
+                    detail_digest_with_cost_revision(digest, cost_revision) == expected
+                }) {
+                    cursor_start = previous_count;
+                    cursor_valid = true;
+                }
+            }
+
+            let effective_target = message_target.min(count - 1);
+            let (start, append) = if effective_target < cursor_start {
+                (effective_target.saturating_sub(TARGET_WINDOW_CONTEXT_BEFORE), false)
+            } else {
+                let stored_bytes: i64 = connection.query_row(
+                    "SELECT COALESCE(SUM(length(parts_json)), 0) FROM messages \
+                     WHERE source_node_id=? AND agent_name=? AND session_id=? \
+                       AND message_index>=? AND message_index<=?",
+                    (
+                        reference.source_node_id.as_str(),
+                        reference.agent_name.as_str(),
+                        reference.session_id.as_str(),
+                        cursor_start as i64,
+                        effective_target as i64,
+                    ),
+                    |row| row.get(0),
+                )?;
+                if effective_target - cursor_start < TARGET_PREFIX_MAX_MESSAGES
+                    && stored_bytes as usize <= TARGET_PREFIX_MAX_STORED_BYTES
+                {
+                    (cursor_start, cursor_valid)
+                } else {
+                    (effective_target.saturating_sub(TARGET_WINDOW_CONTEXT_BEFORE), false)
+                }
+            };
+
+            let effective_limit = message_limit.unwrap_or(200);
+            let max_end = (effective_target + 1)
+                .max(start.saturating_add(effective_limit))
+                .min(count);
+
+            let mut spool = tempfile::spooled_tempfile(DETAIL_IN_MEMORY_LIMIT);
+            let mut writer = io::BufWriter::with_capacity(DETAIL_CHUNK_BYTES, &mut spool);
+            writer.write_all(b"{\"messages\":[")?;
+
+            let mut stmt = connection.prepare_cached(
+                "SELECT message_index,message_id,role,time_created,time_completed,agent,mode,\
+                 model,provider,tokens_json,cost,cost_source,\
+                 CASE WHEN typeof(parts_json)='blob' THEN parts_json ELSE NULL END,\
+                 CASE WHEN typeof(parts_json)='text' THEN parts_json ELSE NULL END,\
+                 parts_format_version,content_chain_digest,subagent_id,nickname,automated \
+                 FROM messages \
+                 WHERE source_node_id=? AND agent_name=? AND session_id=? \
+                   AND message_index>=? AND message_index<? \
+                 ORDER BY message_index",
+            )?;
+            let rows = stmt.query_map(
+                (
+                    reference.source_node_id.as_str(),
+                    reference.agent_name.as_str(),
+                    reference.session_id.as_str(),
+                    start as i64,
+                    max_end as i64,
+                ),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, f64>(3)?,
+                        row.get::<_, Option<f64>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                        row.get::<_, Option<String>>(7)?,
+                        row.get::<_, Option<String>>(8)?,
+                        row.get::<_, Option<String>>(9)?,
+                        row.get::<_, Option<f64>>(10)?,
+                        row.get::<_, Option<String>>(11)?,
+                        row.get::<_, Option<Vec<u8>>>(12)?,
+                        row.get::<_, Option<String>>(13)?,
+                        row.get::<_, i64>(14)?,
+                        row.get::<_, Option<String>>(15)?,
+                        row.get::<_, Option<String>>(16)?,
+                        row.get::<_, Option<String>>(17)?,
+                        row.get::<_, bool>(18)?,
+                    ))
+                },
+            )?;
+
+            let mut emitted = 0usize;
+            let mut last_digest: Option<String> = None;
+            let mut parts_bytes_after_target = 0usize;
+            let mut total_parts_bytes = 0usize;
+            let mut first = true;
+
+            for row in rows {
+                let (
+                    message_index,
+                    id,
+                    role_str,
+                    time_created,
+                    time_completed,
+                    agent,
+                    mode,
+                    model,
+                    provider,
+                    tokens_json,
+                    cost,
+                    cost_source_str,
+                    blob_parts,
+                    text_parts,
+                    parts_format_version,
+                    next_digest,
+                    subagent_id,
+                    nickname,
+                    automated_bool,
+                ) = row?;
+
+                if parts_format_version < 1 || next_digest.is_none() {
+                    return Ok(TargetedDetailOutcome::Fallback);
+                }
+                anyhow::ensure!(
+                    message_index == (start + emitted) as i64,
+                    "materialized message index is inconsistent"
+                );
+                let raw_parts = if let Some(blob) = blob_parts {
+                    let bytes = zstd::stream::decode_all(blob.as_slice())?;
+                    String::from_utf8(bytes)?
+                } else {
+                    text_parts.unwrap_or_else(|| "[]".to_owned())
+                };
+                let role = match role_str.as_str() {
+                    "user" => Role::User,
+                    "assistant" => Role::Assistant,
+                    "tool" => Role::Tool,
+                    _ => anyhow::bail!("invalid message role: {role_str}"),
+                };
+                let tokens = tokens_json
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()?;
+                let cost_source = match cost_source_str.as_deref() {
+                    Some("recorded") => Some(CostSource::Recorded),
+                    Some("estimated") => Some(CostSource::Estimated),
+                    _ => None,
+                };
+                let mut message = Message {
+                    cost_inputs: Vec::new(),
+                    cost_breakdown: None,
+                    id,
+                    role,
+                    agent,
+                    time_created,
+                    time_completed,
+                    mode,
+                    model,
+                    provider,
+                    tokens,
+                    cost,
+                    cost_source,
+                    parts: Vec::new(),
+                    subagent_id,
+                    nickname,
+                    automated: automated_bool.then_some(true),
+                };
+                message.cost_breakdown = pricing.message_cost_breakdown(&message);
+
+                if !first {
+                    writer.write_all(b",")?;
+                }
+                first = false;
+
+                let parts_len = raw_parts.len();
+                if !raw_parts.contains("\"image\"") {
+                    let raw_value = serde_json::value::RawValue::from_string(raw_parts)?;
+                    let wire_msg = TargetedWireMessageRawParts {
+                        id: &message.id,
+                        role: &message.role,
+                        agent: &message.agent,
+                        time_created: message.time_created,
+                        time_completed: &message.time_completed,
+                        mode: &message.mode,
+                        model: &message.model,
+                        provider: &message.provider,
+                        tokens: &message.tokens,
+                        cost: &message.cost,
+                        cost_source: &message.cost_source,
+                        cost_breakdown: &message.cost_breakdown,
+                        parts: &raw_value,
+                        subagent_id: &message.subagent_id,
+                        nickname: &message.nickname,
+                        automated: &message.automated,
+                    };
+                    serde_json::to_writer(&mut writer, &wire_msg)?;
+                } else {
+                    message.parts = serde_json::from_str(&raw_parts)?;
+                    let wire_msg = super::wire::message(message)?;
+                    serde_json::to_writer(&mut writer, &wire_msg)?;
+                }
+
+                total_parts_bytes += parts_len;
+                let idx_usize = message_index as usize;
+                if idx_usize > effective_target {
+                    parts_bytes_after_target += parts_len;
+                }
+                last_digest = next_digest;
+                emitted += 1;
+
+                if idx_usize >= effective_target
+                    && (emitted >= effective_limit
+                        || parts_bytes_after_target >= TARGET_PAGE_PARTS_BYTES
+                        || (idx_usize > effective_target
+                            && total_parts_bytes >= TARGET_PAGE_PARTS_BYTES * 2))
+                {
+                    break;
+                }
+            }
+
+            let Some(final_digest) = last_digest else {
+                return Ok(TargetedDetailOutcome::Fallback);
+            };
+            let end_count = start + emitted;
+
+            let mut file_stmt = connection.prepare_cached(
+                "SELECT project_identity_key,path,kind,count,latest_time \
+                 FROM session_file_activity \
+                 WHERE source_node_id=? AND agent_name=? AND session_id=? \
+                 ORDER BY latest_time DESC,path",
+            )?;
+            let file_activity = file_stmt
+                .query_map(
+                    (
+                        reference.source_node_id.as_str(),
+                        reference.agent_name.as_str(),
+                        reference.session_id.as_str(),
+                    ),
+                    |row| {
+                        Ok(SessionFileActivity {
+                            reference: reference.clone(),
+                            project_identity_key: row.get(0)?,
+                            path: row.get(1)?,
+                            kind: row.get(2)?,
+                            count: row.get::<_, i64>(3)? as usize,
+                            latest_time: row.get(4)?,
+                        })
+                    },
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+
+            let mut detail = codesesh_core::model::SessionDetail {
+                message_cursor: Some(encode_detail_cursor(
+                    end_count,
+                    &detail_digest_with_cost_revision(&final_digest, cost_revision),
+                )),
+                message_update: Some(if append {
+                    codesesh_core::model::MessageUpdate::Append
+                } else {
+                    codesesh_core::model::MessageUpdate::Reset
+                }),
+                head: SessionHead {
+                    version: None,
+                    summary_files: None,
+                    recorded_git_remotes: Vec::new(),
+                    ..head
+                },
+                messages: Vec::new(),
+                detail_freshness: if pending {
+                    codesesh_core::model::DetailFreshness::Stale
+                } else {
+                    codesesh_core::model::DetailFreshness::Fresh
+                },
+                file_activity,
+            };
+            super::decorate(&mut detail.head, &aliases);
+            let wire_detail = super::wire::detail(detail)?;
+            let footer = TargetedWireDetailFooter {
+                head: wire_detail.head,
+                model_usage: wire_detail.model_usage,
+                project_identity_input_signature: wire_detail.project_identity_input_signature,
+                project_identity_resolver_revision: wire_detail.project_identity_resolver_revision,
+                smart_tags_classifier_revision: wire_detail.smart_tags_classifier_revision,
+                smart_tags_source_updated_at: wire_detail.smart_tags_source_updated_at,
+                detail_freshness: wire_detail.detail_freshness,
+                message_cursor: wire_detail.message_cursor,
+                message_update: wire_detail.message_update,
+                message_total: Some(count as f64),
+                file_activity: wire_detail.file_activity,
+            };
+            let footer_bytes = serde_json::to_vec(&footer)?;
+            writer.write_all(b"],")?;
+            writer.write_all(&footer_bytes[1..])?;
+            writer.flush()?;
+            drop(writer);
+            spool.rewind()?;
+            Ok(TargetedDetailOutcome::Body {
+                data: spool.into_inner(),
+                etag: tag,
+                message_offset: start,
+            })
+        })
+        .await;
+
+    let (data, tag, message_offset) = match result {
+        Ok(TargetedDetailOutcome::Fallback) => return Err(guard),
+        Ok(TargetedDetailOutcome::NotModified(tag)) => return Ok(etag::not_modified(&tag)),
+        Ok(TargetedDetailOutcome::Body {
+            data,
+            etag,
+            message_offset,
+        }) => (data, etag, message_offset),
+        Err(err) if err.is::<codesesh_core::runtime::ReadBusy>() => {
+            return Ok(retry("Session details busy; retry later"));
+        }
+        Err(err) if err.is::<TargetedDetailNotReady>() => {
+            return Ok(retry("Session detail not ready; retry later"));
+        }
+        Err(_) => {
+            return Ok(error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to load session",
+            ));
+        }
+    };
+
+    let content_length = match &data {
+        tempfile::SpooledData::InMemory(cursor) => Some(cursor.get_ref().len()),
+        tempfile::SpooledData::OnDisk(file) => file.metadata().ok().map(|m| m.len() as usize),
+    };
+    let stream = async_stream::stream! {
+        let _guard = guard;
+        match data {
+            tempfile::SpooledData::InMemory(cursor) => {
+                let bytes = Bytes::from(cursor.into_inner());
+                let mut offset = 0;
+                while offset < bytes.len() {
+                    let end = (offset + DETAIL_CHUNK_BYTES).min(bytes.len());
+                    yield Ok::<_, io::Error>(bytes.slice(offset..end));
+                    offset = end;
+                }
+            }
+            tempfile::SpooledData::OnDisk(file) => {
+                use futures_util::StreamExt;
+                let mut chunks = tokio_util::io::ReaderStream::with_capacity(
+                    tokio::fs::File::from_std(file),
+                    DETAIL_CHUNK_BYTES,
+                );
+                while let Some(chunk) = chunks.next().await {
+                    yield chunk;
+                }
+            }
+        }
+    };
+    let mut builder =
+        Response::builder().header(header::CONTENT_TYPE, "application/json; charset=UTF-8");
+    if let Some(len) = content_length {
+        builder = builder.header(header::CONTENT_LENGTH, HeaderValue::from(len));
+    }
+    let mut response = builder.body(Body::from_stream(stream)).unwrap();
+    if message_offset > 0
+        && let Ok(value) = HeaderValue::from_str(&message_offset.to_string())
+    {
+        response
+            .headers_mut()
+            .insert("x-codesesh-message-offset", value);
+    }
+    etag::apply_headers(&mut response, &tag);
+    Ok(response)
 }
 
 pub async fn matches(
@@ -633,4 +1459,146 @@ fn session_page(
     }
     etag::apply_headers(&mut response, tag);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codesesh_core::{
+        agents::{ParsedSession, parse_codex},
+        pricing::Pricing,
+        runtime::Runtime,
+        state::StateStore,
+        storage::Cache,
+    };
+
+    #[test]
+    fn resolve_window_treats_days_zero_as_unbounded() {
+        let options = super::super::Options {
+            token: None,
+            hosts: vec!["127.0.0.1".into()],
+            port: 0,
+            tls: false,
+            trust_proxy: false,
+            public_origin: None,
+            loopback_authority: true,
+            default_from: Some(1_700_000_000_000.0),
+            default_to: None,
+            default_days: Some(7),
+            enabled_agents: vec!["codex".into()],
+            cwd: None,
+        };
+        let (from, to) = resolve_window(&Params::new(Some("days=0")), &options).unwrap();
+        assert_eq!(from, None);
+        assert_eq!(to, None);
+    }
+
+    #[tokio::test]
+    async fn detail_message_target_returns_windowed_slice_with_valid_continuation_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("rollout.jsonl");
+        let mut lines = String::from(
+            "{\"timestamp\":\"2026-09-01T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/fixture\"}}\n",
+        );
+        for index in 0..450 {
+            let minute = index / 60;
+            let second = index % 60;
+            let _ = writeln!(
+                lines,
+                "{{\"timestamp\":\"2026-09-01T10:{minute:02}:{second:02}Z\",\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"text\":\"Message {index}\"}}]}}}}"
+            );
+        }
+        std::fs::write(&source, lines).unwrap();
+        let data = parse_codex(&source, &Default::default(), &Pricing::bundled())
+            .unwrap()
+            .unwrap();
+        let reference = data.head.reference.clone();
+        let mut sessions = [ParsedSession {
+            head: data.head.clone(),
+            detail: data,
+            source,
+        }];
+        let path = dir.path().join("cache.db");
+        let mut writer = Cache::open(Some(&path)).unwrap();
+        writer.publish(&mut sessions).unwrap();
+        let runtime = Runtime::start(path, vec![], 1).await.unwrap();
+        let state = Arc::new(State::new(
+            runtime.clone(),
+            codesesh_core::pricing::PricingController::load(dir.path()),
+            Some(StateStore::memory().unwrap()),
+            super::super::Options {
+                token: None,
+                hosts: vec!["127.0.0.1".into()],
+                port: 0,
+                tls: false,
+                trust_proxy: false,
+                public_origin: None,
+                loopback_authority: true,
+                default_from: None,
+                default_to: None,
+                default_days: Some(0),
+                enabled_agents: vec!["codex".into()],
+                cwd: None,
+            },
+        ));
+
+        let session_path: super::super::params::SessionPath = serde_json::from_value(json!({
+            "agent": reference.agent_name,
+            "id": reference.session_id,
+        }))
+        .unwrap();
+        let response = detail(
+            AxumState(state.clone()),
+            Path(session_path),
+            RawQuery(Some("messageTarget=420&messageLimit=20".into())),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let offset: usize = response
+            .headers()
+            .get("x-codesesh-message-offset")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(offset, 420 - TARGET_WINDOW_CONTEXT_BEFORE);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 20);
+        let cursor = body["message_cursor"].as_str().unwrap();
+
+        // Following the returned message_cursor via the standard streaming detail handler
+        // must seamlessly append the remaining messages starting at offset + 20.
+        let next_path: super::super::params::SessionPath = serde_json::from_value(json!({
+            "agent": reference.agent_name,
+            "id": reference.session_id,
+        }))
+        .unwrap();
+        let next = detail(
+            AxumState(state),
+            Path(next_path),
+            RawQuery(Some(format!("messageCursor={cursor}&messageLimit=50"))),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(next.status(), StatusCode::OK);
+        let next_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(next.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(next_body["message_update"], "append");
+        assert_eq!(
+            next_body["messages"].as_array().unwrap().len(),
+            450 - (offset + 20)
+        );
+    }
 }

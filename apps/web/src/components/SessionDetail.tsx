@@ -5,7 +5,16 @@ import { ChevronDown, ChevronsUpDown, FileText, Search, X } from "./ui/icons";
 import { Collapsible } from "./ui/collapsible";
 import { StableSwapLabel } from "./ui/stable-button-label";
 import { Kbd } from "./ui/kbd";
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   formatSessionReference,
   type SessionDetail as SessionDetailData,
@@ -13,6 +22,7 @@ import {
 } from "@codesesh/contract";
 import { useLocation } from "react-router-dom";
 import { findAgent, type AgentCatalog } from "../lib/agents";
+import { getSessionDetailMessageOffset } from "../lib/api";
 import { MarkdownContent } from "./MarkdownContent";
 import {
   isRenderProfilerEnabled,
@@ -28,6 +38,7 @@ import {
   deriveExpandedSummary,
   ExpandedItemsProvider,
   useExpandedItemsSnapshot,
+  type ExpandedItemsRegistry,
 } from "./session-detail/ExpandedItemsRegistry";
 import {
   deriveHiddenCount,
@@ -50,7 +61,11 @@ import { SessionMessageTimeline } from "./session-detail/SessionMessageTimeline"
 import { SessionMarkdownActions } from "./session-detail/SessionMarkdownActions";
 import { MessagePagingControls } from "./session-detail/MessagePagingControls";
 import { SessionFindBar } from "./session-detail/SessionFindBar";
-import type { LoadedSessionFindMatch } from "./session-detail/session-find";
+import {
+  selectAutoExpandCollapsibleKeys,
+  type LoadedSessionFindMatch,
+} from "./session-detail/session-find";
+import type { FilteredSessionMessage } from "./session-detail/toc";
 import { useSessionFind, useSessionFindState } from "./session-detail/useSessionFind";
 import { SessionStats } from "./session-detail/SessionStats";
 import { SessionSubSessions } from "./session-detail/SessionSubSessions";
@@ -150,6 +165,44 @@ function measureSessionDetailWork<T>(id: string, compute: () => T): T {
   return value;
 }
 
+const SessionExpandCollapseButton = memo(function SessionExpandCollapseButton({
+  registry,
+  messages,
+  agent,
+  directory,
+}: {
+  registry: ExpandedItemsRegistry;
+  messages: FilteredSessionMessage[];
+  agent: string;
+  directory: string;
+}) {
+  useLocale();
+  const expandedSnapshot = useExpandedItemsSnapshot(registry);
+  const { hasCollapsible, allExpanded } = useMemo(
+    () => deriveExpandedSummary(messages, expandedSnapshot, agent, directory),
+    [messages, expandedSnapshot, agent, directory],
+  );
+  if (!hasCollapsible) return null;
+  return (
+    <button
+      type="button"
+      aria-pressed={allExpanded}
+      title={allExpanded ? t("Collapse all") : t("Expand all")}
+      onClick={() => (allExpanded ? registry.collapseAll() : registry.expandAll())}
+      className="motion-hover inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none @max-[380px]/session-actions:px-2"
+    >
+      <ChevronsUpDown className="size-3.5 shrink-0 text-[var(--console-muted)]" />
+      <span className="@max-[380px]/session-actions:sr-only">
+        <StableSwapLabel
+          active={allExpanded}
+          activeLabel={t("Collapse all")}
+          inactiveLabel={t("Expand all")}
+        />
+      </span>
+    </button>
+  );
+});
+
 // ---------------------------------------------------------------------------
 // SessionDetail (main export)
 // ---------------------------------------------------------------------------
@@ -176,6 +229,7 @@ export function SessionDetail({
 
   const sessionAgentKey = session.reference.agentName;
   const sessionAgent = findAgent(agentCatalog, sessionAgentKey);
+  const messageOffset = getSessionDetailMessageOffset(session);
   const displayModel = useMemo(
     () =>
       measureSessionDetailWork("SessionDetail:buildDisplayModel", () =>
@@ -183,11 +237,12 @@ export function SessionDetail({
           messages: session.messages,
           agentName: sessionAgentKey,
           fileActivity: session.file_activity,
+          messageOffset,
         }),
       ),
 
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- Display formatters read the active locale.
-    [locale, session.file_activity, session.messages, sessionAgentKey],
+    [locale, messageOffset, session.file_activity, session.messages, sessionAgentKey],
   );
   const { messages: messageModels, toc, fileChangeSummary } = displayModel;
   const sessionReference = formatSessionReference(session.reference);
@@ -196,7 +251,9 @@ export function SessionDetail({
   const [receiptOpen, setReceiptOpen] = useState(false);
   const openReceipt = useCallback(() => setReceiptOpen(true), []);
   const findState = useSessionFindState(sessionReference);
-  const searchingAll = findState.state.open && Boolean(findState.state.query.trim());
+  const rawHasFindQuery = findState.state.open && Boolean(findState.state.query.trim());
+  const deferredHasFindQuery = useDeferredValue(rawHasFindQuery);
+  const searchingAll = rawHasFindQuery ? deferredHasFindQuery : false;
   const selection = useMemo(
     () =>
       measureSessionDetailWork("SessionDetail:selectDisplayModel", () =>
@@ -233,12 +290,6 @@ export function SessionDetail({
     () => createExpandedItemsRegistry(sessionReference),
     [sessionReference],
   );
-  const expandedSnapshot = useExpandedItemsSnapshot(expandedItems);
-  const { hasCollapsible, allExpanded } = useMemo(
-    () =>
-      deriveExpandedSummary(filteredMessages, expandedSnapshot, sessionAgentKey, session.directory),
-    [filteredMessages, expandedSnapshot, sessionAgentKey, session.directory],
-  );
   const detailRef = useRef<HTMLDivElement>(null);
   const virtualListRef = useRef<MessageListHandle | null>(null);
   const scrollRequestRef = useRef(0);
@@ -273,6 +324,7 @@ export function SessionDetail({
   const sessionFind = useSessionFind({
     findState,
     session,
+    messageOffset,
     sessionReference,
     displayModel,
     filteredMessages,
@@ -334,14 +386,28 @@ export function SessionDetail({
   );
   const activeTargetDisplayMessageIndex =
     sessionFind.activeDisplayMessageIndex ?? targetDisplayMessageIndex;
+  const usingFindHighlight = Boolean(sessionFind.trimmedQuery);
   const matchedCollapsibleKeys = useMemo(
     () =>
-      collectMatchedCollapsibleKeys(
-        filteredMessages,
-        activeHighlightQuery,
-        activeTargetDisplayMessageIndex,
-      ),
-    [activeHighlightQuery, activeTargetDisplayMessageIndex, filteredMessages],
+      usingFindHighlight
+        ? selectAutoExpandCollapsibleKeys(
+            sessionFind.matchedCollapsibleKeysByMessage,
+            activeTargetDisplayMessageIndex,
+            sessionFind.trimmedQuery.length >= 2,
+          )
+        : collectMatchedCollapsibleKeys(
+            filteredMessages,
+            activeHighlightQuery,
+            activeTargetDisplayMessageIndex,
+          ),
+    [
+      activeHighlightQuery,
+      activeTargetDisplayMessageIndex,
+      filteredMessages,
+      sessionFind.matchedCollapsibleKeysByMessage,
+      sessionFind.trimmedQuery.length,
+      usingFindHighlight,
+    ],
   );
   const autoExpandedRef = useRef<{ scope: string; keys: Set<string> }>({
     scope: "",
@@ -376,6 +442,12 @@ export function SessionDetail({
     },
     [displayModel, handleJumpToMessageAnchor],
   );
+  const handleNavigateTimelineEntry = useCallback(
+    (entry: { anchorId: string; messageIndex: number }, behavior: SessionAnchorScrollBehavior) => {
+      handleJumpToMessageAnchor(entry.anchorId, entry.messageIndex, behavior);
+    },
+    [handleJumpToMessageAnchor],
+  );
 
   const { isRestoringSavedScroll } = useMobileSessionDock();
   const jumpToSearchMessage = useEffectEvent(() => {
@@ -406,7 +478,9 @@ export function SessionDetail({
     };
   });
   const targetMessageLoaded =
-    targetMessageIndex != null && targetMessageIndex < session.messages.length;
+    targetMessageIndex != null &&
+    targetMessageIndex >= messageOffset &&
+    targetMessageIndex < messageOffset + session.messages.length;
   useEffect(
     () => jumpToSearchMessage(),
     [sessionReference, targetMessageIndex, targetMessageLoaded],
@@ -415,19 +489,35 @@ export function SessionDetail({
   const targetMessagePending =
     pendingSourceTarget != null &&
     Number.isSafeInteger(pendingSourceTarget) &&
-    pendingSourceTarget >= session.messages.length &&
-    pendingSourceTarget < (session.message_total ?? 0);
+    pendingSourceTarget >= 0 &&
+    pendingSourceTarget < (session.message_total ?? 0) &&
+    (pendingSourceTarget < messageOffset ||
+      pendingSourceTarget >= messageOffset + session.messages.length);
   const loadMore = messagePaging?.loadMore;
+  const loadToTarget = messagePaging?.loadToTarget;
+  const hasMoreAfter = messagePaging?.hasMoreAfter ?? true;
   const pageLoading = messagePaging?.loading ?? false;
   const pageFailed = messagePaging?.failed ?? false;
   const pagingFooterRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (targetMessagePending && !pageLoading && !pageFailed) loadMore?.();
-  }, [targetMessagePending, pageLoading, pageFailed, loadMore, session.messages.length]);
+    if (!targetMessagePending || pageLoading || pageFailed || pendingSourceTarget == null) return;
+    if (loadToTarget) loadToTarget(pendingSourceTarget);
+    else loadMore?.();
+  }, [
+    targetMessagePending,
+    pageLoading,
+    pageFailed,
+    pendingSourceTarget,
+    loadToTarget,
+    loadMore,
+    messageOffset,
+    session.messages.length,
+  ]);
 
   useEffect(() => {
     const footer = pagingFooterRef.current;
-    if (!footer || !loadMore || pageLoading || pageFailed || targetMessagePending) return;
+    if (!footer || !loadMore || !hasMoreAfter || pageLoading || pageFailed || targetMessagePending)
+      return;
     const parent = findScrollParent(footer);
     let frame = 0;
     const observer = new IntersectionObserver(
@@ -447,6 +537,7 @@ export function SessionDetail({
       cancelAnimationFrame(frame);
     };
   }, [
+    hasMoreAfter,
     loadMore,
     pageLoading,
     pageFailed,
@@ -580,26 +671,12 @@ export function SessionDetail({
                     </span>
                   ) : null}
                 </button>
-                {hasCollapsible ? (
-                  <button
-                    type="button"
-                    aria-pressed={allExpanded}
-                    title={allExpanded ? t("Collapse all") : t("Expand all")}
-                    onClick={() =>
-                      allExpanded ? expandedItems.collapseAll() : expandedItems.expandAll()
-                    }
-                    className="motion-hover inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none @max-[380px]/session-actions:px-2"
-                  >
-                    <ChevronsUpDown className="size-3.5 shrink-0 text-[var(--console-muted)]" />
-                    <span className="@max-[380px]/session-actions:sr-only">
-                      <StableSwapLabel
-                        active={allExpanded}
-                        activeLabel={t("Collapse all")}
-                        inactiveLabel={t("Expand all")}
-                      />
-                    </span>
-                  </button>
-                ) : null}
+                <SessionExpandCollapseButton
+                  registry={expandedItems}
+                  messages={filteredMessages}
+                  agent={sessionAgentKey}
+                  directory={session.directory}
+                />
               </div>
             </div>
           </div>
@@ -631,9 +708,7 @@ export function SessionDetail({
                 <SessionMessageTimeline
                   entries={timelineEntries}
                   anchorRegistry={anchorRegistry}
-                  onNavigate={(entry, behavior) =>
-                    handleJumpToMessageAnchor(entry.anchorId, entry.messageIndex, behavior)
-                  }
+                  onNavigate={handleNavigateTimelineEntry}
                 />
               )}
             </div>

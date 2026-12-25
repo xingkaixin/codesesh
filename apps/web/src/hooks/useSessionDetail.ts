@@ -1,15 +1,25 @@
 import { t } from "../i18n/translate";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { SessionDetail } from "@codesesh/contract";
-import { ApiRequestError, fetchSessionData, logClientEvent } from "../lib/api";
+import {
+  ApiRequestError,
+  fetchSessionData,
+  getSessionDetailMessageOffset,
+  logClientEvent,
+  setSessionDetailMessageOffset,
+} from "../lib/api";
 import { queryKeys } from "../lib/query-keys";
 import type { ViewState } from "../lib/view-state";
 
 export interface SessionMessagePaging {
   loading: boolean;
   failed: boolean;
+  hasMoreAfter?: boolean;
+  hasEarlier?: boolean;
   loadMore: () => void;
+  loadToTarget?: (targetMessageIndex: number) => void;
+  loadFromBeginning?: () => void;
 }
 
 export type SessionDetailError = { kind: "missing" } | { kind: "load-failed"; message: string };
@@ -37,7 +47,10 @@ function mergeSessionDetailUpdate(
   next: SessionDetail,
 ): SessionDetail {
   if (next.message_update !== "append" || !previous?.message_cursor) return next;
-  return { ...next, messages: [...previous.messages, ...next.messages] };
+  const merged: SessionDetail = { ...next, messages: [...previous.messages, ...next.messages] };
+  const previousOffset = getSessionDetailMessageOffset(previous);
+  if (previousOffset > 0) setSessionDetailMessageOffset(merged, previousOffset);
+  return merged;
 }
 
 function sessionRoute(viewState: ViewState) {
@@ -58,7 +71,7 @@ function createOperationId(): string {
   });
 }
 
-export function useSessionDetail(viewState: ViewState) {
+export function useSessionDetail(viewState: ViewState, initialTargetMessageIndex?: number) {
   const queryClient = useQueryClient();
   const route = sessionRoute(viewState);
   const queryKey = queryKeys.sessionDetail(
@@ -66,10 +79,14 @@ export function useSessionDetail(viewState: ViewState) {
     route?.sessionId ?? "",
     route?.sourceNodeId,
   );
+  const pendingTargetRef = useRef<number | null>(null);
+  const resetToStartRef = useRef(false);
   const query = useQuery({
     queryKey,
     enabled: route !== null,
     staleTime: Infinity,
+    // Avoid TanStack Query's recursive replaceEqualDeep over multi-MB transcripts.
+    structuralSharing: false,
     queryFn: async ({ signal }) => {
       if (!route) throw new Error("Session route is required");
       const operationId = createOperationId();
@@ -77,6 +94,14 @@ export function useSessionDetail(viewState: ViewState) {
       const startedAt = performance.now();
       const previous = queryClient.getQueryData<SessionDetail>(queryKey);
       const trigger = previous ? "refresh" : "route";
+      const explicitTarget = pendingTargetRef.current;
+      const resetToStart = resetToStartRef.current;
+      pendingTargetRef.current = null;
+      resetToStartRef.current = false;
+      const messageTarget =
+        explicitTarget ??
+        (!previous && initialTargetMessageIndex != null ? initialTargetMessageIndex : undefined);
+      const messageCursor = resetToStart ? undefined : previous?.message_cursor;
       let didLogCancellation = false;
       const logCancellation = () => {
         if (didLogCancellation) return;
@@ -100,11 +125,12 @@ export function useSessionDetail(viewState: ViewState) {
         const response = await fetchSessionData(route.agent, route.sessionId, {
           signal,
           ...(route.sourceNodeId ? { sourceNodeId: route.sourceNodeId } : {}),
-          messageCursor: previous?.message_cursor,
+          messageCursor,
           messageLimit: 200,
+          ...(messageTarget != null ? { messageTarget } : {}),
           operationId,
         });
-        const data = mergeSessionDetailUpdate(previous, response);
+        const data = resetToStart ? response : mergeSessionDetailUpdate(previous, response);
         if (signal.aborted) throw new DOMException("Aborted", "AbortError");
         logClientEvent("session.open.done", {
           operation_id: operationId,
@@ -145,22 +171,50 @@ export function useSessionDetail(viewState: ViewState) {
 
   const { data, error, isError, refetch } = query;
   const [pageRequest, setPageRequest] = useState<PageRequest | null>(null);
+  const runPageRefetch = useCallback(
+    (base: SessionDetail) => {
+      setPageRequest({ base, failed: false });
+      void refetch({ cancelRefetch: false }).then((result) => {
+        setPageRequest((current) => {
+          if (current?.base !== base) return current;
+          return result.isError ? { base, failed: true } : null;
+        });
+      });
+    },
+    [refetch],
+  );
   const loadMore = useCallback(() => {
     if (!data) return;
-    setPageRequest({ base: data, failed: false });
-    void refetch({ cancelRefetch: false }).then((result) => {
-      setPageRequest((current) => {
-        if (current?.base !== data) return current;
-        return result.isError ? { base: data, failed: true } : null;
-      });
-    });
-  }, [data, refetch]);
+    pendingTargetRef.current = null;
+    resetToStartRef.current = false;
+    runPageRefetch(data);
+  }, [data, runPageRefetch]);
+  const loadToTarget = useCallback(
+    (targetMessageIndex: number) => {
+      if (!data) return;
+      pendingTargetRef.current = targetMessageIndex;
+      resetToStartRef.current = false;
+      runPageRefetch(data);
+    },
+    [data, runPageRefetch],
+  );
+  const loadFromBeginning = useCallback(() => {
+    if (!data) return;
+    pendingTargetRef.current = null;
+    resetToStartRef.current = true;
+    runPageRefetch(data);
+  }, [data, runPageRefetch]);
 
   // A page request is tied to the data it extends; any newer data supersedes it.
   const page = pageRequest?.base === data ? pageRequest : null;
   let phase: SessionDetailPhase;
   if (data) {
-    const partial = data.messages.length < (data.message_total ?? data.messages.length);
+    const messageOffset = getSessionDetailMessageOffset(data);
+    const loadedEnd = messageOffset + data.messages.length;
+    const total = data.message_total ?? loadedEnd;
+    const hasMoreAfter = loadedEnd < total;
+    const hasEarlier = messageOffset > 0;
+    const partial = hasMoreAfter || hasEarlier;
     phase = {
       kind: "ready",
       session: data,
@@ -168,7 +222,11 @@ export function useSessionDetail(viewState: ViewState) {
         messagePaging: {
           loading: page !== null && !page.failed,
           failed: page?.failed ?? false,
+          hasMoreAfter,
+          hasEarlier,
           loadMore,
+          loadToTarget,
+          loadFromBeginning,
         },
       }),
     };

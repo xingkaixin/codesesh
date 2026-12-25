@@ -15,6 +15,7 @@ import {
   type ToolStatus,
   type ToolStrategyOptions,
   buildSemanticOutputContent,
+  formatBoundedInputPreview,
   formatToolOutput,
   getOutputOrErrorText,
   getToolTitle,
@@ -271,7 +272,7 @@ export function buildDefaultToolStrategy(
 ): ToolDisplayStrategy {
   const includeOutput = options?.includeOutput ?? true;
   const preview = getDisplayTextWithRelativePaths(
-    state.command || state.inputText || "{}",
+    state.command || formatBoundedInputPreview(state.inputValue) || "{}",
     baseDirectory,
   );
   const compactPreview = preview.replace(/\s+/g, " ").trim();

@@ -31,6 +31,8 @@ function getScrollViewport(parent: HTMLElement | Window) {
   };
 }
 
+const TIMELINE_UPDATE_THROTTLE_MS = 120;
+
 export function useActiveTimelineIndex({
   rootRef,
   entries,
@@ -57,6 +59,8 @@ export function useActiveTimelineIndex({
 
     const scrollParent = findScrollParent(root);
     let frame = 0;
+    let throttleTimer: number | null = null;
+    let lastUpdateAt = 0;
 
     const readAnchorPosition = (anchorId: string, anchor: HTMLElement) => {
       const index = entryIndexes.get(anchorId);
@@ -74,6 +78,7 @@ export function useActiveTimelineIndex({
       );
 
     const updateActiveEntry = () => {
+      lastUpdateAt = performance.now();
       const viewport = getScrollViewport(scrollParent);
       const edgeIndex = findTimelineEdgeIndex(
         viewport.scrollTop,
@@ -88,16 +93,30 @@ export function useActiveTimelineIndex({
         setActiveAnchorId((current) => (current === nextAnchorId ? current : nextAnchorId));
       }
     };
-    const scheduleUpdate = () => {
+    const scheduleFrame = () => {
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         updateActiveEntry();
       });
     };
+    const scheduleUpdate = () => {
+      const elapsed = performance.now() - lastUpdateAt;
+      if (lastUpdateAt === 0 || elapsed >= TIMELINE_UPDATE_THROTTLE_MS) {
+        if (throttleTimer !== null) {
+          window.clearTimeout(throttleTimer);
+          throttleTimer = null;
+        }
+        scheduleFrame();
+        return;
+      }
+      if (throttleTimer !== null) return;
+      throttleTimer = window.setTimeout(() => {
+        throttleTimer = null;
+        scheduleFrame();
+      }, TIMELINE_UPDATE_THROTTLE_MS - elapsed);
+    };
 
-    const resizeObserver =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleUpdate);
     const observedAnchorIds = new WeakMap<HTMLElement, string>();
     const intersectionObserver =
       typeof IntersectionObserver === "undefined"
@@ -119,11 +138,9 @@ export function useActiveTimelineIndex({
     const observeAnchor = (anchorId: string, anchor: HTMLElement) => {
       observedAnchorIds.set(anchor, anchorId);
       intersectionObserver?.observe(anchor);
-      resizeObserver?.observe(anchor);
     };
     const unobserveAnchor = (anchorId: string, anchor: HTMLElement) => {
       intersectionObserver?.unobserve(anchor);
-      resizeObserver?.unobserve(anchor);
       observedAnchorIds.delete(anchor);
       visibleAnchors.delete(anchorId);
     };
@@ -133,7 +150,7 @@ export function useActiveTimelineIndex({
       );
     }
 
-    scheduleUpdate();
+    scheduleFrame();
     scrollParent.addEventListener("scroll", scheduleUpdate, { passive: true });
     window.addEventListener("resize", scheduleUpdate);
 
@@ -145,8 +162,8 @@ export function useActiveTimelineIndex({
 
     return () => {
       if (frame) cancelAnimationFrame(frame);
+      if (throttleTimer !== null) window.clearTimeout(throttleTimer);
       intersectionObserver?.disconnect();
-      resizeObserver?.disconnect();
       unsubscribe();
       scrollParent.removeEventListener("scroll", scheduleUpdate);
       window.removeEventListener("resize", scheduleUpdate);

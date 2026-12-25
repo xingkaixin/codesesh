@@ -88,8 +88,9 @@ export function useSessionMessageTimelineViewport({
     const track = trackRef.current;
     if (!viewport || !track) return;
 
-    scrollTimelineIndexIntoView(viewport, track, activeIndex, entryCount, gapWidth);
-    update();
+    if (scrollTimelineIndexIntoView(viewport, track, activeIndex, entryCount, gapWidth)) {
+      update();
+    }
   }, [activeIndex, entryCount, gapWidth, update]);
 
   useLayoutEffect(() => {

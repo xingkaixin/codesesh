@@ -5,10 +5,17 @@ import {
   type SourceNode,
 } from "@codesesh/contract";
 import { useNodes } from "../../hooks/useNodes";
+import type { SearchSelectionStore } from "../../hooks/useSessionSearch";
 import { SourceBadge, sourceName } from "../nodes/SourceBadge";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
-import { useState, type Dispatch, type SetStateAction } from "react";
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { Link } from "react-router-dom";
 import { formatCompact, formatInt, formatRelativeTime, formatUsd } from "../../lib/format";
 import { resolveProjectDisplayName } from "../../lib/projects";
@@ -239,6 +246,10 @@ function SearchResultPreview({
   );
 }
 
+const NOOP_SUBSCRIBE = () => () => {};
+const ZERO_SNAPSHOT = () => 0;
+const EMPTY_RESULTS: SearchResult[] = [];
+
 export function SearchResultsPanel({
   query,
   state,
@@ -253,7 +264,9 @@ export function SearchResultsPanel({
   onOpenResult,
   onRetry,
   selectedIndex,
+  selectionStore,
   onSelectIndex,
+  scrollResultIntoView,
   registerResultRef,
   singleKeyShortcutsEnabled = true,
 }: {
@@ -270,14 +283,29 @@ export function SearchResultsPanel({
   onOpenResult?: () => void;
   onRetry: () => void;
   selectedIndex: number;
+  selectionStore?: SearchSelectionStore;
   onSelectIndex?: (index: number) => void;
+  scrollResultIntoView?: (result: SearchResult | undefined) => void;
   registerResultRef: (key: string, node: HTMLAnchorElement | null) => void;
   singleKeyShortcutsEnabled?: boolean;
 }) {
   const locale = useLocale();
   const nodes = useNodes();
+  const storeSelectedIndex = useSyncExternalStore(
+    selectionStore ? selectionStore.subscribe : NOOP_SUBSCRIBE,
+    selectionStore ? selectionStore.getSnapshot : ZERO_SNAPSHOT,
+    selectionStore ? selectionStore.getSnapshot : ZERO_SNAPSHOT,
+  );
+  const activeSelectedIndex = selectionStore ? storeSelectedIndex : selectedIndex;
 
-  const results = state.status === "loaded" ? state.results : [];
+  const results = state.status === "loaded" ? state.results : EMPTY_RESULTS;
+
+  useEffect(() => {
+    if (!selectionStore || !scrollResultIntoView) return;
+    if (!selectionStore.consumeShouldScroll()) return;
+    scrollResultIntoView(results[activeSelectedIndex]);
+  }, [activeSelectedIndex, results, scrollResultIntoView, selectionStore]);
+
   const agentByKey = new Map(agents.map((agent) => [agent.name.toLowerCase(), agent]));
   const filterBar = (
     <Collapsible open={filtersOpen}>
@@ -394,7 +422,7 @@ export function SearchResultsPanel({
     );
   }
 
-  const selected = results[Math.min(Math.max(selectedIndex, 0), results.length - 1)]!;
+  const selected = results[Math.min(Math.max(activeSelectedIndex, 0), results.length - 1)]!;
   const selectedAgentKey = selected.reference.agentName.toLowerCase();
 
   return (
@@ -437,7 +465,7 @@ export function SearchResultsPanel({
               const agentLabel = agentNameMap.get(agentKey) ?? result.reference.agentName;
               const agent = agentByKey.get(agentKey);
               const resultKey = getSessionReferenceKey(result.reference);
-              const isSelected = index === selectedIndex;
+              const isSelected = index === activeSelectedIndex;
               const isUnmountedChild = Boolean(result.session.parent_reference) && !result.parent;
               const snippet = result.snippet || getSessionDisplayTitle(result.session);
               const projectLabel =

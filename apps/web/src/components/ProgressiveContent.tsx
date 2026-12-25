@@ -169,16 +169,23 @@ export function ProgressiveText({
   const readingOffset = useRef<number | null>(null);
   useLayoutEffect(() => {
     if (!match) return;
-    const position = previewMatchPosition(previewRef.current);
-    if (!position) return;
-    const { pane, offset, height } = position;
     const previous = readingOffset.current;
     readingOffset.current = null;
     if (previous !== null) {
-      pane.scrollBy({ top: offset - previous });
-    } else if (offset < 0 || offset + height > pane.clientHeight) {
-      pane.scrollBy({ top: offset - pane.clientHeight / 2 });
+      const position = previewMatchPosition(previewRef.current);
+      if (position) position.pane.scrollBy({ top: position.offset - previous });
+      return;
     }
+    // Defer initial scroll-to-match out of React commit to avoid forced layout while scrolling.
+    const frame = requestAnimationFrame(() => {
+      const position = previewMatchPosition(previewRef.current);
+      if (!position) return;
+      const { pane, offset, height } = position;
+      if (offset < 0 || offset + height > pane.clientHeight) {
+        pane.scrollBy({ top: offset - pane.clientHeight / 2 });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
   }, [match, budget]);
 
   return (

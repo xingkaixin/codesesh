@@ -195,6 +195,59 @@ export function getOutputOrErrorText(state: NormalizedToolState) {
 // Tool state normalization
 // ---------------------------------------------------------------------------
 
+export function formatBoundedInputPreview(value: unknown, maxChars = 140): string {
+  if (value == null) return "";
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return "";
+    return trimmed.length <= maxChars ? trimmed : trimmed.slice(0, maxChars);
+  }
+  if (typeof value === "number" || typeof value === "bigint" || typeof value === "boolean") {
+    return `${value}`;
+  }
+  let out = "";
+  const append = (chunk: string): boolean => {
+    out += chunk;
+    return out.length >= maxChars;
+  };
+  const visit = (node: unknown, depth: number): boolean => {
+    if (out.length >= maxChars) return true;
+    if (node == null) return append("null");
+    if (typeof node === "string") {
+      const slice = node.length > maxChars ? node.slice(0, maxChars) : node;
+      return append(JSON.stringify(slice));
+    }
+    if (typeof node === "number" || typeof node === "boolean") {
+      return append(String(node));
+    }
+    if (depth >= 4) return append("...");
+    if (Array.isArray(node)) {
+      if (node.length === 0) return append("[]");
+      if (append("[")) return true;
+      for (let i = 0; i < node.length; i += 1) {
+        if (i > 0 && append(", ")) return true;
+        if (visit(node[i], depth + 1)) return true;
+      }
+      return append("]");
+    }
+    if (typeof node === "object") {
+      const entries = Object.entries(node as Record<string, unknown>);
+      if (entries.length === 0) return append("{}");
+      if (append("{ ")) return true;
+      for (let i = 0; i < entries.length; i += 1) {
+        const [k, v] = entries[i]!;
+        if (i > 0 && append(", ")) return true;
+        if (append(`${JSON.stringify(k)}: `)) return true;
+        if (visit(v, depth + 1)) return true;
+      }
+      return append(" }");
+    }
+    return append(String(node));
+  };
+  visit(value, 0);
+  return out;
+}
+
 export function normalizeToolState(part: ToolPart): NormalizedToolState {
   const { status, input, output, error, metadata } = part.state;
   const outputValue = output ?? "";
@@ -202,6 +255,7 @@ export function normalizeToolState(part: ToolPart): NormalizedToolState {
   const inputValue = parseInputCandidate(input ?? {});
   const metadataValue = metadata ?? {};
   const command = extractCommand(inputValue);
+  let cachedInputText: string | undefined;
 
   return {
     status,
@@ -210,7 +264,12 @@ export function normalizeToolState(part: ToolPart): NormalizedToolState {
     outputValue,
     errorValue,
     metadataValue,
-    inputText: toDisplayText(inputValue),
+    get inputText() {
+      if (cachedInputText === undefined) {
+        cachedInputText = toDisplayText(inputValue);
+      }
+      return cachedInputText;
+    },
   };
 }
 

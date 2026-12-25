@@ -1,7 +1,11 @@
-import type { AppConfig, ProjectIdentityRef } from "@codesesh/contract";
+import type { AppConfig, ProjectIdentityKind, ProjectIdentityRef } from "@codesesh/contract";
 import type { DashboardFilters, ProjectSort, SearchRequestOptions } from "./api";
 
 type TimeWindow = AppConfig["window"];
+
+export type SessionProjectionScope =
+  | { projectKind: ProjectIdentityKind; projectKey: string }
+  | { agent: string };
 
 function normalizeWindow(window: TimeWindow) {
   return {
@@ -57,8 +61,10 @@ export const queryKeys = {
       ? (["session-detail", agent, sessionId, sourceNodeId] as const)
       : (["session-detail", agent, sessionId] as const),
   sessionProjections: ["session-projection"] as const,
-  sessionProjection: (window: TimeWindow) =>
-    ["session-projection", normalizeWindow(window)] as const,
+  sessionProjection: (window: TimeWindow, scope?: SessionProjectionScope | null) =>
+    scope
+      ? (["session-projection", normalizeWindow(window), scope] as const)
+      : (["session-projection", normalizeWindow(window)] as const),
   pricing: ["pricing"] as const,
   pricingOverrides: ["pricing", "overrides"] as const,
   pricingUnmatcheds: ["pricing", "unmatched"] as const,

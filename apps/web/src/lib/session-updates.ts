@@ -4,6 +4,7 @@ import type { RemoteAccess } from "./remote-access";
 const INITIAL_RETRY_MS = 1_000;
 const MAX_RETRY_MS = 30_000;
 const DISCONNECT_NOTICE_DELAY_MS = 5_000;
+const RECONNECT_CONNECTED_FALLBACK_MS = 2_000;
 
 function jitter(delayMs: number): number {
   const spread = delayMs * 0.2;
@@ -24,15 +25,25 @@ export function createSessionUpdateSubscriber(
     let disposed = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    let reconnectFallbackTimer: ReturnType<typeof setTimeout> | undefined;
     let retryDelayMs = INITIAL_RETRY_MS;
     let hasConnectedOnce = false;
     let disconnectNotified = false;
+    let lastConnectedRevision: number | undefined;
+    let sawUpdateSinceConnected = false;
+    let awaitingReconnectRevision = false;
     let currentSource: EventSource | undefined;
 
     const clearDisconnectTimer = () => {
       if (disconnectTimer === undefined) return;
       clearTimeout(disconnectTimer);
       disconnectTimer = undefined;
+    };
+
+    const clearReconnectFallbackTimer = () => {
+      if (reconnectFallbackTimer === undefined) return;
+      clearTimeout(reconnectFallbackTimer);
+      reconnectFallbackTimer = undefined;
     };
 
     const notifyDisconnect = () => {
@@ -46,16 +57,38 @@ export function createSessionUpdateSubscriber(
       currentSource = source;
 
       source.addEventListener("connected", (event) => {
-        if (!onConnected) return;
+        let revision: number | undefined;
         try {
           const payload = JSON.parse(event.data) as { revision?: unknown };
-          onConnected(typeof payload.revision === "number" ? payload.revision : undefined);
+          revision = typeof payload.revision === "number" ? payload.revision : undefined;
         } catch {
-          onConnected(undefined);
+          revision = undefined;
         }
+
+        clearReconnectFallbackTimer();
+        if (awaitingReconnectRevision) {
+          awaitingReconnectRevision = false;
+          // Skip full live resync on zero-change reconnect when server snapshot revision matches.
+          const unchanged =
+            revision !== undefined &&
+            revision === lastConnectedRevision &&
+            !sawUpdateSinceConnected;
+          lastConnectedRevision = revision;
+          sawUpdateSinceConnected = false;
+          if (!unchanged) {
+            onReconnect?.();
+          }
+          onConnected?.(revision);
+          return;
+        }
+
+        lastConnectedRevision = revision;
+        sawUpdateSinceConnected = false;
+        onConnected?.(revision);
       });
 
       source.addEventListener("sessions-updated", (event) => {
+        sawUpdateSinceConnected = true;
         try {
           onUpdate(JSON.parse(event.data) as SessionsUpdatedEvent);
         } catch (error) {
@@ -74,14 +107,38 @@ export function createSessionUpdateSubscriber(
 
       source.onopen = () => {
         clearDisconnectTimer();
+        clearReconnectFallbackTimer();
         retryDelayMs = INITIAL_RETRY_MS;
         const recoveredFromDisconnect = disconnectNotified;
         disconnectNotified = false;
-        if (hasConnectedOnce || recoveredFromDisconnect) onReconnect?.();
+        const isReconnect = hasConnectedOnce || recoveredFromDisconnect;
         hasConnectedOnce = true;
+
+        if (!isReconnect) return;
+
+        // When we already observed a revision from `connected`, wait briefly for the new
+        // stream's `connected` frame so zero-change reconnects avoid a full API resync storm.
+        if (
+          onConnected !== undefined &&
+          lastConnectedRevision !== undefined &&
+          !sawUpdateSinceConnected
+        ) {
+          awaitingReconnectRevision = true;
+          reconnectFallbackTimer = setTimeout(() => {
+            reconnectFallbackTimer = undefined;
+            if (disposed || currentSource !== source || !awaitingReconnectRevision) return;
+            awaitingReconnectRevision = false;
+            onReconnect?.();
+          }, RECONNECT_CONNECTED_FALLBACK_MS);
+          return;
+        }
+
+        onReconnect?.();
       };
 
       source.onerror = () => {
+        clearReconnectFallbackTimer();
+        awaitingReconnectRevision = false;
         // Drop any prior server revision floor once an established stream breaks so a
         // fast server restart cannot trigger stale-revision loops before `connected`.
         if (hasConnectedOnce) onStreamInterrupted?.();
@@ -108,6 +165,7 @@ export function createSessionUpdateSubscriber(
       disposed = true;
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       clearDisconnectTimer();
+      clearReconnectFallbackTimer();
       currentSource?.close();
     };
   };

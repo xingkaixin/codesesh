@@ -89,7 +89,7 @@ const TimelineSegment = memo(function TimelineSegment({
   );
 });
 
-export function SessionMessageTimeline({
+export const SessionMessageTimeline = memo(function SessionMessageTimeline({
   entries,
   anchorRegistry,
   onNavigate,
@@ -235,4 +235,4 @@ export function SessionMessageTimeline({
       </div>
     </>
   );
-}
+});

@@ -1,10 +1,17 @@
+const HIGHLIGHT_SOURCE_CACHE_LIMIT = 64;
+const highlightSourceCache = new Map<string, string | null>();
+const highlightPatternCache = new Map<string, RegExp | null>();
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export function buildHighlightPattern(query?: string): RegExp | null {
+function getHighlightSource(query?: string): string | null {
   const normalized = query?.trim();
   if (!normalized) return null;
+
+  const cached = highlightSourceCache.get(normalized);
+  if (cached !== undefined) return cached;
 
   const terms = Array.from(
     new Set(
@@ -15,8 +22,36 @@ export function buildHighlightPattern(query?: string): RegExp | null {
     ),
   );
 
-  if (terms.length === 0) return null;
-  return new RegExp(`(${terms.map(escapeRegExp).join("|")})`, "gi");
+  const source = terms.length === 0 ? null : `(${terms.map(escapeRegExp).join("|")})`;
+  if (highlightSourceCache.size >= HIGHLIGHT_SOURCE_CACHE_LIMIT) {
+    const oldest = highlightSourceCache.keys().next().value;
+    if (oldest !== undefined) highlightSourceCache.delete(oldest);
+  }
+  highlightSourceCache.set(normalized, source);
+  return source;
+}
+
+export function buildHighlightPattern(query?: string): RegExp | null {
+  const source = getHighlightSource(query);
+  if (!source) return null;
+  return new RegExp(source, "gi");
+}
+
+export function getCachedHighlightPattern(query?: string): RegExp | null {
+  const normalized = query?.trim();
+  if (!normalized) return null;
+
+  const cached = highlightPatternCache.get(normalized);
+  if (cached !== undefined) return cached;
+
+  const source = getHighlightSource(normalized);
+  const pattern = source ? new RegExp(source, "gi") : null;
+  if (highlightPatternCache.size >= HIGHLIGHT_SOURCE_CACHE_LIMIT) {
+    const oldest = highlightPatternCache.keys().next().value;
+    if (oldest !== undefined) highlightPatternCache.delete(oldest);
+  }
+  highlightPatternCache.set(normalized, pattern);
+  return pattern;
 }
 
 export function matchesHighlightPattern(text: string, pattern: RegExp | null): boolean {

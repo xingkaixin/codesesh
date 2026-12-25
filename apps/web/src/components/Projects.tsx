@@ -830,6 +830,18 @@ export function ProjectDashboardView({
     sourceNodeId,
   );
 
+  const scopedSessions = useMemo(
+    () =>
+      sessions.filter((session) => {
+        if (activeAgent && session.reference.agentName !== activeAgent) return false;
+        if (sourceNodeId && (session.reference.sourceNodeId ?? "local") !== sourceNodeId) {
+          return false;
+        }
+        return true;
+      }),
+    [sessions, activeAgent, sourceNodeId],
+  );
+
   if (loading) {
     return (
       <div className="mx-auto flex max-w-6xl flex-col gap-5">
@@ -879,14 +891,6 @@ export function ProjectDashboardView({
       </Panel>
     );
   }
-
-  const scopedSessions = sessions.filter((session) => {
-    if (activeAgent && session.reference.agentName !== activeAgent) return false;
-    if (sourceNodeId && (session.reference.sourceNodeId ?? "local") !== sourceNodeId) {
-      return false;
-    }
-    return true;
-  });
 
   return (
     <div className="mx-auto max-w-6xl space-y-5">

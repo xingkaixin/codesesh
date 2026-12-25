@@ -13,7 +13,11 @@ import {
   type UIEventHandler,
 } from "react";
 import { cn } from "../../lib/utils";
-import { findScrollParent, isWindowScrollParent } from "../session-detail/scroll-behavior";
+import {
+  findScrollParent,
+  isWindowScrollParent,
+  type ScrollParent,
+} from "../session-detail/scroll-behavior";
 
 export type ScrollbarDisplayMode = "always" | "when-scrolling";
 
@@ -137,6 +141,33 @@ function cancelSharedFrame(subscriber: FrameSubscriber): void {
 // ScrollArea
 // ---------------------------------------------------------------------------
 
+export type OverlayScrollMetrics = {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  trackHeight: number;
+};
+
+export type OverlayScrollListener = (metrics: OverlayScrollMetrics) => void;
+
+export type OverlayPointerListener = (pointerY: number | null) => void;
+
+function createOverlayBus<T>() {
+  const listeners = new Set<(value: T) => void>();
+  return {
+    subscribe: (listener: (value: T) => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    emit: (value: T) => {
+      if (listeners.size === 0) return;
+      listeners.forEach((listener) => listener(value));
+    },
+  };
+}
+
 export interface ScrollTrackOverlayContext {
   viewport: HTMLElement | null;
   trackHeight: number;
@@ -146,6 +177,8 @@ export interface ScrollTrackOverlayContext {
   zoneHovered: boolean;
   dragging: boolean;
   pointerY: number | null;
+  subscribeScroll?: (listener: OverlayScrollListener) => () => void;
+  subscribePointerY?: (listener: OverlayPointerListener) => () => void;
 }
 
 export interface ScrollAreaProps {
@@ -209,14 +242,33 @@ export function ScrollArea({
   const [viewportEl, setViewportEl] = useState<HTMLElement | null>(null);
   const [zoneHovered, setZoneHovered] = useState(false);
   const [draggingV, setDraggingV] = useState(false);
-  const [pointerY, setPointerY] = useState<number | null>(null);
   const [bubbleLabel, setBubbleLabel] = useState<string | null>(null);
   const [overlayMetrics, setOverlayMetrics] = useState<{
     trackHeight: number;
-    scrollTop: number;
     scrollHeight: number;
     clientHeight: number;
-  }>({ trackHeight: 0, scrollTop: 0, scrollHeight: 0, clientHeight: 0 });
+  }>({ trackHeight: 0, scrollHeight: 0, clientHeight: 0 });
+  const [overlayScrollBus] = useState(createOverlayBus<OverlayScrollMetrics>);
+  const [overlayPointerBus] = useState(createOverlayBus<number | null>);
+  const pointerYRef = useRef<number | null>(null);
+  const pendingPointerYRef = useRef<number | null>(null);
+  const pointerFrameRef = useRef(0);
+  const trackTopRef = useRef<number | null>(null);
+
+  const emitOverlayPointerY = useCallback(
+    (nextY: number | null) => {
+      pendingPointerYRef.current = nextY;
+      if (pointerFrameRef.current) return;
+      pointerFrameRef.current = window.requestAnimationFrame(() => {
+        pointerFrameRef.current = 0;
+        const value = pendingPointerYRef.current;
+        if (pointerYRef.current === value) return;
+        pointerYRef.current = value;
+        overlayPointerBus.emit(value);
+      });
+    },
+    [overlayPointerBus],
+  );
 
   const setCombinedViewportRef = useCallback(
     (node: HTMLElement | null) => {
@@ -312,19 +364,29 @@ export function ScrollArea({
               }
 
               if (renderTrackOverlay) {
-                setOverlayMetrics((prev) =>
-                  prev.trackHeight === trackH &&
-                  Math.abs(prev.scrollTop - vp.scrollTop) < 1 &&
-                  prev.scrollHeight === scrollH &&
-                  prev.clientHeight === clientH
-                    ? prev
-                    : {
-                        trackHeight: trackH,
-                        scrollTop: vp.scrollTop,
-                        scrollHeight: scrollH,
-                        clientHeight: clientH,
-                      },
-                );
+                overlayScrollBus.emit({
+                  scrollTop: vp.scrollTop,
+                  scrollHeight: scrollH,
+                  clientHeight: clientH,
+                  trackHeight: trackH,
+                });
+                setOverlayMetrics((prev) => {
+                  const significantScrollHeightChange =
+                    (prev.scrollHeight === 0) !== (scrollH === 0) ||
+                    Math.abs(prev.scrollHeight - scrollH) > Math.max(24, prev.scrollHeight * 0.05);
+                  if (
+                    prev.trackHeight === trackH &&
+                    prev.clientHeight === clientH &&
+                    !significantScrollHeightChange
+                  ) {
+                    return prev;
+                  }
+                  return {
+                    trackHeight: trackH,
+                    scrollHeight: scrollH,
+                    clientHeight: clientH,
+                  };
+                });
               }
             }
           }
@@ -366,7 +428,7 @@ export function ScrollArea({
       syncFrameRef.current = subscriber;
       scheduleSharedFrame(subscriber);
     },
-    [capThumb, horizontal, renderTrackOverlay, resolveGroupLabel],
+    [capThumb, horizontal, overlayScrollBus, renderTrackOverlay, resolveGroupLabel],
   );
 
   useLayoutEffect(() => {
@@ -399,24 +461,27 @@ export function ScrollArea({
 
     let mo: MutationObserver | null = null;
     if (typeof MutationObserver !== "undefined") {
+      // Only observe direct children so virtualized subtree mutations inside the viewport
+      // never trigger MutationObserver work; ResizeObserver tracks height changes directly.
       mo = new MutationObserver(() => {
         syncObservedChildren();
         syncScrollbars(true);
       });
-      mo.observe(vp, { childList: true, subtree: Boolean(renderTrackOverlay) });
+      mo.observe(vp, { childList: true });
     }
 
     return () => {
       ro.disconnect();
       mo?.disconnect();
     };
-  }, [renderTrackOverlay, syncScrollbars]);
+  }, [syncScrollbars]);
 
   useEffect(() => {
     const metrics = metricsRef.current;
     return () => {
       window.clearTimeout(metrics.idleTimer);
       window.cancelAnimationFrame(metrics.pagingCancel);
+      if (pointerFrameRef.current) window.cancelAnimationFrame(pointerFrameRef.current);
       if (syncFrameRef.current) cancelSharedFrame(syncFrameRef.current);
     };
   }, []);
@@ -576,7 +641,9 @@ export function ScrollArea({
         onPointerEnter={(event) => {
           setZoneHovered(true);
           if (renderTrackOverlay && vTrackRef.current) {
-            setPointerY(event.clientY - vTrackRef.current.getBoundingClientRect().top);
+            const top = vTrackRef.current.getBoundingClientRect().top;
+            trackTopRef.current = top;
+            emitOverlayPointerY(event.clientY - top);
           }
           revealTemporary();
         }}
@@ -584,13 +651,16 @@ export function ScrollArea({
           renderTrackOverlay
             ? (event) => {
                 if (!vTrackRef.current) return;
-                setPointerY(event.clientY - vTrackRef.current.getBoundingClientRect().top);
+                const top = trackTopRef.current ?? vTrackRef.current.getBoundingClientRect().top;
+                trackTopRef.current = top;
+                emitOverlayPointerY(event.clientY - top);
               }
             : undefined
         }
         onPointerLeave={() => {
           setZoneHovered(false);
-          if (renderTrackOverlay) setPointerY(null);
+          trackTopRef.current = null;
+          if (renderTrackOverlay) emitOverlayPointerY(null);
           revealTemporary();
         }}
       >
@@ -607,12 +677,14 @@ export function ScrollArea({
           ? renderTrackOverlay({
               viewport: viewportEl,
               trackHeight: overlayMetrics.trackHeight,
-              scrollTop: overlayMetrics.scrollTop,
+              scrollTop: 0,
               scrollHeight: overlayMetrics.scrollHeight,
               clientHeight: overlayMetrics.clientHeight,
               zoneHovered,
               dragging: draggingV,
-              pointerY,
+              pointerY: null,
+              subscribeScroll: overlayScrollBus.subscribe,
+              subscribePointerY: overlayPointerBus.subscribe,
             })
           : null}
       </div>
@@ -659,6 +731,199 @@ export function ScrollArea({
 // light/dark thumb with a 2px surface ring while stuck over content.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Batched rAF coordinator for StickyHorizontalScroll
+// Separates all DOM reads from DOM writes across all mounted instances and shares
+// one passive scroll listener per scroll parent to eliminate layout thrashing.
+// ---------------------------------------------------------------------------
+
+interface StickyScrollInstance {
+  host: HTMLDivElement;
+  viewport: HTMLDivElement;
+  zone: HTMLDivElement;
+  track: HTMLDivElement;
+  thumb: HTMLDivElement;
+  scrollParent: ScrollParent;
+  drag: {
+    dragging: boolean;
+    startX: number;
+    startScroll: number;
+    thumbW: number;
+    thumbLeft: number;
+    idleTimer: number;
+    wasStuck: boolean;
+  };
+  revealTemporary: () => void;
+  hasOverflow: boolean;
+  needsOverflowMeasure: boolean;
+  lastOverflowAttr: string;
+  lastThumbW: number;
+  lastThumbLeft: number;
+}
+
+interface StickyReadSnapshot {
+  instance: StickyScrollInstance;
+  hasOverflow: boolean;
+  thumbW: number;
+  thumbLeft: number;
+  updateThumb: boolean;
+  isStuck: boolean;
+}
+
+const dirtyStickyInstances = new Set<StickyScrollInstance>();
+let stickyFlushRafId = 0;
+
+const stickyParentSubscriptions = new WeakMap<
+  ScrollParent,
+  {
+    instances: Set<StickyScrollInstance>;
+    onScroll: () => void;
+  }
+>();
+
+function flushStickyInstances(): void {
+  stickyFlushRafId = 0;
+  if (dirtyStickyInstances.size === 0) return;
+
+  const pending = Array.from(dirtyStickyInstances);
+  dirtyStickyInstances.clear();
+
+  // Phase 1: Batch all DOM reads (getBoundingClientRect, scrollWidth, clientWidth).
+  const parentBottoms = new Map<ScrollParent, number>();
+  const reads: StickyReadSnapshot[] = [];
+
+  for (const instance of pending) {
+    const { host, viewport: vp, track, scrollParent } = instance;
+    if (!host.isConnected || !vp.isConnected) continue;
+
+    let hasOverflow = instance.hasOverflow;
+    let thumbW = instance.drag.thumbW;
+    let thumbLeft = instance.drag.thumbLeft;
+    let updateThumb = false;
+
+    if (instance.needsOverflowMeasure) {
+      instance.needsOverflowMeasure = false;
+      const clientW = vp.clientWidth;
+      const scrollW = vp.scrollWidth;
+      const maxScrollX = Math.max(0, scrollW - clientW);
+      hasOverflow = maxScrollX > 1 && clientW > 0;
+      instance.hasOverflow = hasOverflow;
+
+      if (hasOverflow) {
+        const trackW = track.clientWidth;
+        if (trackW > 0) {
+          const ratio = clientW / scrollW;
+          thumbW = Math.max(MIN_THUMB_PX, Math.min(trackW, trackW * ratio));
+          const travel = Math.max(1, trackW - thumbW);
+          const progress = Math.min(1, Math.max(0, vp.scrollLeft / maxScrollX));
+          thumbLeft = progress * travel;
+          updateThumb = true;
+        }
+      }
+    }
+
+    let isStuck = false;
+    if (hasOverflow) {
+      let parentBottom = parentBottoms.get(scrollParent);
+      if (parentBottom === undefined) {
+        parentBottom = isWindowScrollParent(scrollParent)
+          ? window.innerHeight
+          : scrollParent.getBoundingClientRect().bottom;
+        parentBottoms.set(scrollParent, parentBottom);
+      }
+      const hostRect = host.getBoundingClientRect();
+      isStuck = hostRect.bottom > parentBottom - 2 && hostRect.top < parentBottom - 24;
+    }
+
+    reads.push({
+      instance,
+      hasOverflow,
+      thumbW,
+      thumbLeft,
+      updateThumb,
+      isStuck,
+    });
+  }
+
+  // Phase 2: Batch all DOM writes (zero layout reads after this point).
+  for (const snapshot of reads) {
+    const { instance, hasOverflow, thumbW, thumbLeft, updateThumb, isStuck } = snapshot;
+    const { zone, thumb, drag } = instance;
+    const overflowAttr = hasOverflow ? "true" : "false";
+
+    if (instance.lastOverflowAttr !== overflowAttr) {
+      instance.lastOverflowAttr = overflowAttr;
+      zone.dataset.overflow = overflowAttr;
+    }
+
+    if (!hasOverflow) {
+      if (drag.wasStuck) {
+        zone.classList.remove("is-stuck");
+        drag.wasStuck = false;
+      }
+      continue;
+    }
+
+    if (updateThumb) {
+      drag.thumbW = thumbW;
+      drag.thumbLeft = thumbLeft;
+      const roundedW = Math.round(thumbW * 10) / 10;
+      const roundedLeft = Math.round(thumbLeft * 10) / 10;
+      if (instance.lastThumbW !== roundedW) {
+        instance.lastThumbW = roundedW;
+        thumb.style.width = `${roundedW.toFixed(1)}px`;
+      }
+      if (instance.lastThumbLeft !== roundedLeft) {
+        instance.lastThumbLeft = roundedLeft;
+        thumb.style.transform = `translate3d(${(roundedLeft + TRACK_INSET_PX).toFixed(1)}px, 0, 0)`;
+      }
+    }
+
+    if (drag.wasStuck !== isStuck) {
+      zone.classList.toggle("is-stuck", isStuck);
+      if (isStuck) instance.revealTemporary();
+      drag.wasStuck = isStuck;
+    }
+  }
+}
+
+function scheduleStickySync(instance: StickyScrollInstance, measureOverflow: boolean): void {
+  if (measureOverflow) instance.needsOverflowMeasure = true;
+  if (!measureOverflow && !instance.hasOverflow) return;
+  dirtyStickyInstances.add(instance);
+  if (!stickyFlushRafId && typeof window !== "undefined") {
+    stickyFlushRafId = window.requestAnimationFrame(flushStickyInstances);
+  }
+}
+
+function subscribeStickyParent(
+  scrollParent: ScrollParent,
+  instance: StickyScrollInstance,
+): () => void {
+  let group = stickyParentSubscriptions.get(scrollParent);
+  if (!group) {
+    const instances = new Set<StickyScrollInstance>();
+    const onScroll = () => {
+      instances.forEach((item) => {
+        if (item.hasOverflow) scheduleStickySync(item, false);
+      });
+    };
+    group = { instances, onScroll };
+    stickyParentSubscriptions.set(scrollParent, group);
+    scrollParent.addEventListener("scroll", onScroll, { passive: true });
+  }
+  group.instances.add(instance);
+  return () => {
+    const current = stickyParentSubscriptions.get(scrollParent);
+    if (!current) return;
+    current.instances.delete(instance);
+    if (current.instances.size === 0) {
+      scrollParent.removeEventListener("scroll", current.onScroll);
+      stickyParentSubscriptions.delete(scrollParent);
+    }
+  };
+}
+
 export function StickyHorizontalScroll({
   className,
   viewportClassName,
@@ -676,6 +941,7 @@ export function StickyHorizontalScroll({
   const zoneRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const thumbRef = useRef<HTMLDivElement | null>(null);
+  const instanceRef = useRef<StickyScrollInstance | null>(null);
 
   const dragRef = useRef({
     dragging: false,
@@ -696,73 +962,67 @@ export function StickyHorizontalScroll({
     }, IDLE_FADE_MS);
   }, [mode]);
 
-  const sync = useCallback(() => {
-    const vp = viewportRef.current;
-    const host = hostRef.current;
-    const zone = zoneRef.current;
-    const track = trackRef.current;
-    const thumb = thumbRef.current;
-    if (!vp || !host || !zone || !track || !thumb) return;
-
-    const maxScrollX = Math.max(0, vp.scrollWidth - vp.clientWidth);
-    if (maxScrollX <= 1 || vp.clientWidth <= 0) {
-      zone.dataset.overflow = "false";
-      zone.classList.remove("is-stuck");
-      dragRef.current.wasStuck = false;
-      return;
+  const scheduleMeasure = useCallback(() => {
+    if (instanceRef.current) {
+      scheduleStickySync(instanceRef.current, true);
     }
-
-    zone.dataset.overflow = "true";
-    const trackW = track.clientWidth;
-    if (trackW > 0) {
-      const ratio = vp.clientWidth / vp.scrollWidth;
-      const thumbW = Math.max(MIN_THUMB_PX, Math.min(trackW, trackW * ratio));
-      const travel = Math.max(1, trackW - thumbW);
-      const progress = Math.min(1, Math.max(0, vp.scrollLeft / maxScrollX));
-      const left = progress * travel;
-      dragRef.current.thumbW = thumbW;
-      dragRef.current.thumbLeft = left;
-      thumb.style.width = `${thumbW.toFixed(1)}px`;
-      thumb.style.transform = `translate3d(${(left + TRACK_INSET_PX).toFixed(1)}px, 0, 0)`;
-    }
-
-    const scrollParent = findScrollParent(host);
-    const parentBottom = isWindowScrollParent(scrollParent)
-      ? window.innerHeight
-      : scrollParent.getBoundingClientRect().bottom;
-    const hostRect = host.getBoundingClientRect();
-    const isStuck = hostRect.bottom > parentBottom - 2 && hostRect.top < parentBottom - 24;
-    zone.classList.toggle("is-stuck", isStuck);
-    if (isStuck && !dragRef.current.wasStuck) {
-      revealTemporary();
-    }
-    dragRef.current.wasStuck = isStuck;
-  }, [revealTemporary]);
+  }, []);
 
   useLayoutEffect(() => {
     const host = hostRef.current;
     const vp = viewportRef.current;
-    if (!host || !vp) return;
-    sync();
+    const zone = zoneRef.current;
+    const track = trackRef.current;
+    const thumb = thumbRef.current;
+    if (!host || !vp || !zone || !track || !thumb) return;
 
     const scrollParent = findScrollParent(host);
-    const onParentScroll = () => sync();
-    scrollParent.addEventListener("scroll", onParentScroll, { passive: true });
-    window.addEventListener("resize", onParentScroll, { passive: true });
+    const instance: StickyScrollInstance = {
+      host,
+      viewport: vp,
+      zone,
+      track,
+      thumb,
+      scrollParent,
+      drag: dragRef.current,
+      revealTemporary,
+      hasOverflow: false,
+      needsOverflowMeasure: true,
+      lastOverflowAttr: "false",
+      lastThumbW: -1,
+      lastThumbLeft: -1,
+    };
+    instanceRef.current = instance;
+
+    let unsubscribeParent = subscribeStickyParent(scrollParent, instance);
+    scheduleStickySync(instance, true);
+
+    const onResize = () => {
+      const nextParent = findScrollParent(host);
+      if (nextParent !== instance.scrollParent) {
+        unsubscribeParent();
+        instance.scrollParent = nextParent;
+        unsubscribeParent = subscribeStickyParent(nextParent, instance);
+      }
+      scheduleStickySync(instance, true);
+    };
+    window.addEventListener("resize", onResize, { passive: true });
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(sync);
+      ro = new ResizeObserver(() => scheduleStickySync(instance, true));
       ro.observe(vp);
       if (vp.firstElementChild) ro.observe(vp.firstElementChild);
     }
 
     return () => {
-      scrollParent.removeEventListener("scroll", onParentScroll);
-      window.removeEventListener("resize", onParentScroll);
+      unsubscribeParent();
+      dirtyStickyInstances.delete(instance);
+      instanceRef.current = null;
+      window.removeEventListener("resize", onResize);
       ro?.disconnect();
     };
-  }, [sync]);
+  }, [revealTemporary]);
 
   useEffect(() => {
     const drag = dragRef.current;
@@ -792,7 +1052,7 @@ export function StickyHorizontalScroll({
       0,
       Math.min(maxScrollX, dragRef.current.startScroll + (delta / travel) * maxScrollX),
     );
-    sync();
+    scheduleMeasure();
   };
 
   const endDrag = () => {
@@ -823,7 +1083,7 @@ export function StickyHorizontalScroll({
         ref={viewportRef}
         onScroll={() => {
           revealTemporary();
-          sync();
+          scheduleMeasure();
         }}
         className={cn("cs-scroll-viewport overflow-x-auto", viewportClassName)}
       >

@@ -78,14 +78,14 @@ export function scrollTimelineIndexIntoView(
   index: number,
   entryCount: number,
   gapWidth: number,
-) {
-  if (entryCount === 0 || viewport.clientWidth <= 0) return;
+): boolean {
+  if (entryCount === 0 || viewport.clientWidth <= 0) return false;
   const trackWidth = Math.max(
     viewport.scrollWidth,
     track.scrollWidth,
     track.getBoundingClientRect().width,
   );
-  if (trackWidth <= 0) return;
+  if (trackWidth <= 0) return false;
 
   const segmentWidth = Math.max(
     0,
@@ -98,7 +98,11 @@ export function scrollTimelineIndexIntoView(
 
   if (segmentStart < viewportStart) {
     viewport.scrollLeft = segmentStart;
-  } else if (segmentEnd > viewportEnd) {
-    viewport.scrollLeft = segmentEnd - viewport.clientWidth;
+    return true;
   }
+  if (segmentEnd > viewportEnd) {
+    viewport.scrollLeft = segmentEnd - viewport.clientWidth;
+    return true;
+  }
+  return false;
 }

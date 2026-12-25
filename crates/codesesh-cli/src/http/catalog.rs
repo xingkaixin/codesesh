@@ -5,13 +5,14 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use codesesh_core::{
-    analytics,
-    session_list::{self, PaginationError},
-};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use codesesh_core::{analytics, session_list};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, VecDeque},
+    fmt::Write,
     sync::{Arc, Condvar, Mutex},
     time::Instant,
 };
@@ -264,13 +265,103 @@ fn resolve_response_revision(
     published_revision
 }
 
+fn resolve_window(
+    query: &Params,
+    options: &super::Options,
+) -> Result<(Option<f64>, Option<f64>), String> {
+    if query.optional("from").is_none()
+        && query.optional("to").is_none()
+        && query.optional("days") == Some("0")
+    {
+        return Ok((None, None));
+    }
+    query.window(options)
+}
+
+#[derive(Serialize, Deserialize)]
+struct ProjectCursor {
+    v: u8,
+    ns: String,
+    r: i64,
+    q: String,
+    o: usize,
+}
+
+fn namespace_token(namespace: uuid::Uuid) -> String {
+    let bytes = namespace.as_bytes();
+    let mut hex = String::with_capacity(16);
+    for byte in &bytes[..8] {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn canonical_projects_query_hash(
+    pairs: &[(String, String)],
+    sort: analytics::ProjectSort,
+) -> String {
+    let mut query: Vec<(&str, &str)> = pairs
+        .iter()
+        .filter(|(key, _)| key != "cursor" && key != "limit" && key != "sort")
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    query.push(("sort", sort.as_str()));
+    query.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+    let mut hasher = Sha256::new();
+    for (k, v) in query {
+        hasher.update((k.len() as u64).to_le_bytes());
+        hasher.update(k.as_bytes());
+        hasher.update((v.len() as u64).to_le_bytes());
+        hasher.update(v.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(16);
+    for byte in &digest[..8] {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn encode_project_cursor(
+    namespace: &str,
+    revision: i64,
+    query_hash: &str,
+    offset: usize,
+) -> String {
+    let payload = serde_json::to_vec(&ProjectCursor {
+        v: 2,
+        ns: namespace.to_owned(),
+        r: revision,
+        q: query_hash.to_owned(),
+        o: offset,
+    })
+    .expect("serializable project cursor");
+    URL_SAFE_NO_PAD.encode(payload)
+}
+
+fn decode_project_cursor(raw: &str) -> Option<ProjectCursor> {
+    if raw.len() > 512
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(raw).ok()?;
+    let cursor: ProjectCursor = serde_json::from_slice(&bytes).ok()?;
+    if cursor.v != 2 || cursor.o == 0 || cursor.ns.is_empty() {
+        return None;
+    }
+    Some(cursor)
+}
+
 pub async fn agents(
     AxumState(state): AxumState<Arc<State>>,
     RawQuery(raw): RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let query = Params::new(raw.as_deref());
-    let (from, to) = match query.window(&state.options) {
+    let (from, to) = match resolve_window(&query, &state.options) {
         Ok(v) => v,
         Err(e) => return error(StatusCode::BAD_REQUEST, &e),
     };
@@ -314,6 +405,7 @@ enum ProjectsLookup {
         analytics_revision: i64,
         timings: QueryTimings,
     },
+    StaleCursor,
     Loaded {
         groups: Vec<Value>,
         summary: Value,
@@ -321,6 +413,41 @@ enum ProjectsLookup {
         timings: QueryTimings,
         etag: String,
     },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_page_response(
+    groups: &[Value],
+    summary: Value,
+    offset: usize,
+    limit: usize,
+    has_cursor: bool,
+    ns_token: &str,
+    analytics_revision: i64,
+    query_hash: &str,
+    tag: &str,
+    snapshot_revision: u64,
+) -> Response {
+    if has_cursor && offset >= groups.len() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "cursor is invalid for this request",
+        );
+    }
+    let end = offset.saturating_add(limit).min(groups.len());
+    let mut v = json!({"projects": &groups[offset..end], "summary": summary});
+    if end < groups.len() {
+        v["nextCursor"] = json!(encode_project_cursor(
+            ns_token,
+            analytics_revision,
+            query_hash,
+            end
+        ));
+    }
+    let mut response = Json(v).into_response();
+    apply_revision_header(&mut response, snapshot_revision);
+    etag::apply_headers(&mut response, tag);
+    response
 }
 
 pub async fn projects(
@@ -338,7 +465,7 @@ pub async fn projects(
         Ok(v) => v.map(|(a, b)| (a.to_owned(), b.to_owned())),
         Err(e) => return error(StatusCode::BAD_REQUEST, &e),
     };
-    let (from, to) = match query.window(&state.options) {
+    let (from, to) = match resolve_window(&query, &state.options) {
         Ok(v) => v,
         Err(e) => return error(StatusCode::BAD_REQUEST, &e),
     };
@@ -359,33 +486,110 @@ pub async fn projects(
         && state.query_scope.project_scope.is_none()
         && query_scope.source_node_id.is_none();
     let etag_namespace = state.etag_namespace;
+    let ns_token = namespace_token(etag_namespace);
+    let query_hash = canonical_projects_query_hash(&query.pairs, sort);
     let cache = state.catalog_cache.clone();
     let all_facts_cache = state.all_facts_cache.clone();
     let published = state.runtime.snapshot_view();
     let published_revision = published.revision;
     let published_analytics_revision = published.analytics_revision;
     let started = Instant::now();
-    if query.get("cursor").is_some_and(|cursor| !cursor.is_empty()) {
-        log_query(
-            context,
-            "/api/projects",
-            started,
-            QueryTimings {
-                cache_hit: true,
-                ..Default::default()
-            },
+
+    let raw_cursor = query.get("cursor").filter(|c| !c.is_empty());
+    let (offset, cursor_revision) = if let Some(encoded) = raw_cursor {
+        let Some(cursor) = decode_project_cursor(encoded) else {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "cursor is invalid for this request",
+            );
+        };
+        if cursor.q != query_hash {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "cursor is invalid for this request",
+            );
+        }
+        if cursor.ns != ns_token {
+            return error(
+                StatusCode::CONFLICT,
+                "project snapshot expired; restart pagination",
+            );
+        }
+        (cursor.o, Some(cursor.r))
+    } else {
+        (0, None)
+    };
+
+    let projects_cache_key = json!([
+        "projects",
+        from,
+        to,
+        query_scope.source_node_id,
+        identity,
+        sort.as_str()
+    ]);
+
+    // Lock-free fast path against the published in-memory analytics_revision before
+    // acquiring a SQLite reader slot.
+    if cursor_revision.is_none_or(|rev| rev == published_analytics_revision) {
+        let fast_tag = etag::weak_etag(
+            etag_namespace,
+            &json!([
+                "projects",
+                published_analytics_revision,
+                from,
+                to,
+                query_scope.source_node_id,
+                identity,
+                sort.as_str(),
+                limit,
+                offset
+            ]),
         );
-        return paginated_projects(
-            &state,
-            &query,
-            sort,
-            limit,
-            Vec::new(),
-            Value::Null,
-            None,
-            None,
-        );
+        if etag::matches_if_none_match(&headers, &fast_tag) {
+            log_query(
+                context,
+                "/api/projects",
+                started,
+                QueryTimings {
+                    cache_hit: true,
+                    ..Default::default()
+                },
+            );
+            let mut response = etag::not_modified(&fast_tag);
+            apply_revision_header(&mut response, published_revision);
+            return response;
+        }
+        let cached = cache
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.get(published_analytics_revision, &projects_cache_key));
+        if let Some(Value::Array(groups)) = cached {
+            let summary = analytics::summarize_projects(&groups);
+            log_query(
+                context,
+                "/api/projects",
+                started,
+                QueryTimings {
+                    cache_hit: true,
+                    ..Default::default()
+                },
+            );
+            return project_page_response(
+                &groups,
+                summary,
+                offset,
+                limit,
+                raw_cursor.is_some(),
+                &ns_token,
+                published_analytics_revision,
+                &query_hash,
+                &fast_tag,
+                published_revision,
+            );
+        }
     }
+
     let result = state
         .runtime
         .read(move |conn| {
@@ -396,6 +600,11 @@ pub async fn projects(
             };
             let revision =
                 conn.query_row(ANALYTICS_REVISION_QUERY, [], |row| row.get::<_, i64>(0))?;
+            if let Some(expected_rev) = cursor_revision
+                && expected_rev != revision
+            {
+                return Ok(ProjectsLookup::StaleCursor);
+            }
             let tag = etag::weak_etag(
                 etag_namespace,
                 &json!([
@@ -406,7 +615,8 @@ pub async fn projects(
                     query_scope.source_node_id,
                     identity,
                     sort.as_str(),
-                    limit
+                    limit,
+                    offset
                 ]),
             );
             if etag::matches_if_none_match(&headers, &tag) {
@@ -416,89 +626,78 @@ pub async fn projects(
                     timings,
                 });
             }
-            let value = cached_catalog(
-                &cache,
-                revision,
-                json!([
-                    "projects",
-                    from,
-                    to,
-                    query_scope.source_node_id,
-                    identity,
-                    sort.as_str()
-                ]),
-                || {
-                    timings.cache_hit = false;
-                    let phase = Instant::now();
-                    let (groups, cost_facts_ms, build_ms) =
-                        if published.analytics_revision == revision && unfiltered_snapshot {
-                            let tree_index = published.tree_index();
-                            timings.heads_ms = phase.elapsed().as_secs_f64() * 1000.0;
-                            let facts_phase = Instant::now();
-                            let preloaded = if from.is_none() {
-                                Some(cached_catalog(
-                                    &all_facts_cache,
-                                    revision,
-                                    json!(published.revision),
-                                    || {
-                                        Ok(Arc::new(analytics::load_compact_all_cost_facts(
-                                            conn,
-                                            &published.heads,
-                                            tree_index,
-                                        )?))
-                                    },
-                                )?)
-                            } else {
-                                all_facts_cache.lock().ok().and_then(|mut guard| {
-                                    guard.get(revision, &json!(published.revision))
-                                })
-                            };
-                            let preload_ms = facts_phase.elapsed().as_secs_f64() * 1000.0;
-                            let (groups, inner_facts_ms, build_ms) =
-                                analytics::build_project_list_for_snapshot(
-                                    conn,
-                                    &published.heads,
-                                    tree_index,
-                                    identity.as_ref(),
-                                    from,
-                                    to,
-                                    sort,
-                                    preloaded.as_deref(),
-                                )?;
-                            (groups, preload_ms + inner_facts_ms, build_ms)
+            let value = cached_catalog(&cache, revision, projects_cache_key, || {
+                timings.cache_hit = false;
+                let phase = Instant::now();
+                let (groups, cost_facts_ms, build_ms) =
+                    if published.analytics_revision == revision && unfiltered_snapshot {
+                        let tree_index = published.tree_index();
+                        timings.heads_ms = phase.elapsed().as_secs_f64() * 1000.0;
+                        let facts_phase = Instant::now();
+                        let unbounded_from = from.is_none_or(|v| v <= 0.0);
+                        let preloaded = if unbounded_from {
+                            Some(cached_catalog(
+                                &all_facts_cache,
+                                revision,
+                                json!(published.revision),
+                                || {
+                                    Ok(Arc::new(analytics::load_compact_all_cost_facts(
+                                        conn,
+                                        &published.heads,
+                                        tree_index,
+                                    )?))
+                                },
+                            )?)
                         } else {
-                            let owned_heads;
-                            let sessions: Vec<&codesesh_core::model::SessionHead> =
-                                if published.analytics_revision == revision {
-                                    published
-                                        .heads
-                                        .iter()
-                                        .map(Arc::as_ref)
-                                        .filter(|s| super::matches_scope(s, &query_scope))
-                                        .collect()
-                                } else {
-                                    owned_heads =
-                                        codesesh_core::storage::snapshot_from_connection(conn)?;
-                                    owned_heads
-                                        .iter()
-                                        .filter(|s| super::matches_scope(s, &query_scope))
-                                        .collect()
-                                };
-                            timings.heads_ms = phase.elapsed().as_secs_f64() * 1000.0;
-                            analytics::build_project_list_refs(
+                            all_facts_cache.lock().ok().and_then(|mut guard| {
+                                guard.get(revision, &json!(published.revision))
+                            })
+                        };
+                        let preload_ms = facts_phase.elapsed().as_secs_f64() * 1000.0;
+                        let (groups, inner_facts_ms, build_ms) =
+                            analytics::build_project_list_for_snapshot(
                                 conn,
-                                &sessions,
+                                &published.heads,
+                                tree_index,
                                 identity.as_ref(),
                                 from,
                                 to,
                                 sort,
-                            )?
-                        };
-                    timings.cost_facts_ms = cost_facts_ms;
-                    timings.build_ms = build_ms;
-                    Ok(Value::Array(groups))
-                },
-            )?;
+                                preloaded.as_deref(),
+                            )?;
+                        (groups, preload_ms + inner_facts_ms, build_ms)
+                    } else {
+                        let owned_heads;
+                        let sessions: Vec<&codesesh_core::model::SessionHead> =
+                            if published.analytics_revision == revision {
+                                published
+                                    .heads
+                                    .iter()
+                                    .map(Arc::as_ref)
+                                    .filter(|s| super::matches_scope(s, &query_scope))
+                                    .collect()
+                            } else {
+                                owned_heads =
+                                    codesesh_core::storage::snapshot_from_connection(conn)?;
+                                owned_heads
+                                    .iter()
+                                    .filter(|s| super::matches_scope(s, &query_scope))
+                                    .collect()
+                            };
+                        timings.heads_ms = phase.elapsed().as_secs_f64() * 1000.0;
+                        analytics::build_project_list_refs(
+                            conn,
+                            &sessions,
+                            identity.as_ref(),
+                            from,
+                            to,
+                            sort,
+                        )?
+                    };
+                timings.cost_facts_ms = cost_facts_ms;
+                timings.build_ms = build_ms;
+                Ok(Value::Array(groups))
+            })?;
             let Value::Array(groups) = value else {
                 anyhow::bail!("invalid project aggregate");
             };
@@ -513,6 +712,10 @@ pub async fn projects(
         })
         .await;
     match result {
+        Ok(ProjectsLookup::StaleCursor) => error(
+            StatusCode::CONFLICT,
+            "project snapshot expired; restart pagination",
+        ),
         Ok(ProjectsLookup::NotModified {
             etag: tag,
             analytics_revision,
@@ -539,78 +742,25 @@ pub async fn projects(
             etag: tag,
         }) => {
             log_query(context, "/api/projects", started, timings);
-            paginated_projects(
-                &state,
-                &query,
-                sort,
-                limit,
-                groups,
+            project_page_response(
+                &groups,
                 summary,
-                Some(&tag),
-                Some(resolve_response_revision(
+                offset,
+                limit,
+                raw_cursor.is_some(),
+                &ns_token,
+                analytics_revision,
+                &query_hash,
+                &tag,
+                resolve_response_revision(
                     &state,
                     published_revision,
                     published_analytics_revision,
                     analytics_revision,
-                )),
+                ),
             )
         }
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to load projects"),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paginated_projects(
-    state: &State,
-    query: &Params,
-    sort: analytics::ProjectSort,
-    limit: usize,
-    groups: Vec<Value>,
-    summary: Value,
-    tag: Option<&str>,
-    snapshot_revision: Option<u64>,
-) -> Response {
-    let Ok(mut pages) = state.project_pages.lock() else {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to load projects");
-    };
-    let mut pagination_query: Vec<(String, String)> = query
-        .pairs
-        .iter()
-        .filter(|(key, _)| key != "sort")
-        .cloned()
-        .collect();
-    pagination_query.push(("sort".into(), sort.as_str().into()));
-    match pages.paginate(
-        chrono::Utc::now().timestamp_millis(),
-        &pagination_query,
-        query.get("cursor"),
-        limit,
-        || (groups, summary),
-    ) {
-        Ok(page) => {
-            let has_next = page.next_cursor.is_some();
-            let mut v = json!({"projects":page.items,"summary":page.view});
-            if let Some(c) = page.next_cursor {
-                v["nextCursor"] = json!(c);
-            }
-            let mut response = Json(v).into_response();
-            if let Some(revision) = snapshot_revision {
-                apply_revision_header(&mut response, revision);
-            }
-            // Only emit ETag when there is no ephemeral cursor so clients never cache an expiring cursor.
-            if !has_next && let Some(tag) = tag {
-                etag::apply_headers(&mut response, tag);
-            }
-            response
-        }
-        Err(PaginationError::InvalidCursor) => error(
-            StatusCode::BAD_REQUEST,
-            "cursor is invalid for this request",
-        ),
-        Err(PaginationError::StaleSnapshot) => error(
-            StatusCode::CONFLICT,
-            "project snapshot expired; restart pagination",
-        ),
     }
 }
 
@@ -737,6 +887,26 @@ pub async fn dashboard(
     let (aliases, aliases_fp) = state.aliases_with_fingerprint().await;
     let etag_namespace = state.etag_namespace;
     let started = Instant::now();
+    // Lock-free If-None-Match check against the published analytics_revision before
+    // acquiring a SQLite reader slot.
+    let fast_tag = etag::weak_etag(
+        etag_namespace,
+        &json!([published_analytics_revision, &key, aliases_fp.as_str()]),
+    );
+    if etag::matches_if_none_match(&headers, &fast_tag) {
+        log_query(
+            context,
+            "/api/dashboard",
+            started,
+            QueryTimings {
+                cache_hit: true,
+                ..Default::default()
+            },
+        );
+        let mut response = etag::not_modified(&fast_tag);
+        apply_revision_header(&mut response, published_revision);
+        return response;
+    }
     let result = state
         .runtime
         .read(move |conn| {
@@ -768,7 +938,7 @@ pub async fn dashboard(
                         timings.heads_ms = phase.elapsed().as_secs_f64() * 1000.0;
                         let facts_phase = Instant::now();
                         let effective_from = compare.map(|(f, _)| f).or(from);
-                        let preloaded = if effective_from.is_none() {
+                        let preloaded = if effective_from.is_none_or(|v| v <= 0.0) {
                             Some(cached_catalog(
                                 &all_facts_cache,
                                 revision,
@@ -967,3 +1137,97 @@ fn agent_info(counts: &HashMap<String, usize>) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod paginated_etag_tests {
+    use super::*;
+    use codesesh_core::{
+        agents::{ParsedSession, parse_codex},
+        pricing::Pricing,
+        runtime::Runtime,
+        state::StateStore,
+        storage::Cache,
+    };
+
+    #[tokio::test]
+    async fn projects_emits_etag_and_304_when_has_next_is_true() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sessions = Vec::new();
+        for (i, cwd) in ["/project-a", "/project-b"].iter().enumerate() {
+            let source = dir.path().join(format!("rollout-{i}.jsonl"));
+            std::fs::write(
+                &source,
+                format!(
+                    "{{\"timestamp\":\"2026-09-01T10:00:0{i}Z\",\"type\":\"session_meta\",\"payload\":{{\"cwd\":\"{cwd}\"}}}}\n\
+                     {{\"timestamp\":\"2026-09-01T10:00:1{i}Z\",\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"text\":\"Hi {i}\"}}]}}}}\n"
+                ),
+            )
+            .unwrap();
+            let data = parse_codex(&source, &Default::default(), &Pricing::bundled())
+                .unwrap()
+                .unwrap();
+            sessions.push(ParsedSession {
+                head: data.head.clone(),
+                detail: data,
+                source,
+            });
+        }
+        let path = dir.path().join("cache.db");
+        let mut writer = Cache::open(Some(&path)).unwrap();
+        writer.publish(&mut sessions).unwrap();
+        let runtime = Runtime::start(path, vec![], 1).await.unwrap();
+        let state = Arc::new(State::new(
+            runtime.clone(),
+            codesesh_core::pricing::PricingController::load(dir.path()),
+            Some(StateStore::memory().unwrap()),
+            super::super::Options {
+                token: None,
+                hosts: vec!["127.0.0.1".into()],
+                port: 0,
+                tls: false,
+                trust_proxy: false,
+                public_origin: None,
+                loopback_authority: true,
+                default_from: None,
+                default_to: None,
+                default_days: Some(0),
+                enabled_agents: vec!["codex".into()],
+                cwd: None,
+            },
+        ));
+
+        let first = projects(
+            AxumState(state.clone()),
+            RawQuery(Some("days=0&limit=1".into())),
+            HeaderMap::new(),
+            Extension(crate::logging::LogContext::default()),
+        )
+        .await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let etag = first
+            .headers()
+            .get(axum::http::header::ETAG)
+            .expect("paginated /api/projects must emit ETag")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let payload: Value = serde_json::from_slice(
+            &axum::body::to_bytes(first.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(payload["nextCursor"].as_str().is_some());
+
+        let mut req_headers = HeaderMap::new();
+        req_headers.insert(axum::http::header::IF_NONE_MATCH, etag.parse().unwrap());
+        let second = projects(
+            AxumState(state),
+            RawQuery(Some("days=0&limit=1".into())),
+            req_headers,
+            Extension(crate::logging::LogContext::default()),
+        )
+        .await;
+        assert_eq!(second.status(), StatusCode::NOT_MODIFIED);
+    }
+}
