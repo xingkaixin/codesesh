@@ -37,7 +37,30 @@ fn base_command(home: &Path) -> Command {
     command
 }
 
+fn seed_pricing_cache(home: &Path) {
+    // Seed a fresh local pricing cache so spawned test servers skip live models.dev downloads.
+    let path = home.join(".codesesh/models-dev-pricing.json");
+    if path.exists() {
+        return;
+    }
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    std::fs::write(
+        path,
+        serde_json::json!({
+            "timestamp": now,
+            "data": { "fixture-model": { "inputCostPerToken": 0, "outputCostPerToken": 0 } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
 fn spawn_server(home: &Path, args: &[&str]) -> (ServerGuard, String) {
+    seed_pricing_cache(home);
     let port = free_port();
     let port_text = port.to_string();
     let mut command = base_command(home);

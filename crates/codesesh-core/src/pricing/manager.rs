@@ -67,8 +67,11 @@ impl PricingManager {
         if self.pending.is_some() {
             return false;
         }
-        let remote = parse_models_dev(data);
-        if remote.is_empty() {
+        self.stage_prices(parse_models_dev(data))
+    }
+
+    pub(crate) fn stage_prices(&mut self, remote: HashMap<String, Price>) -> bool {
+        if self.pending.is_some() || remote.is_empty() {
             return false;
         }
         let mut prices = snapshot();
@@ -88,7 +91,7 @@ impl PricingManager {
     }
 }
 
-pub(super) async fn fetch_remote(url: &str, timeout: Duration) -> Result<Value> {
+pub(super) async fn fetch_remote(url: &str, timeout: Duration) -> Result<Vec<u8>> {
     Ok(reqwest::Client::builder()
         .timeout(timeout)
         .build()?
@@ -96,8 +99,9 @@ pub(super) async fn fetch_remote(url: &str, timeout: Duration) -> Result<Value> 
         .send()
         .await?
         .error_for_status()?
-        .json()
-        .await?)
+        .bytes()
+        .await?
+        .to_vec())
 }
 
 fn now_ms() -> f64 {
