@@ -14,6 +14,7 @@ const MESSAGES = {
     "フィルターとメッセージナビゲーションは読み込み済みの内容に適用されます。",
   ],
   "Load more messages": ["加载更多消息", "さらにメッセージを読み込む"],
+  "Load from beginning": ["从头加载消息", "先頭から読み込む"],
   "Load all messages": ["加载全部消息", "すべてのメッセージを読み込む"],
   "Loading all messages…": ["正在加载全部消息…", "すべてのメッセージを読み込み中…"],
   "Loading search match…": ["正在加载搜索命中位置…", "検索結果の位置を読み込み中…"],
@@ -29,7 +30,7 @@ const BUTTON_CLASS =
 export function MessagePagingControls({
   loaded,
   total,
-  paging: { loading, failed, loadMore },
+  paging: { loading, failed, hasMoreAfter = true, hasEarlier = false, loadMore, loadFromBeginning },
   searchMatchPending = false,
   showLoadAll = false,
 }: {
@@ -41,10 +42,10 @@ export function MessagePagingControls({
 }) {
   const locale = useLocale();
   const [loadAll, setLoadAll] = useState(false);
-  if (loadAll && failed) setLoadAll(false);
+  if (loadAll && (failed || !hasMoreAfter)) setLoadAll(false);
   useEffect(() => {
-    if (loadAll && !loading && !failed) loadMore();
-  }, [loadAll, loading, failed, loadMore, loaded]);
+    if (loadAll && hasMoreAfter && !loading && !failed) loadMore();
+  }, [loadAll, hasMoreAfter, loading, failed, loadMore, loaded]);
 
   return (
     <div className="rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] p-4 text-xs leading-5 text-[var(--console-muted)]">
@@ -63,12 +64,24 @@ export function MessagePagingControls({
           : t("Filters and navigation apply to loaded messages.", [], locale, MESSAGES)}
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
-        <button type="button" disabled={loading} onClick={loadMore} className={BUTTON_CLASS}>
-          <BusyButtonLabel busy={loading} busyLabel={t("Loading…")}>
-            {t("Load more messages", [], locale, MESSAGES)}
-          </BusyButtonLabel>
-        </button>
-        {showLoadAll && (
+        {hasEarlier && loadFromBeginning ? (
+          <button
+            type="button"
+            disabled={loading}
+            onClick={loadFromBeginning}
+            className={BUTTON_CLASS}
+          >
+            {t("Load from beginning", [], locale, MESSAGES)}
+          </button>
+        ) : null}
+        {hasMoreAfter ? (
+          <button type="button" disabled={loading} onClick={loadMore} className={BUTTON_CLASS}>
+            <BusyButtonLabel busy={loading} busyLabel={t("Loading…")}>
+              {t("Load more messages", [], locale, MESSAGES)}
+            </BusyButtonLabel>
+          </button>
+        ) : null}
+        {showLoadAll && hasMoreAfter && (
           <button
             type="button"
             disabled={loading || loadAll}

@@ -40,6 +40,7 @@ export interface SearchRequestOptions {
   costMax?: number;
   from?: number;
   to?: number;
+  days?: number;
 }
 
 export interface FetchOptions {
@@ -50,7 +51,19 @@ export interface SessionDetailFetchOptions extends FetchOptions {
   sourceNodeId?: string;
   messageCursor?: string;
   messageLimit?: number;
+  messageTarget?: number;
   operationId?: string;
+}
+
+const sessionDetailOffsets = new WeakMap<SessionDetail, number>();
+
+export function getSessionDetailMessageOffset(detail: SessionDetail): number {
+  return sessionDetailOffsets.get(detail) ?? 0;
+}
+
+export function setSessionDetailMessageOffset(detail: SessionDetail, offset: number): void {
+  if (offset > 0) sessionDetailOffsets.set(detail, offset);
+  else sessionDetailOffsets.delete(detail);
 }
 
 export type ProjectSort = "latest" | "sessions" | "cost";
@@ -75,6 +88,35 @@ export interface DashboardFilters {
 
 const SESSION_PAGE_SIZE = 500;
 const SESSION_STALE_RETRY_LIMIT = 2;
+const SESSION_PAGE_RETRY_LIMIT = 2;
+const SESSION_PAGE_RETRY_BASE_MS = 250;
+
+function isTransientPageError(error: unknown): boolean {
+  if (error instanceof DOMException && error.name === "AbortError") return false;
+  if (error instanceof ApiRequestError) {
+    return (
+      error.status === 429 || error.status === 502 || error.status === 503 || error.status === 504
+    );
+  }
+  return error instanceof TypeError;
+}
+
+function waitForRetryDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 export class ApiRequestError extends Error {
   constructor(
@@ -87,6 +129,7 @@ export class ApiRequestError extends Error {
 
 function appendTimeWindow(params: URLSearchParams, window?: AppConfig["window"]): void {
   if (window?.from != null) params.set("from", new Date(window.from).toISOString());
+  else if (window?.days === 0 && window?.to == null) params.set("days", "0");
   if (window?.to != null) params.set("to", new Date(window.to).toISOString());
 }
 
@@ -313,6 +356,7 @@ export function createApiClient(access: RemoteAccess) {
       projectKey?: string;
       from?: number;
       to?: number;
+      days?: number;
     } = {},
     fetchOptions?: FetchOptions,
     progress?: SessionFetchProgress,
@@ -333,7 +377,28 @@ export function createApiClient(access: RemoteAccess) {
           const params = new URLSearchParams(baseParams);
           params.set("limit", String(SESSION_PAGE_SIZE));
           if (cursor) params.set("cursor", cursor);
-          const page = await fetchJson<SessionListPage>(`/api/sessions?${params}`, fetchOptions);
+          const pagePath = `/api/sessions?${params}`;
+          let page: SessionListPage;
+          let pageAttempt = 0;
+          while (true) {
+            try {
+              page = await fetchJson<SessionListPage>(pagePath, fetchOptions);
+              break;
+            } catch (pageError) {
+              if (
+                pageAttempt >= SESSION_PAGE_RETRY_LIMIT ||
+                fetchOptions?.signal?.aborted ||
+                !isTransientPageError(pageError)
+              ) {
+                throw pageError;
+              }
+              pageAttempt += 1;
+              await waitForRetryDelay(
+                SESSION_PAGE_RETRY_BASE_MS * pageAttempt,
+                fetchOptions?.signal,
+              );
+            }
+          }
           sessions.push(...page.sessions);
           if (!cursor) progress?.onFirstPage?.([...sessions]);
           cursor = page.nextCursor;
@@ -369,7 +434,24 @@ export function createApiClient(access: RemoteAccess) {
     const params = new URLSearchParams();
     if (options?.messageCursor) params.set("messageCursor", options.messageCursor);
     if (options?.messageLimit != null) params.set("messageLimit", String(options.messageLimit));
-    return fetchJson(params.size ? `${path}?${params}` : path, fetchOptions);
+    if (options?.messageTarget != null) params.set("messageTarget", String(options.messageTarget));
+    const url = params.size ? `${path}?${params}` : path;
+    const res = await fetch(url, access.authorize(fetchOptions));
+    if (!res.ok) {
+      throw new ApiRequestError(`GET ${url} failed: ${res.status} ${res.statusText}`, res.status);
+    }
+    const data = (await res.json()) as SessionDetail;
+    const rawOffset = res.headers?.get("x-codesesh-message-offset");
+    if (rawOffset) {
+      const parsedOffset = Number(rawOffset);
+      if (Number.isSafeInteger(parsedOffset) && parsedOffset > 0) {
+        setSessionDetailMessageOffset(data, parsedOffset);
+      }
+    }
+    if (!fetchOptions?.signal?.aborted) {
+      observeSnapshotRevision(res);
+    }
+    return data;
   }
 
   async function fetchSessionMatches(
@@ -424,7 +506,13 @@ export function createApiClient(access: RemoteAccess) {
     if (options.fileKind) params.set("fileActivity", options.fileKind);
     if (options.costMin != null) params.set("costMin", String(options.costMin));
     if (options.costMax != null) params.set("costMax", String(options.costMax));
-    appendTimeWindow(params, options);
+    if (options.from != null) {
+      params.set("from", new Date(options.from).toISOString());
+    } else if (options.days === 0 && options.to == null) {
+      // /api/search falls back to server default_from when `from` is omitted.
+      params.set("from", new Date(0).toISOString());
+    }
+    if (options.to != null) params.set("to", new Date(options.to).toISOString());
     return fetchJson(`/api/search?${params}`, fetchOptions);
   }
 

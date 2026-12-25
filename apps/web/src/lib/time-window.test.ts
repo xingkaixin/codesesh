@@ -15,6 +15,16 @@ describe("time window URL state", () => {
     });
   });
 
+  it("resolves range=all to an unbounded days=0 window without from=0", () => {
+    const result = resolveTimeWindow(new URLSearchParams("range=all"), { days: 7 }, now);
+
+    expect(result).toEqual({
+      preset: "all",
+      window: { days: 0 },
+    });
+    expect(result.window.from).toBeUndefined();
+  });
+
   it.each([7, 14, 30, 90])("resolves a %i-day fallback independently of server startup", (days) => {
     const result = resolveTimeWindow(
       new URLSearchParams(),

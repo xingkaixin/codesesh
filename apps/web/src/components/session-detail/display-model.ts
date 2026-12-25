@@ -65,10 +65,12 @@ export function buildSessionDetailDisplayModel({
   messages,
   agentName,
   fileActivity,
+  messageOffset = 0,
 }: {
   messages: Message[];
   agentName: string;
   fileActivity?: SessionFileActivity[];
+  messageOffset?: number;
 }): SessionDetailDisplayModel {
   const displayMessages = buildMessageDisplayModels(
     normalizeMessagesForDisplay(messages, agentName),
@@ -99,7 +101,9 @@ export function buildSessionDetailDisplayModel({
       };
     },
     resolveSourceMessageAnchor(sourceIndex) {
-      const source = messages[sourceIndex];
+      const localIndex = sourceIndex - messageOffset;
+      if (localIndex < 0 || localIndex >= messages.length) return;
+      const source = messages[localIndex];
       if (!source) return;
       const sourceParts = new Set(source.parts);
       // Cursor tool messages share their parts with the preceding assistant row.

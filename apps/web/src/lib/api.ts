@@ -1,4 +1,8 @@
-export { ApiRequestError } from "./api-client";
+export {
+  ApiRequestError,
+  getSessionDetailMessageOffset,
+  setSessionDetailMessageOffset,
+} from "./api-client";
 export type { DashboardFilters, ProjectSort, SearchRequestOptions } from "./api-client";
 
 import { createApiClient } from "./api-client";

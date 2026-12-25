@@ -166,14 +166,19 @@ export function CommandPalette({
   const trimmedQuery = query.trim();
   const windowFrom = timeWindow?.from;
   const windowTo = timeWindow?.to;
-  const recentFetchKey = `${openCount}:${windowFrom ?? ""}:${windowTo ?? ""}`;
+  const windowDays = timeWindow?.days;
+  const recentFetchKey = `${openCount}:${windowFrom ?? ""}:${windowTo ?? ""}:${windowDays ?? ""}`;
 
   // When opened on a route that hasn't loaded the full session projection (e.g.
   // Dashboard or Projects), fetch recent sessions via the search API with empty query.
   useEffect(() => {
     if (!open || trimmedQuery.length > 0 || recentSessions.length > 0) return;
     const controller = new AbortController();
-    void fetchSearchResults("", { from: windowFrom, to: windowTo }, { signal: controller.signal })
+    void fetchSearchResults(
+      "",
+      { from: windowFrom, to: windowTo, ...(windowDays === 0 ? { days: 0 } : {}) },
+      { signal: controller.signal },
+    )
       .then((data) => {
         if (controller.signal.aborted) return;
         setRemoteRecent({
@@ -189,7 +194,15 @@ export function CommandPalette({
         });
       });
     return () => controller.abort();
-  }, [open, recentFetchKey, recentSessions.length, trimmedQuery.length, windowFrom, windowTo]);
+  }, [
+    open,
+    recentFetchKey,
+    recentSessions.length,
+    trimmedQuery.length,
+    windowDays,
+    windowFrom,
+    windowTo,
+  ]);
 
   // Debounced instant search against the existing search API, cancelling any
   // in-flight request whenever input changes or the palette closes.
@@ -199,7 +212,7 @@ export function CommandPalette({
     const timerId = window.setTimeout(() => {
       void fetchSearchResults(
         trimmedQuery,
-        { from: windowFrom, to: windowTo },
+        { from: windowFrom, to: windowTo, ...(windowDays === 0 ? { days: 0 } : {}) },
         { signal: controller.signal },
       )
         .then((data) => {
@@ -225,7 +238,7 @@ export function CommandPalette({
       window.clearTimeout(timerId);
       controller.abort();
     };
-  }, [open, searchRetryNonce, trimmedQuery, windowFrom, windowTo]);
+  }, [open, searchRetryNonce, trimmedQuery, windowDays, windowFrom, windowTo]);
 
   const closeWithNavigation = useCallback(
     (action: () => void) => {
