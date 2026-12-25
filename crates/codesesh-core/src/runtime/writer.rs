@@ -108,6 +108,9 @@ pub(super) fn run(
                         cache
                             .reprice_batch(active_pricing)
                             .map(|(changed, complete)| {
+                                if !changed.is_empty() {
+                                    cache.clear_facts_cache();
+                                }
                                 unpublished_heads.extend(changed);
                                 complete
                             });

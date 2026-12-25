@@ -1608,3 +1608,218 @@ fn snapshot_commit_rejects_oversized_stored_transfers_before_allocation() {
         .unwrap_err();
     assert_eq!(err.to_string(), "Snapshot transfer exceeds size limit");
 }
+
+#[test]
+fn priced_appends_update_facts_incrementally_bit_exact_and_metadata_skips_facts_rebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut worker = WorkerStore::open(&dir.path().join("worker.db")).unwrap();
+    let mut hub = Cache::open(Some(&dir.path().join("hub.db"))).unwrap();
+    hub.initialize_hub("hub-facts-inc").unwrap();
+    let token = hub.create_pairing_token().unwrap();
+    let grant = hub
+        .pair_worker(&token, "Laptop", "1.6.0", &worker.stream_id().unwrap())
+        .unwrap();
+
+    let t0 = 1_790_326_800_000.0;
+    let make_msg =
+        |id: &str, cost: Option<f64>, model: Option<&str>, offset_ms: f64| crate::model::Message {
+            cost_inputs: Vec::new(),
+            cost_breakdown: None,
+            id: id.into(),
+            role: if cost.is_some() {
+                crate::model::Role::Assistant
+            } else {
+                crate::model::Role::User
+            },
+            agent: Some("codex".into()),
+            time_created: t0 + offset_ms,
+            time_completed: Some(t0 + offset_ms + 500.0),
+            mode: None,
+            model: model.map(str::to_owned),
+            provider: None,
+            tokens: Some(crate::model::MessageTokens {
+                input: Some(100.0),
+                output: Some(50.0),
+                ..Default::default()
+            }),
+            cost,
+            cost_source: cost.map(|_| crate::model::CostSource::Recorded),
+            parts: vec![crate::model::MessagePart::Text {
+                text: id.into(),
+                time_created: Some(t0 + offset_ms),
+            }],
+            subagent_id: None,
+            nickname: None,
+            automated: None,
+        };
+
+    let mut session = crate::storage::tests::source(dir.path(), "priced-inc");
+    session.detail.messages = vec![make_msg("m0", Some(0.1), Some("gpt-5"), 0.0)];
+    session.head.stats.message_count = 1;
+    session.head.stats.total_cost = 0.1;
+    session.detail.head = session.head.clone();
+
+    let save_and_send = |worker: &mut WorkerStore,
+                         hub: &mut Cache,
+                         grant: &PairingGrant,
+                         session: &crate::agents::ParsedSession| {
+        let mut batch = ScanBatch {
+            source_presence: None,
+            sessions: vec![session.clone()],
+            removed: Vec::new(),
+            checkpoint: None,
+            complete: true,
+            completion: None,
+            on_reject: None,
+            pricing: None,
+        };
+        worker.save_batch("codex", &mut batch).unwrap();
+        transfer(hub, worker, grant);
+    };
+
+    save_and_send(&mut worker, &mut hub, &grant, &session);
+
+    // Forbid full facts rebuilds (DELETE on any aggregate table) during incremental appends.
+    hub.connection
+        .execute_batch(
+            "CREATE TRIGGER forbid_del_model_cost BEFORE DELETE ON session_model_cost BEGIN SELECT RAISE(ABORT,'rebuilt model_cost'); END;
+             CREATE TRIGGER forbid_del_cost_summary BEFORE DELETE ON session_cost_summary BEGIN SELECT RAISE(ABORT,'rebuilt cost_summary'); END;
+             CREATE TRIGGER forbid_del_usage_bucket BEFORE DELETE ON session_usage_bucket BEGIN SELECT RAISE(ABORT,'rebuilt usage_bucket'); END;",
+        )
+        .unwrap();
+
+    let hits_before =
+        crate::storage::facts::INCREMENTAL_PRICED_FACTS_HITS.with(std::cell::Cell::get);
+
+    // Interleave unpriced user turns and priced fractional turns across buckets & models.
+    for (idx, (cost, model, offset)) in [
+        (None, None, 1_000.0),
+        (Some(0.2), Some("gpt-5"), 2_000.0),
+        (Some(0.3), Some("gpt-5"), 3_000.0),
+        (Some(0.07), Some("claude-4"), 900_000.0),
+        (Some(0.13), Some("gpt-5"), 905_000.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        session
+            .detail
+            .messages
+            .push(make_msg(&format!("m{}", idx + 1), cost, model, offset));
+        session.head.stats.message_count = session.detail.messages.len();
+        session.head.stats.total_cost = session.detail.messages.iter().filter_map(|m| m.cost).sum();
+        session.detail.head = session.head.clone();
+        save_and_send(&mut worker, &mut hub, &grant, &session);
+    }
+
+    let hits_after =
+        crate::storage::facts::INCREMENTAL_PRICED_FACTS_HITS.with(std::cell::Cell::get);
+    assert_eq!(hits_after - hits_before, 4);
+
+    // Metadata-only update must not touch any facts aggregate table at all.
+    hub.connection
+        .execute_batch(
+            "CREATE TRIGGER forbid_upd_cost_summary BEFORE UPDATE ON session_cost_summary BEGIN SELECT RAISE(ABORT,'updated cost_summary'); END;",
+        )
+        .unwrap();
+    session.head.title = "Metadata-only rename".into();
+    session.detail.head = session.head.clone();
+    save_and_send(&mut worker, &mut hub, &grant, &session);
+
+    // Verify bit-for-bit parity against a fresh SQLite SUM() and full replace_from_db.
+    let head = hub.snapshot().unwrap().remove(0);
+    assert_eq!(head.title, "Metadata-only rename");
+    let expected_total: f64 = hub
+        .connection
+        .query_row(
+            "SELECT SUM(COALESCE(cost,0)) FROM messages WHERE session_id=?",
+            [&head.reference.session_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let inc_summary: (i64, i64, i64, f64) = hub
+        .connection
+        .query_row(
+            "SELECT message_count,input_tokens,output_tokens,message_cost FROM session_cost_summary",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(inc_summary.0, 6);
+    assert_eq!(inc_summary.1, 600);
+    assert_eq!(inc_summary.2, 300);
+    assert_eq!(inc_summary.3.to_bits(), expected_total.to_bits());
+
+    let inc_models: Vec<(String, u64, u64)> = hub
+        .connection
+        .prepare("SELECT model,cost,cost_recorded FROM session_model_cost ORDER BY model")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get::<_, f64>(1)?.to_bits(),
+                r.get::<_, f64>(2)?.to_bits(),
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let inc_buckets: Vec<(i64, String, String, i64, i64, u64)> = hub
+        .connection
+        .prepare("SELECT bucket_start,model,cost_source,message_count,input_tokens,cost FROM session_usage_bucket ORDER BY bucket_start,model,cost_source")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get::<_, f64>(5)?.to_bits(),
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+
+    hub.connection
+        .execute_batch(
+            "DROP TRIGGER forbid_del_model_cost; DROP TRIGGER forbid_del_cost_summary; DROP TRIGGER forbid_del_usage_bucket; DROP TRIGGER forbid_upd_cost_summary;",
+        )
+        .unwrap();
+    crate::storage::facts::replace_from_db(hub.connection(), &head.reference).unwrap();
+
+    let full_models: Vec<(String, u64, u64)> = hub
+        .connection
+        .prepare("SELECT model,cost,cost_recorded FROM session_model_cost ORDER BY model")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get::<_, f64>(1)?.to_bits(),
+                r.get::<_, f64>(2)?.to_bits(),
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let full_buckets: Vec<(i64, String, String, i64, i64, u64)> = hub
+        .connection
+        .prepare("SELECT bucket_start,model,cost_source,message_count,input_tokens,cost FROM session_usage_bucket ORDER BY bucket_start,model,cost_source")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get::<_, f64>(5)?.to_bits(),
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(inc_models, full_models);
+    assert_eq!(inc_buckets, full_buckets);
+}

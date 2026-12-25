@@ -105,14 +105,21 @@ impl Cache {
             return Ok(receipt);
         }
         ensure!(upload.sequence == confirmed + 1, "UPLOAD_SEQUENCE_GAP");
-        receipt.changed = apply_operation(
+        receipt.changed = match apply_operation(
             &tx,
             node,
             &upload.stream_id,
             &upload.operation,
             pricing,
             &self.reclaim_connection,
-        )?;
+            &self.facts_cache,
+        ) {
+            Ok(changed) => changed,
+            Err(error) => {
+                self.facts_cache.clear();
+                return Err(error);
+            }
+        };
         tx.execute(
             "UPDATE hub_nodes SET confirmed_sequence=?,confirmed_digest=?,confirmed_reference=?,last_seen=?4,last_confirmed_at=?4 WHERE id=?5",
             params![
@@ -123,11 +130,15 @@ impl Cache {
                 node
             ],
         )?;
-        tx.commit()?;
+        if let Err(error) = tx.commit() {
+            self.facts_cache.clear();
+            return Err(error.into());
+        }
         Ok(receipt)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_operation(
     tx: &Transaction<'_>,
     node: &str,
@@ -135,6 +146,7 @@ fn apply_operation(
     operation: &Operation,
     pricing: &Pricing,
     reclaim_connection: &std::cell::Cell<bool>,
+    facts_cache: &crate::storage::facts::FactsCache,
 ) -> Result<Option<SessionReference>> {
     match operation {
         Operation::SnapshotChunk {
@@ -306,6 +318,7 @@ fn apply_operation(
                                 prefix_digest,
                                 delta_pricing,
                                 reclaim_connection,
+                                facts_cache,
                             )?;
                             #[cfg(test)]
                             DELTA_FAST_PATH_HITS.with(|hits| hits.set(hits.get() + 1));
@@ -334,7 +347,15 @@ fn apply_operation(
             if !applied_delta {
                 session.detail.head = session.head.clone();
                 crate::storage::reprice::reprice_session(&mut session, pricing);
-                Cache::write_sessions(tx, &[session], &[], None, None, reclaim_connection)?;
+                Cache::write_sessions(
+                    tx,
+                    &[session],
+                    &[],
+                    None,
+                    None,
+                    reclaim_connection,
+                    facts_cache,
+                )?;
             }
             match messages {
                 Some(state) => tx.execute(
@@ -651,7 +672,6 @@ fn update_metadata(
     tx.execute("UPDATE session_documents SET content_hash=? WHERE source_node_id=? AND agent_name=? AND session_id=?",params![crate::storage::facts::content_hash(head)?,reference.source_node_id,reference.agent_name,reference.session_id])?;
     tx.execute("UPDATE session_documents SET title=?1 WHERE source_node_id=?2 AND agent_name=?3 AND session_id=?4 AND title IS NOT ?1",params![head.title,reference.source_node_id,reference.agent_name,reference.session_id])?;
     tx.execute("UPDATE session_file_activity SET project_identity_key=? WHERE source_node_id=? AND agent_name=? AND session_id=?",params![head.project_identity.key,reference.source_node_id,reference.agent_name,reference.session_id])?;
-    crate::storage::facts::replace_from_db(tx, reference)?;
     tx.execute("INSERT INTO cache_meta VALUES('analytics_revision','1') ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1",[])?;
     Ok(())
 }

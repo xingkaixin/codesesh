@@ -76,6 +76,7 @@ impl Cache {
                     Some((&agent.name, &Some(checkpoint), baseline.complete)),
                     None,
                     &self.reclaim_connection,
+                    &self.facts_cache,
                 )?;
             }
             tx.execute("INSERT INTO cache_meta VALUES('local_worker_baseline',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&marker])?;

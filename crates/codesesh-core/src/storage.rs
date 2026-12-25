@@ -66,12 +66,16 @@ pub struct Cache {
     connection: Connection,
     snapshot_data_version: std::cell::Cell<Option<i64>>,
     pending_removed: std::cell::RefCell<Vec<SessionReference>>,
+    facts_cache: facts::FactsCache,
     reclaim_connection: std::cell::Cell<bool>,
     synchronous_normal: bool,
     worker_leases: std::collections::HashMap<String, (String, std::time::Instant)>,
 }
 
 impl Cache {
+    pub(crate) fn clear_facts_cache(&self) {
+        self.facts_cache.clear();
+    }
     pub fn connection(&self) -> &Connection {
         &self.connection
     }
@@ -264,6 +268,7 @@ impl Cache {
             connection,
             snapshot_data_version: std::cell::Cell::new(None),
             pending_removed: std::cell::RefCell::new(Vec::new()),
+            facts_cache: Default::default(),
             reclaim_connection: std::cell::Cell::new(false),
             synchronous_normal: false,
             worker_leases: Default::default(),
@@ -303,6 +308,7 @@ impl Cache {
             connection,
             snapshot_data_version: std::cell::Cell::new(None),
             pending_removed: std::cell::RefCell::new(Vec::new()),
+            facts_cache: Default::default(),
             reclaim_connection,
             synchronous_normal: false,
             worker_leases: Default::default(),
@@ -367,15 +373,25 @@ impl Cache {
         index: Option<&json_index::Publication<'_>>,
     ) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        let cursors = Self::write_sessions(
+        let cursors = match Self::write_sessions(
             &transaction,
             sessions,
             removed,
             checkpoint,
             index,
             &self.reclaim_connection,
-        )?;
-        transaction.commit()?;
+            &self.facts_cache,
+        ) {
+            Ok(cursors) => cursors,
+            Err(error) => {
+                self.facts_cache.clear();
+                return Err(error);
+            }
+        };
+        if let Err(error) = transaction.commit() {
+            self.facts_cache.clear();
+            return Err(error.into());
+        }
         if !removed.is_empty() {
             self.pending_removed
                 .borrow_mut()
@@ -395,6 +411,7 @@ impl Cache {
         checkpoint: Option<(&str, &Option<serde_json::Value>, bool)>,
         index: Option<&json_index::Publication<'_>>,
         reclaim_connection: &std::cell::Cell<bool>,
+        facts_cache: &facts::FactsCache,
     ) -> Result<Vec<String>> {
         let profile = std::env::var_os("CODESESH_PROFILE_SCAN").is_some();
         let mut message_time = std::time::Duration::ZERO;
@@ -404,6 +421,7 @@ impl Cache {
             index.validate(transaction)?;
         }
         for reference in removed {
+            facts_cache.remove(reference);
             search_text::forget(transaction, reference, 0..i64::MAX)?;
             search_text::forget_title(transaction, reference)?;
             for table in ["pending_reindex", "session_documents", "sessions"] {
@@ -541,21 +559,24 @@ impl Cache {
                 &session.detail.file_activity,
                 !retained.is_empty(),
             )?;
-            if pure_append
+            if !(pure_append
                 && reused_count == reuse.total_rows
-                && !facts::tail_has_nonzero_cost(&session.detail.messages[reused_count..])
-            {
-                facts::append_from_messages(
+                && facts::append_from_messages_cached(
                     transaction,
                     reference,
+                    reused_count,
                     &session.detail.messages[reused_count..],
-                )?;
-            } else {
-                facts::replace_from_messages(
+                    pricing_state.generation,
+                    facts_cache,
+                )?)
+            {
+                facts::replace_from_messages_cached(
                     transaction,
                     reference,
                     &session.detail.messages,
                     !retained.is_empty(),
+                    pricing_state.generation,
+                    facts_cache,
                 )?;
             }
             transaction.prepare_cached(
@@ -629,6 +650,7 @@ impl Cache {
         mut digest: String,
         pricing: reprice::DeltaPricingResult,
         reclaim_connection: &std::cell::Cell<bool>,
+        facts_cache: &facts::FactsCache,
     ) -> Result<()> {
         let head = &session.head;
         let reference = &head.reference;
@@ -730,10 +752,22 @@ impl Cache {
                 detail_version
             ])?;
         sync_file_activity(transaction, reference, &session.detail.file_activity, true)?;
-        if keep == previous_count && !facts::tail_has_nonzero_cost(&session.detail.messages) {
-            facts::append_from_messages(transaction, reference, &session.detail.messages)?;
-        } else {
-            facts::replace_from_db(transaction, reference)?;
+        if !(keep == previous_count
+            && facts::append_from_messages_cached(
+                transaction,
+                reference,
+                previous_count,
+                &session.detail.messages,
+                pricing.pricing_state.generation,
+                facts_cache,
+            )?)
+        {
+            facts::replace_from_db_cached(
+                transaction,
+                reference,
+                pricing.pricing_state.generation,
+                facts_cache,
+            )?;
         }
         transaction
             .prepare_cached(
