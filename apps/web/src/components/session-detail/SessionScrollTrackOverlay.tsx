@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
 import { renderHighlightedText } from "../HighlightedText";
 import type { ScrollTrackOverlayContext } from "../ui/scroll-area";
+import { VIRTUALIZED_MESSAGE_THRESHOLD } from "./MessageList";
 import { getElementTop } from "./scroll-behavior";
 import type { LoadedSessionFindMatch, SessionFindBlockKind } from "./session-find";
 import { buildMessageTimelineAnchorId } from "./timeline";
@@ -13,7 +14,13 @@ const DOCK_RADIUS_PX = 100;
 const DOCK_MIN_WIDTH_PX = 6;
 const DOCK_EXTRA_WIDTH_PX = 20;
 const DOCK_EXPONENT = 1.6;
+const DOCK_REST_WIDTH_PX = 8;
 const SMOOTH_JUMP_MS = 420;
+const MAX_TRACK_BUCKETS = 64;
+const MIN_TRACK_BUCKETS = 24;
+const BUCKET_SPACING_PX = 8;
+const MEASURE_IDLE_DEBOUNCE_MS = 120;
+const EMPTY_RATIOS: ReadonlyMap<string, number> = new Map();
 
 export interface UserTurnLandmark {
   anchorId: string;
@@ -23,6 +30,19 @@ export interface UserTurnLandmark {
   reply: string;
   toolCount: number;
   toolNames: string[];
+}
+
+interface VisibleTurnTick {
+  turn: UserTurnLandmark;
+  turnIndex: number;
+  y: number;
+}
+
+interface VisibleMatchMark {
+  match: LoadedSessionFindMatch;
+  matchIndex: number;
+  y: number;
+  isActive: boolean;
 }
 
 function collapseText(raw: string, maxChars: number): string {
@@ -149,6 +169,27 @@ function animateViewportScrollTo(
   frameRef.current = window.requestAnimationFrame(step);
 }
 
+function computeActiveTurnIndex(
+  turns: readonly VisibleTurnTick[],
+  scrollTop: number,
+  clientHeight: number,
+  scrollHeight: number,
+  trackHeight: number,
+): number {
+  if (turns.length === 0) return -1;
+  const thresholdRatio = scrollHeight > 0 ? (scrollTop + clientHeight * 0.3) / scrollHeight : 0;
+  const thresholdY = thresholdRatio * trackHeight;
+  let active = -1;
+  for (let i = 0; i < turns.length; i += 1) {
+    if (turns[i]!.y <= thresholdY + 4) {
+      active = i;
+    } else {
+      break;
+    }
+  }
+  return active < 0 ? 0 : active;
+}
+
 type HoverTarget =
   | { kind: "match"; index: number; y: number }
   | { kind: "unpaged"; y: number }
@@ -182,15 +223,27 @@ export function SessionScrollTrackOverlay({
 }: SessionScrollTrackOverlayProps) {
   useLocale();
 
-  const { viewport, trackHeight, scrollTop, scrollHeight, clientHeight, zoneHovered, dragging } =
-    context;
-  const pointerY = context.pointerY;
+  const {
+    viewport,
+    trackHeight,
+    scrollTop,
+    scrollHeight,
+    clientHeight,
+    zoneHovered,
+    dragging,
+    subscribeScroll,
+    subscribePointerY,
+  } = context;
 
   const [hoveredTarget, setHoveredTarget] = useState<HoverTarget>(null);
   const [measuredRatios, setMeasuredRatios] = useState<ReadonlyMap<string, number>>(
     () => new Map(),
   );
   const jumpFrameRef = useRef(0);
+  const tickButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const tickBarRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const lastBarWidthsRef = useRef<number[]>([]);
+  const activeTickIndexRef = useRef(-1);
 
   useEffect(() => {
     const frame = jumpFrameRef;
@@ -200,6 +253,7 @@ export function SessionScrollTrackOverlay({
   const showSearchMarks = findOpen && findQuery.trim().length > 0;
   const landmarks = useMemo(() => extractUserTurnLandmarks(filteredMessages), [filteredMessages]);
   const showTurnTicks = landmarks.length >= 2;
+  const isVirtualized = filteredMessages.length > VIRTUALIZED_MESSAGE_THRESHOLD;
 
   const listIndexByDisplayIndex = useMemo(() => {
     const map = new Map<number, number>();
@@ -209,53 +263,62 @@ export function SessionScrollTrackOverlay({
     return map;
   }, [filteredMessages]);
 
-  useLayoutEffect(() => {
-    if (!viewport || scrollHeight <= 0 || trackHeight <= 0) return;
+  // Measure DOM offsets only for non-virtualized transcripts after layout settles so active
+  // scrolling on large virtualized sessions never triggers forced synchronous layout reads.
+  useEffect(() => {
+    if (!viewport || scrollHeight <= 0 || trackHeight <= 0 || isVirtualized) return;
     if (!showSearchMarks && !showTurnTicks) return;
 
-    const frame = window.requestAnimationFrame(() => {
-      const next = new Map<string, number>();
-      const total = Math.max(1, scrollHeight);
+    let frame = 0;
+    const timer = window.setTimeout(() => {
+      frame = window.requestAnimationFrame(() => {
+        const next = new Map<string, number>();
+        const total = Math.max(1, scrollHeight);
 
-      if (showSearchMarks) {
-        for (const match of loadedMatches) {
-          if (next.has(match.anchorId)) continue;
-          const el = anchorRegistry.get(match.anchorId);
-          if (el) {
-            next.set(match.anchorId, clampRatio(getElementTop(viewport, el) / total));
-          }
-        }
-      }
-
-      if (showTurnTicks) {
-        for (const turn of landmarks) {
-          if (next.has(turn.anchorId)) continue;
-          const el = anchorRegistry.get(turn.anchorId);
-          if (el) {
-            next.set(turn.anchorId, clampRatio(getElementTop(viewport, el) / total));
-          }
-        }
-      }
-
-      setMeasuredRatios((prev) => {
-        if (prev.size === next.size) {
-          let unchanged = true;
-          for (const [key, value] of next) {
-            const oldValue = prev.get(key);
-            if (oldValue === undefined || Math.abs(oldValue - value) > 0.002) {
-              unchanged = false;
-              break;
+        if (showSearchMarks) {
+          for (const match of loadedMatches) {
+            if (next.has(match.anchorId)) continue;
+            const el = anchorRegistry.get(match.anchorId);
+            if (el) {
+              next.set(match.anchorId, clampRatio(getElementTop(viewport, el) / total));
             }
           }
-          if (unchanged) return prev;
         }
-        return next;
-      });
-    });
 
-    return () => window.cancelAnimationFrame(frame);
+        if (showTurnTicks) {
+          for (const turn of landmarks) {
+            if (next.has(turn.anchorId)) continue;
+            const el = anchorRegistry.get(turn.anchorId);
+            if (el) {
+              next.set(turn.anchorId, clampRatio(getElementTop(viewport, el) / total));
+            }
+          }
+        }
+
+        setMeasuredRatios((prev) => {
+          if (prev.size === next.size) {
+            let unchanged = true;
+            for (const [key, value] of next) {
+              const oldValue = prev.get(key);
+              if (oldValue === undefined || Math.abs(oldValue - value) > 0.002) {
+                unchanged = false;
+                break;
+              }
+            }
+            if (unchanged) return prev;
+          }
+          return next;
+        });
+      });
+    }, MEASURE_IDLE_DEBOUNCE_MS);
+
+    return () => {
+      window.clearTimeout(timer);
+      if (frame) window.cancelAnimationFrame(frame);
+    };
   }, [
     anchorRegistry,
+    isVirtualized,
     landmarks,
     loadedMatches,
     scrollHeight,
@@ -265,37 +328,166 @@ export function SessionScrollTrackOverlay({
     viewport,
   ]);
 
+  const activeMeasuredRatios = isVirtualized ? EMPTY_RATIOS : measuredRatios;
+  const totalMessages = Math.max(1, filteredMessages.length);
+  const maxBuckets =
+    trackHeight > 0
+      ? Math.min(
+          MAX_TRACK_BUCKETS,
+          Math.max(MIN_TRACK_BUCKETS, Math.floor(trackHeight / BUCKET_SPACING_PX)),
+        )
+      : MAX_TRACK_BUCKETS;
+
+  const visibleTurns = useMemo<VisibleTurnTick[]>(() => {
+    if (!showTurnTicks || trackHeight <= 0) return [];
+    const resolveY = (turn: UserTurnLandmark): number => {
+      const measured = activeMeasuredRatios.get(turn.anchorId);
+      if (measured !== undefined) return measured * trackHeight;
+      return clampRatio((turn.listIndex + 0.5) / totalMessages) * trackHeight;
+    };
+    if (landmarks.length <= maxBuckets) {
+      return landmarks.map((turn, turnIndex) => ({ turn, turnIndex, y: resolveY(turn) }));
+    }
+    const occupied = new Set<number>();
+    const bucketed: VisibleTurnTick[] = [];
+    for (let turnIndex = 0; turnIndex < landmarks.length; turnIndex += 1) {
+      const turn = landmarks[turnIndex]!;
+      const y = resolveY(turn);
+      const bucket = Math.min(
+        maxBuckets - 1,
+        Math.max(0, Math.floor((y / trackHeight) * maxBuckets)),
+      );
+      if (occupied.has(bucket)) continue;
+      occupied.add(bucket);
+      bucketed.push({ turn, turnIndex, y });
+    }
+    return bucketed;
+  }, [activeMeasuredRatios, landmarks, maxBuckets, showTurnTicks, totalMessages, trackHeight]);
+
+  const visibleMatches = useMemo<VisibleMatchMark[]>(() => {
+    if (!showSearchMarks || trackHeight <= 0) return [];
+    const resolveY = (match: LoadedSessionFindMatch): number => {
+      const measured = activeMeasuredRatios.get(match.anchorId);
+      if (measured !== undefined) return measured * trackHeight;
+      const listIndex = listIndexByDisplayIndex.get(match.displayMessageIndex) ?? 0;
+      return clampRatio((listIndex + 0.5) / totalMessages) * trackHeight;
+    };
+    if (loadedMatches.length <= maxBuckets) {
+      return loadedMatches.map((match, matchIndex) => ({
+        match,
+        matchIndex,
+        y: resolveY(match),
+        isActive: matchIndex === activeFindIndex,
+      }));
+    }
+    const byBucket = new Map<number, VisibleMatchMark>();
+    for (let matchIndex = 0; matchIndex < loadedMatches.length; matchIndex += 1) {
+      const match = loadedMatches[matchIndex]!;
+      const y = resolveY(match);
+      const bucket = Math.min(
+        maxBuckets - 1,
+        Math.max(0, Math.floor((y / trackHeight) * maxBuckets)),
+      );
+      const isActive = matchIndex === activeFindIndex;
+      const existing = byBucket.get(bucket);
+      if (!existing || isActive) {
+        byBucket.set(bucket, { match, matchIndex, y, isActive });
+      }
+    }
+    return Array.from(byBucket.values());
+  }, [
+    activeFindIndex,
+    activeMeasuredRatios,
+    listIndexByDisplayIndex,
+    loadedMatches,
+    maxBuckets,
+    showSearchMarks,
+    totalMessages,
+    trackHeight,
+  ]);
+
+  const visibleTurnsRef = useRef(visibleTurns);
+  useEffect(() => {
+    visibleTurnsRef.current = visibleTurns;
+    tickButtonRefs.current.length = visibleTurns.length;
+    tickBarRefs.current.length = visibleTurns.length;
+    lastBarWidthsRef.current.length = visibleTurns.length;
+  }, [visibleTurns]);
+
+  // Update active turn indicator imperatively on scroll without re-rendering React nodes.
+  useEffect(() => {
+    const applyActiveIndex = (nextActive: number) => {
+      const prev = activeTickIndexRef.current;
+      if (prev === nextActive) return;
+      if (prev >= 0) {
+        const prevBtn = tickButtonRefs.current[prev];
+        if (prevBtn) delete prevBtn.dataset.active;
+      }
+      if (nextActive >= 0) {
+        const nextBtn = tickButtonRefs.current[nextActive];
+        if (nextBtn) nextBtn.dataset.active = "true";
+      }
+      activeTickIndexRef.current = nextActive;
+    };
+
+    const initialActive = computeActiveTurnIndex(
+      visibleTurnsRef.current,
+      viewport ? viewport.scrollTop : scrollTop,
+      clientHeight,
+      scrollHeight,
+      trackHeight,
+    );
+    activeTickIndexRef.current = -1;
+    applyActiveIndex(initialActive);
+
+    if (!subscribeScroll || visibleTurns.length === 0) return;
+    return subscribeScroll((metrics) => {
+      const nextActive = computeActiveTurnIndex(
+        visibleTurnsRef.current,
+        metrics.scrollTop,
+        metrics.clientHeight,
+        metrics.scrollHeight,
+        metrics.trackHeight,
+      );
+      applyActiveIndex(nextActive);
+    });
+  }, [clientHeight, scrollHeight, scrollTop, subscribeScroll, trackHeight, viewport, visibleTurns]);
+
+  // Update macOS-dock hover magnification imperatively on pointermove without React re-renders.
+  useEffect(() => {
+    if (!subscribePointerY || visibleTurns.length === 0) return;
+    return subscribePointerY((pointerY) => {
+      const turns = visibleTurnsRef.current;
+      const bars = tickBarRefs.current;
+      const lastWidths = lastBarWidthsRef.current;
+      for (let i = 0; i < turns.length; i += 1) {
+        const bar = bars[i];
+        if (!bar) continue;
+        const y = turns[i]!.y;
+        const width =
+          pointerY === null
+            ? DOCK_REST_WIDTH_PX
+            : DOCK_MIN_WIDTH_PX +
+              DOCK_EXTRA_WIDTH_PX *
+                Math.pow(Math.max(0, 1 - Math.abs(pointerY - y) / DOCK_RADIUS_PX), DOCK_EXPONENT);
+        const rounded = Math.round(width * 10) / 10;
+        if (lastWidths[i] !== rounded) {
+          lastWidths[i] = rounded;
+          bar.style.width = `${rounded.toFixed(1)}px`;
+        }
+      }
+    });
+  }, [subscribePointerY, visibleTurns]);
+
   if (trackHeight <= 0 || (!showSearchMarks && !showTurnTicks)) return null;
 
-  const totalMessages = Math.max(1, filteredMessages.length);
-
-  const resolveMatchY = (match: LoadedSessionFindMatch): number => {
-    const measured = measuredRatios.get(match.anchorId);
-    if (measured !== undefined) return measured * trackHeight;
-    const listIndex = listIndexByDisplayIndex.get(match.displayMessageIndex) ?? 0;
-    return clampRatio((listIndex + 0.5) / totalMessages) * trackHeight;
-  };
-
-  const resolveTurnY = (turn: UserTurnLandmark): number => {
-    const measured = measuredRatios.get(turn.anchorId);
-    if (measured !== undefined) return measured * trackHeight;
-    return clampRatio((turn.listIndex + 0.5) / totalMessages) * trackHeight;
-  };
-
-  const turnYs = showTurnTicks ? landmarks.map((turn) => resolveTurnY(turn)) : [];
-  const thresholdRatio = scrollHeight > 0 ? (scrollTop + clientHeight * 0.3) / scrollHeight : 0;
-  const thresholdY = thresholdRatio * trackHeight;
-
-  let activeTurnIndex = -1;
-  for (let i = 0; i < turnYs.length; i += 1) {
-    if (turnYs[i]! <= thresholdY + 4) {
-      activeTurnIndex = i;
-    } else {
-      break;
-    }
-  }
-  if (activeTurnIndex < 0 && turnYs.length > 0) activeTurnIndex = 0;
-
+  const initialActiveTickIndex = computeActiveTurnIndex(
+    visibleTurns,
+    scrollTop,
+    clientHeight,
+    scrollHeight,
+    trackHeight,
+  );
   const ticksRevealed = zoneHovered || dragging;
   const activeHover = zoneHovered ? hoveredTarget : null;
 
@@ -331,20 +523,16 @@ export function SessionScrollTrackOverlay({
   return (
     <div className="cs-sb-track-overlay">
       {showTurnTicks
-        ? landmarks.map((turn, index) => {
-            const y = turnYs[index]!;
-            const isActive = index === activeTurnIndex;
-            const isHovered = activeHover?.kind === "turn" && activeHover.index === index;
-            const k =
-              pointerY === null ? 0 : Math.max(0, 1 - Math.abs(pointerY - y) / DOCK_RADIUS_PX);
-            const width =
-              pointerY === null
-                ? 8
-                : DOCK_MIN_WIDTH_PX + DOCK_EXTRA_WIDTH_PX * Math.pow(k, DOCK_EXPONENT);
+        ? visibleTurns.map(({ turn, turnIndex, y }, bucketIndex) => {
+            const isActive = bucketIndex === initialActiveTickIndex;
+            const isHovered = activeHover?.kind === "turn" && activeHover.index === turnIndex;
 
             return (
               <button
                 key={turn.anchorId}
+                ref={(node) => {
+                  tickButtonRefs.current[bucketIndex] = node;
+                }}
                 type="button"
                 tabIndex={-1}
                 data-active={isActive ? "true" : undefined}
@@ -352,12 +540,12 @@ export function SessionScrollTrackOverlay({
                 className={`cs-sb-track-tick${ticksRevealed ? " is-revealed" : ""}`}
                 style={{
                   top: `${y.toFixed(1)}px`,
-                  transitionDelay: ticksRevealed ? `${Math.min(index, 12) * 30}ms` : "0ms",
+                  transitionDelay: ticksRevealed ? `${Math.min(bucketIndex, 12) * 30}ms` : "0ms",
                 }}
-                onPointerEnter={() => setHoveredTarget({ kind: "turn", index, y })}
+                onPointerEnter={() => setHoveredTarget({ kind: "turn", index: turnIndex, y })}
                 onPointerLeave={() =>
                   setHoveredTarget((prev) =>
-                    prev?.kind === "turn" && prev.index === index ? null : prev,
+                    prev?.kind === "turn" && prev.index === turnIndex ? null : prev,
                   )
                 }
                 onClick={(event) => {
@@ -365,36 +553,40 @@ export function SessionScrollTrackOverlay({
                   handleTurnClick(turn);
                 }}
               >
-                <span className="cs-sb-track-tick-bar" style={{ width: `${width.toFixed(1)}px` }} />
+                <span
+                  ref={(node) => {
+                    tickBarRefs.current[bucketIndex] = node;
+                  }}
+                  className="cs-sb-track-tick-bar"
+                  style={{ width: `${DOCK_REST_WIDTH_PX.toFixed(1)}px` }}
+                />
               </button>
             );
           })
         : null}
 
       {showSearchMarks
-        ? loadedMatches.map((match, index) => {
-            const y = resolveMatchY(match);
-            const isActive = index === activeFindIndex;
-            const isHovered = activeHover?.kind === "match" && activeHover.index === index;
+        ? visibleMatches.map(({ match, matchIndex, y, isActive }) => {
+            const isHovered = activeHover?.kind === "match" && activeHover.index === matchIndex;
 
             return (
               <button
-                key={`${match.anchorId}:${index}`}
+                key={`${match.anchorId}:${matchIndex}`}
                 type="button"
                 tabIndex={-1}
                 data-active={isActive ? "true" : undefined}
                 data-hovered={isHovered ? "true" : undefined}
                 className="cs-sb-track-mark"
                 style={{ top: `${y.toFixed(1)}px` }}
-                onPointerEnter={() => setHoveredTarget({ kind: "match", index, y })}
+                onPointerEnter={() => setHoveredTarget({ kind: "match", index: matchIndex, y })}
                 onPointerLeave={() =>
                   setHoveredTarget((prev) =>
-                    prev?.kind === "match" && prev.index === index ? null : prev,
+                    prev?.kind === "match" && prev.index === matchIndex ? null : prev,
                   )
                 }
                 onClick={(event) => {
                   event.stopPropagation();
-                  handleMatchClick(index, match);
+                  handleMatchClick(matchIndex, match);
                 }}
               >
                 <span className="cs-sb-track-mark-pill" />

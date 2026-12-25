@@ -24,14 +24,17 @@ export function useTranscriptScroll(content: unknown, followTail = true, layoutV
     let scrollHeight = getScrollHeight(parent);
     // Track both viewport-relative and content-relative positions so browser scroll-clamping
     // is not double-subtracted while active user scrolling is never undone.
-    let anchor: { id: string; viewportTop: number; contentTop: number } | undefined;
+    let anchor:
+      | { id: string; element: HTMLElement; viewportTop: number; contentTop: number }
+      | undefined;
     let captureFrame = 0;
     let programmaticScrollTop: number | null = null;
 
     const getParentTop = () =>
       parent === window ? 0 : (parent as HTMLElement).getBoundingClientRect().top;
 
-    const syncParent = () => {
+    const syncParent = (force = false) => {
+      if (!force && (parent === window || (parent as HTMLElement).isConnected)) return false;
       const next = findScrollParent(node);
       if (next === parent) return false;
       parent.removeEventListener("scroll", handleScroll);
@@ -50,12 +53,40 @@ export function useTranscriptScroll(content: unknown, followTail = true, layoutV
       const parentTop = getParentTop();
       const rows = node.querySelectorAll<HTMLElement>("[data-message-id]");
       anchor = undefined;
+      if (rows.length > 6) {
+        let lo = 0;
+        let hi = rows.length - 1;
+        let found: { row: HTMLElement; top: number } | null = null;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          const row = rows[mid]!;
+          const rect = row.getBoundingClientRect();
+          if (rect.bottom > parentTop) {
+            found = { row, top: rect.top };
+            hi = mid - 1;
+          } else {
+            lo = mid + 1;
+          }
+        }
+        if (found) {
+          const rowViewportTop = found.top - parentTop;
+          anchor = {
+            id: found.row.dataset.messageId!,
+            element: found.row,
+            viewportTop: rowViewportTop,
+            contentTop: rowViewportTop + currentScrollTop,
+          };
+          return Number(found.row.parentElement?.dataset.listIndex);
+        }
+        return undefined;
+      }
       for (const row of rows) {
         const rect = row.getBoundingClientRect();
         if (rect.bottom > parentTop) {
           const rowViewportTop = rect.top - parentTop;
           anchor = {
             id: row.dataset.messageId!,
+            element: row,
             viewportTop: rowViewportTop,
             contentTop: rowViewportTop + currentScrollTop,
           };
@@ -85,9 +116,19 @@ export function useTranscriptScroll(content: unknown, followTail = true, layoutV
         0,
         Math.min(top, Math.max(0, scrollHeight - getViewportHeight(parent))),
       );
-      if (Math.abs(getScrollTop(parent) - clamped) <= 1) return;
+      if (Math.abs(getScrollTop(parent) - clamped) <= 1) return false;
       programmaticScrollTop = clamped;
       scrollParentTo(parent, clamped);
+      return true;
+    };
+
+    const findAnchorElement = (id: string, cached: HTMLElement): HTMLElement | null => {
+      if (cached.isConnected && cached.dataset.messageId === id) return cached;
+      const rows = node.querySelectorAll<HTMLElement>("[data-message-id]");
+      for (const row of rows) {
+        if (row.dataset.messageId === id) return row;
+      }
+      return null;
     };
 
     const restore = () => {
@@ -106,24 +147,34 @@ export function useTranscriptScroll(content: unknown, followTail = true, layoutV
           followTailRef.current && previousScrollHeight - currentScrollTop - viewportHeight <= 48;
       }
       scrollHeight = getScrollHeight(parent);
+      let didScroll = false;
+      let anchorValid = false;
       if (atBottom && followTailRef.current) {
         const bottom = Math.max(0, scrollHeight - viewportHeight);
-        if (Math.abs(currentScrollTop - bottom) > 1) scrollTo(bottom);
+        if (Math.abs(currentScrollTop - bottom) > 1) didScroll = scrollTo(bottom);
       } else if (anchor) {
-        const parentTop = getParentTop();
-        const rows = node.querySelectorAll<HTMLElement>("[data-message-id]");
-        for (const row of rows) {
-          if (row.dataset.messageId === anchor.id) {
-            const rowViewportTop = row.getBoundingClientRect().top - parentTop;
-            const delta = hadPendingScroll
-              ? rowViewportTop + currentScrollTop - anchor.contentTop
-              : rowViewportTop - anchor.viewportTop;
-            if (Math.abs(delta) > 1) scrollTo(currentScrollTop + delta);
-            break;
+        const anchorRow = findAnchorElement(anchor.id, anchor.element);
+        if (anchorRow) {
+          anchorValid = true;
+          anchor.element = anchorRow;
+          const parentTop = getParentTop();
+          const rowViewportTop = anchorRow.getBoundingClientRect().top - parentTop;
+          const delta = hadPendingScroll
+            ? rowViewportTop + currentScrollTop - anchor.contentTop
+            : rowViewportTop - anchor.viewportTop;
+          if (Math.abs(delta) > 1) {
+            didScroll = scrollTo(currentScrollTop + delta);
+          } else if (!hadPendingScroll) {
+            anchor.viewportTop = rowViewportTop;
+            anchor.contentTop = rowViewportTop + currentScrollTop;
           }
         }
       }
-      capture();
+      if (didScroll || !anchorValid || (atBottom && followTailRef.current)) {
+        capture();
+      } else if (hadPendingScroll) {
+        scheduleCapture();
+      }
     };
 
     const handleScroll = () => {
@@ -136,7 +187,7 @@ export function useTranscriptScroll(content: unknown, followTail = true, layoutV
     };
 
     const handleResize = () => {
-      if (syncParent()) capture();
+      if (syncParent(true)) capture();
     };
 
     capture();
