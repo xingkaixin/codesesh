@@ -284,7 +284,7 @@ pub async fn run(
                 response.status().is_success(),
                 "Hub rejected pairing (HTTP {}): {}",
                 response.status(),
-                response.text().await?
+                response.text().await.unwrap_or_default()
             );
             let grant: PairingGrant = response.json().await?;
             if let Ok(identity) = std::fs::read_to_string(root.join("hub-identity")) {
@@ -416,6 +416,7 @@ pub async fn run(
     };
     let mut reported = None;
     let mut retry_seconds = 1u64;
+    let mut auth_retry_seconds = 60u64;
     let mut hub_caps = HubCapabilities::default();
     let mut batch_limit = 1usize;
     let mut shutdown = Box::pin(crate::ShutdownSignals::install()?.wait());
@@ -491,16 +492,24 @@ pub async fn run(
                     }
                     Ok(response) => {
                         let status = response.status();
-                        let reason = response.text().await?;
-                        eprintln!("Worker recovery pending: {reason}");
-                        log_warn(
-                            "worker.recovery.pending",
-                            serde_json::json!({"status":status.as_u16(),"error_code":error_code(&reason)}),
-                        );
-                        next_hello = Instant::now() + backoff(15);
-                        status == StatusCode::CONFLICT
-                            && serde_json::from_str::<serde_json::Value>(&reason)
-                                .is_ok_and(|body| body["error"] == "HUB_EPOCH_CHANGED")
+                        match response.text().await {
+                            Ok(reason) => {
+                                eprintln!("Worker recovery pending: {reason}");
+                                log_warn(
+                                    "worker.recovery.pending",
+                                    serde_json::json!({"status":status.as_u16(),"error_code":error_code(&reason)}),
+                                );
+                                next_hello = Instant::now() + backoff(15);
+                                status == StatusCode::CONFLICT
+                                    && serde_json::from_str::<serde_json::Value>(&reason)
+                                        .is_ok_and(|body| body["error"] == "HUB_EPOCH_CHANGED")
+                            }
+                            Err(_) => {
+                                request_failed("recover", Some(status));
+                                next_hello = Instant::now() + backoff(5);
+                                false
+                            }
+                        }
                     }
                     Err(_) => {
                         request_failed("recover", None);
@@ -521,7 +530,18 @@ pub async fn run(
                 .await;
             match result {
                 Ok(response) if response.status().is_success() => {
-                    let hello: HubHello = response.json().await?;
+                    let status = response.status();
+                    let hello: HubHello = match response.json().await {
+                        Ok(hello) => hello,
+                        Err(_) => {
+                            request_failed("hello", Some(status));
+                            link = link.unreachable();
+                            next_hello = Instant::now() + backoff(retry_seconds);
+                            retry_seconds = (retry_seconds * 2).min(60);
+                            continue;
+                        }
+                    };
+                    auth_retry_seconds = 60;
                     ensure!(
                         hello.hub_id == grant.hub_id,
                         "HUB_IDENTITY_CHANGED: stop and pair explicitly with the new Hub"
@@ -596,10 +616,26 @@ pub async fn run(
                         StatusCode::UNAUTHORIZED | StatusCode::CONFLICT
                     ) =>
                 {
-                    link = Link::Paused;
-                    next_hello = Instant::now() + retry_delay(&response, 60);
                     let status = response.status();
-                    let reason = response.text().await?;
+                    let delay = if status == StatusCode::UNAUTHORIZED {
+                        let d = retry_delay(&response, auth_retry_seconds);
+                        auth_retry_seconds = (auth_retry_seconds * 2).min(300);
+                        d
+                    } else {
+                        retry_delay(&response, 60)
+                    };
+                    let reason = match response.text().await {
+                        Ok(reason) => reason,
+                        Err(_) => {
+                            request_failed("hello", Some(status));
+                            link = link.unreachable();
+                            next_hello = Instant::now() + backoff(retry_seconds);
+                            retry_seconds = (retry_seconds * 2).min(60);
+                            continue;
+                        }
+                    };
+                    link = Link::Paused;
+                    next_hello = Instant::now() + delay;
                     collector.store.set_pause(Some(&reason))?;
                     eprintln!("Worker paused: {reason}");
                     log_warn(
@@ -653,7 +689,20 @@ pub async fn run(
             let result = request_builder.body(body).send().await;
             match result {
                 Ok(response) if response.status().is_success() => {
-                    let receipt: Receipt = response.json().await?;
+                    let status = response.status();
+                    let receipt: Receipt = match response.json().await {
+                        Ok(receipt) => receipt,
+                        Err(_) => {
+                            request_failed("upload", Some(status));
+                            if hub_caps.max_batch_uploads > 1 {
+                                batch_limit = (batch_limit / 2).max(1);
+                            }
+                            link = link.unreachable();
+                            next_hello = Instant::now() + backoff(retry_seconds);
+                            retry_seconds = (retry_seconds * 2).min(60);
+                            continue;
+                        }
+                    };
                     ensure!(
                         receipt.epoch == grant.epoch,
                         "Receipt belongs to a different Hub epoch; queue preserved"
@@ -687,15 +736,50 @@ pub async fn run(
                     if response.status() == StatusCode::CONFLICT
                         || response.status() == StatusCode::UNAUTHORIZED =>
                 {
-                    link = Link::Paused;
-                    next_hello = Instant::now() + retry_delay(&response, 60);
                     let status = response.status();
-                    let error = response.text().await?;
+                    let delay = if status == StatusCode::UNAUTHORIZED {
+                        let d = retry_delay(&response, auth_retry_seconds);
+                        auth_retry_seconds = (auth_retry_seconds * 2).min(300);
+                        d
+                    } else {
+                        retry_delay(&response, 60)
+                    };
+                    let error = match response.text().await {
+                        Ok(error) => error,
+                        Err(_) => {
+                            request_failed("upload", Some(status));
+                            if hub_caps.max_batch_uploads > 1 {
+                                batch_limit = (batch_limit / 2).max(1);
+                            }
+                            link = link.unreachable();
+                            next_hello = Instant::now() + backoff(retry_seconds);
+                            retry_seconds = (retry_seconds * 2).min(60);
+                            continue;
+                        }
+                    };
+                    let code = error_code(&error);
+                    if status == StatusCode::CONFLICT
+                        && matches!(
+                            code.as_str(),
+                            "HUB_EPOCH_CHANGED" | "UPLOAD_SEQUENCE_GAP" | "UPLOAD_STREAM_MISMATCH"
+                        )
+                    {
+                        link = link.unreachable();
+                        next_hello = Instant::now() + backoff(1);
+                        retry_seconds = 1;
+                        log_warn(
+                            "worker.upload.reconcile",
+                            serde_json::json!({"status":status.as_u16(),"error_code":code}),
+                        );
+                        continue;
+                    }
+                    link = Link::Paused;
+                    next_hello = Instant::now() + delay;
                     collector.store.set_pause(Some(&error))?;
                     eprintln!("Worker upload paused: {error}");
                     log_warn(
                         "worker.paused",
-                        serde_json::json!({"operation":"upload","status":status.as_u16(),"error_code":error_code(&error)}),
+                        serde_json::json!({"operation":"upload","status":status.as_u16(),"error_code":code}),
                     );
                 }
                 Ok(response) => {
@@ -824,4 +908,52 @@ fn backoff(seconds: u64) -> Duration {
     let random = uuid::Uuid::new_v4();
     let jitter = u16::from_le_bytes([random.as_bytes()[0], random.as_bytes()[1]]) as u64 % 1000;
     Duration::from_millis(seconds * 1000 + jitter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw_item(sequence: i64, payload_len: usize) -> PendingRawUpload {
+        let json = format!(
+            "{{\"type\":\"snapshot-chunk\",\"transfer_id\":\"00000000-0000-4000-8000-000000000001\",\"index\":{},\"data\":\"{}\"}}",
+            sequence,
+            "A".repeat(payload_len)
+        );
+        PendingRawUpload {
+            sequence,
+            payload_version: PAYLOAD_VERSION,
+            digest: "0".repeat(64),
+            operation_json: serde_json::value::RawValue::from_string(json).unwrap(),
+        }
+    }
+
+    #[test]
+    fn encode_upload_request_respects_legacy_and_batched_zstd_capabilities() {
+        let items = vec![raw_item(1, 2048), raw_item(2, 2048)];
+
+        // Legacy Hub: sends single uncompressed Upload JSON.
+        let (legacy_body, legacy_zstd, legacy_count) =
+            encode_upload_request("ep", "stream", &items[..1], HubCapabilities::default()).unwrap();
+        assert!(!legacy_zstd);
+        assert_eq!(legacy_count, 1);
+        let parsed: serde_json::Value = serde_json::from_slice(&legacy_body).unwrap();
+        assert_eq!(parsed["sequence"], 1);
+        assert!(parsed.get("uploads").is_none());
+
+        // Modern Hub: sends batched zstd-compressed UploadBatch JSON.
+        let modern = HubCapabilities {
+            max_batch_uploads: 64,
+            max_batch_bytes: DEFAULT_MAX_WIRE_BYTES,
+            supports_zstd: true,
+        };
+        let (batch_body, batch_zstd, batch_count) =
+            encode_upload_request("ep", "stream", &items, modern).unwrap();
+        assert!(batch_zstd);
+        assert_eq!(batch_count, 2);
+        assert!(batch_body.len() < 512);
+        let decompressed = zstd::stream::decode_all(batch_body.as_slice()).unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&decompressed).unwrap();
+        assert_eq!(parsed["uploads"].as_array().unwrap().len(), 2);
+    }
 }
