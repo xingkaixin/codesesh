@@ -127,7 +127,7 @@ fn migrate(
         }
         // A full table migration drops the indexes installed by this patch and resets derived flags.
         db.execute(
-            "DELETE FROM cache_meta WHERE key IN ('covering_read_indexes_v1','visible_sessions_index_v1','unmatched_pricing_meta_index_v1','unmatched_pricing_meta_v1','unmatched_pricing_meta_v1_cursor','message_locator_v1','unpriced_bucket_index_v1','model_usage_bucket_index_v1','pricing_flags_v1','pricing_flags_v1_cursor','source_fingerprints_v1')",
+            "DELETE FROM cache_meta WHERE key IN ('covering_read_indexes_v1','visible_sessions_index_v1','unmatched_pricing_meta_index_v1','unmatched_pricing_meta_v1','unmatched_pricing_meta_v1_cursor','message_locator_v1','unpriced_bucket_index_v1','model_usage_bucket_index_v1','message_tools_filter_index_v2','file_activity_kind_index_v2','pricing_flags_v1','pricing_flags_v1_cursor','source_fingerprints_v1')",
             [],
         )?;
         super::search_text::reset_index(db)?;
@@ -378,6 +378,14 @@ pub fn ensure_with_progress(
             (
                 "model_usage_bucket_index_v1",
                 "CREATE INDEX IF NOT EXISTS idx_session_usage_bucket_model ON session_usage_bucket(model,bucket_start,input_tokens,output_tokens,reasoning_tokens) WHERE model<>''",
+            ),
+            (
+                "message_tools_filter_index_v2",
+                "DROP INDEX IF EXISTS idx_message_tools_filter; CREATE INDEX IF NOT EXISTS idx_message_tools_filter ON message_tools(tool_name,source_node_id,agent_name,session_id);",
+            ),
+            (
+                "file_activity_kind_index_v2",
+                "DROP INDEX IF EXISTS idx_file_activity_kind; CREATE INDEX IF NOT EXISTS idx_file_activity_kind ON session_file_activity(kind,latest_time DESC,count DESC,path);",
             ),
             (
                 "pi_automated_messages_v1",
@@ -1033,5 +1041,103 @@ mod tests {
         );
         // Running ensure a second time is idempotent.
         ensure(&db, None).unwrap();
+    }
+
+    #[test]
+    fn upgrades_tool_filter_and_file_activity_kind_indexes_in_place() {
+        let db = Connection::open_in_memory().unwrap();
+        ensure(&db, None).unwrap();
+        db.execute_batch(
+            "DROP INDEX idx_message_tools_filter;
+             CREATE INDEX idx_message_tools_filter ON message_tools(tool_name, agent_name, session_id);
+             DROP INDEX idx_file_activity_kind;
+             CREATE INDEX idx_file_activity_kind ON session_file_activity(kind);
+             DELETE FROM cache_meta WHERE key IN ('message_tools_filter_index_v2','file_activity_kind_index_v2');",
+        )
+        .unwrap();
+
+        ensure(&db, None).unwrap();
+
+        let tools_sql: String = db
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_message_tools_filter'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(tools_sql.contains("source_node_id"), "{tools_sql}");
+        let kind_sql: String = db
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_file_activity_kind'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(kind_sql.contains("latest_time DESC"), "{kind_sql}");
+
+        let exists_plan: Vec<String> = db
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT s.session_id FROM sessions s \
+                 WHERE s.publication_id IS NULL \
+                   AND EXISTS (SELECT 1 FROM message_tools mt \
+                               WHERE mt.tool_name = ? AND mt.source_node_id = s.source_node_id \
+                                 AND mt.agent_name = s.agent_name AND mt.session_id = s.session_id) \
+                 ORDER BY s.activity_time DESC LIMIT 50",
+            )
+            .unwrap()
+            .query_map(["apply_patch"], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            exists_plan
+                .iter()
+                .any(|line| line.contains("COVERING INDEX idx_message_tools_filter")),
+            "{exists_plan:?}"
+        );
+
+        let kind_plan: Vec<String> = db
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT fa.path FROM session_file_activity fa \
+                 JOIN sessions s ON s.source_node_id=fa.source_node_id \
+                   AND s.agent_name=fa.agent_name AND s.session_id=fa.session_id \
+                   AND s.publication_id IS NULL \
+                 WHERE fa.kind = ? \
+                 ORDER BY fa.latest_time DESC, fa.count DESC, fa.path LIMIT 50",
+            )
+            .unwrap()
+            .query_map(["read"], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            kind_plan
+                .iter()
+                .any(|line| line.contains("idx_file_activity_kind")),
+            "{kind_plan:?}"
+        );
+        assert!(
+            !kind_plan.iter().any(|line| line.contains("TEMP B-TREE")),
+            "{kind_plan:?}"
+        );
+
+        let detail_plan: Vec<String> = db
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT project_identity_key,path,kind,count,latest_time \
+                 FROM session_file_activity \
+                 WHERE source_node_id=? AND agent_name=? AND session_id=? \
+                 ORDER BY +latest_time DESC,path",
+            )
+            .unwrap()
+            .query_map(["local", "codex", "s1"], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            detail_plan
+                .iter()
+                .any(|line| line.contains("sqlite_autoindex_session_file_activity_1")),
+            "{detail_plan:?}"
+        );
     }
 }

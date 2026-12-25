@@ -313,7 +313,8 @@ pub fn visit_detail_message_page_raw(
         emitted + start == end || (limit.is_some() && parts_bytes >= PAGE_PARTS_BYTES),
         "materialized message count is inconsistent"
     );
-    let mut query = connection.prepare_cached("SELECT project_identity_key,path,kind,count,latest_time FROM session_file_activity WHERE source_node_id=? AND agent_name=? AND session_id=? ORDER BY latest_time DESC,path")?;
+    // Unary `+` keeps SQLite on the session primary key instead of scanning idx_file_activity_agent_latest.
+    let mut query = connection.prepare_cached("SELECT project_identity_key,path,kind,count,latest_time FROM session_file_activity WHERE source_node_id=? AND agent_name=? AND session_id=? ORDER BY +latest_time DESC,path")?;
     let file_activity = query
         .query_map(
             params![
