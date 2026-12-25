@@ -148,7 +148,10 @@ function VirtualizedMessageList({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const scrollParentRef = useRef<ScrollParent | null>(null);
   const pendingMeasureFrameRef = useRef(0);
-  const pendingMinChangedIndexRef = useRef(Infinity);
+  const pendingHeightsRef = useRef<{
+    heightIndex: HeightIndex;
+    updates: Map<number, number>;
+  } | null>(null);
   const [localMeasurementVersion, setLocalMeasurementVersion] = useState(0);
   const [forcedItem, setForcedItem] = useState<{
     heightIndex: HeightIndex;
@@ -342,29 +345,59 @@ function VirtualizedMessageList({
     return () => {
       if (pendingMeasureFrameRef.current) cancelAnimationFrame(pendingMeasureFrameRef.current);
       pendingMeasureFrameRef.current = 0;
-      pendingMinChangedIndexRef.current = Infinity;
+      pendingHeightsRef.current = null;
     };
   }, []);
 
   const measureItem = useCallback(
     (index: number, height: number) => {
-      if (!heightIndex.setHeight(index, height)) return;
-      const message = messages[index];
-      if (message) measuredHeights.set(message.msg.id, height);
-      if (index < pendingMinChangedIndexRef.current) {
-        pendingMinChangedIndexRef.current = index;
+      if (!Number.isFinite(height) || height <= 0) return;
+      let pending = pendingHeightsRef.current;
+      if (!pending || pending.heightIndex !== heightIndex) {
+        pending = { heightIndex, updates: new Map() };
+        pendingHeightsRef.current = pending;
       }
-      // Every row mounting in one frame would otherwise commit its own render.
+      pending.updates.set(index, height);
+      // Buffer row measurements until the rAF flush so heightIndex never mutates
+      // mid-scroll before useTranscriptScroll captures the reading anchor.
       if (pendingMeasureFrameRef.current) return;
       pendingMeasureFrameRef.current = requestAnimationFrame(() => {
         pendingMeasureFrameRef.current = 0;
-        const minChangedIndex = pendingMinChangedIndexRef.current;
-        pendingMinChangedIndexRef.current = Infinity;
-        const currentViewport = viewportRef.current;
-        const localStart = Math.max(0, currentViewport.scrollTop - currentViewport.listTop);
+        const batch = pendingHeightsRef.current;
+        if (!batch || batch.heightIndex !== heightIndex || batch.updates.size === 0) return;
+        pendingHeightsRef.current = null;
+
+        let minShiftedIndex = Infinity;
+        for (const [idx, nextHeight] of batch.updates) {
+          if (Math.abs(heightIndex.heightAt(idx) - Math.ceil(nextHeight)) > 1) {
+            if (idx < minShiftedIndex) minShiftedIndex = idx;
+          }
+        }
+
+        const scrollParent = scrollParentRef.current;
+        const liveScrollTop = scrollParent
+          ? getScrollTop(scrollParent)
+          : viewportRef.current.scrollTop;
+        const localStart = Math.max(0, liveScrollTop - viewportRef.current.listTop);
         const firstVisibleIndex = heightIndex.firstEndAfter(localStart);
-        if (minChangedIndex <= firstVisibleIndex) {
-          const anchor = onCommitMeasurements();
+        const affectsViewportOrAbove = minShiftedIndex <= firstVisibleIndex;
+
+        let anchor: number | undefined;
+        if (affectsViewportOrAbove) {
+          anchor = onCommitMeasurements();
+        }
+
+        let anyChanged = false;
+        for (const [idx, nextHeight] of batch.updates) {
+          if (heightIndex.setHeight(idx, nextHeight)) {
+            anyChanged = true;
+            const message = messages[idx];
+            if (message) measuredHeights.set(message.msg.id, nextHeight);
+          }
+        }
+        if (!anyChanged) return;
+
+        if (affectsViewportOrAbove) {
           setMeasurementAnchor(anchor);
         } else {
           // Height changes strictly below the top visible row cannot shift the reading anchor.

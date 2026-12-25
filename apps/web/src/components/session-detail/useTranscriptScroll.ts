@@ -53,7 +53,7 @@ export function useTranscriptScroll(content: unknown, followTail = true, layoutV
       const parentTop = getParentTop();
       const rows = node.querySelectorAll<HTMLElement>("[data-message-id]");
       anchor = undefined;
-      if (rows.length > 6) {
+      if (rows.length > 20) {
         let lo = 0;
         let hi = rows.length - 1;
         let found: { row: HTMLElement; top: number } | null = null;
