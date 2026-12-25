@@ -62,6 +62,11 @@ pub fn head_from_connection(
         .optional()?)
 }
 
+pub(crate) struct SnapshotRefresh {
+    pub heads: Vec<Arc<SessionHead>>,
+    pub changed: Vec<Arc<SessionHead>>,
+}
+
 pub struct Cache {
     connection: Connection,
     snapshot_data_version: std::cell::Cell<Option<i64>>,
@@ -102,7 +107,7 @@ impl Cache {
         previous: &[Arc<SessionHead>],
         changed: &[SessionReference],
     ) -> Result<Vec<Arc<SessionHead>>> {
-        Ok(self.refresh_snapshot_delta(previous, changed, &[])?.0)
+        Ok(self.refresh_snapshot_delta(previous, changed, &[])?.heads)
     }
 
     pub(crate) fn refresh_snapshot_delta(
@@ -110,7 +115,7 @@ impl Cache {
         previous: &[Arc<SessionHead>],
         changed: &[SessionReference],
         removed: &[SessionReference],
-    ) -> Result<(Vec<Arc<SessionHead>>, Vec<Arc<SessionHead>>)> {
+    ) -> Result<SnapshotRefresh> {
         let pending_removed = std::mem::take(&mut *self.pending_removed.borrow_mut());
         let transaction = self.connection.unchecked_transaction()?;
         let version = transaction.pragma_query_value(None, "data_version", |row| row.get(0))?;
@@ -138,7 +143,10 @@ impl Cache {
                     .cloned()
                     .collect()
             };
-            return Ok((heads, changed_heads));
+            return Ok(SnapshotRefresh {
+                heads,
+                changed: changed_heads,
+            });
         }
 
         let unique_changed: Vec<&SessionReference> = if changed.len() <= 1 {
@@ -159,7 +167,10 @@ impl Cache {
 
         let dirty_count = unique_changed.len() + removed.len() + pending_removed.len();
         if dirty_count == 0 {
-            return Ok((previous.to_vec(), changed_heads));
+            return Ok(SnapshotRefresh {
+                heads: previous.to_vec(),
+                changed: changed_heads,
+            });
         }
         let dirty_set = (dirty_count > 4).then(|| {
             let mut set = std::collections::HashSet::with_capacity(dirty_count);
@@ -196,7 +207,10 @@ impl Cache {
             heads.push(Arc::clone(&changed_heads[insert_index]));
             insert_index += 1;
         }
-        Ok((heads, changed_heads))
+        Ok(SnapshotRefresh {
+            heads,
+            changed: changed_heads,
+        })
     }
 
     #[cfg(test)]

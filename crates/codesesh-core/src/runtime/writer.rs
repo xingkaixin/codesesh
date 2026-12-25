@@ -420,10 +420,9 @@ fn publish_changes(
         let current = snapshots.borrow();
         (current.revision, current.heads.clone())
     };
-    let (heads, changed) =
-        cache.refresh_snapshot_delta(previous_heads.as_ref(), references, &removed)?;
-    let heads = Arc::new(heads);
-    let changed = Arc::new(changed);
+    let refreshed = cache.refresh_snapshot_delta(previous_heads.as_ref(), references, &removed)?;
+    let heads = Arc::new(refreshed.heads);
+    let changed = Arc::new(refreshed.changed);
     let analytics_revision =
         crate::storage::analytics_revision_from_connection(cache.connection())?;
     let revision = previous_revision.wrapping_add(1);

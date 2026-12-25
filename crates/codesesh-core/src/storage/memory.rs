@@ -90,12 +90,13 @@ mod tests {
 
         let mut second = crate::storage::tests::source(dir.path(), "two");
         cache.publish(std::slice::from_mut(&mut second)).unwrap();
-        let (refreshed, changed) = cache
+        let refreshed = cache
             .refresh_snapshot_delta(&previous, &[second.head.reference.clone()], &[])
             .unwrap();
-        assert_eq!(refreshed.len(), 2);
-        assert_eq!(changed.len(), 1);
+        assert_eq!(refreshed.heads.len(), 2);
+        assert_eq!(refreshed.changed.len(), 1);
         let unchanged = refreshed
+            .heads
             .iter()
             .find(|head| head.reference == first.head.reference)
             .unwrap();
@@ -110,7 +111,9 @@ mod tests {
         cache.reclaim_connection.set(true);
         assert!(cache.release_index_memory().unwrap());
         assert!(cache.snapshot_data_version.get().is_none());
-        let (reloaded, _) = cache.refresh_snapshot_delta(&refreshed, &[], &[]).unwrap();
-        assert_eq!(reloaded.len(), 3);
+        let reloaded = cache
+            .refresh_snapshot_delta(&refreshed.heads, &[], &[])
+            .unwrap();
+        assert_eq!(reloaded.heads.len(), 3);
     }
 }
