@@ -621,61 +621,44 @@ pub fn execute_show(
     let Some(head) = cache.cache().head(&request.reference)? else {
         return Ok(None);
     };
-    let Some(detail) = cache.cache().detail(head)? else {
+    let Some(window) = codesesh_core::search::load_session_window(
+        cache.cache().connection(),
+        &request.reference,
+        &codesesh_core::search::SessionWindowRequest {
+            offset: request.offset,
+            limit: request.limit,
+            role: request.role.clone(),
+            include_tools: request.include_tools,
+        },
+    )?
+    else {
         return Ok(None);
     };
-    let total_messages = detail.messages.len();
-    let mut filtered = Vec::new();
-    for (index, message) in detail.messages.into_iter().enumerate() {
-        if let Some(expected_role) = &request.role
-            && &message.role != expected_role
-        {
-            continue;
-        }
-        let mut had_tools = false;
-        let parts: Vec<MessagePart> = message
-            .parts
-            .into_iter()
-            .filter(|part| {
-                if matches!(part, MessagePart::Tool { .. }) {
-                    had_tools = true;
-                    request.include_tools
-                } else {
-                    true
-                }
-            })
-            .map(sanitize_part)
-            .collect();
-        if !request.include_tools && had_tools && parts.is_empty() {
-            continue;
-        }
-        let cost = (message.cost_source.is_some() || message.cost.is_some_and(|c| c > 0.0))
-            .then_some(message.cost)
-            .flatten();
-        filtered.push(MessageView {
-            index,
-            id: message.id,
-            role: message.role,
-            time_created: message.time_created,
-            time_completed: message.time_completed,
-            model: message.model,
-            provider: message.provider,
-            tokens: message.tokens,
-            cost,
-            cost_source: message.cost_source,
-            parts,
-        });
-    }
-    let matched_messages = filtered.len();
-    let start = request.offset.min(matched_messages);
-    let end = request
-        .limit
-        .map_or(matched_messages, |limit| start.saturating_add(limit))
-        .min(matched_messages);
-    let has_more = end < matched_messages;
-    let messages = filtered.into_iter().skip(start).take(end - start).collect();
+    let messages = window
+        .messages
+        .into_iter()
+        .map(|entry| {
+            let message = entry.message;
+            let parts = message.parts.into_iter().map(sanitize_part).collect();
+            let cost = (message.cost_source.is_some() || message.cost.is_some_and(|c| c > 0.0))
+                .then_some(message.cost)
+                .flatten();
+            MessageView {
+                index: entry.index,
+                id: message.id,
+                role: message.role,
+                time_created: message.time_created,
+                time_completed: message.time_completed,
+                model: message.model,
+                provider: message.provider,
+                tokens: message.tokens,
+                cost,
+                cost_source: message.cost_source,
+                parts,
+            }
+        })
+        .collect();
 
-    let head = detail.head;
     let ref_str = format_session_reference(&head.reference);
     let cost = reported_cost(&head.stats);
     let tokens = TokenTotalsView::from(&head.stats);
@@ -693,17 +676,17 @@ pub fn execute_show(
         cost,
         cost_source: head.stats.cost_source,
         smart_tags: head.smart_tags,
-        detail_freshness: detail.detail_freshness,
-        file_activity: detail
+        detail_freshness: window.detail_freshness,
+        file_activity: window
             .file_activity
             .into_iter()
             .map(FileActivitySummaryView::from)
             .collect(),
-        total_messages,
-        matched_messages,
+        total_messages: window.total_messages,
+        matched_messages: window.matched_messages,
         offset: request.offset,
         limit: request.limit,
-        has_more,
+        has_more: window.has_more,
         messages,
     }))
 }
