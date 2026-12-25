@@ -109,16 +109,22 @@ impl PricingController {
                 return Ok(false);
             }
         }
-        let data = fetch_remote(url, timeout).await?;
+        let bytes = fetch_remote(url, timeout).await?;
         let controller = self.clone();
         tokio::task::spawn_blocking(move || {
+            let data: Value = serde_json::from_slice(&bytes)?;
+            let remote = super::registry::parse_models_dev(&data);
+            anyhow::ensure!(
+                !remote.is_empty(),
+                "No model prices in the downloaded catalog"
+            );
             let mut manager = controller
                 .inner
                 .manager
                 .write()
                 .map_err(|_| anyhow!("pricing lock poisoned"))?;
             anyhow::ensure!(
-                manager.stage_remote(&data),
+                manager.stage_prices(remote),
                 "No model prices in the downloaded catalog"
             );
             controller.publish(&mut manager)
