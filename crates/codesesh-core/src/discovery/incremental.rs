@@ -65,7 +65,14 @@ impl AgentSource {
             }
             "cursor" => vec![
                 runtime::WatchRoot::recursive(root.join("globalStorage/state.vscdb")),
-                runtime::WatchRoot::recursive(root.join("workspaceStorage")).with_sqlite_polling(),
+                runtime::WatchRoot::recursive(root.join("workspaceStorage"))
+                    .with_sqlite_polling()
+                    .with_max_depth(2),
+            ],
+            "gemini-cli" => vec![
+                runtime::WatchRoot::recursive(root.clone())
+                    .with_max_depth(4)
+                    .with_nested_dir("chats"),
             ],
             "droid" => vec![
                 runtime::WatchRoot::recursive(root.clone()),
@@ -312,6 +319,9 @@ pub struct AgentScanner {
         HashMap<crate::model::SessionReference, (crate::model::ProjectIdentity, Option<String>)>,
     durable_references: HashSet<crate::model::SessionReference>,
     initialized: bool,
+    identities_verified: bool,
+    #[cfg(test)]
+    restore_count: usize,
     retry_live_inventory: bool,
     history_complete: bool,
     backfill: Option<Backfill>,
@@ -350,6 +360,9 @@ impl AgentScanner {
             previous_identities: HashMap::new(),
             durable_references: HashSet::new(),
             initialized: false,
+            identities_verified: false,
+            #[cfg(test)]
+            restore_count: 0,
             retry_live_inventory: false,
             history_complete: false,
             backfill: None,
@@ -527,6 +540,20 @@ impl AgentScanner {
                 }
             }
         }
+        if !delta.upserts.is_empty()
+            && self.previous_identities.is_empty()
+            && !self.baseline.is_empty()
+            && self.cache_path.is_file()
+        {
+            let upsert_refs: Vec<_> = delta
+                .upserts
+                .iter()
+                .map(|session| &session.head.reference)
+                .filter(|reference| self.baseline.contains_key(*reference))
+                .cloned()
+                .collect();
+            self.load_previous_identities_for_references(&upsert_refs)?;
+        }
         let projection_workers = if delta.upserts.len() < 2 {
             1
         } else {
@@ -613,6 +640,21 @@ impl AgentScanner {
                     }
                 }
                 let paths: Vec<_> = affected_paths.into_iter().collect();
+                if self.previous.is_empty() && !self.baseline.is_empty() {
+                    let path_set: HashSet<&std::path::Path> =
+                        paths.iter().map(PathBuf::as_path).collect();
+                    let grok_refs: Vec<_> = self
+                        .baseline
+                        .iter()
+                        .filter(|(_, (_, source))| {
+                            source
+                                .as_deref()
+                                .is_some_and(|path| path_set.contains(path))
+                        })
+                        .map(|(reference, _)| reference.clone())
+                        .collect();
+                    self.load_previous_for_references(&grok_refs)?;
+                }
                 let (reparsed, extra_dependencies) = capture_dependencies(|| {
                     agents::grok::scan_changed(
                         &self.source.scan_path,
@@ -716,11 +758,14 @@ impl AgentScanner {
         if complete {
             self.history_complete = true;
         }
-        if page_mode && complete && self.cache_path.is_file() {
-            // Release headers interleaved with parsed bodies; the next refresh reloads durable metadata.
+        if complete && self.cache_path.is_file() {
+            // Release full SessionHead copies after every completed commit while keeping the
+            // lightweight baseline map so live edits point-load only affected rows without
+            // re-running full restore() or permanently pinning SessionHeads in memory.
             self.previous = Vec::new();
-            self.baseline = HashMap::new();
             self.previous_identities.clear();
+            self.previous_identities.shrink_to_fit();
+            self.identities_verified = true;
         }
         if let Some(checkpoint) = &mut next_checkpoint {
             checkpoint["sourceNodeId"] = self.source_node_id.clone().into();
@@ -934,7 +979,7 @@ impl AgentScanner {
         Ok((delta, checkpoint, complete))
     }
     fn all_previous_identities_current(&self) -> bool {
-        self.previous.iter().all(record_identity_current)
+        self.identities_verified || self.previous.iter().all(record_identity_current)
     }
     fn update_persisted_database_stamp(&mut self, stamp: Option<String>) {
         if self.persisted_database_stamp != stamp {
@@ -1118,10 +1163,14 @@ impl AgentScanner {
                     .filter_map(|item| item.path.as_ref())
                     .collect();
                 delta.removed.extend(
-                    self.previous
+                    self.baseline
                         .iter()
-                        .filter(|record| !present.contains(&record.source))
-                        .map(|record| record.head.reference.clone()),
+                        .filter(|(_, (_, source))| {
+                            source
+                                .as_ref()
+                                .is_some_and(|source| !present.contains(source))
+                        })
+                        .map(|(reference, _)| reference.clone()),
                 );
                 Ok(delta)
             }
@@ -1389,62 +1438,125 @@ impl AgentScanner {
         let mut changed = Vec::new();
         let mut bytes = 0_u64;
         let mut consumed = 0;
-        let mut by_source: HashMap<_, Vec<_>> = HashMap::new();
-        for record in &self.previous {
-            by_source.entry(&record.source).or_default().push(record);
-        }
-        let mut by_key: HashMap<_, Vec<_>> = HashMap::new();
-        if selected.iter().any(|item| item.path.is_none()) {
-            for record in &self.previous {
-                let mut reference = &record.head.reference;
-                if self.source.agent != "deepchat" {
-                    let mut seen = HashSet::new();
-                    while seen.insert(reference) {
-                        let Some((Some(parent), _)) = self.baseline.get(reference) else {
-                            break;
-                        };
-                        if !self.baseline.contains_key(parent) {
-                            break;
-                        }
-                        reference = parent;
-                    }
+        let use_baseline_only =
+            self.previous.is_empty() && !self.baseline.is_empty() && self.identities_verified;
+        if use_baseline_only {
+            let mut by_source: HashMap<&std::path::Path, Vec<&crate::model::SessionReference>> =
+                HashMap::new();
+            for (reference, (_, source)) in &self.baseline {
+                if let Some(source) = source {
+                    by_source
+                        .entry(source.as_path())
+                        .or_default()
+                        .push(reference);
                 }
-                by_key
-                    .entry(&reference.session_id)
-                    .or_default()
-                    .push(record);
             }
-        }
-        for item in selected {
-            let records = match &item.path {
-                Some(path) => by_source.get(path),
-                None => by_key.get(&item.key),
-            };
-            let current = (records.is_some() || self.fingerprints.is_empty_source(&item.key))
-                && self.fingerprints.file(&item.key) == Some(item.fingerprint.as_str())
-                && records
-                    .into_iter()
-                    .flatten()
-                    .all(|record| record_identity_current(record));
-            if current {
-                reused.extend(
-                    records
+            let mut by_key: HashMap<&str, Vec<&crate::model::SessionReference>> = HashMap::new();
+            if selected.iter().any(|item| item.path.is_none()) {
+                for reference in self.baseline.keys() {
+                    let mut root_ref = reference;
+                    if self.source.agent != "deepchat" {
+                        let mut seen = HashSet::new();
+                        while seen.insert(root_ref) {
+                            let Some((Some(parent), _)) = self.baseline.get(root_ref) else {
+                                break;
+                            };
+                            if !self.baseline.contains_key(parent) {
+                                break;
+                            }
+                            root_ref = parent;
+                        }
+                    }
+                    by_key
+                        .entry(root_ref.session_id.as_str())
+                        .or_default()
+                        .push(reference);
+                }
+            }
+            for item in selected {
+                let refs = match &item.path {
+                    Some(path) => by_source.get(path.as_path()),
+                    None => by_key.get(item.key.as_str()),
+                };
+                let current = (refs.is_some() || self.fingerprints.is_empty_source(&item.key))
+                    && self.fingerprints.file(&item.key) == Some(item.fingerprint.as_str());
+                if current {
+                    reused.extend(
+                        refs.into_iter()
+                            .flatten()
+                            .map(|reference| (*reference).clone()),
+                    );
+                } else {
+                    if limit_changes
+                        && !changed.is_empty()
+                        && (changed.len() >= BATCH_SIZE
+                            || bytes.saturating_add(item.bytes) > 16 * 1024 * 1024)
+                    {
+                        break;
+                    }
+                    bytes = bytes.saturating_add(item.bytes);
+                    changed.push(item.clone());
+                }
+                consumed += 1;
+            }
+        } else {
+            let mut by_source: HashMap<_, Vec<_>> = HashMap::new();
+            for record in &self.previous {
+                by_source.entry(&record.source).or_default().push(record);
+            }
+            let mut by_key: HashMap<_, Vec<_>> = HashMap::new();
+            if selected.iter().any(|item| item.path.is_none()) {
+                for record in &self.previous {
+                    let mut reference = &record.head.reference;
+                    if self.source.agent != "deepchat" {
+                        let mut seen = HashSet::new();
+                        while seen.insert(reference) {
+                            let Some((Some(parent), _)) = self.baseline.get(reference) else {
+                                break;
+                            };
+                            if !self.baseline.contains_key(parent) {
+                                break;
+                            }
+                            reference = parent;
+                        }
+                    }
+                    by_key
+                        .entry(&reference.session_id)
+                        .or_default()
+                        .push(record);
+                }
+            }
+            for item in selected {
+                let records = match &item.path {
+                    Some(path) => by_source.get(path),
+                    None => by_key.get(&item.key),
+                };
+                let current = (records.is_some() || self.fingerprints.is_empty_source(&item.key))
+                    && self.fingerprints.file(&item.key) == Some(item.fingerprint.as_str())
+                    && records
                         .into_iter()
                         .flatten()
-                        .map(|record| record.head.reference.clone()),
-                );
-            } else {
-                if limit_changes
-                    && !changed.is_empty()
-                    && (changed.len() >= BATCH_SIZE
-                        || bytes.saturating_add(item.bytes) > 16 * 1024 * 1024)
-                {
-                    break;
+                        .all(|record| record_identity_current(record));
+                if current {
+                    reused.extend(
+                        records
+                            .into_iter()
+                            .flatten()
+                            .map(|record| record.head.reference.clone()),
+                    );
+                } else {
+                    if limit_changes
+                        && !changed.is_empty()
+                        && (changed.len() >= BATCH_SIZE
+                            || bytes.saturating_add(item.bytes) > 16 * 1024 * 1024)
+                    {
+                        break;
+                    }
+                    bytes = bytes.saturating_add(item.bytes);
+                    changed.push(item.clone());
                 }
-                bytes = bytes.saturating_add(item.bytes);
-                changed.push(item.clone());
+                consumed += 1;
             }
-            consumed += 1;
         }
         if self.source.is_database_source() {
             let available = has_sources(&self.source)?;
@@ -1452,6 +1564,9 @@ impl AgentScanner {
             if !available {
                 return Ok((ScanDelta::default(), reused, consumed));
             }
+        }
+        if !changed.is_empty() && use_baseline_only {
+            self.load_previous_for_items(&changed)?;
         }
         let delta = self.read_selected(&changed)?;
         if self.source.is_database_source() && self.source_available == Some(false) {
@@ -1563,11 +1678,171 @@ impl AgentScanner {
             ..Default::default()
         })
     }
+    fn load_previous_for_items(&mut self, items: &[Item]) -> Result<()> {
+        if self.source.is_database_source() || !self.cache_path.is_file() {
+            return Ok(());
+        }
+        let changed_paths: HashSet<&std::path::Path> = items
+            .iter()
+            .filter_map(|item| item.path.as_deref())
+            .collect();
+        if changed_paths.is_empty() {
+            return Ok(());
+        }
+        let mut refs: HashSet<crate::model::SessionReference> = HashSet::new();
+        let mut related_ids: HashSet<String> = HashSet::new();
+        for (reference, (parent, source)) in &self.baseline {
+            if source
+                .as_deref()
+                .is_some_and(|path| changed_paths.contains(path))
+            {
+                refs.insert(reference.clone());
+                related_ids.insert(reference.session_id.clone());
+                if let Some(parent) = parent {
+                    related_ids.insert(parent.session_id.clone());
+                }
+            }
+        }
+        if matches!(
+            self.source.agent.as_str(),
+            "claudecode" | "qoder" | "qoder-cn" | "codex"
+        ) && !related_ids.is_empty()
+        {
+            for (reference, (parent, _)) in &self.baseline {
+                if related_ids.contains(&reference.session_id)
+                    || parent
+                        .as_ref()
+                        .is_some_and(|p| related_ids.contains(&p.session_id))
+                {
+                    refs.insert(reference.clone());
+                }
+            }
+        }
+        let refs: Vec<_> = refs.into_iter().collect();
+        self.load_previous_for_references(&refs)
+    }
+
+    fn load_previous_for_references(
+        &mut self,
+        references: &[crate::model::SessionReference],
+    ) -> Result<()> {
+        if references.is_empty() || !self.cache_path.is_file() {
+            return Ok(());
+        }
+        if self.worker {
+            let needed: HashSet<&crate::model::SessionReference> = references.iter().collect();
+            let baseline = crate::sync::WorkerStore::open_read_only(&self.cache_path)?
+                .baseline(&self.source.agent)?;
+            for record in baseline.sessions {
+                if needed.contains(&record.head.reference) {
+                    self.previous_identities.insert(
+                        record.head.reference.clone(),
+                        (
+                            record.head.project_identity.clone(),
+                            record.head.project_identity_input_signature.clone(),
+                        ),
+                    );
+                    self.previous.push(record);
+                }
+            }
+            return Ok(());
+        }
+        let cache = Cache::open_read_only(&self.cache_path)?;
+        for reference in references {
+            let Some((_, Some(source))) = self.baseline.get(reference) else {
+                continue;
+            };
+            let lookup = crate::model::SessionReference {
+                source_node_id: self.source_node_id.clone(),
+                agent_name: reference.agent_name.clone(),
+                session_id: reference.session_id.clone(),
+            };
+            let Some(mut head) = cache.head(&lookup)? else {
+                continue;
+            };
+            let attachments = if head.reference.agent_name == "dsh" {
+                cache
+                    .detail(head.clone())?
+                    .map(|detail| {
+                        agents::dsh::AttachmentReferences::from_messages(&detail.messages)
+                    })
+                    .unwrap_or_default()
+            } else {
+                Default::default()
+            };
+            head.set_source_node(crate::model::LOCAL_SOURCE_NODE_ID);
+            self.previous_identities.insert(
+                head.reference.clone(),
+                (
+                    head.project_identity.clone(),
+                    head.project_identity_input_signature.clone(),
+                ),
+            );
+            self.previous.push(SessionRecord {
+                head,
+                source: source.clone(),
+                attachments,
+            });
+        }
+        Ok(())
+    }
+
+    fn load_previous_identities_for_references(
+        &mut self,
+        references: &[crate::model::SessionReference],
+    ) -> Result<()> {
+        if references.is_empty() || !self.cache_path.is_file() {
+            return Ok(());
+        }
+        if self.worker {
+            let needed: HashSet<&crate::model::SessionReference> = references.iter().collect();
+            let baseline = crate::sync::WorkerStore::open_read_only(&self.cache_path)?
+                .baseline(&self.source.agent)?;
+            for record in baseline.sessions {
+                if needed.contains(&record.head.reference) {
+                    self.previous_identities.insert(
+                        record.head.reference.clone(),
+                        (
+                            record.head.project_identity.clone(),
+                            record.head.project_identity_input_signature.clone(),
+                        ),
+                    );
+                }
+            }
+            return Ok(());
+        }
+        let cache = Cache::open_read_only(&self.cache_path)?;
+        for reference in references {
+            let lookup = crate::model::SessionReference {
+                source_node_id: self.source_node_id.clone(),
+                agent_name: reference.agent_name.clone(),
+                session_id: reference.session_id.clone(),
+            };
+            let Some(mut head) = cache.head(&lookup)? else {
+                continue;
+            };
+            head.set_source_node(crate::model::LOCAL_SOURCE_NODE_ID);
+            self.previous_identities.insert(
+                head.reference.clone(),
+                (
+                    head.project_identity.clone(),
+                    head.project_identity_input_signature.clone(),
+                ),
+            );
+        }
+        Ok(())
+    }
+
     fn restore(&mut self) -> Result<()> {
+        #[cfg(test)]
+        {
+            self.restore_count += 1;
+        }
         self.previous.clear();
         self.previous_identities.clear();
         self.durable_references.clear();
         self.baseline.clear();
+        self.identities_verified = false;
         self.fingerprints.discard_and_mark_reset();
         self.persisted_database_stamp = None;
         self.backfill_database_stamp = None;
@@ -1643,9 +1918,33 @@ impl AgentScanner {
             self.backfill_database_stamp = None;
         }
 
-        for (mut head, source, has_cost_inputs) in
-            cache.source_agent_restore_rows(&self.source_node_id, &self.source.agent)?
-        {
+        let restore_rows: Vec<(crate::model::SessionHead, Option<String>, bool)> =
+            if pricing_changed {
+                cache.source_agent_restore_rows(&self.source_node_id, &self.source.agent)?
+            } else {
+                // Skip meta_json overflow pages / json_extract when pricing has not changed.
+                let heads =
+                    cache.source_agent_snapshot(&self.source_node_id, &self.source.agent)?;
+                let mut query = cache.connection().prepare(
+                    "SELECT session_id, source_path FROM sessions \
+                     WHERE publication_id IS NULL AND source_node_id=? AND agent_name=? \
+                       AND source_path IS NOT NULL",
+                )?;
+                let mut source_paths: HashMap<String, String> = query
+                    .query_map([&self.source_node_id, &self.source.agent], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                heads
+                    .into_iter()
+                    .map(|head| {
+                        let source = source_paths.remove(&head.reference.session_id);
+                        (head, source, false)
+                    })
+                    .collect()
+            };
+
+        for (mut head, source, has_cost_inputs) in restore_rows {
             let attachments = if head.reference.agent_name == "dsh" {
                 cache
                     .detail(head.clone())?
@@ -1748,9 +2047,9 @@ impl AgentScanner {
     fn full(&self) -> Result<ScanDelta> {
         let cached_sources = agents::jsonl::CachedSources {
             paths: self
-                .previous
-                .iter()
-                .map(|record| record.source.as_path())
+                .baseline
+                .values()
+                .filter_map(|(_, source)| source.as_deref())
                 .collect(),
             damaged: None,
         };
@@ -1915,14 +2214,13 @@ impl AgentScanner {
             .map(|(id, _)| id.clone())
             .collect();
         let mut removed: Vec<_> = self
-            .previous
-            .iter()
-            .filter(|session| {
-                eligible
-                    .is_none_or(|eligible| eligible.contains(&session.head.reference.session_id))
-                    && !current.contains_key(&session.head.reference.session_id)
+            .baseline
+            .keys()
+            .filter(|reference| {
+                eligible.is_none_or(|eligible| eligible.contains(&reference.session_id))
+                    && !current.contains_key(&reference.session_id)
             })
-            .map(|session| session.head.reference.clone())
+            .cloned()
             .collect();
         let upserts = if changed.is_empty() {
             Vec::new()
@@ -1944,13 +2242,12 @@ impl AgentScanner {
             .map(|session| session.head.reference.clone())
             .collect();
         removed.extend(
-            self.previous
-                .iter()
-                .filter(|session| {
-                    changed.contains(&session.head.reference.session_id)
-                        && !retained.contains(&session.head.reference)
+            self.baseline
+                .keys()
+                .filter(|reference| {
+                    changed.contains(&reference.session_id) && !retained.contains(*reference)
                 })
-                .map(|session| session.head.reference.clone()),
+                .cloned(),
         );
         for id in &changed {
             if upserts
@@ -2030,5 +2327,125 @@ fn selected_delta(
         upserts,
         removed,
         complete: false,
+    }
+}
+
+#[cfg(test)]
+mod restore_memory_tests {
+    use super::*;
+
+    #[test]
+    fn live_edit_after_backfill_does_not_rerun_restore_or_pin_session_heads() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("claude");
+        let project = root.join("projects/-work-mem");
+        std::fs::create_dir_all(&project).unwrap();
+        let write_claude = |id: &str, text: &str| {
+            let path = project.join(format!("{id}.jsonl"));
+            std::fs::write(
+                &path,
+                format!(
+                    "{}\n",
+                    serde_json::json!({
+                        "type": "user",
+                        "uuid": format!("{id}-u1"),
+                        "timestamp": "2026-10-01T00:00:00.000Z",
+                        "cwd": "/work/mem",
+                        "sessionId": id,
+                        "message": { "role": "user", "content": text }
+                    })
+                ),
+            )
+            .unwrap();
+            path
+        };
+
+        let mut paths = Vec::new();
+        for i in 0..10 {
+            paths.push(write_claude(
+                &format!("sess-{i:02}"),
+                &format!("prompt {i}"),
+            ));
+        }
+        let source = AgentSource {
+            antigravity_profiles: None,
+            agent: "claudecode".into(),
+            data_root: root,
+            scan_path: project.parent().unwrap().to_path_buf(),
+        };
+        let db = temp.path().join("cache.db");
+        let pricing = Arc::new(Pricing::bundled());
+        let mut cache = Cache::open(Some(&db)).unwrap();
+        let mut scanner = AgentScanner::new(source.clone(), db.clone(), pricing);
+
+        let mut initial = scanner.refresh(None).unwrap();
+        assert!(initial.complete);
+        assert_eq!(initial.sessions.len(), 10);
+        assert_eq!(scanner.restore_count, 1);
+        assert!(
+            scanner.previous.is_empty(),
+            "startup backfill must release SessionHeads after completion"
+        );
+        assert!(scanner.previous_identities.is_empty());
+        assert_eq!(scanner.baseline.len(), 10);
+        cache
+            .apply_checkpoint(
+                &mut initial.sessions,
+                &initial.removed,
+                "claudecode",
+                &initial.checkpoint,
+                initial.complete,
+            )
+            .unwrap();
+        initial.on_reject.take();
+
+        // Live targeted edit must NOT call restore() again and must NOT retain SessionHeads.
+        write_claude("sess-00", "updated prompt 0");
+        let mut live = scanner.refresh(Some(&paths[..1])).unwrap();
+        assert!(live.complete);
+        assert_eq!(live.sessions.len(), 1);
+        assert_eq!(live.sessions[0].head.title, "updated prompt 0");
+        assert!(live.removed.is_empty());
+        assert_eq!(
+            scanner.restore_count, 1,
+            "targeted live edit must not trigger a second full restore()"
+        );
+        assert!(
+            scanner.previous.is_empty(),
+            "targeted live edit must not permanently retain SessionHeads"
+        );
+        assert!(scanner.previous_identities.is_empty());
+        cache
+            .apply_checkpoint(
+                &mut live.sessions,
+                &live.removed,
+                "claudecode",
+                &live.checkpoint,
+                live.complete,
+            )
+            .unwrap();
+        live.on_reject.take();
+
+        // Live deletion also works without full restore() or SessionHead retention.
+        std::fs::remove_file(&paths[1]).unwrap();
+        let mut deleted = scanner.refresh(Some(&paths[1..2])).unwrap();
+        assert!(deleted.complete);
+        assert!(deleted.sessions.is_empty());
+        assert_eq!(deleted.removed.len(), 1);
+        assert_eq!(deleted.removed[0].session_id, "sess-01");
+        assert_eq!(scanner.restore_count, 1);
+        assert!(scanner.previous.is_empty());
+        assert_eq!(scanner.baseline.len(), 9);
+        cache
+            .apply_checkpoint(
+                &mut deleted.sessions,
+                &deleted.removed,
+                "claudecode",
+                &deleted.checkpoint,
+                deleted.complete,
+            )
+            .unwrap();
+        deleted.on_reject.take();
+        assert_eq!(cache.snapshot().unwrap().len(), 9);
     }
 }

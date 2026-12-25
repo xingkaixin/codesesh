@@ -3,10 +3,7 @@ use anyhow::{Context, Result};
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
@@ -37,6 +34,8 @@ pub struct WatchRoot {
     pub path: PathBuf,
     pub recursive: bool,
     pub(crate) poll_sqlite: bool,
+    pub(crate) max_depth: Option<usize>,
+    pub(crate) nested_dir: Option<&'static str>,
 }
 
 impl WatchRoot {
@@ -45,6 +44,8 @@ impl WatchRoot {
             path,
             recursive: true,
             poll_sqlite: false,
+            max_depth: None,
+            nested_dir: None,
         }
     }
 
@@ -53,12 +54,67 @@ impl WatchRoot {
             path,
             recursive: false,
             poll_sqlite: false,
+            max_depth: Some(1),
+            nested_dir: None,
         }
     }
 
     pub(crate) fn with_sqlite_polling(mut self) -> Self {
         self.poll_sqlite = true;
         self
+    }
+
+    pub(crate) fn with_max_depth(mut self, depth: usize) -> Self {
+        self.max_depth = Some(depth);
+        self
+    }
+
+    pub(crate) fn with_nested_dir(mut self, name: &'static str) -> Self {
+        self.nested_dir = Some(name);
+        self
+    }
+
+    pub(crate) fn effective_max_depth(&self) -> usize {
+        if !self.recursive {
+            1
+        } else {
+            self.max_depth.unwrap_or(usize::MAX)
+        }
+    }
+
+    fn matches_suffix(&self, suffix: &Path) -> bool {
+        let depth = suffix.components().count();
+        if depth > self.effective_max_depth() {
+            return false;
+        }
+        if let Some(allowed) = self.nested_dir
+            && depth >= 3
+        {
+            return suffix
+                .components()
+                .nth(1)
+                .is_some_and(|component| component.as_os_str() == allowed);
+        }
+        true
+    }
+
+    fn matches_dir_suffix(&self, suffix: &Path) -> bool {
+        let depth = suffix.components().count();
+        if depth == 0 {
+            return true;
+        }
+        if depth >= self.effective_max_depth() {
+            return false;
+        }
+        if let Some(allowed) = self.nested_dir
+            && depth >= 2
+        {
+            return suffix
+                .components()
+                .nth(1)
+                .is_some_and(|component| component.as_os_str() == allowed);
+        }
+        true
     }
 }
 
@@ -158,6 +214,40 @@ impl NormalizedWatchRoot {
                         .strip_prefix(&self.literal)
                         .is_ok_and(|suffix| suffix.components().count() <= 1)))
     }
+
+    #[cfg(target_os = "macos")]
+    fn matches_content_path(&self, normalized: &Path) -> bool {
+        if ["-wal", "-journal"].iter().any(|suffix| {
+            normalized.as_os_str()
+                == format!("{}{suffix}", self.canonical.to_string_lossy()).as_str()
+        }) {
+            return true;
+        }
+        normalized
+            .strip_prefix(&self.canonical)
+            .is_ok_and(|suffix| self.root.matches_suffix(suffix))
+    }
+}
+
+#[derive(Default)]
+struct PendingReset {
+    all: bool,
+    roots: std::collections::BTreeSet<PathBuf>,
+}
+
+impl PendingReset {
+    fn is_empty(&self) -> bool {
+        !self.all && self.roots.is_empty()
+    }
+
+    fn merge(&mut self, other: Self) {
+        if other.all {
+            self.all = true;
+            self.roots.clear();
+        } else if !self.all {
+            self.roots.extend(other.roots);
+        }
+    }
 }
 
 fn normalize_watch_roots(roots: Vec<WatchRoot>) -> Vec<NormalizedWatchRoot> {
@@ -183,7 +273,7 @@ pub fn watch_paths(
     let shared_sources = Arc::new(std::sync::Mutex::new(Arc::new(initial_sources)));
     let handler_sources = shared_sources.clone();
     let (reconcile, mut changes) = watch::channel(0_u64);
-    let reset_watches = Arc::new(AtomicBool::new(false));
+    let reset_watches = Arc::new(std::sync::Mutex::new(PendingReset::default()));
     let reset_requested = reset_watches.clone();
     #[cfg(target_os = "macos")]
     let touched = handle.touched;
@@ -208,6 +298,10 @@ pub fn watch_paths(
                 .iter()
                 .map(|path| normalize_watch_path(path))
                 .collect();
+            let current = handler_sources
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
             #[cfg(target_os = "macos")]
             if !from_poll
                 && !normalized_paths.is_empty()
@@ -217,15 +311,20 @@ pub fn watch_paths(
                 )
                 && let Ok(mut touched) = touched_by_events.lock()
             {
-                // Native FSEvents wake cold files so subsequent open-handle appends enter fast polling.
-                touched.extend(normalized_paths.iter().cloned());
+                // Native FSEvents wake cold files inside watched depth bounds so subsequent
+                // open-handle appends enter fast polling without retaining out-of-scope caches.
+                for path in &normalized_paths {
+                    if current
+                        .iter()
+                        .flatten()
+                        .any(|entry| entry.matches_content_path(path))
+                    {
+                        touched.insert(path.clone());
+                    }
+                }
             }
             #[cfg(not(target_os = "macos"))]
             let _ = from_poll;
-            let current = handler_sources
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
             let literal_paths = (!is_data_or_metadata_modify(event.kind)).then(|| {
                 non_shm
                     .iter()
@@ -233,11 +332,15 @@ pub fn watch_paths(
                     .collect::<Vec<_>>()
             });
             let literal_slice = literal_paths.as_deref().unwrap_or(&[]);
-            let reset = needs_watch_reset(&current, &event, &normalized_paths, literal_slice);
-            if reset {
-                reset_requested.store(true, Ordering::Release);
+            let reset = affected_reset_roots(&current, &event, &normalized_paths, literal_slice);
+            let has_reset = !reset.is_empty();
+            if has_reset {
+                reset_requested
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .merge(reset);
             }
-            if reset || needs_reconcile(&current, &event, &normalized_paths, literal_slice) {
+            if has_reset || needs_reconcile(&current, &event, &normalized_paths, literal_slice) {
                 reconcile.send_modify(|revision| *revision = revision.wrapping_add(1));
             }
             dispatch_normalized(
@@ -264,30 +367,94 @@ pub fn watch_paths(
     let mut watched = std::collections::BTreeMap::new();
     let _ = reconcile_watches(&mut watcher, &initial_roots, &mut watched, true)?;
     let registration = started.elapsed();
-    let started = Instant::now();
+    #[cfg(target_os = "macos")]
+    let registered_at = std::time::SystemTime::now();
     #[cfg(target_os = "macos")]
     let mut poll_roots = required_watch_targets(&initial_roots);
     #[cfg(target_os = "macos")]
-    let mut observed = ObservedState::from_snapshot(
-        metadata_snapshot(&poll_roots),
-        &poll_scope,
-        &std::collections::HashMap::new(),
-        std::iter::empty(),
-        None,
-    );
+    let mut observed = ObservedState::default();
     #[cfg(target_os = "macos")]
     let mut ticks = 0_u32;
     #[cfg(target_os = "macos")]
     let mut force_full_poll = false;
     #[cfg(target_os = "macos")]
+    let mut dirty_poll_roots = std::collections::BTreeSet::<PathBuf>::new();
+    #[cfg(target_os = "macos")]
     let mut reconcile_pending = false;
-    let snapshot = started.elapsed();
+    // Initial macOS metadata_snapshot runs asynchronously inside the spawned task so startup
+    // (HTTP bind / Worker connect) is never blocked by walking large source trees.
+    let snapshot = Duration::ZERO;
     let mut polling = tokio::time::interval_at(
         tokio::time::Instant::now() + std::time::Duration::from_secs(2),
         std::time::Duration::from_secs(2),
     );
     polling.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     tokio::spawn(async move {
+        #[cfg(target_os = "macos")]
+        {
+            let initial_paths = poll_roots.clone();
+            let initial_scope = poll_scope.clone();
+            let initial_touched = touched
+                .lock()
+                .map(|mut touched| std::mem::take(&mut *touched))
+                .unwrap_or_default();
+            let mut snapshot_task = tokio::task::spawn_blocking(move || {
+                let current = metadata_snapshot(&initial_paths);
+                let post_register: Vec<PathBuf> = current
+                    .iter()
+                    .filter(|(_, stamp)| {
+                        !stamp.is_dir && stamp.modified.is_some_and(|m| m >= registered_at)
+                    })
+                    .map(|(path, _)| path.clone())
+                    .collect();
+                let mut discovered = Vec::new();
+                let state = ObservedState::from_snapshot(
+                    current,
+                    &initial_scope,
+                    &std::collections::HashMap::new(),
+                    initial_touched
+                        .iter()
+                        .chain(post_register.iter())
+                        .map(PathBuf::as_path),
+                    Some(&mut discovered),
+                );
+                (state, post_register, discovered)
+            });
+            tokio::select! {
+                result = shutdown.changed() => {
+                    if result.is_err() || *shutdown.borrow() {
+                        return;
+                    }
+                }
+                result = &mut snapshot_task => {
+                    if let Ok((state, post_register, discovered)) = result {
+                        if !post_register.is_empty() {
+                            handle_event(
+                                Ok(notify::Event {
+                                    kind: EventKind::Modify(notify::event::ModifyKind::Data(
+                                        notify::event::DataChange::Any,
+                                    )),
+                                    paths: post_register,
+                                    attrs: Default::default(),
+                                }),
+                                true,
+                            );
+                        }
+                        if !discovered.is_empty() {
+                            handle_event(
+                                Ok(notify::Event {
+                                    kind: EventKind::Create(notify::event::CreateKind::Any),
+                                    paths: discovered,
+                                    attrs: Default::default(),
+                                }),
+                                true,
+                            );
+                        }
+                        observed = state;
+                    }
+                }
+            }
+        }
         loop {
             tokio::select! {
                 result = shutdown.changed() => if result.is_err() || *shutdown.borrow() { break; },
@@ -324,6 +491,12 @@ pub fn watch_paths(
                         let full = std::mem::take(&mut force_full_poll)
                             || ticks.is_multiple_of(FULL_POLL_TICKS)
                             || state.is_empty();
+                        let scoped_dirty = if full {
+                            dirty_poll_roots.clear();
+                            std::collections::BTreeSet::new()
+                        } else {
+                            std::mem::take(&mut dirty_poll_roots)
+                        };
                         let poll_cold_sqlite = ticks.is_multiple_of(COLD_SQLITE_POLL_TICKS);
                         if let Ok((state, events)) = tokio::task::spawn_blocking(move || {
                             let events = if full {
@@ -356,6 +529,30 @@ pub fn watch_paths(
                                         discovered,
                                     ));
                                 }
+                                events
+                            } else if !scoped_dirty.is_empty() {
+                                let scoped_paths: std::collections::BTreeMap<PathBuf, PollTarget> =
+                                    paths
+                                        .into_iter()
+                                        .filter(|(root, _)| {
+                                            scoped_dirty.iter().any(|dirty| {
+                                                root == dirty
+                                                    || root.starts_with(dirty)
+                                                    || dirty.starts_with(root)
+                                            })
+                                        })
+                                        .collect();
+                                let mut events = refresh_scoped_roots(
+                                    &mut state,
+                                    &scoped_paths,
+                                    &poll_targets,
+                                );
+                                events.extend(refresh_recent(
+                                    &mut state,
+                                    touched,
+                                    &poll_targets,
+                                    poll_cold_sqlite,
+                                ));
                                 events
                             } else {
                                 refresh_recent(&mut state, touched, &poll_targets, poll_cold_sqlite)
@@ -410,10 +607,27 @@ pub fn watch_paths(
                             .unwrap_or_else(|poisoned| poisoned.into_inner()) =
                             Arc::new(current.clone());
                     }
-                    let did_reset = reset_watches.swap(false, Ordering::AcqRel);
-                    if did_reset {
+                    let reset = std::mem::take(
+                        &mut *reset_watches
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                    );
+                    if reset.all {
                         for path in watched.keys() { let _ = watcher.unwatch(path); }
                         watched.clear();
+                    } else if !reset.roots.is_empty() {
+                        watched.retain(|path, _| {
+                            let affected = reset
+                                .roots
+                                .iter()
+                                .any(|target| path == target || path.starts_with(target));
+                            if affected {
+                                let _ = watcher.unwatch(path);
+                                false
+                            } else {
+                                true
+                            }
+                        });
                     }
                     let roots: Vec<NormalizedWatchRoot> = current.iter().flatten().cloned().collect();
                     #[cfg(target_os = "macos")]
@@ -463,8 +677,10 @@ pub fn watch_paths(
                         if updated_sources || expanded {
                             poll_scope = poll_scope_for_sources(&current);
                         }
-                        if !changed_sources.is_empty() || expanded || did_reset {
+                        if !changed_sources.is_empty() || reset.all || (expanded && reset.roots.is_empty()) {
                             force_full_poll = true;
+                        } else if !reset.roots.is_empty() {
+                            dirty_poll_roots.extend(reset.roots);
                         }
                     }
                     for index in changed_sources {
@@ -477,39 +693,61 @@ pub fn watch_paths(
     Ok((registration, snapshot))
 }
 
+fn affected_reset_roots(
+    sources: &[Vec<NormalizedWatchRoot>],
+    event: &notify::Event,
+    normalized_paths: &[PathBuf],
+    literal_paths: &[PathBuf],
+) -> PendingReset {
+    if !matches!(
+        event.kind,
+        EventKind::Remove(notify::event::RemoveKind::Folder | notify::event::RemoveKind::Any)
+            | EventKind::Modify(notify::event::ModifyKind::Name(_))
+    ) {
+        return PendingReset::default();
+    }
+    if event.paths.is_empty() {
+        return PendingReset {
+            all: true,
+            roots: std::collections::BTreeSet::new(),
+        };
+    }
+    if normalized_paths.is_empty() {
+        return PendingReset::default();
+    }
+    let folder_removed = matches!(
+        event.kind,
+        EventKind::Remove(notify::event::RemoveKind::Folder)
+    );
+    let mut reset = PendingReset::default();
+    for (path, literal) in normalized_paths.iter().zip(literal_paths) {
+        let is_dir = folder_removed || path.is_dir();
+        for entry in sources.iter().flatten() {
+            if entry.matches_structural_path(path, literal) {
+                reset.roots.insert(entry.canonical.clone());
+                if let Some(parent) = entry.canonical.parent() {
+                    reset.roots.insert(parent.to_path_buf());
+                }
+            } else if is_dir
+                && entry.root.recursive
+                && let Ok(suffix) = path.strip_prefix(&entry.canonical)
+                && entry.root.matches_dir_suffix(suffix)
+            {
+                reset.roots.insert(entry.canonical.clone());
+            }
+        }
+    }
+    reset
+}
+
+#[cfg(test)]
 fn needs_watch_reset(
     sources: &[Vec<NormalizedWatchRoot>],
     event: &notify::Event,
     normalized_paths: &[PathBuf],
     literal_paths: &[PathBuf],
 ) -> bool {
-    if !matches!(
-        event.kind,
-        EventKind::Remove(notify::event::RemoveKind::Folder | notify::event::RemoveKind::Any)
-            | EventKind::Modify(notify::event::ModifyKind::Name(_))
-    ) {
-        return false;
-    }
-    if event.paths.is_empty() {
-        return true;
-    }
-    if normalized_paths.is_empty() {
-        return false;
-    }
-    let folder_removed = matches!(
-        event.kind,
-        EventKind::Remove(notify::event::RemoveKind::Folder)
-    );
-    normalized_paths
-        .iter()
-        .zip(literal_paths)
-        .any(|(path, literal)| {
-            let is_dir = folder_removed || path.is_dir();
-            sources.iter().flatten().any(|entry| {
-                entry.matches_structural_path(path, literal)
-                    || (is_dir && entry.root.recursive && path.starts_with(&entry.canonical))
-            })
-        })
+    !affected_reset_roots(sources, event, normalized_paths, literal_paths).is_empty()
 }
 
 fn needs_reconcile(
@@ -634,7 +872,7 @@ fn source_paths(
                 }) {
                     Some(path.clone())
                 } else if let Ok(suffix) = path.strip_prefix(canonical) {
-                    if root.recursive || suffix.components().count() <= 1 {
+                    if root.matches_suffix(suffix) {
                         Some(root.path.join(suffix))
                     } else {
                         None
@@ -685,29 +923,83 @@ fn normalize_link_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PollTarget {
+    max_depth: usize,
+    nested_dir: Option<&'static str>,
+}
+
+#[cfg(target_os = "macos")]
+impl PollTarget {
+    fn shallow() -> Self {
+        Self {
+            max_depth: 1,
+            nested_dir: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn recursive() -> Self {
+        Self {
+            max_depth: usize::MAX,
+            nested_dir: None,
+        }
+    }
+
+    fn from_watch_root(root: &WatchRoot) -> Self {
+        Self {
+            max_depth: root.effective_max_depth(),
+            nested_dir: root.nested_dir,
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.max_depth = self.max_depth.max(other.max_depth);
+        if self.nested_dir != other.nested_dir {
+            self.nested_dir = None;
+        }
+    }
+
+    fn matches_path(&self, root: &Path, path: &Path) -> bool {
+        let Ok(suffix) = path.strip_prefix(root) else {
+            return false;
+        };
+        let depth = suffix.components().count();
+        if depth > self.max_depth {
+            return false;
+        }
+        if let Some(allowed) = self.nested_dir
+            && depth >= 3
+        {
+            return suffix
+                .components()
+                .nth(1)
+                .is_some_and(|component| component.as_os_str() == allowed);
+        }
+        true
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn required_watch_targets(
     roots: &[NormalizedWatchRoot],
-) -> std::collections::BTreeMap<PathBuf, RecursiveMode> {
-    let mut required = std::collections::BTreeMap::new();
+) -> std::collections::BTreeMap<PathBuf, PollTarget> {
+    let mut required = std::collections::BTreeMap::<PathBuf, PollTarget>::new();
+    let mut insert = |path: PathBuf, target: PollTarget| {
+        required
+            .entry(path)
+            .and_modify(|existing| existing.merge(target))
+            .or_insert(target);
+    };
     for entry in roots {
         let root = &entry.root;
         if root.path.is_dir() {
-            if root.recursive {
-                required.insert(entry.canonical.clone(), RecursiveMode::Recursive);
-            } else {
-                required
-                    .entry(entry.canonical.clone())
-                    .or_insert(RecursiveMode::NonRecursive);
-            }
+            insert(entry.canonical.clone(), PollTarget::from_watch_root(root));
             if let Some(parent) = root.path.parent() {
-                required
-                    .entry(normalize_watch_path(parent))
-                    .or_insert(RecursiveMode::NonRecursive);
+                insert(normalize_watch_path(parent), PollTarget::shallow());
             }
         } else if let Ok(existing) = existing_watch_root(&root.path) {
-            required
-                .entry(normalize_watch_path(&existing))
-                .or_insert(RecursiveMode::NonRecursive);
+            insert(normalize_watch_path(&existing), PollTarget::shallow());
         }
     }
     required
@@ -816,7 +1108,7 @@ const HOT_FILE_WINDOW: Duration = Duration::from_secs(10 * 60);
 #[derive(Clone, Default)]
 struct PollScope {
     exact_files: std::collections::HashSet<PathBuf>,
-    sqlite_dirs: Vec<PathBuf>,
+    sqlite_dirs: Vec<(PathBuf, PollTarget)>,
 }
 
 #[cfg(target_os = "macos")]
@@ -824,7 +1116,10 @@ impl PollScope {
     fn matches_sqlite_dir(&self, path: &Path) -> bool {
         !self.sqlite_dirs.is_empty()
             && is_sqlite_dir_file(path)
-            && self.sqlite_dirs.iter().any(|dir| path.starts_with(dir))
+            && self
+                .sqlite_dirs
+                .iter()
+                .any(|(dir, target)| target.matches_path(dir, path))
     }
 }
 
@@ -937,7 +1232,10 @@ fn poll_scope_for_sources(sources: &[Vec<NormalizedWatchRoot>]) -> PollScope {
     let mut scope = PollScope::default();
     for entry in sources.iter().flatten() {
         if entry.root.poll_sqlite {
-            scope.sqlite_dirs.push(entry.canonical.clone());
+            scope.sqlite_dirs.push((
+                entry.canonical.clone(),
+                PollTarget::from_watch_root(&entry.root),
+            ));
         } else if !entry.canonical.is_dir() {
             scope.exact_files.insert(entry.canonical.clone());
             for suffix in ["-wal", "-journal"] {
@@ -998,21 +1296,32 @@ struct FileStamp {
 
 #[cfg(target_os = "macos")]
 fn metadata_snapshot(
-    roots: &std::collections::BTreeMap<PathBuf, RecursiveMode>,
+    roots: &std::collections::BTreeMap<PathBuf, PollTarget>,
 ) -> std::collections::HashMap<PathBuf, FileStamp> {
     let mut snapshot = std::collections::HashMap::new();
-    for (root, mode) in roots {
-        let depth = if *mode == RecursiveMode::Recursive {
-            usize::MAX
-        } else {
-            1
-        };
-        for entry in walkdir::WalkDir::new(root)
-            .max_depth(depth)
+    for (root, target) in roots {
+        let max_depth = target.max_depth;
+        let nested_dir = target.nested_dir;
+        let iter = walkdir::WalkDir::new(root)
+            .max_depth(max_depth)
             .into_iter()
-            .filter_map(Result::ok)
-        {
+            .filter_entry(move |entry| {
+                if let Some(allowed) = nested_dir
+                    && entry.depth() == 2
+                    && entry.file_type().is_dir()
+                    && entry.file_name() != allowed
+                {
+                    return false;
+                }
+                true
+            });
+        for entry in iter.filter_map(Result::ok) {
             if is_shm(entry.path()) {
+                continue;
+            }
+            // Skip leaf directories right at a bounded depth (e.g. Cursor extension caches
+            // under workspaceStorage/<hash>/) so they are never tracked in ObservedState::known.
+            if max_depth < usize::MAX && entry.depth() == max_depth && entry.file_type().is_dir() {
                 continue;
             }
             if let Ok(metadata) = entry.metadata() {
@@ -1021,6 +1330,65 @@ fn metadata_snapshot(
         }
     }
     snapshot
+}
+
+#[cfg(target_os = "macos")]
+fn refresh_scoped_roots(
+    state: &mut ObservedState,
+    scoped_paths: &std::collections::BTreeMap<PathBuf, PollTarget>,
+    poll_scope: &PollScope,
+) -> PollEvents {
+    let current = metadata_snapshot(scoped_paths);
+    let now = std::time::SystemTime::now();
+    let mut created = Vec::new();
+    let mut modified = Vec::new();
+    let mut removed = Vec::new();
+
+    for (path, stamp) in &current {
+        match state.known.get(path) {
+            None => created.push(path.clone()),
+            Some(old) if !(stamp.is_dir && old.is_dir) && old != stamp => {
+                modified.push(path.clone());
+            }
+            Some(_) => {}
+        }
+    }
+    for path in state.known.keys() {
+        if !current.contains_key(path)
+            && scoped_paths
+                .iter()
+                .any(|(root, target)| target.matches_path(root, path))
+        {
+            removed.push(path.clone());
+        }
+    }
+    for path in &removed {
+        state.known.remove(path);
+        state.hot_files.remove(path);
+        state.sqlite_files.remove(path);
+    }
+    for (path, stamp) in current {
+        let is_dir = stamp.is_dir;
+        state.known.insert(path.clone(), stamp);
+        if !is_dir && poll_scope.matches_sqlite_dir(&path) {
+            state.sqlite_files.insert(path);
+        }
+    }
+    let mut discovered = Vec::new();
+    for path in created.iter().chain(modified.iter()) {
+        state.promote_hot(path, now, poll_scope, Some(&mut discovered));
+    }
+    created.extend(discovered);
+    vec![
+        (EventKind::Create(notify::event::CreateKind::Any), created),
+        (EventKind::Remove(notify::event::RemoveKind::Any), removed),
+        (
+            EventKind::Modify(notify::event::ModifyKind::Data(
+                notify::event::DataChange::Any,
+            )),
+            modified,
+        ),
+    ]
 }
 
 #[cfg(target_os = "macos")]
@@ -1539,11 +1907,11 @@ mod tests {
         std::fs::write(&brain_file, "noise").unwrap();
 
         let mut watched = std::collections::BTreeMap::new();
-        watched.insert(normalize_watch_path(&profiles), RecursiveMode::NonRecursive);
-        watched.insert(normalize_watch_path(&acp), RecursiveMode::NonRecursive);
+        watched.insert(normalize_watch_path(&profiles), PollTarget::shallow());
+        watched.insert(normalize_watch_path(&acp), PollTarget::shallow());
         watched.insert(
             normalize_watch_path(&conversations),
-            RecursiveMode::Recursive,
+            PollTarget::recursive(),
         );
 
         let before = metadata_snapshot(&watched);
@@ -1634,16 +2002,13 @@ mod tests {
         let poll_scope = poll_scope_for_sources(&sources);
 
         let mut watched = std::collections::BTreeMap::new();
-        watched.insert(
-            normalize_watch_path(temp.path()),
-            RecursiveMode::NonRecursive,
-        );
-        watched.insert(normalize_watch_path(&ag_dir), RecursiveMode::Recursive);
+        watched.insert(normalize_watch_path(temp.path()), PollTarget::shallow());
+        watched.insert(normalize_watch_path(&ag_dir), PollTarget::recursive());
         watched.insert(
             normalize_watch_path(&temp.path().join("workspaceStorage")),
-            RecursiveMode::Recursive,
+            PollTarget::recursive(),
         );
-        watched.insert(normalize_watch_path(&plain_dir), RecursiveMode::Recursive);
+        watched.insert(normalize_watch_path(&plain_dir), PollTarget::recursive());
         let mut observed = ObservedState::from_snapshot(
             metadata_snapshot(&watched),
             &poll_scope,
@@ -2678,5 +3043,169 @@ mod tests {
             !warm_promoted.contains(&dbs[6]),
             "expected warm restart not to promote unchanged cold-06 DB: {warm_promoted:?}"
         );
+    }
+
+    #[test]
+    fn bounded_watch_roots_ignore_cursor_extensions_and_gemini_non_chat_subtrees() {
+        let temp = tempfile::tempdir().unwrap();
+        let ws = temp.path().join("workspaceStorage");
+        let ws_hash = ws.join("hash1");
+        let ws_ext = ws_hash.join("ms-python.python/cache/deep");
+        std::fs::create_dir_all(&ws_ext).unwrap();
+        let ws_json = ws_hash.join("workspace.json");
+        let ws_db = ws_hash.join("state.vscdb");
+        let ws_ext_file = ws_ext.join("noise.db");
+        std::fs::write(&ws_json, "{}").unwrap();
+        std::fs::write(&ws_db, "db").unwrap();
+        std::fs::write(&ws_ext_file, "noise").unwrap();
+
+        let gemini = temp.path().join("gemini-tmp");
+        let gemini_hash = gemini.join("projhash");
+        let gemini_chats = gemini_hash.join("chats");
+        let gemini_subagent = gemini_chats.join("sess-1");
+        let gemini_deep = gemini_subagent.join("too-deep");
+        let gemini_cache = gemini_hash.join("checkpoints/sub");
+        std::fs::create_dir_all(&gemini_deep).unwrap();
+        std::fs::create_dir_all(&gemini_cache).unwrap();
+        let project_root = gemini_hash.join(".project_root");
+        let chat_file = gemini_chats.join("chat.json");
+        let sub_file = gemini_subagent.join("sub.json");
+        let too_deep_file = gemini_deep.join("extra.json");
+        let cache_file = gemini_cache.join("checkpoint.json");
+        for f in [
+            &project_root,
+            &chat_file,
+            &sub_file,
+            &too_deep_file,
+            &cache_file,
+        ] {
+            std::fs::write(f, "{}").unwrap();
+        }
+
+        let sources = vec![
+            vec![
+                WatchRoot::recursive(ws.clone())
+                    .with_sqlite_polling()
+                    .with_max_depth(2),
+            ],
+            vec![
+                WatchRoot::recursive(gemini.clone())
+                    .with_max_depth(4)
+                    .with_nested_dir("chats"),
+            ],
+        ];
+        let calls = std::sync::Mutex::new(Vec::<(usize, Option<Vec<PathBuf>>)>::new());
+        let record = |index: usize, paths: Option<Vec<PathBuf>>| {
+            calls.lock().unwrap().push((index, paths));
+        };
+        let take = |event: &notify::Event| {
+            dispatch(&sources, event, &record);
+            std::mem::take(&mut *calls.lock().unwrap())
+        };
+
+        // In-scope files dispatch; extension caches and non-chats subtrees do not.
+        for path in [&ws_json, &ws_db] {
+            assert_eq!(
+                take(
+                    &notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Data(
+                        notify::event::DataChange::Any,
+                    )))
+                    .add_path(path.clone())
+                )
+                .len(),
+                1
+            );
+        }
+        assert!(
+            take(
+                &notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Data(
+                    notify::event::DataChange::Any,
+                )))
+                .add_path(ws_ext_file.clone())
+            )
+            .is_empty()
+        );
+        for path in [&project_root, &chat_file, &sub_file] {
+            assert_eq!(
+                take(
+                    &notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Data(
+                        notify::event::DataChange::Any,
+                    )))
+                    .add_path(path.clone())
+                )
+                .len(),
+                1
+            );
+        }
+        for path in [&too_deep_file, &cache_file] {
+            assert!(
+                take(
+                    &notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Data(
+                        notify::event::DataChange::Any,
+                    )))
+                    .add_path(path.clone())
+                )
+                .is_empty()
+            );
+        }
+
+        // Removing a deep extension directory inside workspaceStorage must not reset watches,
+        // and removing a workspace dir must only scope the reset to workspaceStorage (not gemini).
+        let normalized = normalize_watch_sources(&sources);
+        let ext_removed = notify::Event::new(EventKind::Remove(notify::event::RemoveKind::Folder))
+            .add_path(ws_ext.clone());
+        let ext_norm = vec![normalize_watch_path(&ws_ext)];
+        let ext_lit = vec![normalize_link_path(&ws_ext)];
+        assert!(affected_reset_roots(&normalized, &ext_removed, &ext_norm, &ext_lit).is_empty());
+
+        let ws_removed = notify::Event::new(EventKind::Remove(notify::event::RemoveKind::Folder))
+            .add_path(ws_hash.clone());
+        let ws_norm = vec![normalize_watch_path(&ws_hash)];
+        let ws_lit = vec![normalize_link_path(&ws_hash)];
+        let scoped = affected_reset_roots(&normalized, &ws_removed, &ws_norm, &ws_lit);
+        assert!(!scoped.all);
+        assert!(scoped.roots.contains(&normalize_watch_path(&ws)));
+        assert!(!scoped.roots.contains(&normalize_watch_path(&gemini)));
+
+        #[cfg(target_os = "macos")]
+        {
+            let roots: Vec<_> = normalized.iter().flatten().cloned().collect();
+            let poll_roots = required_watch_targets(&roots);
+            let snap = metadata_snapshot(&poll_roots);
+            assert!(snap.contains_key(&normalize_watch_path(&ws_json)));
+            assert!(snap.contains_key(&normalize_watch_path(&ws_db)));
+            assert!(!snap.contains_key(&normalize_watch_path(&ws_ext_file)));
+            assert!(!snap.contains_key(&normalize_watch_path(&ws_hash.join("ms-python.python"))));
+            assert!(snap.contains_key(&normalize_watch_path(&project_root)));
+            assert!(snap.contains_key(&normalize_watch_path(&chat_file)));
+            assert!(snap.contains_key(&normalize_watch_path(&sub_file)));
+            assert!(!snap.contains_key(&normalize_watch_path(&too_deep_file)));
+            assert!(!snap.contains_key(&normalize_watch_path(&cache_file)));
+
+            let poll_scope = poll_scope_for_sources(&normalized);
+            assert!(poll_scope.matches_sqlite_dir(&normalize_watch_path(&ws_db)));
+            assert!(!poll_scope.matches_sqlite_dir(&normalize_watch_path(&ws_ext_file)));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_watch_paths_returns_without_blocking_on_initial_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("sessions");
+        std::fs::create_dir_all(&root).unwrap();
+        for i in 0..200 {
+            std::fs::write(root.join(format!("s-{i}.jsonl")), "{}\n").unwrap();
+        }
+        let (stop, shutdown) = watch::channel(false);
+        let (_registration, snapshot) = watch_paths(
+            vec![WatchRoots::from(vec![root])],
+            Arc::new(|_, _| {}),
+            WatchHandle::default(),
+            shutdown,
+        )
+        .unwrap();
+        assert_eq!(snapshot, Duration::ZERO);
+        let _ = stop.send(true);
     }
 }
