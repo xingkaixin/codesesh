@@ -278,6 +278,9 @@ pub async fn detail_with_etag(
             })
         })
         .await;
+    // Release the SQLite/spooling concurrency permit before streaming over the network
+    // so slow-draining clients cannot starve other detail requests into HTTP 503.
+    drop(guard);
     let (data, etag) = match result {
         Ok(DetailOutcome::NotModified(tag)) => return super::etag::not_modified(&tag),
         Ok(DetailOutcome::Body { data, etag }) => (data, etag),
@@ -299,7 +302,6 @@ pub async fn detail_with_etag(
         tempfile::SpooledData::OnDisk(file) => file.metadata().ok().map(|m| m.len() as usize),
     };
     let stream = async_stream::stream! {
-        let _guard = guard;
         match data {
             tempfile::SpooledData::InMemory(cursor) => {
                 let bytes = Bytes::from(cursor.into_inner());
