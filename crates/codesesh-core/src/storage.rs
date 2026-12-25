@@ -65,6 +65,7 @@ pub fn head_from_connection(
 pub struct Cache {
     connection: Connection,
     snapshot_data_version: std::cell::Cell<Option<i64>>,
+    pending_removed: std::cell::RefCell<Vec<SessionReference>>,
     reclaim_connection: std::cell::Cell<bool>,
     synchronous_normal: bool,
     worker_leases: std::collections::HashMap<String, (String, std::time::Instant)>,
@@ -87,66 +88,111 @@ impl Cache {
         let version = transaction.pragma_query_value(None, "data_version", |row| row.get(0))?;
         transaction.commit()?;
         self.snapshot_data_version.set(Some(version));
+        self.pending_removed.borrow_mut().clear();
         Ok(heads)
     }
 
+    #[cfg(test)]
     pub(crate) fn refresh_snapshot(
         &self,
         previous: &[Arc<SessionHead>],
         changed: &[SessionReference],
     ) -> Result<Vec<Arc<SessionHead>>> {
+        Ok(self.refresh_snapshot_delta(previous, changed, &[])?.0)
+    }
+
+    pub(crate) fn refresh_snapshot_delta(
+        &self,
+        previous: &[Arc<SessionHead>],
+        changed: &[SessionReference],
+        removed: &[SessionReference],
+    ) -> Result<(Vec<Arc<SessionHead>>, Vec<Arc<SessionHead>>)> {
+        let pending_removed = std::mem::take(&mut *self.pending_removed.borrow_mut());
         let transaction = self.connection.unchecked_transaction()?;
-        let references = {
-            let mut query = transaction.prepare(
-                "SELECT agent_name,session_id,source_node_id FROM sessions WHERE publication_id IS NULL ORDER BY activity_time DESC,agent_name,session_id",
-            )?;
-            query
-                .query_map([], |row| {
-                    Ok(SessionReference {
-                        source_node_id: row.get(2)?,
-                        agent_name: row.get(0)?,
-                        session_id: row.get(1)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-        };
         let version = transaction.pragma_query_value(None, "data_version", |row| row.get(0))?;
-        let heads = if self.snapshot_data_version.get() != Some(version) {
+        if self.snapshot_data_version.get() != Some(version) {
             // Another connection may have changed headers outside this publication.
-            snapshot::load(&transaction)?
+            let heads: Vec<Arc<SessionHead>> = snapshot::load(&transaction)?
                 .into_iter()
                 .map(Arc::new)
-                .collect()
+                .collect();
+            transaction.commit()?;
+            self.snapshot_data_version.set(Some(version));
+            let changed_heads = if changed.is_empty() {
+                Vec::new()
+            } else if changed.len() <= 4 {
+                heads
+                    .iter()
+                    .filter(|head| changed.iter().any(|r| r == &head.reference))
+                    .cloned()
+                    .collect()
+            } else {
+                let changed_set: std::collections::HashSet<_> = changed.iter().collect();
+                heads
+                    .iter()
+                    .filter(|head| changed_set.contains(&head.reference))
+                    .cloned()
+                    .collect()
+            };
+            return Ok((heads, changed_heads));
+        }
+
+        let unique_changed: Vec<&SessionReference> = if changed.len() <= 1 {
+            changed.iter().collect()
         } else {
-            let previous: std::collections::HashMap<_, _> = previous
+            let mut seen = std::collections::HashSet::with_capacity(changed.len());
+            changed
                 .iter()
-                .map(|head| (&head.reference, head))
-                .collect();
-            let changed: std::collections::HashSet<_> = changed.iter().collect();
-            let to_load: Vec<_> = references
-                .iter()
-                .filter(|reference| {
-                    changed.contains(*reference) || !previous.contains_key(*reference)
-                })
-                .collect();
-            let mut loaded = snapshot::load_many(&transaction, &to_load)?;
-            references
-                .into_iter()
-                .map(|reference| {
-                    if !changed.contains(&reference)
-                        && let Some(head) = previous.get(&reference)
-                    {
-                        return Ok(Arc::clone(head));
-                    }
-                    loaded
-                        .remove(&reference)
-                        .ok_or_else(|| anyhow::anyhow!("published session is missing"))
-                })
-                .collect::<Result<Vec<_>>>()?
+                .filter(|reference| seen.insert(*reference))
+                .collect()
         };
+        let loaded = snapshot::load_many(&transaction, &unique_changed)?;
         transaction.commit()?;
         self.snapshot_data_version.set(Some(version));
-        Ok(heads)
+
+        let mut changed_heads: Vec<Arc<SessionHead>> = loaded.into_values().collect();
+        changed_heads.sort_unstable_by(|a, b| cmp_session_head_order(a, b));
+
+        let dirty_count = unique_changed.len() + removed.len() + pending_removed.len();
+        if dirty_count == 0 {
+            return Ok((previous.to_vec(), changed_heads));
+        }
+        let dirty_set = (dirty_count > 4).then(|| {
+            let mut set = std::collections::HashSet::with_capacity(dirty_count);
+            set.extend(unique_changed.iter().copied());
+            set.extend(removed.iter());
+            set.extend(pending_removed.iter());
+            set
+        });
+        let is_dirty = |reference: &SessionReference| match &dirty_set {
+            Some(set) => set.contains(reference),
+            None => {
+                unique_changed.contains(&reference)
+                    || removed.contains(reference)
+                    || pending_removed.contains(reference)
+            }
+        };
+
+        let mut heads = Vec::with_capacity(previous.len() + changed_heads.len());
+        let mut insert_index = 0;
+        for head in previous {
+            if is_dirty(&head.reference) {
+                continue;
+            }
+            while insert_index < changed_heads.len()
+                && cmp_session_head_order(&changed_heads[insert_index], head)
+                    != std::cmp::Ordering::Greater
+            {
+                heads.push(Arc::clone(&changed_heads[insert_index]));
+                insert_index += 1;
+            }
+            heads.push(Arc::clone(head));
+        }
+        while insert_index < changed_heads.len() {
+            heads.push(Arc::clone(&changed_heads[insert_index]));
+            insert_index += 1;
+        }
+        Ok((heads, changed_heads))
     }
 
     #[cfg(test)]
@@ -217,6 +263,7 @@ impl Cache {
         Ok(Self {
             connection,
             snapshot_data_version: std::cell::Cell::new(None),
+            pending_removed: std::cell::RefCell::new(Vec::new()),
             reclaim_connection: std::cell::Cell::new(false),
             synchronous_normal: false,
             worker_leases: Default::default(),
@@ -255,6 +302,7 @@ impl Cache {
         Ok(Self {
             connection,
             snapshot_data_version: std::cell::Cell::new(None),
+            pending_removed: std::cell::RefCell::new(Vec::new()),
             reclaim_connection,
             synchronous_normal: false,
             worker_leases: Default::default(),
@@ -328,6 +376,11 @@ impl Cache {
             &self.reclaim_connection,
         )?;
         transaction.commit()?;
+        if !removed.is_empty() {
+            self.pending_removed
+                .borrow_mut()
+                .extend(removed.iter().cloned());
+        }
         for (session, cursor) in sessions.iter_mut().zip(cursors) {
             session.detail.message_cursor = Some(cursor);
             session.detail.message_update = Some(crate::model::MessageUpdate::Reset);
@@ -720,6 +773,14 @@ impl Cache {
             |row| row.get(0),
         )?)
     }
+}
+
+fn cmp_session_head_order(a: &SessionHead, b: &SessionHead) -> std::cmp::Ordering {
+    b.time_updated
+        .total_cmp(&a.time_updated)
+        .then_with(|| a.reference.agent_name.cmp(&b.reference.agent_name))
+        .then_with(|| a.reference.session_id.cmp(&b.reference.session_id))
+        .then_with(|| a.reference.source_node_id.cmp(&b.reference.source_node_id))
 }
 
 #[derive(serde::Serialize)]

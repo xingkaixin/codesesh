@@ -48,10 +48,69 @@ impl Cache {
             connection.execute("ATTACH DATABASE ? AS hub_control", [registry])?;
             connection.execute_batch("PRAGMA hub_control.synchronous=FULL")?;
         }
+        let new_version: i64 =
+            connection.pragma_query_value(None, "data_version", |row| row.get(0))?;
+        let preserved_version = self.snapshot_data_version.get().and_then(|expected| {
+            let current: i64 = self
+                .connection
+                .pragma_query_value(None, "data_version", |row| row.get(0))
+                .ok()?;
+            (current == expected).then_some(new_version)
+        });
         // FTS5 retains its largest hash table until the owning connection closes.
         self.connection = connection;
-        self.snapshot_data_version.set(None);
+        self.snapshot_data_version.set(preserved_version);
         self.reclaim_connection.set(false);
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn release_index_memory_preserves_data_version_unless_external_writer_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.db");
+        let mut cache = Cache::open(Some(&path)).unwrap();
+        let mut first = crate::storage::tests::source(dir.path(), "one");
+        cache.publish(std::slice::from_mut(&mut first)).unwrap();
+        let previous: Vec<_> = cache
+            .snapshot()
+            .unwrap()
+            .into_iter()
+            .map(Arc::new)
+            .collect();
+
+        cache.reclaim_connection.set(true);
+        assert!(cache.release_index_memory().unwrap());
+        assert!(cache.snapshot_data_version.get().is_some());
+
+        let mut second = crate::storage::tests::source(dir.path(), "two");
+        cache.publish(std::slice::from_mut(&mut second)).unwrap();
+        let (refreshed, changed) = cache
+            .refresh_snapshot_delta(&previous, &[second.head.reference.clone()], &[])
+            .unwrap();
+        assert_eq!(refreshed.len(), 2);
+        assert_eq!(changed.len(), 1);
+        let unchanged = refreshed
+            .iter()
+            .find(|head| head.reference == first.head.reference)
+            .unwrap();
+        assert!(Arc::ptr_eq(&previous[0], unchanged));
+
+        // An external commit before release_index_memory must invalidate snapshot_data_version.
+        let mut external = Cache::open(Some(&path)).unwrap();
+        let mut third = crate::storage::tests::source(dir.path(), "three");
+        external.publish(std::slice::from_mut(&mut third)).unwrap();
+        drop(external);
+
+        cache.reclaim_connection.set(true);
+        assert!(cache.release_index_memory().unwrap());
+        assert!(cache.snapshot_data_version.get().is_none());
+        let (reloaded, _) = cache.refresh_snapshot_delta(&refreshed, &[], &[]).unwrap();
+        assert_eq!(reloaded.len(), 3);
     }
 }

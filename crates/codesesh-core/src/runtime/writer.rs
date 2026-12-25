@@ -386,15 +386,10 @@ fn publish_changes(
         let current = snapshots.borrow();
         (current.revision, current.heads.clone())
     };
-    let heads = Arc::new(cache.refresh_snapshot(previous_heads.as_ref(), references)?);
-    let changed_references: std::collections::HashSet<_> = references.iter().collect();
-    let changed = Arc::new(
-        heads
-            .iter()
-            .filter(|head| changed_references.contains(&head.reference))
-            .cloned()
-            .collect(),
-    );
+    let (heads, changed) =
+        cache.refresh_snapshot_delta(previous_heads.as_ref(), references, &removed)?;
+    let heads = Arc::new(heads);
+    let changed = Arc::new(changed);
     let analytics_revision =
         crate::storage::analytics_revision_from_connection(cache.connection())?;
     let revision = previous_revision.wrapping_add(1);
