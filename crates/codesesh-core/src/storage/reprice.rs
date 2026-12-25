@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const REPRICED_GENERATION: &str = "repriced_generation";
+const REPRICED_GENERATION_PREFIX: &str = "repriced_generation:";
+#[cfg(not(test))]
+const REPRICE_BATCH_SIZE: usize = 256;
+#[cfg(test)]
 const REPRICE_BATCH_SIZE: usize = 32;
 
 // Completed passes retain the original numeric format. A partial pass records the last
@@ -26,10 +30,33 @@ enum RepriceCheckpoint {
 
 pub(super) fn invalidate_other_generation(connection: &Connection, generation: u64) -> Result<()> {
     connection.execute(
-        "DELETE FROM cache_meta WHERE key=? AND coalesce(json_extract(value,'$.generation'), cast(value AS INTEGER))<>?",
+        "DELETE FROM cache_meta \
+         WHERE (key=?1 OR key LIKE 'repriced_generation:%') \
+           AND coalesce(json_extract(value,'$.generation'), cast(value AS INTEGER))<>?2",
         params![REPRICED_GENERATION, generation as i64],
     )?;
     Ok(())
+}
+
+fn is_agent_repriced(connection: &Connection, agent: &str, generation: u64) -> Result<bool> {
+    let agent_key = format!("{REPRICED_GENERATION_PREFIX}{agent}");
+    let mut query =
+        connection.prepare_cached("SELECT key, value FROM cache_meta WHERE key IN (?1, ?2)")?;
+    let mut rows = query.query(params![REPRICED_GENERATION, agent_key])?;
+    while let Some(row) = rows.next()? {
+        let key = row.get_ref(0)?.as_str()?;
+        let value = row.get_ref(1)?.as_str()?;
+        if key == REPRICED_GENERATION {
+            if let Ok(RepriceCheckpoint::Complete(done)) = serde_json::from_str(value)
+                && done == generation
+            {
+                return Ok(true);
+            }
+        } else if value.parse::<u64>().ok() == Some(generation) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -89,6 +116,20 @@ impl CostBasis {
 pub(crate) struct StoredPricing {
     #[serde(rename = "rustPricing")]
     pub(crate) state: PricingState,
+}
+
+#[derive(Deserialize, Serialize)]
+struct StoredMeta {
+    #[serde(rename = "rustPricing")]
+    rust_pricing: PricingState,
+    #[serde(
+        rename = "rustPricingRevision",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    rust_pricing_revision: Option<serde_json::Value>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -569,8 +610,18 @@ impl Cache {
             "INSERT INTO cache_meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![REPRICED_GENERATION, serde_json::to_string(&next)?],
         )?;
+        if matches!(next, RepriceCheckpoint::Complete(_)) {
+            transaction.execute(
+                "DELETE FROM cache_meta WHERE key LIKE 'repriced_generation:%'",
+                [],
+            )?;
+        }
         transaction.commit()?;
         Ok((changed, matches!(next, RepriceCheckpoint::Complete(_))))
+    }
+
+    pub(crate) fn is_repriced(&self, agent: &str, pricing: &Pricing) -> Result<bool> {
+        is_agent_repriced(&self.connection, agent, pricing.generation())
     }
 
     pub(crate) fn reprice(
@@ -578,20 +629,43 @@ impl Cache {
         agent: &str,
         pricing: &Pricing,
     ) -> Result<Vec<SessionReference>> {
+        let generation = pricing.generation();
+        if is_agent_repriced(&self.connection, agent, generation)? {
+            return Ok(Vec::new());
+        }
         let transaction = self.connection.transaction()?;
+        if is_agent_repriced(&transaction, agent, generation)? {
+            transaction.commit()?;
+            return Ok(Vec::new());
+        }
+        let current_tag = format!("[1,{generation}]");
         let changed = {
-            let mut query = transaction.prepare(
-                "SELECT source_node_id, agent_name, session_id, meta_json FROM sessions
-                 WHERE agent_name=? AND publication_id IS NULL
-                   AND json_extract(meta_json,'$.rustPricing.version')=1
-                   AND json_extract(meta_json,'$.rustPricing.generation')<>?",
+            let mut query = transaction.prepare_cached(
+                "SELECT source_node_id, agent_name, session_id, meta_json \
+                 FROM ( \
+                     SELECT source_node_id, agent_name, session_id, meta_json, \
+                         CASE WHEN meta_json IS NOT NULL \
+                              THEN json_extract(meta_json,'$.rustPricing.version','$.rustPricing.generation') \
+                         END AS pricing_tag \
+                     FROM sessions \
+                     WHERE agent_name=?1 AND publication_id IS NULL \
+                 ) \
+                 WHERE pricing_tag LIKE '[1,%' AND pricing_tag<>'[1,null]' AND pricing_tag<>?2",
             )?;
-            let rows = query.query(params![agent, pricing.generation() as i64])?;
+            let rows = query.query(params![agent, current_tag])?;
             reprice_rows(&transaction, pricing, rows)?.0
         };
         if !changed.is_empty() {
-            invalidate_other_generation(&transaction, pricing.generation())?;
+            invalidate_other_generation(&transaction, generation)?;
         }
+        transaction.execute(
+            "INSERT INTO cache_meta(key,value) VALUES(?1,?2) \
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![
+                format!("{REPRICED_GENERATION_PREFIX}{agent}"),
+                generation.to_string()
+            ],
+        )?;
         transaction.commit()?;
         Ok(changed)
     }
@@ -602,16 +676,24 @@ fn reprice_page(
     pricing: &Pricing,
     after: Option<&SessionReference>,
 ) -> Result<(Vec<SessionReference>, Option<SessionReference>)> {
-    let mut query = transaction.prepare(
-        "SELECT source_node_id,agent_name,session_id,
-            CASE WHEN json_extract(meta_json,'$.rustPricing.version')=1
-                 AND json_extract(meta_json,'$.rustPricing.generation')<>?1 THEN meta_json END
-         FROM sessions WHERE (source_node_id,agent_name,session_id)>(?2,?3,?4)
-            AND publication_id IS NULL
-         ORDER BY source_node_id,agent_name,session_id LIMIT ?5",
+    let current_tag = format!("[1,{}]", pricing.generation());
+    let mut query = transaction.prepare_cached(
+        "SELECT source_node_id, agent_name, session_id, \
+            CASE WHEN pricing_tag LIKE '[1,%' AND pricing_tag<>'[1,null]' AND pricing_tag<>?1 \
+                 THEN meta_json END \
+         FROM ( \
+             SELECT source_node_id, agent_name, session_id, meta_json, \
+                 CASE WHEN meta_json IS NOT NULL \
+                      THEN json_extract(meta_json,'$.rustPricing.version','$.rustPricing.generation') \
+                 END AS pricing_tag \
+             FROM sessions \
+             WHERE (source_node_id,agent_name,session_id)>(?2,?3,?4) \
+               AND publication_id IS NULL \
+             ORDER BY source_node_id,agent_name,session_id LIMIT ?5 \
+         )",
     )?;
     let rows = query.query(params![
-        pricing.generation() as i64,
+        current_tag,
         after.map_or("", |r| &r.source_node_id),
         after.map_or("", |r| &r.agent_name),
         after.map_or("", |r| &r.session_id),
@@ -625,6 +707,20 @@ fn reprice_rows(
     pricing: &Pricing,
     mut rows: rusqlite::Rows<'_>,
 ) -> Result<(Vec<SessionReference>, Option<SessionReference>)> {
+    let mut update_message = transaction.prepare_cached(
+        "UPDATE messages SET cost=?,cost_source=? WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index=?",
+    )?;
+    let mut update_session = transaction.prepare_cached(
+        "UPDATE sessions SET total_cost=?,cost_source=?,meta_json=?,has_unmatched_pricing_meta=? WHERE source_node_id=? AND agent_name=? AND session_id=?",
+    )?;
+    let select_head_sql = format!(
+        "SELECT {} FROM sessions WHERE source_node_id=? AND agent_name=? AND session_id=?",
+        snapshot::HEAD_COLUMNS
+    );
+    let mut select_head = transaction.prepare_cached(&select_head_sql)?;
+    let mut update_document = transaction.prepare_cached(
+        "UPDATE session_documents SET content_hash=? WHERE source_node_id=? AND agent_name=? AND session_id=?",
+    )?;
     let mut changed = Vec::new();
     let mut next = None;
     let mut count = 0;
@@ -646,11 +742,19 @@ fn reprice_rows(
             agent_name: agent,
             session_id: id,
         } = &reference;
-        let mut state = serde_json::from_str::<StoredPricing>(&raw)?.state;
+        let mut metadata = serde_json::from_str::<StoredMeta>(&raw)?;
+        let state = &mut metadata.rust_pricing;
         let mut updated = state.head.reprice(pricing);
         for (index, basis) in &mut state.messages {
             if basis.reprice(pricing) {
-                transaction.execute("UPDATE messages SET cost=?,cost_source=? WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index=?", params![basis.cost,basis.source.as_ref().map(CostSource::as_str),node,agent,id,*index as i64])?;
+                update_message.execute(params![
+                    basis.cost,
+                    basis.source.as_ref().map(CostSource::as_str),
+                    node,
+                    agent,
+                    id,
+                    *index as i64
+                ])?;
                 updated = true;
             }
         }
@@ -659,35 +763,39 @@ fn reprice_rows(
             continue;
         }
         state.generation = Some(pricing.generation());
-        let mut metadata: serde_json::Value = serde_json::from_str(&raw)?;
-        metadata["rustPricing"] = serde_json::to_value(&state)?;
-        metadata["rustPricingRevision"] =
-            (metadata["rustPricingRevision"].as_u64().unwrap_or(0) + 1).into();
-        transaction.execute(
-            "UPDATE sessions SET total_cost=?,cost_source=?,meta_json=?,has_unmatched_pricing_meta=? WHERE source_node_id=? AND agent_name=? AND session_id=?",
-            params![
-                state.head.cost.unwrap_or(0.0),
-                state.head.source.as_ref().map(CostSource::as_str),
-                serde_json::to_string(&metadata)?,
-                state.has_unmatched_head_input(),
-                node,
-                agent,
-                id
-            ],
-        )?;
+        let has_unmatched = state.has_unmatched_head_input();
+        let total_cost = state.head.cost.unwrap_or(0.0);
+        let cost_source = state
+            .head
+            .source
+            .as_ref()
+            .map(CostSource::as_str)
+            .map(str::to_owned);
+        let next_revision = metadata
+            .rust_pricing_revision
+            .as_ref()
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            + 1;
+        metadata.rust_pricing_revision = Some(next_revision.into());
+        update_session.execute(params![
+            total_cost,
+            cost_source,
+            serde_json::to_string(&metadata)?,
+            has_unmatched,
+            node,
+            agent,
+            id
+        ])?;
         facts::replace_from_db(transaction, &reference)?;
-        let head = transaction.query_row(
-            &format!(
-                "SELECT {} FROM sessions WHERE source_node_id=? AND agent_name=? AND session_id=?",
-                snapshot::HEAD_COLUMNS
-            ),
-            params![node, agent, reference.session_id],
-            snapshot::head,
-        )?;
-        transaction.execute(
-                "UPDATE session_documents SET content_hash=? WHERE source_node_id=? AND agent_name=? AND session_id=?",
-                params![facts::content_hash(&head)?, node, agent, reference.session_id],
-            )?;
+        let head =
+            select_head.query_row(params![node, agent, reference.session_id], snapshot::head)?;
+        update_document.execute(params![
+            facts::content_hash(&head)?,
+            node,
+            agent,
+            reference.session_id
+        ])?;
         changed.push(reference);
     }
     if !changed.is_empty() {
@@ -1140,5 +1248,107 @@ mod tests {
             )
             .unwrap();
         assert_eq!(bucket_source, "");
+    }
+
+    #[test]
+    fn reprice_generation_guard_skips_repeat_scans_and_invalidates_on_older_publish() {
+        let root = tempfile::tempdir().unwrap();
+        let controller = PricingController::load(root.path());
+        controller
+            .stage_remote(
+                &json!({"openai":{"models":{"guard-model":{"cost":{"input":2,"output":4}}}}}),
+            )
+            .unwrap();
+        controller.publish_pending().unwrap();
+        let pricing_v1 = controller.snapshot().unwrap().pricing;
+
+        let make_session = |id: &str, pricing: &Pricing| {
+            let mut session = super::super::tests::source(root.path(), id);
+            session.detail.messages = serde_json::from_value(json!([
+                {"id":"m1","role":"assistant","time_created":1000,"model":"guard-model","parts":[{"type":"text","text":"ok"}]}
+            ]))
+            .unwrap();
+            let tokens: MessageTokens =
+                serde_json::from_value(json!({"input":1_000_000,"output":0})).unwrap();
+            let msg = &mut session.detail.messages[0];
+            msg.tokens = Some(tokens.clone());
+            msg.cost =
+                pricing.estimate_tracked(msg.model.as_deref(), &tokens, 0.0, &mut msg.cost_inputs);
+            msg.cost_source = msg.cost.map(|_| CostSource::Estimated);
+            session.head.stats.cost_inputs = msg.cost_inputs.clone();
+            session.head.stats.total_cost = msg.cost.unwrap_or(0.0);
+            session.head.stats.cost_source = msg.cost_source.clone();
+            session
+        };
+
+        let mut cache = Cache::open(None).unwrap();
+        let mut s1 = make_session("s1", &pricing_v1);
+        cache.publish(std::slice::from_mut(&mut s1)).unwrap();
+
+        controller
+            .stage_remote(
+                &json!({"openai":{"models":{"guard-model":{"cost":{"input":5,"output":4}}}}}),
+            )
+            .unwrap();
+        controller.publish_pending().unwrap();
+        let pricing_v2 = controller.snapshot().unwrap().pricing;
+
+        assert_eq!(
+            cache.reprice("codex", &pricing_v2).unwrap(),
+            vec![s1.head.reference.clone()]
+        );
+        let marker: String = cache
+            .connection()
+            .query_row(
+                "SELECT value FROM cache_meta WHERE key='repriced_generation:codex'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(marker, pricing_v2.generation().to_string());
+
+        // Repeat call hits the per-agent marker without starting a write transaction.
+        cache
+            .connection()
+            .execute_batch(
+                "CREATE TRIGGER reject_meta_write BEFORE UPDATE ON cache_meta \
+                 BEGIN SELECT RAISE(ABORT, 'repeat reprice wrote cache_meta'); END;",
+            )
+            .unwrap();
+        assert!(cache.reprice("codex", &pricing_v2).unwrap().is_empty());
+        cache
+            .connection()
+            .execute_batch("DROP TRIGGER reject_meta_write")
+            .unwrap();
+
+        // Publishing a session with an older generation invalidates the per-agent marker.
+        let mut s2 = make_session("s2", &pricing_v1);
+        cache.publish(std::slice::from_mut(&mut s2)).unwrap();
+        assert_eq!(
+            cache.reprice("codex", &pricing_v2).unwrap(),
+            vec![s2.head.reference.clone()]
+        );
+        assert_eq!(
+            cache
+                .head(&s2.head.reference)
+                .unwrap()
+                .unwrap()
+                .stats
+                .total_cost,
+            5.0
+        );
+
+        // Full reprice_batch completion also satisfies subsequent per-agent reprice checks.
+        let (_, complete) = cache.reprice_batch(&pricing_v2).unwrap();
+        assert!(complete);
+        cache
+            .connection()
+            .execute_batch(
+                "CREATE TRIGGER reject_meta_insert BEFORE INSERT ON cache_meta \
+                 BEGIN SELECT RAISE(ABORT, 'reprice ignored complete batch marker'); END;",
+            )
+            .unwrap();
+        assert!(cache.reprice("codex", &pricing_v2).unwrap().is_empty());
+        assert!(cache.reprice("claudecode", &pricing_v2).unwrap().is_empty());
     }
 }
