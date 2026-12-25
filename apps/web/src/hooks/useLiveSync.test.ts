@@ -69,6 +69,33 @@ describe("useLiveSync", () => {
     expect(deps.applyLiveEvent).toHaveBeenCalledOnce();
   });
 
+  it("caps hidden-tab delta accumulation and triggers a single resync when visible", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const deps = makeDeps();
+    renderHook(() => useLiveSync(deps));
+
+    await act(async () => {
+      for (let i = 0; i < 25; i += 1) {
+        sessionsCallback?.({
+          ...SAMPLE_SESSIONS_UPDATED_EVENT,
+          timestamp: SAMPLE_SESSIONS_UPDATED_EVENT.timestamp + i,
+        });
+      }
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(deps.applyLiveEvent).not.toHaveBeenCalled();
+    expect(deps.resyncLiveState).not.toHaveBeenCalled();
+
+    visibility.mockReturnValue("visible");
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+    });
+    expect(deps.applyLiveEvent).not.toHaveBeenCalled();
+    expect(deps.resyncLiveState).toHaveBeenCalledOnce();
+  });
+
   it("merges events that arrive during a slow update into one follow-up", async () => {
     vi.useFakeTimers();
     const deps = makeDeps();

@@ -72,6 +72,38 @@ describe("fetchSessions", () => {
     expect(onFirstPage).toHaveBeenNthCalledWith(2, [latestSession]);
     expect(fetchMock.mock.calls[2]?.[0]).toBe("/api/sessions?limit=500");
   });
+
+  it("retries a transient page failure in place without restarting from page 1", async () => {
+    vi.useFakeTimers();
+    const secondSession = {
+      ...SAMPLE_SESSION_HEAD,
+      reference: { ...SAMPLE_SESSION_HEAD.reference, sessionId: "page-2-session" },
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ sessions: [SAMPLE_SESSION_HEAD], nextCursor: "page-2" }),
+      })
+      .mockResolvedValueOnce({ ok: false, status: 503, statusText: "Service Unavailable" })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ sessions: [secondSession] }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const promise = fetchSessions({});
+    await vi.advanceTimersByTimeAsync(1_000);
+    const result = await promise;
+
+    expect(result.sessions).toEqual([SAMPLE_SESSION_HEAD, secondSession]);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/sessions?limit=500",
+      "/api/sessions?limit=500&cursor=page-2",
+      "/api/sessions?limit=500&cursor=page-2",
+    ]);
+    vi.useRealTimers();
+  });
 });
 
 describe("remote access", () => {
@@ -343,5 +375,37 @@ describe("subscribeSessionUpdates", () => {
 
     expect(resyncLiveState).toHaveBeenCalledTimes(1);
     unmount();
+  });
+
+  it("skips onReconnect when SSE reconnects with an unchanged revision", () => {
+    const onReconnect = vi.fn();
+    const onConnected = vi.fn();
+    const unsubscribe = subscribeSessionUpdates(
+      vi.fn(),
+      undefined,
+      onReconnect,
+      undefined,
+      onConnected,
+    );
+
+    const source = latest();
+    source.open();
+    source.emit("connected", { timestamp: Date.now(), revision: 7 });
+    expect(onReconnect).not.toHaveBeenCalled();
+
+    // Transient disconnect followed by reconnect at the exact same snapshot revision.
+    source.interrupt();
+    source.open();
+    source.emit("connected", { timestamp: Date.now(), revision: 7 });
+    expect(onReconnect).not.toHaveBeenCalled();
+    expect(onConnected).toHaveBeenCalledTimes(2);
+
+    // Next reconnect advances the revision -> must trigger resync.
+    source.interrupt();
+    source.open();
+    source.emit("connected", { timestamp: Date.now(), revision: 8 });
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
   });
 });

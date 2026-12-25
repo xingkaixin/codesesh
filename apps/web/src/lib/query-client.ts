@@ -6,6 +6,8 @@ export function createQueryClient(): QueryClient {
     defaultOptions: {
       queries: {
         refetchOnWindowFocus: false,
+        // SSE live sync reconciles active queries when server revision advances on reconnect.
+        refetchOnReconnect: false,
         retry: false,
         staleTime: 0,
       },

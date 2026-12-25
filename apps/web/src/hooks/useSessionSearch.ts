@@ -31,6 +31,54 @@ import {
 import { queryKeys } from "../lib/query-keys";
 
 const EMPTY_SEARCH_RESULTS: SearchResult[] = [];
+const EMPTY_PROJECT_OPTIONS: SearchProjectOption[] = [];
+
+export interface SearchSelectionStore {
+  getSnapshot: () => number;
+  subscribe: (listener: () => void) => () => void;
+  set: (next: SetStateAction<number>, shouldScroll: boolean) => void;
+  consumeShouldScroll: () => boolean;
+  setMaxIndex: (maxIndex: number) => void;
+}
+
+function createSearchSelectionStore(): SearchSelectionStore {
+  let requested = 0;
+  let maxIndex = 0;
+  let shouldScroll = false;
+  const listeners = new Set<() => void>();
+
+  const clamp = (value: number) => Math.max(0, Math.min(value, maxIndex));
+  const notify = () => {
+    listeners.forEach((listener) => listener());
+  };
+
+  return {
+    getSnapshot: () => clamp(requested),
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    set: (next, scroll) => {
+      const current = clamp(requested);
+      const resolved = clamp(typeof next === "function" ? next(current) : next);
+      shouldScroll = scroll;
+      if (resolved === requested && resolved === current) return;
+      requested = resolved;
+      notify();
+    },
+    consumeShouldScroll: () => {
+      const current = shouldScroll;
+      shouldScroll = false;
+      return current;
+    },
+    setMaxIndex: (nextMax) => {
+      const prevClamped = clamp(requested);
+      maxIndex = Math.max(0, nextMax);
+      const nextClamped = clamp(requested);
+      if (prevClamped !== nextClamped) notify();
+    },
+  };
+}
 
 function areProjectOptionsEqual(
   left: readonly SearchProjectOption[],
@@ -62,10 +110,9 @@ export function useSessionSearch(
     [location.search],
   );
   const { active: searchMode, query: activeSearchQuery, filters: searchFilters } = urlSearchState;
-  const [requestedSearchIndex, setRequestedSearchIndex] = useState(0);
+  const [selectionStore] = useState(createSearchSelectionStore);
   const [preservedProjectOptions, setPreservedProjectOptions] = useState<SearchProjectOption[]>([]);
   const searchResultRefs = useRef(new Map<string, HTMLAnchorElement>());
-  const shouldScrollSelectedRef = useRef(false);
 
   const writeSearchUrl = useCallback(
     (nextState: SearchUrlState, { replace }: { replace: boolean }) => {
@@ -97,6 +144,7 @@ export function useSessionSearch(
       ...buildSearchRequestOptions(searchFilters, costMin),
       from: timeWindow?.from,
       to: timeWindow?.to,
+      ...(timeWindow?.days === 0 ? { days: 0 } : {}),
     }),
     [searchFilters, costMin, timeWindow],
   );
@@ -104,8 +152,11 @@ export function useSessionSearch(
   const usesServerSearch = computeUsesServerSearch(activeSearchQuery, searchFilters);
 
   const recentSearchResults = useMemo<SearchResult[]>(
-    () => buildLocalRecentResults(sessionIndexes, searchFilters, costMin),
-    [sessionIndexes, searchFilters, costMin],
+    () =>
+      searchMode && !usesServerSearch
+        ? buildLocalRecentResults(sessionIndexes, searchFilters, costMin)
+        : EMPTY_SEARCH_RESULTS,
+    [searchMode, usesServerSearch, sessionIndexes, searchFilters, costMin],
   );
   const serverSearchQuery = useQuery({
     queryKey: queryKeys.search(activeSearchQuery, searchRequestOptions),
@@ -156,41 +207,48 @@ export function useSessionSearch(
     [searchState],
   );
   const maxSearchIndex = Math.max(0, searchResults.length - 1);
-  const selectedSearchIndex = Math.min(requestedSearchIndex, maxSearchIndex);
+  useEffect(() => {
+    selectionStore.setMaxIndex(maxSearchIndex);
+  }, [maxSearchIndex, selectionStore]);
+
   const setSelectedSearchIndex = useCallback<Dispatch<SetStateAction<number>>>(
     (next) => {
-      shouldScrollSelectedRef.current = true;
-      setRequestedSearchIndex((current) => {
-        const boundedCurrent = Math.min(current, maxSearchIndex);
-        const nextIndex = typeof next === "function" ? next(boundedCurrent) : next;
-        return Math.max(0, Math.min(nextIndex, maxSearchIndex));
-      });
+      selectionStore.set(next, true);
     },
-    [maxSearchIndex],
+    [selectionStore],
   );
   const selectSearchIndex = useCallback(
     (index: number) => {
-      shouldScrollSelectedRef.current = false;
-      setRequestedSearchIndex(Math.max(0, Math.min(index, maxSearchIndex)));
+      selectionStore.set(index, false);
     },
-    [maxSearchIndex],
+    [selectionStore],
   );
+  const getSelectedSearchIndex = useCallback(() => selectionStore.getSnapshot(), [selectionStore]);
+  const scrollResultIntoView = useCallback((result: SearchResult | undefined) => {
+    if (!result) return;
+    const key = getSessionReferenceKey(result.reference);
+    searchResultRefs.current.get(key)?.scrollIntoView({ block: "nearest" });
+  }, []);
+
   const searchLoading = searchState.status === "loading";
   const projectOptions = useMemo(
     () =>
-      buildSearchProjectOptions({
-        usesServerSearch,
-        isLoading: searchLoading,
-        results: searchResults,
-        selectedProject: searchFilters.project,
-        recentProjectOptions: sessionIndexes.projectOptions,
-        preservedProjectOptions,
-        projectDisplayNames: sessionIndexes.projectDisplayNames,
-      }),
+      searchMode
+        ? buildSearchProjectOptions({
+            usesServerSearch,
+            isLoading: searchLoading,
+            results: searchResults,
+            selectedProject: searchFilters.project,
+            recentProjectOptions: sessionIndexes.projectOptions,
+            preservedProjectOptions,
+            projectDisplayNames: sessionIndexes.projectDisplayNames,
+          })
+        : EMPTY_PROJECT_OPTIONS,
     [
       preservedProjectOptions,
       searchFilters.project,
       searchLoading,
+      searchMode,
       searchResults,
       sessionIndexes.projectDisplayNames,
       sessionIndexes.projectOptions,
@@ -209,15 +267,6 @@ export function useSessionSearch(
     setPreservedProjectOptions(projectOptions);
   }
 
-  useEffect(() => {
-    if (!searchMode || !shouldScrollSelectedRef.current) return;
-    shouldScrollSelectedRef.current = false;
-    const selectedResult = searchResults[selectedSearchIndex];
-    if (!selectedResult) return;
-    const key = getSessionReferenceKey(selectedResult.reference);
-    searchResultRefs.current.get(key)?.scrollIntoView({ block: "nearest" });
-  }, [searchMode, searchResults, selectedSearchIndex]);
-
   const openSearch = useCallback(() => {
     if (searchMode) return;
     writeSearchUrl({ active: true, query: "", filters: {} }, { replace: false });
@@ -229,9 +278,9 @@ export function useSessionSearch(
         { active: true, query: query.trim(), filters: searchFilters },
         { replace: searchMode },
       );
-      setRequestedSearchIndex(0);
+      selectionStore.set(0, false);
     },
-    [searchFilters, searchMode, writeSearchUrl],
+    [searchFilters, searchMode, selectionStore, writeSearchUrl],
   );
 
   const setSearchFilters = useCallback(
@@ -243,9 +292,9 @@ export function useSessionSearch(
         { active: true, query: nextQuery, filters: nextFilters },
         { replace: searchMode },
       );
-      setRequestedSearchIndex(0);
+      selectionStore.set(0, false);
     },
-    [activeSearchQuery, projectOptions, searchFilters, searchMode, writeSearchUrl],
+    [activeSearchQuery, projectOptions, searchFilters, searchMode, selectionStore, writeSearchUrl],
   );
 
   const closeSearch = useCallback(() => {
@@ -277,7 +326,10 @@ export function useSessionSearch(
     projectOptions,
     projectDisplayNames: sessionIndexes.projectDisplayNames,
     usesServerSearch,
-    selectedSearchIndex,
+    selectedSearchIndex: 0,
+    selectionStore,
+    getSelectedSearchIndex,
+    scrollResultIntoView,
     registerResultRef,
     setSearchFilters,
     setSelectedSearchIndex,

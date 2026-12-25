@@ -21,6 +21,8 @@ interface LiveSyncDeps {
 
 const LIVE_UPDATE_WINDOW_MS = 500;
 const LIVE_RECOVERY_RETRY_MS = 5_000;
+const MAX_HIDDEN_PENDING_EVENTS = 20;
+const MAX_HIDDEN_PENDING_SESSIONS = 100;
 
 export function useLiveSync({
   applyLiveEvent,
@@ -34,6 +36,8 @@ export function useLiveSync({
   >("connected");
   const pendingEventRef = useRef<SessionsUpdatedEvent | null>(null);
   const pendingTimerRef = useRef<number | null>(null);
+  const hiddenEventCountRef = useRef(0);
+  const needsResyncOnVisibleRef = useRef(false);
   const inFlightUpdateRef = useRef<Promise<void> | null>(null);
   const startRecoveryRef = useRef(() => {});
 
@@ -67,6 +71,8 @@ export function useLiveSync({
 
   const clearPendingLiveUpdate = useEffectEvent(() => {
     pendingEventRef.current = null;
+    hiddenEventCountRef.current = 0;
+    needsResyncOnVisibleRef.current = false;
     if (pendingTimerRef.current === null) return;
     window.clearTimeout(pendingTimerRef.current);
     pendingTimerRef.current = null;
@@ -111,10 +117,39 @@ export function useLiveSync({
       void recover();
     };
     startRecoveryRef.current = startRecovery;
-    const onVisibilityChange = () => scheduleFlush();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") return;
+      hiddenEventCountRef.current = 0;
+      if (needsResyncOnVisibleRef.current) {
+        needsResyncOnVisibleRef.current = false;
+        startRecoveryRef.current();
+        return;
+      }
+      scheduleFlush();
+    };
     document.addEventListener("visibilitychange", onVisibilityChange);
     const unsubscribe = subscribeSessionUpdates(
       (event) => {
+        if (document.visibilityState === "hidden") {
+          if (needsResyncOnVisibleRef.current) return;
+          hiddenEventCountRef.current += 1;
+          const pendingChanged =
+            (pendingEventRef.current?.changedSessionHeads.length ?? 0) +
+            event.changedSessionHeads.length;
+          const pendingRemoved =
+            (pendingEventRef.current?.removedSessionRefs.length ?? 0) +
+            event.removedSessionRefs.length;
+          // Bound hidden-tab delta accumulation to avoid O(B^2) Map cloning across long idle periods.
+          if (
+            hiddenEventCountRef.current > MAX_HIDDEN_PENDING_EVENTS ||
+            pendingChanged > MAX_HIDDEN_PENDING_SESSIONS ||
+            pendingRemoved > MAX_HIDDEN_PENDING_SESSIONS
+          ) {
+            pendingEventRef.current = null;
+            needsResyncOnVisibleRef.current = true;
+            return;
+          }
+        }
         pendingEventRef.current = pendingEventRef.current
           ? mergeSessionsUpdatedEvents(pendingEventRef.current, event)
           : event;
@@ -133,6 +168,8 @@ export function useLiveSync({
         setConnectionState("disconnected");
       },
       (serverRevision) => {
+        startRecoveryRef.current = startRecovery;
+        setConnectionState((current) => (current === "disconnected" ? "connected" : current));
         if (serverRevision === undefined) return;
         cancelRevisionWatch();
         cancelRevisionWatch =

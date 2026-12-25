@@ -20,6 +20,7 @@ interface KeyboardShortcutsDeps {
   activeSearchQuery: string;
   searchResults: SearchResult[];
   selectedSearchIndex: number;
+  getSelectedSearchIndex?: () => number;
   setSelectedSearchIndex: React.Dispatch<React.SetStateAction<number>>;
   clearSearchInput: () => void;
   openSearch: () => void;
@@ -47,6 +48,7 @@ export function useKeyboardShortcuts(deps: KeyboardShortcutsDeps) {
     activeSearchQuery,
     searchResults,
     selectedSearchIndex,
+    getSelectedSearchIndex,
     setSelectedSearchIndex,
     clearSearchInput,
     openSearch,
@@ -146,7 +148,10 @@ export function useKeyboardShortcuts(deps: KeyboardShortcutsDeps) {
       }
       if (key === "Enter") {
         if (isInteractiveTarget(target)) return;
-        const result = searchResults[selectedSearchIndex];
+        const currentIndex = getSelectedSearchIndex
+          ? getSelectedSearchIndex()
+          : selectedSearchIndex;
+        const result = searchResults[currentIndex];
         if (!result) return;
         event.preventDefault();
         navigate(searchResultPath(result), { state: { searchQuery: activeSearchQuery } });

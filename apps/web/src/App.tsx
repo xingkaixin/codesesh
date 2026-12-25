@@ -13,8 +13,9 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useMatches, useNavigate } from "react-router-dom";
-import type { BookmarkView, SessionHead } from "@codesesh/contract";
+import type { AgentInfo, BookmarkView, SessionDetail, SessionHead } from "@codesesh/contract";
 import { logClientEvent } from "./lib/api";
 import { getSessionRoutePath } from "./lib/session-indexes";
 import { viewStateFromRouteMatches } from "./lib/view-state";
@@ -25,7 +26,12 @@ import { useBookmarks } from "./hooks/useBookmarks";
 import { useModelPricing } from "./hooks/useModelPricing";
 import { useSidebarModel } from "./hooks/useSidebarModel";
 import { useNodes } from "./hooks/useNodes";
-import { useSessionStore, type SessionProjectionMode } from "./hooks/useSessionStore";
+import {
+  useSessionStore,
+  type SessionProjection,
+  type SessionProjectionMode,
+  type SessionProjectionScope,
+} from "./hooks/useSessionStore";
 import { useAppConfig } from "./hooks/useAppConfig";
 import { useProjectLookup } from "./hooks/useProjects";
 import { useWindowLoadTelemetry } from "./hooks/useWindowLoadTelemetry";
@@ -58,7 +64,8 @@ import { PricingNotice } from "./components/app/PricingNotice";
 import type { PricingDrawerTab } from "./components/pricing/PricingDrawer";
 import { findAgent } from "./lib/agents";
 import { toBookmarkView } from "./lib/bookmarks";
-import { getProjectIdentityKey, getProjectPath } from "./lib/projects";
+import { getProjectIdentityKey, getProjectPath, isProjectIdentityKind } from "./lib/projects";
+import { queryKeys } from "./lib/query-keys";
 import {
   agentRoutePath,
   buildSessionIndexes,
@@ -91,6 +98,63 @@ function getMobileViewportSnapshot(): boolean {
     return false;
   }
   return window.matchMedia(MOBILE_MEDIA_QUERY).matches;
+}
+
+import type {
+  MobileBottomNavActions,
+  MobileBottomNavModel,
+} from "./components/app/MobileBottomNav";
+
+interface SessionDockStore {
+  get: () => SessionDockOverride | null;
+  set: (next: SessionDockOverride | null) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+function createSessionDockStore(): SessionDockStore {
+  let current: SessionDockOverride | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => current,
+    set: (next) => {
+      if (current === next) return;
+      current = next;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+function MobileBottomNavHost({
+  store,
+  sessionRouteActive,
+  model,
+  actions,
+  quickNavOpen,
+  onCloseQuickNav,
+}: {
+  store: SessionDockStore;
+  sessionRouteActive: boolean;
+  model: MobileBottomNavModel;
+  actions: MobileBottomNavActions;
+  quickNavOpen: boolean;
+  onCloseQuickNav: () => void;
+}) {
+  const sessionDock = useSyncExternalStore(store.subscribe, store.get, () => null);
+  return (
+    <Suspense fallback={null}>
+      <MobileBottomNav
+        model={model}
+        actions={actions}
+        sessionDock={sessionRouteActive ? sessionDock : null}
+        quickNavOpen={quickNavOpen}
+        onCloseQuickNav={onCloseQuickNav}
+      />
+    </Suspense>
+  );
 }
 
 const MobileBottomNav = lazy(() =>
@@ -147,26 +211,149 @@ export default function App() {
   const appConfig = useAppConfig();
   const timeWindowController = useTimeWindow(appConfig.config?.window);
   const { timeWindow } = timeWindowController;
+  const queryClient = useQueryClient();
   const routeMatches = useMatches();
   const location = useLocation();
-  const activeRouteId = routeMatches.at(-1)?.id;
+  const activeMatch = routeMatches.at(-1);
+  const activeRouteId = activeMatch?.id;
   const searchActiveFromUrl = useMemo(
     () => readSearchUrlState(new URLSearchParams(location.search)).active,
     [location.search],
   );
-  // Root and projects routes render from aggregates; search and session routes
-  // stay interactive immediately while loading the session projection in the background.
-  const sessionMode: SessionProjectionMode = searchActiveFromUrl
-    ? "background"
-    : activeRouteId === APP_ROUTE_IDS.root || activeRouteId === APP_ROUTE_IDS.projects
-      ? "off"
-      : activeRouteId === APP_ROUTE_IDS.session || activeRouteId === APP_ROUTE_IDS.sourceSession
-        ? "background"
-        : "blocking";
+  const [lastProjectScope, setLastProjectScope] = useState<SessionProjectionScope | null>(null);
+  const routeProjectScope = useMemo<SessionProjectionScope | null>(() => {
+    if (activeRouteId !== APP_ROUTE_IDS.project) return null;
+    const kind = activeMatch?.params.projectKind;
+    const key = activeMatch?.params.projectKey;
+    if (!kind || !key || !isProjectIdentityKind(kind)) return null;
+    return { projectKind: kind, projectKey: key };
+  }, [activeMatch?.params.projectKey, activeMatch?.params.projectKind, activeRouteId]);
+  const isSessionRoute =
+    activeRouteId === APP_ROUTE_IDS.session || activeRouteId === APP_ROUTE_IDS.sourceSession;
+  const routeAgentKey = activeMatch?.params.agentKey?.toLowerCase();
+  const routeSessionId = activeMatch?.params.sessionId;
+  const routeSourceNodeId = activeMatch?.params.sourceNodeId;
+  const cachedDetailKey =
+    isSessionRoute && routeAgentKey && routeSessionId
+      ? queryKeys.sessionDetail(routeAgentKey, routeSessionId, routeSourceNodeId)
+      : null;
+  const cachedDetail = cachedDetailKey
+    ? queryClient.getQueryData<SessionDetail>(cachedDetailKey)
+    : undefined;
+  const cachedDetailStatus = cachedDetailKey
+    ? queryClient.getQueryState(cachedDetailKey)?.status
+    : undefined;
+  const cachedDetailProjectKind = cachedDetail?.project_identity?.kind;
+  const cachedDetailProjectKey = cachedDetail?.project_identity?.key;
+  const cachedDetailScope: SessionProjectionScope | null =
+    cachedDetailProjectKind && cachedDetailProjectKey
+      ? { projectKind: cachedDetailProjectKind, projectKey: cachedDetailProjectKey }
+      : null;
+
+  const activeKnownProjectScope = routeProjectScope ?? cachedDetailScope;
+  if (
+    activeKnownProjectScope &&
+    (lastProjectScope === null ||
+      !("projectKind" in lastProjectScope) ||
+      !("projectKind" in activeKnownProjectScope) ||
+      lastProjectScope.projectKind !== activeKnownProjectScope.projectKind ||
+      lastProjectScope.projectKey !== activeKnownProjectScope.projectKey)
+  ) {
+    setLastProjectScope(activeKnownProjectScope);
+  }
+
+  // Preserve the previous project scope while a session detail clicked from that project is loading.
+  let warmSessionScope: SessionProjectionScope | null = null;
+  if (
+    isSessionRoute &&
+    !cachedDetailScope &&
+    cachedDetailStatus !== "error" &&
+    timeWindow &&
+    routeAgentKey &&
+    routeSessionId &&
+    lastProjectScope
+  ) {
+    const cachedProjection = queryClient.getQueryData<SessionProjection>(
+      queryKeys.sessionProjection(timeWindow, lastProjectScope),
+    );
+    const targetRefKey = getSessionReferenceKey({
+      agentName: routeAgentKey,
+      sessionId: routeSessionId,
+      sourceNodeId: routeSourceNodeId,
+    });
+    if (
+      cachedProjection?.sessions.some(
+        (item) => getSessionReferenceKey(item.reference) === targetRefKey,
+      )
+    ) {
+      warmSessionScope = lastProjectScope;
+    }
+  }
+
+  const cachedAgents = timeWindow
+    ? queryClient.getQueryData<AgentInfo[]>(queryKeys.agentCatalog(timeWindow))
+    : undefined;
+  const isKnownMissingAgent =
+    activeRouteId === APP_ROUTE_IDS.agent &&
+    cachedAgents !== undefined &&
+    (!routeAgentKey || !cachedAgents.some((a) => a.name.toLowerCase() === routeAgentKey));
+
+  const routeAgentScope = useMemo<SessionProjectionScope | null>(
+    () =>
+      activeRouteId === APP_ROUTE_IDS.agent && routeAgentKey && !isKnownMissingAgent
+        ? { agent: routeAgentKey }
+        : null,
+    [activeRouteId, isKnownMissingAgent, routeAgentKey],
+  );
+  const sessionFallbackAgentScope = useMemo<SessionProjectionScope | null>(
+    () => (isSessionRoute && routeAgentKey ? { agent: routeAgentKey } : null),
+    [isSessionRoute, routeAgentKey],
+  );
+
+  // Scoped routes (project, agent, session) fetch only their active project or agent
+  // instead of paginating the entire account. Root/projects render from aggregates.
+  let sessionMode: SessionProjectionMode;
+  let sessionScope: SessionProjectionScope | null;
+  if (searchActiveFromUrl) {
+    sessionMode = "background";
+    sessionScope = null;
+  } else if (
+    activeRouteId === APP_ROUTE_IDS.root ||
+    activeRouteId === APP_ROUTE_IDS.projects ||
+    activeRouteId === APP_ROUTE_IDS.notFound
+  ) {
+    sessionMode = "off";
+    sessionScope = null;
+  } else if (activeRouteId === APP_ROUTE_IDS.project) {
+    sessionMode = routeProjectScope ? "blocking" : "off";
+    sessionScope = routeProjectScope;
+  } else if (activeRouteId === APP_ROUTE_IDS.agent) {
+    sessionMode = isKnownMissingAgent ? "background" : "blocking";
+    sessionScope = routeAgentScope;
+  } else if (isSessionRoute) {
+    if (cachedDetailScope) {
+      sessionMode = "background";
+      sessionScope = cachedDetailScope;
+    } else if (warmSessionScope) {
+      sessionMode = "background";
+      sessionScope = warmSessionScope;
+    } else if (cachedDetailStatus === "error" || cachedDetail != null) {
+      sessionMode = "background";
+      sessionScope = sessionFallbackAgentScope;
+    } else {
+      sessionMode = "off";
+      sessionScope = null;
+    }
+  } else {
+    sessionMode = "blocking";
+    sessionScope = null;
+  }
+
   const sessionStore = useSessionStore(
     timeWindow,
     activeRouteId === APP_ROUTE_IDS.root,
     sessionMode,
+    sessionScope,
   );
   const {
     activeAgents,
@@ -244,7 +431,8 @@ export default function App() {
     setCommandPaletteMounted(true);
     setCommandPaletteOpen((open) => !open);
   }, []);
-  const [sessionDock, setSessionDock] = useState<SessionDockOverride | null>(null);
+  const [sessionDockStore] = useState(createSessionDockStore);
+  const setSessionDock = sessionDockStore.set;
   const [openSessionReceipt, setOpenSessionReceipt] = useState<(() => void) | null>(null);
   const [quickNavPath, setQuickNavPath] = useState<string | null>(null);
   const quickNavOpen = quickNavPath === location.pathname;
@@ -271,7 +459,10 @@ export default function App() {
     [routeMatches, validAgentKeys],
   );
 
-  const sessionDetail = useSessionDetail(viewState);
+  const targetMessageIndexFromHash = /^#message-\d+$/.test(location.hash)
+    ? Number(location.hash.slice("#message-".length))
+    : undefined;
+  const sessionDetail = useSessionDetail(viewState, targetMessageIndexFromHash);
   const sessionPhase = sessionDetail.phase;
   const session = sessionPhase.kind === "ready" ? sessionPhase.session : null;
 
@@ -318,6 +509,9 @@ export default function App() {
     searchResults,
     searchLoading,
     selectedSearchIndex,
+    selectionStore,
+    getSelectedSearchIndex,
+    scrollResultIntoView,
     setSelectedSearchIndex,
     openSearch,
     submitSearch,
@@ -336,10 +530,10 @@ export default function App() {
   );
   const recentPaletteSessions = useMemo(
     () =>
-      commandPaletteMounted
+      commandPaletteMounted && sessionScope === null
         ? buildLocalRecentResults(sessionIndexes, {}, undefined).slice(0, 8)
         : [],
-    [commandPaletteMounted, sessionIndexes],
+    [commandPaletteMounted, sessionIndexes, sessionScope],
   );
   const clearSearchInput = useCallback(() => {
     searchControlsRef.current?.clear();
@@ -690,7 +884,9 @@ export default function App() {
         onClose: search.closeSearch,
         onRetry: search.retrySearch,
         selectedIndex: search.selectedSearchIndex,
+        selectionStore,
         onSelectIndex: search.selectSearchIndex,
+        scrollResultIntoView,
         registerResultRef: search.registerResultRef,
         controls: searchControlsRef,
         onSubmit: submitSearch,
@@ -712,6 +908,7 @@ export default function App() {
     activeSearchQuery,
     searchResults,
     selectedSearchIndex,
+    getSelectedSearchIndex,
     setSelectedSearchIndex,
     clearSearchInput,
     openSearch: openSearchAndFocus,
@@ -940,8 +1137,16 @@ export default function App() {
       quickNavOpen,
       closeQuickNav,
       isRestoringSavedScroll,
+      isMobileViewport,
     }),
-    [toggleQuickNav, quickNavOpen, closeQuickNav, isRestoringSavedScroll],
+    [
+      setSessionDock,
+      toggleQuickNav,
+      quickNavOpen,
+      closeQuickNav,
+      isRestoringSavedScroll,
+      isMobileViewport,
+    ],
   );
 
   return (
@@ -1057,35 +1262,34 @@ export default function App() {
             />
           </main>
           {isMobileViewport ? (
-            <Suspense fallback={null}>
-              <MobileBottomNav
-                model={{
-                  viewState,
-                  isSearchMode,
-                  projects: resolvedProjects,
-                  projectCount: projectPage.summary.projects,
-                  projectsLoading,
-                  projectsError,
-                  selectedProjectNavigationId,
-                  bookmarkedSessions,
-                  bookmarksLoading,
-                  bookmarksError,
-                  agentCatalog,
-                }}
-                actions={{
-                  onOpenSearch: openSearchAndFocus,
-                  onCloseSearch: closeSearch,
-                  onRetryProjects: () => void retryProjects(),
-                  onRetryBookmarks: () => void refreshBookmarks(),
-                  onToggleBookmark: handleToggleBookmarkWithUndo,
-                  onCopySessionAsMarkdown: (sessionHead) => void copySessionAsMarkdown(sessionHead),
-                  onRenameBookmarkedSession: sessionAliases.openBookmark,
-                }}
-                sessionDock={sessionRouteActive ? sessionDock : null}
-                quickNavOpen={quickNavOpen}
-                onCloseQuickNav={closeQuickNav}
-              />
-            </Suspense>
+            <MobileBottomNavHost
+              store={sessionDockStore}
+              sessionRouteActive={sessionRouteActive}
+              model={{
+                viewState,
+                isSearchMode,
+                projects: resolvedProjects,
+                projectCount: projectPage.summary.projects,
+                projectsLoading,
+                projectsError,
+                selectedProjectNavigationId,
+                bookmarkedSessions,
+                bookmarksLoading,
+                bookmarksError,
+                agentCatalog,
+              }}
+              actions={{
+                onOpenSearch: openSearchAndFocus,
+                onCloseSearch: closeSearch,
+                onRetryProjects: () => void retryProjects(),
+                onRetryBookmarks: () => void refreshBookmarks(),
+                onToggleBookmark: handleToggleBookmarkWithUndo,
+                onCopySessionAsMarkdown: (sessionHead) => void copySessionAsMarkdown(sessionHead),
+                onRenameBookmarkedSession: sessionAliases.openBookmark,
+              }}
+              quickNavOpen={quickNavOpen}
+              onCloseQuickNav={closeQuickNav}
+            />
           ) : null}
           {nodesPanelOpen ? (
             <Suspense fallback={null}>

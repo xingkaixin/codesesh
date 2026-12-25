@@ -13,12 +13,14 @@ import {
 } from "react";
 import { Link, useLocation } from "react-router-dom";
 import type { SessionDetailPhase } from "../../hooks/useSessionDetail";
+import type { SearchSelectionStore } from "../../hooks/useSessionSearch";
 import type { AgentCatalog } from "../../lib/agents";
 import type { DashboardFilters } from "../../lib/api";
 import type {
   AgentInfo,
   AppConfig,
   ApiProjectGroup,
+  SearchResult,
   SessionHead,
   SmartTag,
 } from "@codesesh/contract";
@@ -129,7 +131,9 @@ interface SearchContentModel {
   onClose: () => void;
   onRetry: () => void;
   selectedIndex: number;
+  selectionStore?: SearchSelectionStore;
   onSelectIndex?: (index: number) => void;
+  scrollResultIntoView?: (result: SearchResult | undefined) => void;
   registerResultRef: (key: string, node: HTMLAnchorElement | null) => void;
   controls: RefObject<SearchControlsHandle | null>;
   onSubmit: (query: string) => void;
@@ -282,7 +286,9 @@ function SearchRouteContent({
           onChangeFilters={handleChangeFilters}
           onRetry={search.onRetry}
           selectedIndex={search.selectedIndex}
+          selectionStore={search.selectionStore}
           onSelectIndex={search.onSelectIndex}
+          scrollResultIntoView={search.scrollResultIntoView}
           registerResultRef={search.registerResultRef}
           singleKeyShortcutsEnabled={search.singleKeyShortcutsEnabled}
         />
