@@ -620,7 +620,7 @@ const ToolItem = memo(function ToolItem({
       expanded && strategy.showInputPreview
         ? getDisplayTextWithRelativePaths(state.inputText || "{}", baseDirectory)
         : "",
-    [baseDirectory, expanded, state.inputText, strategy.showInputPreview],
+    [baseDirectory, expanded, state, strategy.showInputPreview],
   );
   const statusMeta = TOOL_STATUS_META[state.status];
   const StatusIcon = statusMeta.icon;

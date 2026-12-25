@@ -60,8 +60,14 @@ export function SessionMobileDockBridge({
   onOpenReceipt: () => void;
 }) {
   const locale = useLocale();
-  const { setSessionDock, setOpenReceipt, toggleQuickNav, quickNavOpen, closeQuickNav } =
-    useMobileSessionDock();
+  const {
+    setSessionDock,
+    setOpenReceipt,
+    toggleQuickNav,
+    quickNavOpen,
+    closeQuickNav,
+    isMobileViewport = true,
+  } = useMobileSessionDock();
   const [tray, setTray] = useState<MobileTray>(null);
   const quickNavTriggerRef = useRef<HTMLButtonElement>(null);
   const filtersTriggerRef = useRef<HTMLButtonElement>(null);
@@ -90,6 +96,10 @@ export function SessionMobileDockBridge({
   }, [onOpenReceipt, setOpenReceipt]);
 
   useEffect(() => {
+    if (!isMobileViewport) {
+      setSessionDock(null);
+      return;
+    }
     const closeTray = () => setTray(null);
 
     const trayContent = (
@@ -382,6 +392,7 @@ export function SessionMobileDockBridge({
     findOpen,
     findQuery,
     findSearching,
+    isMobileViewport,
     locale,
     onFindChangeQuery,
     onFindClose,

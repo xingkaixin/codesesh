@@ -18,6 +18,7 @@ export interface MobileSessionDockContextValue {
   quickNavOpen: boolean;
   closeQuickNav: () => void;
   isRestoringSavedScroll: () => boolean;
+  isMobileViewport?: boolean;
 }
 
 const NOOP = () => {};
@@ -30,6 +31,7 @@ export const MobileSessionDockContext = createContext<MobileSessionDockContextVa
   quickNavOpen: false,
   closeQuickNav: NOOP,
   isRestoringSavedScroll: FALSE,
+  isMobileViewport: true,
 });
 
 export function useMobileSessionDock() {
