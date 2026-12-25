@@ -117,7 +117,7 @@ struct DbIdentity {
     #[cfg(unix)]
     ino: u64,
     #[cfg(not(unix))]
-    exists: bool,
+    created: Option<SystemTime>,
 }
 
 #[derive(Default)]
@@ -146,7 +146,7 @@ fn db_identity(path: &Path) -> Option<DbIdentity> {
         #[cfg(unix)]
         ino: std::os::unix::fs::MetadataExt::ino(&meta),
         #[cfg(not(unix))]
-        exists: true,
+        created: meta.created().ok(),
     })
 }
 
