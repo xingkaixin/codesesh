@@ -3,8 +3,14 @@ pub(crate) use cjk::index_parts;
 mod file_activity;
 mod parser;
 mod reader;
+mod session_find;
+mod session_window;
 pub use file_activity::{FileActivityOptions, list_file_activity};
 use reader::{search_files, search_prepared};
+pub use session_find::find_session_message_matches;
+pub use session_window::{
+    SessionWindow, SessionWindowMessage, SessionWindowRequest, load_session_window,
+};
 mod snippet;
 mod sql;
 
@@ -140,6 +146,16 @@ pub fn execute_with_snapshot(
     options: &SearchOptions,
     snapshot: &[SessionHead],
 ) -> Result<Vec<SearchResult>> {
+    let refs: Vec<&SessionHead> = snapshot.iter().collect();
+    execute_with_snapshot_refs(connection, query, options, &refs)
+}
+
+pub fn execute_with_snapshot_refs(
+    connection: &Connection,
+    query: &str,
+    options: &SearchOptions,
+    snapshot: &[&SessionHead],
+) -> Result<Vec<SearchResult>> {
     let (parsed, options) = prepare(connection, query, options)?;
     if !parsed.text.is_empty()
         || options.file.is_some()
@@ -149,9 +165,10 @@ pub fn execute_with_snapshot(
     {
         return execute(connection, query, &options);
     }
-    let costs = inclusive_costs(snapshot, &options);
+    let costs = inclusive_costs_refs(snapshot.iter().copied(), &options);
     Ok(snapshot
         .iter()
+        .copied()
         .filter(|session| {
             matches_head(
                 session,
@@ -174,14 +191,14 @@ pub fn execute_with_snapshot(
         .collect())
 }
 
-fn inclusive_costs(
-    snapshot: &[SessionHead],
+fn inclusive_costs_refs<'a>(
+    snapshot: impl IntoIterator<Item = &'a SessionHead>,
     options: &SearchOptions,
 ) -> HashMap<SessionReference, f64> {
     if options.cost_min.is_none() && options.cost_max.is_none() {
         return HashMap::new();
     }
-    let tree = crate::session_list::SessionTree::new(snapshot);
+    let tree = crate::session_list::SessionTree::from_refs(snapshot);
     let mut costs: Vec<f64> = tree.sessions.iter().map(|s| s.stats.total_cost).collect();
     let mut order = Vec::with_capacity(tree.sessions.len());
     let mut pending = tree.entries.clone();
@@ -199,6 +216,13 @@ fn inclusive_costs(
         .zip(costs)
         .map(|(s, c)| (s.reference.clone(), c))
         .collect()
+}
+
+fn inclusive_costs(
+    snapshot: &[SessionHead],
+    options: &SearchOptions,
+) -> HashMap<SessionReference, f64> {
+    inclusive_costs_refs(snapshot.iter(), options)
 }
 
 pub(crate) fn matches_head(
@@ -390,237 +414,6 @@ pub(crate) fn filter_indexed_references(
         }
     }
     Ok(found)
-}
-
-fn append_find_value(value: &serde_json::Value, fields: &mut Vec<String>, depth: u8) {
-    use serde_json::Value;
-    if depth > 8 {
-        return;
-    }
-    match value {
-        Value::String(text) if !text.is_empty() => fields.push(text.clone()),
-        Value::Number(_) | Value::Bool(_) => fields.push(value.to_string()),
-        Value::Array(values) => values
-            .iter()
-            .for_each(|value| append_find_value(value, fields, depth + 1)),
-        Value::Object(values)
-            if values.get("type").and_then(Value::as_str) == Some("text")
-                && values.get("text").is_some_and(Value::is_string) =>
-        {
-            if let Some(text) = values["text"].as_str().filter(|text| !text.is_empty()) {
-                fields.push(text.to_owned());
-            }
-        }
-        Value::Object(values) => values
-            .values()
-            .for_each(|value| append_find_value(value, fields, depth + 1)),
-        _ => {}
-    }
-}
-
-fn find_message_text(parts: Vec<crate::model::MessagePart>) -> String {
-    use crate::model::MessagePart;
-    let mut fields = Vec::new();
-    for part in parts {
-        match part {
-            MessagePart::Text { text, .. }
-            | MessagePart::Reasoning { text, .. }
-            | MessagePart::Plan { text, .. } => {
-                if !text.is_empty() {
-                    fields.push(text);
-                }
-            }
-            MessagePart::Tool {
-                tool, title, state, ..
-            } => {
-                if !tool.is_empty() {
-                    fields.push(tool);
-                }
-                fields.extend(title.filter(|value| !value.is_empty()));
-                for value in [&state.input, &state.output, &state.error, &state.metadata]
-                    .into_iter()
-                    .flatten()
-                {
-                    append_find_value(value, &mut fields, 0);
-                }
-            }
-            MessagePart::Image { .. } => {}
-        }
-    }
-    fields.join("\n")
-}
-
-// Unicode ranges whose codepoints are never produced by `str::to_lowercase()` of another char
-// (CJK ideographs/kana/punctuation, Hangul syllables, emoji, and supplementary CJK blocks).
-fn is_unmapped_caseless_non_ascii(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0x1F000..=0x3FFFF
-    )
-}
-
-// Prefilterable terms exclude ASCII control chars, so `\u0000`..`\u001f` escapes (such as
-// ANSI `\u001b` in tool output) can never decode into a matching character.
-fn is_ascii_control_unicode_escape(bytes: &[u8], after_backslash_u: usize) -> bool {
-    after_backslash_u + 4 <= bytes.len()
-        && bytes[after_backslash_u] == b'0'
-        && bytes[after_backslash_u + 1] == b'0'
-        && matches!(bytes[after_backslash_u + 2], b'0' | b'1')
-        && bytes[after_backslash_u + 3].is_ascii_hexdigit()
-}
-
-fn has_prefilter_escape(bytes: &[u8], escape_re: &regex::bytes::Regex) -> bool {
-    let mut offset = 0;
-    while let Some(hit) = escape_re.find_at(bytes, offset) {
-        if &bytes[hit.start()..hit.end()] == b"\\u"
-            && is_ascii_control_unicode_escape(bytes, hit.end())
-        {
-            offset = hit.end() + 4;
-            continue;
-        }
-        return true;
-    }
-    false
-}
-
-enum PrefilterMatcher<'a> {
-    ExactUtf8(&'a str),
-    AsciiCaseInsensitive(regex::bytes::Regex),
-    None,
-}
-
-struct TermPrefilter<'a> {
-    matcher: PrefilterMatcher<'a>,
-    escape_re: Option<regex::bytes::Regex>,
-}
-
-impl<'a> TermPrefilter<'a> {
-    fn new(term: &'a str) -> Self {
-        let safe = !term.is_empty()
-            && term.chars().all(|ch| {
-                if ch.is_ascii() {
-                    !ch.is_ascii_control() && ch != '"' && ch != '\\'
-                } else {
-                    is_unmapped_caseless_non_ascii(ch)
-                }
-            });
-        let matcher = if !safe {
-            PrefilterMatcher::None
-        } else if !term.bytes().any(|b| b.is_ascii_lowercase()) {
-            PrefilterMatcher::ExactUtf8(term)
-        } else {
-            match regex::bytes::RegexBuilder::new(&regex::escape(term))
-                .case_insensitive(true)
-                .unicode(false)
-                .build()
-            {
-                Ok(re) => PrefilterMatcher::AsciiCaseInsensitive(re),
-                Err(_) => PrefilterMatcher::None,
-            }
-        };
-        let escape_re = (!matches!(matcher, PrefilterMatcher::None))
-            .then(|| {
-                let mut pattern = String::from(r"\\u");
-                if term.as_bytes().contains(&b'/') {
-                    pattern.push_str(r"|\\/");
-                }
-                // Only U+0130 ('İ' -> "i\u{307}") and U+212A ('K' -> "k") lowercase to ASCII.
-                if term.as_bytes().contains(&b'i') {
-                    pattern.push_str("|\u{0130}");
-                }
-                if term.as_bytes().contains(&b'k') {
-                    pattern.push_str("|\u{212a}");
-                }
-                regex::bytes::RegexBuilder::new(&pattern)
-                    .unicode(false)
-                    .build()
-                    .ok()
-            })
-            .flatten();
-        Self { matcher, escape_re }
-    }
-
-    fn is_enabled(&self) -> bool {
-        !matches!(self.matcher, PrefilterMatcher::None) && self.escape_re.is_some()
-    }
-
-    fn priority(&self) -> u8 {
-        match self.matcher {
-            PrefilterMatcher::ExactUtf8(_) => 0,
-            PrefilterMatcher::AsciiCaseInsensitive(_) => 1,
-            PrefilterMatcher::None => 2,
-        }
-    }
-
-    fn definitely_absent(&self, raw: &str) -> bool {
-        let Some(escape_re) = &self.escape_re else {
-            return false;
-        };
-        let matched = match &self.matcher {
-            PrefilterMatcher::None => return false,
-            PrefilterMatcher::ExactUtf8(term) => raw.contains(term),
-            PrefilterMatcher::AsciiCaseInsensitive(re) => re.is_match(raw.as_bytes()),
-        };
-        !matched && !has_prefilter_escape(raw.as_bytes(), escape_re)
-    }
-}
-
-pub fn find_session_message_matches(
-    connection: &Connection,
-    reference: &SessionReference,
-    query: &str,
-) -> Result<Vec<usize>> {
-    let tokens = parser::split_tokens(query);
-    let any = tokens.iter().any(|token| token.eq_ignore_ascii_case("OR"));
-    let terms: Vec<_> = tokens
-        .iter()
-        .filter(|token| !token.eq_ignore_ascii_case("OR"))
-        .map(|token| parser::unwrap_value(token).to_lowercase())
-        .filter(|term| !term.is_empty())
-        .collect();
-    if terms.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut prefilters: Vec<_> = terms.iter().map(|term| TermPrefilter::new(term)).collect();
-    // For AND queries, test SIMD ExactUtf8 (e.g. CJK) terms first to reject misses earliest.
-    if !any {
-        prefilters.sort_by_key(TermPrefilter::priority);
-    }
-    let can_prefilter_any = prefilters.iter().all(TermPrefilter::is_enabled);
-    let mut statement = connection.prepare_cached(
-        "SELECT message_index, parts_json, parts_format_version FROM messages WHERE source_node_id=? AND agent_name=? AND session_id=? ORDER BY message_index",
-    )?;
-    let mut rows = statement.query(rusqlite::params![
-        reference.source_node_id,
-        reference.agent_name,
-        reference.session_id
-    ])?;
-    let mut indices = Vec::new();
-    while let Some(row) = rows.next()? {
-        let index: i64 = row.get(0)?;
-        let raw = crate::storage::body::unpack(row.get_ref(1)?)?;
-        let skip = if any {
-            can_prefilter_any && prefilters.iter().all(|pf| pf.definitely_absent(&raw))
-        } else {
-            prefilters.iter().any(|pf| pf.definitely_absent(&raw))
-        };
-        if skip {
-            continue;
-        }
-        let content_text =
-            find_message_text(crate::storage::body::decode_parts(&raw, row.get(2)?)?);
-        let lower = content_text.to_lowercase();
-        let mut hits = terms.iter().map(|term| lower.contains(term));
-        let matched = if any {
-            hits.any(|hit| hit)
-        } else {
-            hits.all(|hit| hit)
-        };
-        if index >= 0 && matched {
-            indices.push(index as usize);
-        }
-    }
-    Ok(indices)
 }
 
 #[cfg(test)]

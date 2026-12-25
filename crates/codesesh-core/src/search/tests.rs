@@ -1246,3 +1246,328 @@ fn model_search_short_circuits_impossible_parts_on_empty_matches() {
         .is_empty()
     );
 }
+
+#[test]
+fn search_files_deduplicates_sessions_and_preserves_order_and_ties() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../storage/schema.sql"))
+        .unwrap();
+    for (id, time) in [("s1", 100), ("s2", 200), ("s3", 300), ("s4", 400)] {
+        db.execute(
+            "INSERT INTO sessions(agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('codex',?,?,'/work','path','/work','work',10,?,?,1,0,0,0)",
+            params![id, id, time, time],
+        )
+        .unwrap();
+    }
+    for (sid, path, kind, count, latest) in [
+        ("s1", "src/a.rs", "edit", 5, 500),
+        ("s1", "src/b.rs", "read", 2, 400),
+        ("s2", "src/c.rs", "read", 3, 500),
+        ("s2", "src/a_tie.rs", "edit", 5, 500),
+        ("s3", "src/z.rs", "edit", 1, 600),
+        ("s4", "docs/错误说明.md", "read", 2, 700),
+    ] {
+        db.execute(
+            "INSERT INTO session_file_activity VALUES('local','codex',?,'/work',?,?,?,?)",
+            params![sid, path, kind, count, latest],
+        )
+        .unwrap();
+    }
+
+    // 2-char ASCII query walks idx_file_activity_latest and picks top-ranked row per session.
+    let rs = reader::search_files(&db, "rs", &SearchOptions::default()).unwrap();
+    assert_eq!(
+        rs.iter()
+            .map(|r| (r.reference.session_id.as_str(), r.snippet.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("s3", "edit src/z.rs · 1 events"),
+            ("s1", "edit src/a.rs · 5 events"),
+            ("s2", "edit src/a_tie.rs · 5 events"),
+        ]
+    );
+
+    // 3-char query uses trigram FTS fast path with identical order and limit.
+    let src = reader::search_files(
+        &db,
+        "src",
+        &SearchOptions {
+            limit: Some(2),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        src.iter()
+            .map(|r| r.reference.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["s3", "s1"]
+    );
+
+    // 2-char CJK query uses instr() without ASCII case-folding overhead.
+    let cjk = reader::search_files(&db, "错误", &SearchOptions::default()).unwrap();
+    assert_eq!(cjk.len(), 1);
+    assert_eq!(cjk[0].reference.session_id, "s4");
+}
+
+#[test]
+fn find_session_message_matches_streaming_and_pure_han_fts_handle_edges() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../storage/schema.sql"))
+        .unwrap();
+    db.execute("INSERT INTO cache_meta VALUES('message_fts_v2','1')", [])
+        .unwrap();
+    let reference = SessionReference {
+        source_node_id: "local".into(),
+        agent_name: "codex".into(),
+        session_id: "edge-find".into(),
+    };
+    let total = 70i64;
+    db.execute(
+        "INSERT INTO sessions(source_node_id,agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('local','codex','edge-find','t','/repo','path','/repo','repo',1,2,2,?,0,0,0)",
+        [total],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_documents(source_node_id,agent_name,session_id,title,content_hash,indexed_message_count,indexed_at) VALUES('local','codex','edge-find','t','',?,2)",
+        [total],
+    )
+    .unwrap();
+
+    // Message 0: nested `{"type":"text","text":"...","extra":"hidden_secret"}` must exclude `hidden_secret`.
+    // Message 1: `"type"` not first with `"type":"text"` must also exclude sibling fields via fallback.
+    // Message 2: Image part with base64 must be ignored; float 1.0 must match "1.0".
+    // Message 3: >128 KiB tool output whose middle contains "隐藏词" missing from FTS edges().
+    // Message 4: regular Han hit present in message_fts.
+    let huge_pad = "a".repeat(70 * 1024);
+    let huge_output = format!("{huge_pad}隐藏词{huge_pad}");
+    let huge_parts = serde_json::json!([{
+        "type": "tool",
+        "tool": "Bash",
+        "state": { "status": "completed", "output": huge_output }
+    }])
+    .to_string();
+    let huge_blob = crate::storage::body::pack(&huge_parts).unwrap();
+
+    let special: HashMap<i64, (rusqlite::types::Value, String)> = HashMap::from([
+        (
+            0,
+            (
+                rusqlite::types::Value::Text(
+                    serde_json::json!([{
+                        "type": "tool",
+                        "tool": "Read",
+                        "state": {
+                            "status": "completed",
+                            "output": { "type": "text", "text": "visible_value", "extra": "hidden_secret" }
+                        }
+                    }])
+                    .to_string(),
+                ),
+                "visible_value".into(),
+            ),
+        ),
+        (
+            1,
+            (
+                rusqlite::types::Value::Text(
+                    r#"[{"type":"tool","tool":"Read","state":{"status":"completed","output":{"extra":"hidden_late","type":"text","text":"late_visible"}}}]"#.into(),
+                ),
+                "late_visible".into(),
+            ),
+        ),
+        (
+            2,
+            (
+                rusqlite::types::Value::Text(
+                    serde_json::json!([
+                        { "type": "image", "data": "secret_image_payload" },
+                        { "type": "tool", "tool": "Calc", "state": { "status": "completed", "output": { "ratio": 1.0 } } }
+                    ])
+                    .to_string(),
+                ),
+                "1.0".into(),
+            ),
+        ),
+        (3, (huge_blob, "aaa".into())),
+        (
+            4,
+            (
+                crate::storage::body::pack(
+                    &serde_json::json!([{ "type": "text", "text": "普通错误日志" }]).to_string(),
+                )
+                .unwrap(),
+                "普通错误日志".into(),
+            ),
+        ),
+    ]);
+
+    for idx in 0..total {
+        let (parts_val, ct) = special.get(&idx).cloned().unwrap_or_else(|| {
+            (
+                rusqlite::types::Value::Text(r#"[{"type":"text","text":"filler"}]"#.into()),
+                "filler".into(),
+            )
+        });
+        db.execute(
+            "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,parts_json,parts_format_version,content_text) VALUES('local','codex','edge-find',?,?,'assistant',1,?,1,?)",
+            params![idx, format!("m{idx}"), parts_val, ct],
+        )
+        .unwrap();
+    }
+    index(&db);
+
+    assert!(
+        find_session_message_matches(&db, &reference, "hidden_secret")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        find_session_message_matches(&db, &reference, "hidden_late")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        find_session_message_matches(&db, &reference, "visible_value").unwrap(),
+        vec![0]
+    );
+    assert_eq!(
+        find_session_message_matches(&db, &reference, "late_visible").unwrap(),
+        vec![1]
+    );
+    assert!(
+        find_session_message_matches(&db, &reference, "secret_image_payload")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        find_session_message_matches(&db, &reference, "1.0").unwrap(),
+        vec![2]
+    );
+    // Pure-Han FTS path must still find "隐藏词" hidden in the >128 KiB zstd-compressed tool output.
+    assert_eq!(
+        find_session_message_matches(&db, &reference, "隐藏词").unwrap(),
+        vec![3]
+    );
+    assert_eq!(
+        find_session_message_matches(&db, &reference, "错误").unwrap(),
+        vec![4]
+    );
+    assert_eq!(
+        find_session_message_matches(&db, &reference, "隐藏词 OR 错误").unwrap(),
+        vec![3, 4]
+    );
+}
+
+#[test]
+fn load_session_window_matches_role_offset_limit_and_tool_filtering() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../storage/schema.sql"))
+        .unwrap();
+    let reference = SessionReference {
+        source_node_id: "local".into(),
+        agent_name: "codex".into(),
+        session_id: "win".into(),
+    };
+    db.execute(
+        "INSERT INTO sessions(source_node_id,agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('local','codex','win','t','/repo','path','/repo','repo',1,2,2,5,0,0,0)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_documents(source_node_id,agent_name,session_id,title,content_hash,indexed_message_count,indexed_at) VALUES('local','codex','win','t','',5,2)",
+        [],
+    )
+    .unwrap();
+    let msgs = [
+        (0, "user", r#"[{"type":"text","text":"u0"}]"#),
+        (
+            1,
+            "assistant",
+            r#"[{"type":"tool","tool":"Bash","state":{"status":"completed"}}]"#,
+        ),
+        (
+            2,
+            "assistant",
+            r#"[{"type":"text","text":"a2"},{"type":"tool","tool":"Read","state":{"status":"completed"}}]"#,
+        ),
+        (3, "user", r#"[{"type":"text","text":"u3"}]"#),
+        (4, "assistant", r#"[]"#),
+    ];
+    for (idx, role, parts) in msgs {
+        db.execute(
+            "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,parts_json,parts_format_version,content_text) VALUES('local','codex','win',?,?,'user',1,?,1,'')",
+            params![idx, format!("m{idx}"), parts],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE messages SET role=? WHERE message_index=?",
+            params![role, idx],
+        )
+        .unwrap();
+    }
+
+    let page = load_session_window(
+        &db,
+        &reference,
+        &SessionWindowRequest {
+            offset: 1,
+            limit: Some(2),
+            role: None,
+            include_tools: true,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(page.total_messages, 5);
+    assert_eq!(page.matched_messages, 5);
+    assert!(page.has_more);
+    assert_eq!(
+        page.messages.iter().map(|m| m.index).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+
+    let users = load_session_window(
+        &db,
+        &reference,
+        &SessionWindowRequest {
+            offset: 1,
+            limit: Some(5),
+            role: Some(crate::model::Role::User),
+            include_tools: true,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(users.matched_messages, 2);
+    assert!(!users.has_more);
+    assert_eq!(
+        users.messages.iter().map(|m| m.index).collect::<Vec<_>>(),
+        vec![3]
+    );
+
+    // Excluding tools drops message 1 (tool-only), keeps message 2 (stripped to text) and message 4 (empty parts without tools).
+    let no_tools = load_session_window(
+        &db,
+        &reference,
+        &SessionWindowRequest {
+            offset: 1,
+            limit: Some(2),
+            role: None,
+            include_tools: false,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(no_tools.total_messages, 5);
+    assert_eq!(no_tools.matched_messages, 4);
+    assert!(no_tools.has_more);
+    assert_eq!(
+        no_tools
+            .messages
+            .iter()
+            .map(|m| (m.index, m.message.parts.len()))
+            .collect::<Vec<_>>(),
+        vec![(2, 1), (3, 1)]
+    );
+}

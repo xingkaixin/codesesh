@@ -664,7 +664,7 @@ fn try_direct_scan(
     };
 
     // Non-prefix FTS queries (exact/CJK) use FTS5 doclist seeking directly and don't pay the
-    // ~40ms prefix-expansion cost, so only run direct scan when a prefix term is involved.
+    // prefix-expansion cost, so only run direct scan when a prefix term is involved.
     if !direct_terms.iter().any(DirectTerm::is_prefix) {
         return Ok(None);
     }
@@ -914,17 +914,77 @@ pub(super) fn search_candidates(
     let mut term_data: Vec<Option<TermData>> = (0..unique_terms.len()).map(|_| None).collect();
     let mut title_hits_opt: Vec<Option<HashSet<i64>>> = title_hits.into_iter().map(Some).collect();
     let mut han_patterns_opt: Vec<Option<Regex>> = han_patterns;
+    let mut probe_cache: Vec<Option<(usize, bool)>> = vec![None; unique_terms.len()];
+    let mut term_group_count = vec![0usize; unique_terms.len()];
     for group in &groups {
         for &idx in group {
+            term_group_count[idx] += 1;
+        }
+    }
+
+    for group in &groups {
+        if group
+            .iter()
+            .any(|&idx| term_data[idx].as_ref().is_some_and(TermData::is_empty))
+        {
+            continue;
+        }
+        let mut ordered = group.clone();
+        if ordered.len() >= 2 {
+            let mut group_dead = false;
+            for &idx in &ordered {
+                if term_data[idx].is_some() || probe_cache[idx].is_some() {
+                    continue;
+                }
+                let (count, is_exact_query) =
+                    probe_term_selectivity(connection, &unique_terms[idx], &bounds)?;
+                probe_cache[idx] = Some((count, is_exact_query));
+                if is_exact_query
+                    && count == 0
+                    && title_hits_opt[idx].as_ref().is_none_or(HashSet::is_empty)
+                {
+                    term_data[idx] = Some(TermData {
+                        title_hits: title_hits_opt[idx].take().unwrap_or_default(),
+                        message_hits: HashMap::new(),
+                        han_pattern: han_patterns_opt[idx].take(),
+                    });
+                    group_dead = true;
+                    break;
+                }
+            }
+            if group_dead {
+                continue;
+            }
+            ordered.sort_by_key(|&idx| {
+                let est_msg = if let Some(data) = term_data[idx].as_ref() {
+                    data.message_hits.len()
+                } else {
+                    probe_cache[idx].map_or(usize::MAX, |(c, _)| c)
+                };
+                let title_len = if let Some(data) = term_data[idx].as_ref() {
+                    data.title_hits.len()
+                } else {
+                    title_hits_opt[idx].as_ref().map_or(0, HashSet::len)
+                };
+                (est_msg, title_len)
+            });
+        }
+
+        let mut narrowed_sessions: Option<HashSet<i64>> = None;
+        for &idx in &ordered {
             if term_data[idx].is_none() {
                 let message_query = fts_expr(&unique_terms[idx], "content_text");
                 let han_pattern = han_patterns_opt[idx].take();
+                let session_filter = (term_group_count[idx] == 1)
+                    .then_some(narrowed_sessions.as_ref())
+                    .flatten();
                 let message_hits = query_message_hits(
                     connection,
                     &message_query,
                     han_pattern.is_none(),
                     &bounds,
                     &eligible,
+                    session_filter,
                     &mut extra_cache,
                 )?;
                 term_data[idx] = Some(TermData {
@@ -933,8 +993,23 @@ pub(super) fn search_candidates(
                     han_pattern,
                 });
             }
-            if term_data[idx].as_ref().is_some_and(TermData::is_empty) {
+            let data = term_data[idx].as_ref().unwrap();
+            if data.is_empty() {
                 break;
+            }
+            if ordered.len() >= 2 {
+                match &mut narrowed_sessions {
+                    Some(existing) => existing.retain(|&sid| data.has_session(sid)),
+                    None => {
+                        let mut set = HashSet::with_capacity(data.candidate_count());
+                        set.extend(data.title_hits.iter().copied());
+                        set.extend(data.message_hits.keys().copied());
+                        narrowed_sessions = Some(set);
+                    }
+                }
+                if narrowed_sessions.as_ref().is_some_and(HashSet::is_empty) {
+                    break;
+                }
             }
         }
     }
@@ -1239,16 +1314,84 @@ fn query_title_hits(
     Ok(rowids)
 }
 
+// Probe without `*` for prefix terms so selectivity ordering never pays prefix-expansion cost
+// up front; exact hits are a lower bound on prefix hits, and `(count, is_exact_query)` tells
+// callers whether a 0 result already proves the full FTS expression is empty.
+fn probe_term_selectivity(
+    connection: &Connection,
+    term: &QueryTerm,
+    bounds: &MessageRowidBounds,
+) -> Result<(usize, bool)> {
+    const SELECTIVITY_PROBE_LIMIT: usize = 501;
+    if matches!(bounds, MessageRowidBounds::Empty) {
+        return Ok((0, true));
+    }
+    let has_prefix = !term.quoted
+        && term
+            .text
+            .chars()
+            .last()
+            .is_some_and(|ch| ch.is_alphanumeric() && !is_han_char(ch));
+    let (probe_query, is_exact_query) =
+        if has_prefix && term.text.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            (format!("\"{}\"", term.text.replace('"', "\"\"")), false)
+        } else {
+            (fts_expr(term, "content_text"), true)
+        };
+    let count = match *bounds {
+        MessageRowidBounds::Empty => 0,
+        MessageRowidBounds::Range(lo, hi) => {
+            let mut stmt = connection.prepare_cached(
+                "SELECT rowid FROM message_fts \
+                 WHERE message_fts MATCH ? AND rowid >= ? AND rowid <= ? \
+                 LIMIT ?",
+            )?;
+            let mut rows = stmt.query(rusqlite::params![
+                probe_query.as_str(),
+                lo,
+                hi,
+                SELECTIVITY_PROBE_LIMIT as i64
+            ])?;
+            let mut count = 0usize;
+            while rows.next()?.is_some() {
+                count += 1;
+            }
+            count
+        }
+        MessageRowidBounds::Unbounded => {
+            let mut stmt = connection.prepare_cached(
+                "SELECT rowid FROM message_fts WHERE message_fts MATCH ? LIMIT ?",
+            )?;
+            let mut rows = stmt.query(rusqlite::params![
+                probe_query.as_str(),
+                SELECTIVITY_PROBE_LIMIT as i64
+            ])?;
+            let mut count = 0usize;
+            while rows.next()?.is_some() {
+                count += 1;
+            }
+            count
+        }
+    };
+    Ok((count, is_exact_query))
+}
+
 fn query_message_hits(
     connection: &Connection,
     fts_query: &str,
     cap_hits: bool,
     bounds: &MessageRowidBounds,
     eligible: &EligibleSessions,
+    session_filter: Option<&HashSet<i64>>,
     extra_cache: &mut ExtraFilterCache<'_>,
 ) -> Result<HashMap<i64, Vec<(i64, i64)>>> {
     let mut hits: HashMap<i64, Vec<(i64, i64)>> = HashMap::new();
     let mut process_row = |msg_rowid: i64, msg_index: i64, session_rowid: i64| -> Result<()> {
+        if let Some(allowed) = session_filter
+            && !allowed.contains(&session_rowid)
+        {
+            return Ok(());
+        }
         if eligible.activity_time(session_rowid).is_none() {
             return Ok(());
         }
