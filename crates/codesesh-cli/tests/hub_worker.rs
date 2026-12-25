@@ -37,10 +37,32 @@ fn command(home: &Path) -> Command {
         ));
     command
 }
+fn seed_pricing_cache(home: &Path) {
+    // Seed a fresh local pricing cache so spawned test servers skip live models.dev downloads.
+    let path = home.join(".codesesh/models-dev-pricing.json");
+    if path.exists() {
+        return;
+    }
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    std::fs::write(
+        path,
+        json!({
+            "timestamp": now,
+            "data": { "fixture-model": { "inputCostPerToken": 0, "outputCostPerToken": 0 } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
 fn hub(home: &Path, port: u16) -> (Process, url::Url, String) {
     server(home, port, true)
 }
 fn spawn_server(home: &Path, args: &[&str]) -> (Process, url::Url) {
+    seed_pricing_cache(home);
     let mut process = Process(command(home).args(args).spawn().unwrap());
     let stdout = process.0.stdout.take().unwrap();
     let (send, receive) = std::sync::mpsc::channel();
@@ -151,7 +173,8 @@ async fn hub_queries_archived_agents_without_local_installations() {
 
     let (_server, url, token) = hub(home.path(), 0);
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
         .build()
         .unwrap();
     for (route, count) in [
@@ -248,7 +271,8 @@ async fn worker_recovers_when_a_persisted_recovery_epoch_is_stale() {
             .unwrap(),
     );
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
         .build()
         .unwrap();
     wait_for_sessions(&client, &url, &token, 1).await;
@@ -264,7 +288,8 @@ async fn real_worker_uploads_and_recovers_after_hub_restart() {
     source(worker_home.path(), "first", "First remote session");
     let (server, url, token) = hub(hub_home.path(), 0);
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
         .build()
         .unwrap();
     let pair: Value = client
@@ -508,7 +533,8 @@ async fn worker_imports_archived_history_without_deleting_standalone_data() {
     std::fs::remove_file(file).unwrap();
     let (_server, url, token) = hub(hub_home.path(), 0);
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
         .build()
         .unwrap();
     let pair: Value = client
