@@ -1,12 +1,19 @@
-use crate::{logging, query};
+use crate::{logging, node_identity, query};
 use anyhow::Result;
 use codesesh_core::{
-    discovery::PathEnvironment,
+    discovery::{self, AgentSource, PathEnvironment},
     model::{SessionReference, local_source_node_id},
+    pricing::Pricing,
+    state::StateStore,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::io::{self, BufRead, Write};
+use std::{
+    io::{self, BufRead, Write},
+    path::Path,
+    sync::Mutex,
+    time::SystemTime,
+};
 
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const FALLBACK_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -93,9 +100,89 @@ struct GetFileHistoryArgs {
     limit: Option<usize>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DbIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(not(unix))]
+    exists: bool,
+}
+
+#[derive(Default)]
+struct McpCacheState {
+    query_cache: Option<(DbIdentity, query::QueryCache)>,
+    pricing: Option<([Option<FileStamp>; 3], Pricing)>,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        #[cfg(unix)]
+        dev: std::os::unix::fs::MetadataExt::dev(&meta),
+        #[cfg(unix)]
+        ino: std::os::unix::fs::MetadataExt::ino(&meta),
+    })
+}
+
+fn db_identity(path: &Path) -> Option<DbIdentity> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(DbIdentity {
+        #[cfg(unix)]
+        dev: std::os::unix::fs::MetadataExt::dev(&meta),
+        #[cfg(unix)]
+        ino: std::os::unix::fs::MetadataExt::ino(&meta),
+        #[cfg(not(unix))]
+        exists: true,
+    })
+}
+
+fn pricing_stamp(home: &Path) -> [Option<FileStamp>; 3] {
+    let root = codesesh_core::app_paths::root(home);
+    [
+        file_stamp(&root.join("models-dev-pricing.json")),
+        file_stamp(&root.join("state.db")),
+        file_stamp(&root.join("state.db-wal")),
+    ]
+}
+
+fn present_sources(environment: &PathEnvironment, agents: &[String]) -> Vec<AgentSource> {
+    discovery::selected_sources(environment, agents)
+        .into_iter()
+        .filter(|source| source.is_present().unwrap_or(false))
+        .collect()
+}
+
+fn acquire_discovery_locks(home: &Path) -> Option<(std::fs::File, std::fs::File)> {
+    let root = codesesh_core::app_paths::root(home);
+    if root.join("services/hub.enabled").exists()
+        || root.join("hub-identity").exists()
+        || root.join("worker.db").exists()
+    {
+        return None;
+    }
+    let hub_lock = node_identity::lock(home, "hub.lock").ok()?;
+    let collector_lock = node_identity::lock(home, "collector.lock").ok()?;
+    Some((hub_lock, collector_lock))
+}
+
 pub struct Server {
     environment: PathEnvironment,
     no_cache: bool,
+    state: Mutex<McpCacheState>,
 }
 
 impl Server {
@@ -103,7 +190,135 @@ impl Server {
         Self {
             environment,
             no_cache,
+            state: Mutex::new(McpCacheState::default()),
         }
+    }
+
+    fn load_cached_pricing(&self, state: &mut McpCacheState) -> Result<Pricing> {
+        let stamp = pricing_stamp(&self.environment.home);
+        if let Some((cached_stamp, pricing)) = &state.pricing
+            && *cached_stamp == stamp
+        {
+            return Ok(pricing.clone());
+        }
+        let overrides = StateStore::list_model_price_overrides_read_only(&self.environment.home)?;
+        let pricing = Pricing::load_with_overrides(&self.environment.home, &overrides);
+        state.pricing = Some((stamp, pricing.clone()));
+        Ok(pricing)
+    }
+
+    fn with_query_cache<T>(
+        &self,
+        agents: &[String],
+        operation: impl FnOnce(&query::QueryCache) -> Result<T>,
+    ) -> Result<T> {
+        if self.no_cache {
+            let cache = query::open_query_cache(&self.environment, agents, true)?;
+            return operation(&cache);
+        }
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let persistent = codesesh_core::app_paths::root(&self.environment.home).join("codesesh.db");
+        if !persistent.exists() {
+            state.query_cache = None;
+            let cache = query::open_query_cache(&self.environment, agents, false)?;
+            if let Some(identity) = db_identity(&persistent) {
+                state.query_cache = Some((identity, cache));
+                return operation(&state.query_cache.as_ref().unwrap().1);
+            }
+            return operation(&cache);
+        }
+
+        let current_identity = db_identity(&persistent);
+        let cache_valid = current_identity.is_some()
+            && state
+                .query_cache
+                .as_ref()
+                .is_some_and(|(cached_id, _)| Some(cached_id) == current_identity.as_ref());
+
+        let mut refreshed = false;
+        let locks = acquire_discovery_locks(&self.environment.home);
+        if locks.is_some() {
+            let sources = present_sources(&self.environment, agents);
+            if !sources.is_empty() {
+                match self.load_cached_pricing(&mut state) {
+                    Ok(pricing) => {
+                        let local_source = local_source_node_id();
+                        let reader = cache_valid
+                            .then(|| state.query_cache.as_ref().map(|(_, cached)| cached.cache()))
+                            .flatten();
+                        match discovery::json_scan::refresh_with_reader(
+                            reader,
+                            &sources,
+                            &pricing,
+                            &persistent,
+                            &local_source,
+                        ) {
+                            Ok(did_refresh) => {
+                                refreshed = did_refresh;
+                            }
+                            Err(error) => {
+                                if let Some(logger) = logging::current() {
+                                    logger.warn(
+                                        "query.discovery.partial_failure",
+                                        &json!({"error": format!("{error:#}")}),
+                                    );
+                                }
+                                eprintln!(
+                                    "Warning: incremental discovery reported errors: {error:#}"
+                                );
+                                if !persistent.exists() {
+                                    return Err(error);
+                                }
+                                refreshed = true;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(logger) = logging::current() {
+                            logger.warn(
+                                "query.pricing_overrides.unavailable",
+                                &json!({"error": format!("{error:#}")}),
+                            );
+                        }
+                        eprintln!(
+                            "Warning: skipping incremental refresh because pricing overrides are unavailable: {error:#}"
+                        );
+                    }
+                }
+            }
+        }
+
+        let current_identity = db_identity(&persistent);
+        let cache_valid = current_identity.is_some()
+            && state
+                .query_cache
+                .as_ref()
+                .is_some_and(|(cached_id, _)| Some(cached_id) == current_identity.as_ref());
+        if !cache_valid {
+            // Keep locks held only when refresh already ensured schema so open_query_cache
+            // opens read-only without repeating discovery; otherwise release locks first.
+            if !refreshed {
+                drop(locks);
+                let cache = query::open_query_cache(&self.environment, &[], false)?;
+                if let Some(identity) = db_identity(&persistent) {
+                    state.query_cache = Some((identity, cache));
+                    return operation(&state.query_cache.as_ref().unwrap().1);
+                }
+                return operation(&cache);
+            }
+            let cache = query::open_query_cache(&self.environment, &[], false)?;
+            drop(locks);
+            if let Some(identity) = current_identity {
+                state.query_cache = Some((identity, cache));
+                return operation(&state.query_cache.as_ref().unwrap().1);
+            }
+            return operation(&cache);
+        }
+        drop(locks);
+        operation(&state.query_cache.as_ref().unwrap().1)
     }
 
     pub fn serve_io<R: BufRead, W: Write>(&self, mut reader: R, mut writer: W) -> Result<()> {
@@ -247,22 +462,23 @@ impl Server {
         )?;
         let (from, to) = query::resolve_time_window(args.days, None, None)?;
         let discovery_agents = discovery_agents_from_opt(args.agent.as_deref());
-        let cache = query::open_query_cache(&self.environment, &discovery_agents, self.no_cache)?;
-        let response = query::execute_search(
-            &cache,
-            &query::SearchQueryRequest {
-                query: String::new(),
-                agent: args.agent,
-                project: args.project,
-                cwd: None,
-                tags: Vec::new(),
-                tools: Vec::new(),
-                file_kind: None,
-                from,
-                to,
-                limit,
-            },
-        )?;
+        let response = self.with_query_cache(&discovery_agents, |cache| {
+            query::execute_search(
+                cache,
+                &query::SearchQueryRequest {
+                    query: String::new(),
+                    agent: args.agent,
+                    project: args.project,
+                    cwd: None,
+                    tags: Vec::new(),
+                    tools: Vec::new(),
+                    file_kind: None,
+                    from,
+                    to,
+                    limit,
+                },
+            )
+        })?;
         Ok(serde_json::to_value(response)?)
     }
 
@@ -276,7 +492,6 @@ impl Server {
         let (from, to) =
             query::resolve_time_window(args.days, args.from.as_deref(), args.to.as_deref())?;
         let discovery_agents = discovery_agents_from_opt(args.agent.as_deref());
-        let cache = query::open_query_cache(&self.environment, &discovery_agents, self.no_cache)?;
         let tags = args
             .tag
             .as_deref()
@@ -301,21 +516,23 @@ impl Server {
                     .collect()
             })
             .unwrap_or_default();
-        let response = query::execute_search(
-            &cache,
-            &query::SearchQueryRequest {
-                query: args.query,
-                agent: args.agent,
-                project: args.project,
-                cwd: None,
-                tags,
-                tools,
-                file_kind: args.file_kind,
-                from,
-                to,
-                limit,
-            },
-        )?;
+        let response = self.with_query_cache(&discovery_agents, |cache| {
+            query::execute_search(
+                cache,
+                &query::SearchQueryRequest {
+                    query: args.query,
+                    agent: args.agent,
+                    project: args.project,
+                    cwd: None,
+                    tags,
+                    tools,
+                    file_kind: args.file_kind,
+                    from,
+                    to,
+                    limit,
+                },
+            )
+        })?;
         Ok(serde_json::to_value(response)?)
     }
 
@@ -337,22 +554,22 @@ impl Server {
             query::DEFAULT_MCP_SESSION_LIMIT,
             query::MAX_MCP_SESSION_LIMIT,
         )?;
+        let discovery_agents = vec![agent.clone()];
         let reference = SessionReference {
             source_node_id,
             agent_name: agent,
             session_id,
         };
-        let Some(view) = query::load_session_view(
-            &self.environment,
-            &query::SessionQueryRequest {
-                reference: reference.clone(),
-                offset: args.offset.unwrap_or(0),
-                limit: Some(limit),
-                role: None,
-                include_tools: args.include_tools.unwrap_or(true),
-            },
-            self.no_cache,
-        )?
+        let request = query::SessionQueryRequest {
+            reference: reference.clone(),
+            offset: args.offset.unwrap_or(0),
+            limit: Some(limit),
+            role: None,
+            include_tools: args.include_tools.unwrap_or(true),
+        };
+        let Some(view) = self.with_query_cache(&discovery_agents, |cache| {
+            query::execute_show(cache, &request)
+        })?
         else {
             anyhow::bail!(
                 "Session not found: {}",
@@ -369,16 +586,17 @@ impl Server {
             query::DEFAULT_FILE_HISTORY_LIMIT,
             query::MAX_FILE_HISTORY_LIMIT,
         )?;
-        let cache = query::open_query_cache(&self.environment, &[], self.no_cache)?;
-        let response = query::execute_file_history(
-            &cache,
-            &query::FileHistoryQueryRequest {
-                path: args.path,
-                project: args.project,
-                kind: args.kind,
-                limit,
-            },
-        )?;
+        let response = self.with_query_cache(&[], |cache| {
+            query::execute_file_history(
+                cache,
+                &query::FileHistoryQueryRequest {
+                    path: args.path,
+                    project: args.project,
+                    kind: args.kind,
+                    limit,
+                },
+            )
+        })?;
         Ok(serde_json::to_value(response)?)
     }
 }
@@ -715,5 +933,81 @@ mod tests {
 
         assert_eq!(lines[5]["id"], Value::Null);
         assert_eq!(lines[5]["error"]["code"], JSONRPC_PARSE_ERROR);
+    }
+
+    #[test]
+    fn reuses_cached_state_across_calls_while_seeing_new_writes_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude_proj = dir.path().join(".claude/projects/-tmp-mcp-test");
+        std::fs::create_dir_all(&claude_proj).unwrap();
+        let write_session = |id: &str, text: &str| {
+            std::fs::write(
+                claude_proj.join(format!("{id}.jsonl")),
+                format!(
+                    "{}\n",
+                    json!({
+                        "type": "user",
+                        "uuid": format!("{id}-u1"),
+                        "timestamp": "2026-10-01T00:00:00.000Z",
+                        "cwd": "/tmp/mcp-test",
+                        "sessionId": id,
+                        "message": { "role": "user", "content": text }
+                    })
+                ),
+            )
+            .unwrap();
+        };
+        write_session("s-initial", "first_mcp_needle");
+
+        let server = Server::new(test_env(dir.path()), false);
+        let call = |request: Value| -> Value {
+            let mut out = Vec::new();
+            let line = format!("{request}\n");
+            server
+                .serve_io(Cursor::new(line.as_bytes()), &mut out)
+                .unwrap();
+            serde_json::from_slice(&out).unwrap()
+        };
+
+        let r1 = call(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "search_sessions", "arguments": { "query": "first_mcp_needle" } }
+        }));
+        let d1: Value =
+            serde_json::from_str(r1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(d1["count"], 1);
+        assert!(server.state.lock().unwrap().query_cache.is_some());
+
+        // Write a second session while Server keeps its read-only cache open.
+        write_session("s-second", "second_mcp_needle");
+        let r2 = call(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "get_session",
+                "arguments": { "agent": "claudecode", "session_id": "s-second" }
+            }
+        }));
+        assert!(r2["result"].get("isError").is_none(), "{r2}");
+        let d2: Value =
+            serde_json::from_str(r2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(d2["ref"], "claudecode://s-second");
+        assert!(server.state.lock().unwrap().pricing.is_some());
+
+        // Edit the first session and verify search sees the new text immediately.
+        write_session("s-initial", "edited_mcp_needle");
+        let r3 = call(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "search_sessions", "arguments": { "query": "edited_mcp_needle" } }
+        }));
+        let d3: Value =
+            serde_json::from_str(r3["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(d3["count"], 1);
+        assert_eq!(d3["results"][0]["ref"], "claudecode://s-initial");
     }
 }
