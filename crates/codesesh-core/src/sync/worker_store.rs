@@ -24,6 +24,9 @@ fn op_kind(operation: &Operation) -> i64 {
         Operation::Metadata { .. } => OP_KIND_METADATA,
         Operation::SnapshotChunk { .. } => OP_KIND_CHUNK,
         Operation::SnapshotCommit { .. } => OP_KIND_COMMIT,
+        Operation::Batch(_) => {
+            unreachable!("batch operations are never persisted in worker_outbox")
+        }
     }
 }
 
@@ -65,6 +68,13 @@ pub struct PendingUpload {
     pub payload_version: u32,
     pub operation: Operation,
     pub digest: String,
+}
+
+pub struct PendingRawUpload {
+    pub sequence: i64,
+    pub payload_version: u32,
+    pub digest: String,
+    pub operation_json: Box<serde_json::value::RawValue>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
@@ -713,9 +723,117 @@ impl WorkerStore {
                     super::worker_store::digest(&serde_json::to_vec(&operation)?)
                 }
                 Operation::SnapshotChunk { .. } | Operation::SnapshotCommit { .. } => digest,
+                Operation::Batch(_) => unreachable!("batch operations are never persisted"),
             };
             Ok(PendingUpload { sequence,payload_version,operation,digest })
         }).transpose()
+    }
+
+    pub fn next_upload_batch(
+        &self,
+        max_ops: usize,
+        max_raw_bytes: usize,
+    ) -> Result<Vec<PendingRawUpload>> {
+        let confirmed = self.confirmed_sequence()?;
+        let limit = max_ops.max(1) as i64;
+        let mut meta_stmt = self.db.prepare_cached(
+            "SELECT sequence,payload_version,digest,payload_bytes,op_kind FROM worker_outbox_meta WHERE sequence>? ORDER BY sequence LIMIT ?",
+        )?;
+        let candidates = meta_stmt
+            .query_map(params![confirmed, limit], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, u32>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut chosen_len = 0usize;
+        let mut total_bytes = 0usize;
+        for (_, _, _, payload_bytes, _) in &candidates {
+            let size = usize::try_from((*payload_bytes).max(0)).unwrap_or(usize::MAX);
+            if chosen_len > 0 && total_bytes.saturating_add(size) > max_raw_bytes {
+                break;
+            }
+            total_bytes = total_bytes.saturating_add(size);
+            chosen_len += 1;
+        }
+        let last_sequence = candidates[chosen_len - 1].0;
+        let mut payload_stmt = self.db.prepare_cached(
+            "SELECT sequence,payload FROM worker_outbox WHERE sequence>? AND sequence<=? ORDER BY sequence",
+        )?;
+        let payloads = payload_stmt
+            .query_map(params![confirmed, last_sequence], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ensure!(
+            payloads.len() == chosen_len,
+            "Queued payload metadata mismatch; preserve the queue for recovery"
+        );
+        let mut batch = Vec::with_capacity(chosen_len);
+        for ((sequence, payload_version, stored_digest, _, kind), (payload_seq, payload)) in
+            candidates.into_iter().take(chosen_len).zip(payloads)
+        {
+            ensure!(
+                sequence == payload_seq,
+                "Queued payload metadata mismatch; preserve the queue for recovery"
+            );
+            ensure!(
+                payload_version == PAYLOAD_VERSION,
+                "Unsupported queued payload version {payload_version}; preserve the queue and upgrade Worker"
+            );
+            ensure!(
+                super::worker_store::digest(&payload) == stored_digest,
+                "Queued payload checksum mismatch; preserve the queue for recovery"
+            );
+            if kind == OP_KIND_METADATA {
+                let operation: Operation = serde_json::from_slice(&payload)?;
+                let normalized = serde_json::to_string(&operation)?;
+                let normalized_digest = super::worker_store::digest(normalized.as_bytes());
+                let operation_json = serde_json::value::RawValue::from_string(normalized)?;
+                batch.push(PendingRawUpload {
+                    sequence,
+                    payload_version,
+                    digest: normalized_digest,
+                    operation_json,
+                });
+            } else {
+                let json = String::from_utf8(payload).context(
+                    "Queued payload is not valid UTF-8; preserve the queue for recovery",
+                )?;
+                let operation_json = serde_json::value::RawValue::from_string(json)?;
+                batch.push(PendingRawUpload {
+                    sequence,
+                    payload_version,
+                    digest: stored_digest,
+                    operation_json,
+                });
+            }
+        }
+        Ok(batch)
+    }
+
+    pub fn reconcile_confirmed(
+        &mut self,
+        stream_id: &str,
+        hub_confirmed: i64,
+        hub_digest: Option<&str>,
+    ) -> Result<bool> {
+        let Some(hub_digest) = hub_digest else {
+            return Ok(false);
+        };
+        if hub_confirmed <= self.confirmed_sequence()? {
+            return Ok(false);
+        }
+        Ok(self
+            .acknowledge_batch(stream_id, hub_confirmed, hub_digest)
+            .is_ok())
     }
 
     pub fn acknowledge(&mut self, stream_id: &str, sequence: i64, digest: &str) -> Result<()> {
@@ -786,6 +904,7 @@ impl WorkerStore {
                     super::worker_store::digest(&serde_json::to_vec(&operation)?)
                 }
                 Operation::SnapshotChunk { .. } | Operation::SnapshotCommit { .. } => stored_digest,
+                Operation::Batch(_) => unreachable!("batch operations are never persisted"),
             };
             ensure!(
                 expected_digest == digest,

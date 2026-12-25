@@ -108,13 +108,27 @@ fn enqueue_failure_rolls_back_progress_and_can_retry() {
     assert_eq!(store.queue_status().unwrap().batches, 1);
 }
 
+fn incompressible_text(len: usize) -> String {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut out = String::with_capacity(len);
+    for _ in 0..len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        // 64-symbol base64-like alphabet (~6 bits/byte entropy) stays > CHUNK_BYTES after zstd.
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        out.push(ALPHABET[(state & 63) as usize] as char);
+    }
+    out
+}
+
 #[test]
 fn chunked_snapshot_round_trips_and_bad_receipt_cannot_skip_ahead() {
     let (_dir, mut store, mut scanner) = setup();
     let mut batch = scanner.refresh(None).unwrap();
     let session: &mut ParsedSession = &mut batch.sessions[0];
     session.detail.messages[0].parts = vec![crate::model::MessagePart::Text {
-        text: "中文\n\"😀".repeat(CHUNK_BYTES / 3),
+        text: format!("中文\n\"😀{}", incompressible_text(CHUNK_BYTES * 2)),
         time_created: None,
     }];
     session.head.title = "Latest head".into();
@@ -182,14 +196,17 @@ fn chunked_snapshot_round_trips_and_bad_receipt_cannot_skip_ahead() {
                 chunks,
                 digest: expected,
                 data,
+                compression,
                 ..
             } => {
                 assert!(data.is_none());
+                assert_eq!(*compression, Some(crate::sync::SnapshotCompression::Zstd));
                 assert_eq!(*bytes, payload.len() as u64);
                 assert_eq!(*chunks, chunk_count);
                 assert_eq!(*expected, digest(&payload));
-                assert_eq!(payload, expected_payload);
-                let captured: CapturedSession = serde_json::from_slice(&payload).unwrap();
+                let decompressed = zstd::stream::decode_all(payload.as_slice()).unwrap();
+                assert_eq!(decompressed, expected_payload);
+                let captured: CapturedSession = serde_json::from_slice(&decompressed).unwrap();
                 let parsed = captured.into_parsed().unwrap();
                 assert_eq!(parsed.head.title, "Latest head");
                 assert_eq!(
@@ -218,7 +235,7 @@ fn re_pairing_preserves_pending_content_and_restarts_a_recovery_stream() {
     let (dir, mut store, mut scanner) = setup();
     let mut batch = scanner.refresh(None).unwrap();
     batch.sessions[0].detail.messages[0].parts = vec![crate::model::MessagePart::Text {
-        text: "x".repeat(CHUNK_BYTES + 1024),
+        text: incompressible_text(CHUNK_BYTES * 2),
         time_created: None,
     }];
     store.save_batch("codex", &mut batch).unwrap();
@@ -467,6 +484,7 @@ fn schema3_migrates_pending_outbox_to_o1_stats_and_batch_ack_preserves_inflight_
         data: Some(STANDARD.encode(b"{}")),
         base: None,
         messages: None,
+        compression: None,
     };
     let transfer2 = uuid::Uuid::new_v4().to_string();
     let op2 = Operation::SnapshotChunk {
@@ -482,6 +500,7 @@ fn schema3_migrates_pending_outbox_to_o1_stats_and_batch_ack_preserves_inflight_
         data: None,
         base: None,
         messages: None,
+        compression: None,
     };
     let mut expected_bytes = 0i64;
     let mut digests = Vec::new();
@@ -558,4 +577,21 @@ fn non_dsh_agent_skips_inline_attachment_reference_extraction() {
         serde_json::to_value(&baseline.sessions[0].attachments).unwrap(),
         json!({"digests": [], "unavailable": false})
     );
+}
+
+#[test]
+fn oversized_snapshot_is_rejected_before_enqueueing_dead_end_chunks() {
+    let (_dir, mut store, mut scanner) = setup();
+    let mut batch = scanner.refresh(None).unwrap();
+    batch.sessions[0].detail.messages[0].parts = vec![crate::model::MessagePart::Text {
+        text: "a".repeat(crate::sync::MAX_SNAPSHOT_BYTES as usize + 1024),
+        time_created: None,
+    }];
+    let err = store.save_batch("codex", &mut batch).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Snapshot transfer exceeds size limit"),
+        "{err}"
+    );
+    assert_eq!(store.queue_status().unwrap().batches, 0);
 }

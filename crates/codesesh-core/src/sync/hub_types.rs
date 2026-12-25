@@ -14,6 +14,47 @@ pub struct Upload {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BatchUploadItem {
+    pub sequence: i64,
+    pub payload_version: u32,
+    pub digest: String,
+    pub operation: Operation,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UploadBatch {
+    pub epoch: String,
+    pub stream_id: String,
+    pub uploads: Vec<BatchUploadItem>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum UploadPayload {
+    Batch(UploadBatch),
+    Single(Upload),
+}
+
+impl Upload {
+    pub fn batch(epoch: String, stream_id: String, uploads: Vec<BatchUploadItem>) -> Self {
+        let (sequence, payload_version, digest) = uploads
+            .last()
+            .map(|last| (last.sequence, last.payload_version, last.digest.clone()))
+            .unwrap_or((0, super::PAYLOAD_VERSION, String::new()));
+        Self {
+            epoch,
+            stream_id,
+            sequence,
+            payload_version,
+            digest,
+            operation: Operation::Batch(uploads),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Receipt {
     pub epoch: String,
@@ -147,8 +188,16 @@ pub struct HubHello {
     pub payload_version: u32,
     pub error: Option<super::PayloadError>,
     pub confirmed_sequence: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_digest: Option<String>,
     pub heartbeat_seconds: u32,
     pub max_in_flight: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_uploads: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_bytes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upload_encodings: Vec<String>,
     pub rescan: Option<RescanRequest>,
 }
 

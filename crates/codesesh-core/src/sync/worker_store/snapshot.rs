@@ -1,10 +1,13 @@
 use super::{CHUNK_BYTES, Operation, enqueue};
+use crate::sync::{MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_CHUNKS, SnapshotCompression};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::Transaction;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
+
+const ZSTD_SNAPSHOT_LEVEL: i32 = 3;
 
 /// Content hash of a session plus a prefix chain over its messages.
 pub(super) struct SessionDigests {
@@ -65,7 +68,7 @@ pub(super) fn enqueue_snapshot(
     base: Option<crate::sync::SnapshotBase>,
     messages: Option<crate::sync::MessageState>,
 ) -> Result<()> {
-    let mut writer = SnapshotWriter {
+    let writer = SnapshotWriter {
         tx,
         transfer_id: uuid::Uuid::new_v4().to_string(),
         buffer: Vec::new(),
@@ -73,7 +76,13 @@ pub(super) fn enqueue_snapshot(
         chunks: 0,
         bytes: 0,
     };
-    serde_json::to_writer(&mut writer, snapshot)?;
+    let encoder = zstd::stream::write::Encoder::new(writer, ZSTD_SNAPSHOT_LEVEL)?;
+    let mut bounded = BoundedRawWriter {
+        inner: encoder,
+        raw_bytes: 0,
+    };
+    serde_json::to_writer(&mut bounded, snapshot)?;
+    let mut writer = bounded.inner.finish()?;
     let data = if writer.chunks == 0 {
         ensure!(!writer.buffer.is_empty(), "Session snapshot is empty");
         writer.hash.update(&writer.buffer);
@@ -93,8 +102,33 @@ pub(super) fn enqueue_snapshot(
             data,
             base,
             messages,
+            compression: Some(SnapshotCompression::Zstd),
         },
     )
+}
+
+struct BoundedRawWriter<W: Write> {
+    inner: W,
+    raw_bytes: u64,
+}
+
+impl<W: Write> Write for BoundedRawWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let next = self
+            .raw_bytes
+            .checked_add(buf.len() as u64)
+            .ok_or_else(|| io::Error::other("Snapshot transfer exceeds size limit"))?;
+        if next > MAX_SNAPSHOT_BYTES {
+            return Err(io::Error::other("Snapshot transfer exceeds size limit"));
+        }
+        let written = self.inner.write(buf)?;
+        self.raw_bytes += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 struct SnapshotWriter<'a, 'db> {
@@ -111,7 +145,15 @@ impl SnapshotWriter<'_, '_> {
         if self.buffer.is_empty() {
             return Ok(());
         }
-        ensure!(self.chunks < u32::MAX, "Session snapshot is too large");
+        ensure!(
+            self.chunks < MAX_SNAPSHOT_CHUNKS,
+            "Snapshot transfer exceeds chunk limit"
+        );
+        let next_bytes = self
+            .bytes
+            .checked_add(self.buffer.len() as u64)
+            .filter(|total| *total <= MAX_SNAPSHOT_BYTES)
+            .ok_or_else(|| anyhow::anyhow!("Snapshot transfer exceeds size limit"))?;
         enqueue(
             self.tx,
             &Operation::SnapshotChunk {
@@ -121,7 +163,7 @@ impl SnapshotWriter<'_, '_> {
             },
         )?;
         self.hash.update(&self.buffer);
-        self.bytes += self.buffer.len() as u64;
+        self.bytes = next_bytes;
         self.chunks += 1;
         self.buffer.clear();
         Ok(())

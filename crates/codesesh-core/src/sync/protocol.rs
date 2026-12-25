@@ -3,6 +3,61 @@ use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const PAYLOAD_VERSION: u32 = 1;
+pub const MAX_SNAPSHOT_CHUNKS: u32 = 256;
+pub const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_BATCH_UPLOADS: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SnapshotCompression {
+    Zstd,
+}
+
+#[derive(Debug)]
+pub enum DecompressError {
+    TooLarge,
+    Invalid(std::io::Error),
+}
+
+impl std::fmt::Display for DecompressError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge => formatter.write_str("Decompressed payload exceeds size limit"),
+            Self::Invalid(error) => write!(formatter, "Invalid compressed payload: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for DecompressError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::TooLarge => None,
+            Self::Invalid(error) => Some(error),
+        }
+    }
+}
+
+pub fn decompress_zstd_bounded(
+    compressed: &[u8],
+    limit: usize,
+    window_log_max: u32,
+) -> Result<Vec<u8>, DecompressError> {
+    use std::io::Read;
+    let mut decoder =
+        zstd::stream::read::Decoder::new(compressed).map_err(DecompressError::Invalid)?;
+    decoder
+        .window_log_max(window_log_max)
+        .map_err(DecompressError::Invalid)?;
+    let mut limited = decoder.take((limit as u64).saturating_add(1));
+    let mut out = Vec::new();
+    limited
+        .read_to_end(&mut out)
+        .map_err(DecompressError::Invalid)?;
+    if out.len() > limit {
+        return Err(DecompressError::TooLarge);
+    }
+    Ok(out)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
@@ -32,7 +87,12 @@ pub enum Operation {
         /// The Worker's message state after this snapshot, for the next delta to build on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         messages: Option<MessageState>,
+        /// Compression applied to the snapshot payload before chunking/inlining.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compression: Option<SnapshotCompression>,
     },
+    #[serde(skip)]
+    Batch(Vec<super::BatchUploadItem>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

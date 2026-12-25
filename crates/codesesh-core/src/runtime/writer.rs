@@ -142,6 +142,10 @@ pub(super) fn run(
                 pricing,
                 response,
             } => {
+                let mut reclaim = matches!(
+                    upload.operation,
+                    crate::sync::Operation::SnapshotCommit { .. }
+                );
                 let result = pricing.with_latest(|active_pricing| {
                     let node = cache.authenticate_worker(&credential).map_err(|err| {
                         if err.is::<crate::sync::WorkerAuthRejection>() {
@@ -161,23 +165,50 @@ pub(super) fn run(
                                 }
                             })?;
                     }
-                    let receipt = cache.receive_upload(&node, &upload, active_pricing)?;
-                    if let Some(reference) = &receipt.changed {
-                        unpublished_heads.push(reference.clone());
-                        publish_changes(
-                            &cache,
-                            &snapshots,
-                            &events,
-                            &mut unpublished_heads,
-                            Vec::new(),
-                        )?;
+                    match &upload.operation {
+                        crate::sync::Operation::Batch(items) => {
+                            reclaim = items.iter().any(|item| {
+                                matches!(
+                                    item.operation,
+                                    crate::sync::Operation::SnapshotCommit { .. }
+                                )
+                            });
+                            let (receipt, changed) = cache.receive_upload_batch(
+                                &node,
+                                &upload.epoch,
+                                &upload.stream_id,
+                                items,
+                                active_pricing,
+                            )?;
+                            if !changed.is_empty() {
+                                unpublished_heads.extend(changed);
+                                publish_changes(
+                                    &cache,
+                                    &snapshots,
+                                    &events,
+                                    &mut unpublished_heads,
+                                    Vec::new(),
+                                )?;
+                            }
+                            Ok(receipt)
+                        }
+                        _ => {
+                            let receipt = cache.receive_upload(&node, &upload, active_pricing)?;
+                            if let Some(reference) = &receipt.changed {
+                                unpublished_heads.push(reference.clone());
+                                publish_changes(
+                                    &cache,
+                                    &snapshots,
+                                    &events,
+                                    &mut unpublished_heads,
+                                    Vec::new(),
+                                )?;
+                            }
+                            Ok(receipt)
+                        }
                     }
-                    Ok(receipt)
                 });
-                let reclaim = matches!(
-                    upload.operation,
-                    crate::sync::Operation::SnapshotCommit { .. }
-                ) || result
+                reclaim |= result
                     .as_ref()
                     .is_ok_and(|receipt| receipt.changed.is_some());
                 drop(upload);

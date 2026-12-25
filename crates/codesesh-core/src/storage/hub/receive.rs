@@ -2,10 +2,32 @@ use super::*;
 
 pub(super) const MAX_SNAPSHOT_CHUNK_BASE64_LEN: usize = 350_000;
 pub(super) const MAX_SNAPSHOT_CHUNK_BYTES: usize = crate::sync::worker_store::CHUNK_BYTES;
-pub(super) const MAX_SNAPSHOT_CHUNKS: i64 = 256;
-pub(super) const MAX_SNAPSHOT_BYTES: i64 = 64 * 1024 * 1024;
+pub(super) const MAX_SNAPSHOT_CHUNKS: i64 = crate::sync::MAX_SNAPSHOT_CHUNKS as i64;
+pub(super) const MAX_SNAPSHOT_BYTES: i64 = crate::sync::MAX_SNAPSHOT_BYTES as i64;
 pub(super) const MAX_PENDING_TRANSFERS_PER_NODE: i64 = 4;
 pub(super) const MAX_PENDING_BYTES_PER_NODE: i64 = 64 * 1024 * 1024;
+const SNAPSHOT_ZSTD_WINDOW_LOG_MAX: u32 = 26;
+
+struct Sha256Writer(sha2::Sha256);
+
+impl std::io::Write for Sha256Writer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use sha2::Digest;
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn digest_operation(operation: &Operation) -> Result<String> {
+    use sha2::Digest;
+    let mut writer = Sha256Writer(sha2::Sha256::new());
+    serde_json::to_writer(&mut writer, operation)?;
+    Ok(crate::hash::hex(&writer.0.finalize()))
+}
 
 #[cfg(test)]
 thread_local! {
@@ -76,7 +98,7 @@ impl Cache {
             "Invalid sequence"
         );
         ensure!(
-            digest(&serde_json::to_vec(&upload.operation)?) == upload.digest,
+            digest_operation(&upload.operation)? == upload.digest,
             "Payload checksum mismatch"
         );
         let tx = self.connection.transaction()?;
@@ -135,6 +157,137 @@ impl Cache {
             return Err(error.into());
         }
         Ok(receipt)
+    }
+
+    pub(crate) fn receive_upload_batch(
+        &mut self,
+        node: &str,
+        epoch: &str,
+        stream_id: &str,
+        items: &[crate::sync::BatchUploadItem],
+        pricing: &Pricing,
+    ) -> Result<(Receipt, Vec<SessionReference>)> {
+        ensure!(
+            !items.is_empty() && items.len() <= crate::sync::MAX_BATCH_UPLOADS,
+            "Invalid upload batch size"
+        );
+        for (offset, item) in items.iter().enumerate() {
+            ensure!(
+                item.payload_version == PAYLOAD_VERSION,
+                "PAYLOAD_UNSUPPORTED"
+            );
+            ensure!(
+                item.sequence > 0 && item.sequence <= 9_007_199_254_740_991,
+                "Invalid sequence"
+            );
+            if offset > 0 {
+                ensure!(
+                    item.sequence == items[0].sequence + offset as i64,
+                    "UPLOAD_SEQUENCE_GAP"
+                );
+            }
+            ensure!(
+                digest_operation(&item.operation)? == item.digest,
+                "Payload checksum mismatch"
+            );
+        }
+
+        let tx = self.connection.transaction()?;
+        let current_epoch: String =
+            tx.query_row("SELECT value FROM hub_meta WHERE key='epoch'", [], |r| {
+                r.get(0)
+            })?;
+        ensure!(current_epoch == epoch, "HUB_EPOCH_CHANGED");
+        let (stream, confirmed, last_digest, last_reference): (
+            String,
+            i64,
+            Option<String>,
+            Option<String>,
+        ) = tx
+            .query_row(
+                "SELECT stream_id,confirmed_sequence,confirmed_digest,confirmed_reference FROM hub_nodes WHERE id=? AND revoked=0 AND id IN (SELECT id FROM hub_control.nodes WHERE revoked=0)",
+                [node],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+            .context("Worker is unknown or revoked")?;
+        ensure!(stream == stream_id, "UPLOAD_STREAM_MISMATCH");
+
+        let first_seq = items[0].sequence;
+        let last_item = items.last().unwrap();
+        let mut receipt = Receipt {
+            epoch: current_epoch,
+            stream_id: stream,
+            sequence: last_item.sequence,
+            digest: last_item.digest.clone(),
+            changed: None,
+        };
+        if last_item.sequence == confirmed {
+            ensure!(
+                last_digest.as_ref() == Some(&last_item.digest),
+                "SEQUENCE_CONFLICT"
+            );
+            receipt.changed = last_reference
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()?;
+            return Ok((receipt, Vec::new()));
+        }
+        let start_index = if first_seq == confirmed + 1 {
+            0
+        } else if first_seq <= confirmed && last_item.sequence > confirmed {
+            let overlap_index = usize::try_from(confirmed - first_seq)?;
+            ensure!(
+                last_digest.as_ref() == Some(&items[overlap_index].digest),
+                "SEQUENCE_CONFLICT"
+            );
+            overlap_index + 1
+        } else {
+            anyhow::bail!("UPLOAD_SEQUENCE_GAP");
+        };
+
+        let mut changed_refs = Vec::new();
+        let mut last_changed = None;
+        for item in &items[start_index..] {
+            let changed = match apply_operation(
+                &tx,
+                node,
+                stream_id,
+                &item.operation,
+                pricing,
+                &self.reclaim_connection,
+                &self.facts_cache,
+            ) {
+                Ok(changed) => changed,
+                Err(error) => {
+                    self.facts_cache.clear();
+                    return Err(error);
+                }
+            };
+            if let Some(reference) = changed {
+                last_changed = Some(reference.clone());
+                changed_refs.push(reference);
+            }
+        }
+        receipt.changed = last_changed;
+        tx.execute(
+            "UPDATE hub_nodes SET confirmed_sequence=?,confirmed_digest=?,confirmed_reference=?,last_seen=?4,last_confirmed_at=?4 WHERE id=?5",
+            params![
+                last_item.sequence,
+                last_item.digest,
+                receipt
+                    .changed
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+                chrono::Utc::now().timestamp_millis(),
+                node
+            ],
+        )?;
+        if let Err(error) = tx.commit() {
+            self.facts_cache.clear();
+            return Err(error.into());
+        }
+        Ok((receipt, changed_refs))
     }
 }
 
@@ -215,6 +368,7 @@ fn apply_operation(
             data,
             base,
             messages,
+            compression,
         } => {
             let payload = if let Some(encoded) = data {
                 uuid::Uuid::parse_str(transfer_id).context("Invalid transfer ID")?;
@@ -262,8 +416,28 @@ fn apply_operation(
                 payload
             };
             ensure!(digest(&payload) == *expected, "SNAPSHOT_CHECKSUM_MISMATCH");
-            let captured = serde_json::from_slice::<CapturedSession>(&payload)?;
-            drop(payload);
+            let json_bytes = match compression {
+                Some(crate::sync::SnapshotCompression::Zstd) => {
+                    let decompressed = crate::sync::decompress_zstd_bounded(
+                        &payload,
+                        usize::try_from(MAX_SNAPSHOT_BYTES)?,
+                        SNAPSHOT_ZSTD_WINDOW_LOG_MAX,
+                    )
+                    .map_err(|error| match error {
+                        crate::sync::DecompressError::TooLarge => {
+                            anyhow::anyhow!("Snapshot transfer exceeds size limit")
+                        }
+                        crate::sync::DecompressError::Invalid(io_err) => {
+                            anyhow::anyhow!("Invalid compressed snapshot: {io_err}")
+                        }
+                    })?;
+                    drop(payload);
+                    decompressed
+                }
+                None => payload,
+            };
+            let captured = serde_json::from_slice::<CapturedSession>(&json_bytes)?;
+            drop(json_bytes);
             let mut session = captured.into_parsed()?;
             namespace(&mut session.head, node)?;
             session.detail.head = session.head.clone();
@@ -411,6 +585,7 @@ fn apply_operation(
             let reference = head.reference;
             Ok(Some(reference))
         }
+        Operation::Batch(_) => anyhow::bail!("Nested batch upload is not supported"),
     }
 }
 

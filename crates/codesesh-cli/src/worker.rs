@@ -6,12 +6,134 @@ use anyhow::{Context, Result, ensure};
 use codesesh_core::{
     discovery::{self, PathEnvironment},
     sync::{
-        HistoryChoice, HubHello, PAYLOAD_VERSION, PROTOCOL_VERSION, PairingGrant, Receipt, Upload,
-        WorkerHello, WorkerStore,
+        HistoryChoice, HubHello, MAX_BATCH_UPLOADS, PAYLOAD_VERSION, PROTOCOL_VERSION,
+        PairingGrant, PendingRawUpload, Receipt, WorkerHello, WorkerStore,
     },
 };
 use reqwest::StatusCode;
+use serde::Serialize;
 use std::time::{Duration, Instant};
+
+const HISTORY_IMPORT_BATCH_SIZE: usize = 64;
+const DEFAULT_MAX_WIRE_BYTES: usize = 900 * 1024;
+const MAX_BATCH_RAW_JSON_BYTES: usize = 4 * 1024 * 1024;
+const ZSTD_WIRE_LEVEL: i32 = 3;
+
+#[derive(Clone, Copy)]
+struct HubCapabilities {
+    max_batch_uploads: usize,
+    max_batch_bytes: usize,
+    supports_zstd: bool,
+}
+
+impl Default for HubCapabilities {
+    fn default() -> Self {
+        Self {
+            max_batch_uploads: 1,
+            max_batch_bytes: DEFAULT_MAX_WIRE_BYTES,
+            supports_zstd: false,
+        }
+    }
+}
+
+impl HubCapabilities {
+    fn from_hello(hello: &HubHello) -> Self {
+        let max_batch_uploads = hello
+            .max_batch_uploads
+            .map(|limit| (limit as usize).clamp(1, MAX_BATCH_UPLOADS))
+            .unwrap_or(1);
+        let max_batch_bytes = hello
+            .max_batch_bytes
+            .map(|limit| (limit as usize).clamp(64 * 1024, DEFAULT_MAX_WIRE_BYTES))
+            .unwrap_or(DEFAULT_MAX_WIRE_BYTES);
+        let supports_zstd = hello
+            .upload_encodings
+            .iter()
+            .any(|enc| enc.eq_ignore_ascii_case("zstd"));
+        Self {
+            max_batch_uploads,
+            max_batch_bytes,
+            supports_zstd,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSingleUpload<'a> {
+    epoch: &'a str,
+    stream_id: &'a str,
+    sequence: i64,
+    payload_version: u32,
+    digest: &'a str,
+    operation: &'a serde_json::value::RawValue,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RawBatchUploadItem<'a> {
+    sequence: i64,
+    payload_version: u32,
+    digest: &'a str,
+    operation: &'a serde_json::value::RawValue,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RawUploadBatch<'a> {
+    epoch: &'a str,
+    stream_id: &'a str,
+    uploads: &'a [RawBatchUploadItem<'a>],
+}
+
+fn encode_upload_request(
+    epoch: &str,
+    stream_id: &str,
+    items: &[PendingRawUpload],
+    caps: HubCapabilities,
+) -> Result<(Vec<u8>, bool, usize)> {
+    let mut count = items.len().max(1);
+    loop {
+        let slice = &items[..count];
+        let json_bytes = if caps.max_batch_uploads > 1 && (count > 1 || caps.supports_zstd) {
+            let batch_items: Vec<_> = slice
+                .iter()
+                .map(|item| RawBatchUploadItem {
+                    sequence: item.sequence,
+                    payload_version: item.payload_version,
+                    digest: &item.digest,
+                    operation: item.operation_json.as_ref(),
+                })
+                .collect();
+            serde_json::to_vec(&RawUploadBatch {
+                epoch,
+                stream_id,
+                uploads: &batch_items,
+            })?
+        } else {
+            let item = &slice[0];
+            serde_json::to_vec(&RawSingleUpload {
+                epoch,
+                stream_id,
+                sequence: item.sequence,
+                payload_version: item.payload_version,
+                digest: &item.digest,
+                operation: item.operation_json.as_ref(),
+            })?
+        };
+        if caps.supports_zstd {
+            let compressed = zstd::bulk::compress(&json_bytes, ZSTD_WIRE_LEVEL)?;
+            if compressed.len() <= caps.max_batch_bytes || count == 1 {
+                let use_zstd = compressed.len() < json_bytes.len();
+                let body = if use_zstd { compressed } else { json_bytes };
+                return Ok((body, use_zstd, count));
+            }
+        } else if json_bytes.len() <= caps.max_batch_bytes || count == 1 {
+            return Ok((json_bytes, false, count));
+        }
+        count = (count / 2).max(1);
+    }
+}
 
 struct Collector {
     store: WorkerStore,
@@ -225,23 +347,45 @@ pub async fn run(
             let mut store = collector.store;
             collector.store = tokio::task::spawn_blocking(move || -> Result<WorkerStore> {
                 let cache = crate::cache_open::open(&archive)?;
+                let mut buffered: std::collections::BTreeMap<
+                    String,
+                    Vec<codesesh_core::agents::ParsedSession>,
+                > = std::collections::BTreeMap::new();
+                let flush_agent = |store: &mut WorkerStore,
+                                   agent: &str,
+                                   sessions: Vec<codesesh_core::agents::ParsedSession>|
+                 -> Result<()> {
+                    if sessions.is_empty() {
+                        return Ok(());
+                    }
+                    let mut batch = codesesh_core::runtime::ScanBatch {
+                        source_presence: None,
+                        sessions,
+                        removed: Vec::new(),
+                        checkpoint: None,
+                        complete: false,
+                        completion: None,
+                        on_reject: None,
+                        pricing: None,
+                    };
+                    store.save_batch(agent, &mut batch)
+                };
                 for head in cache.snapshot()? {
                     if head.reference.source_node_id != codesesh_core::model::LOCAL_SOURCE_NODE_ID {
                         continue;
                     }
                     if let Some(captured) = cache.capture_session(&head.reference)? {
-                        let mut batch = codesesh_core::runtime::ScanBatch {
-                            source_presence: None,
-                            sessions: vec![captured.into_parsed()?],
-                            removed: Vec::new(),
-                            checkpoint: None,
-                            complete: false,
-                            completion: None,
-                            on_reject: None,
-                            pricing: None,
-                        };
-                        store.save_batch(&head.reference.agent_name, &mut batch)?;
+                        let agent = head.reference.agent_name.clone();
+                        let entry = buffered.entry(agent.clone()).or_default();
+                        entry.push(captured.into_parsed()?);
+                        if entry.len() >= HISTORY_IMPORT_BATCH_SIZE {
+                            let sessions = std::mem::take(entry);
+                            flush_agent(&mut store, &agent, sessions)?;
+                        }
                     }
+                }
+                for (agent, sessions) in buffered {
+                    flush_agent(&mut store, &agent, sessions)?;
                 }
                 store.finish_history_import(HistoryChoice::Import)?;
                 Ok(store)
@@ -272,6 +416,8 @@ pub async fn run(
     };
     let mut reported = None;
     let mut retry_seconds = 1u64;
+    let mut hub_caps = HubCapabilities::default();
+    let mut batch_limit = 1usize;
     let mut shutdown = Box::pin(crate::ShutdownSignals::install()?.wait());
     let wake = collector.scanning.notifier();
     loop {
@@ -399,6 +545,21 @@ pub async fn run(
                         collector.scanning.reset();
                         outbox_may_have_items = true;
                     }
+                    let new_caps = HubCapabilities::from_hello(&hello);
+                    if new_caps.max_batch_uploads != hub_caps.max_batch_uploads {
+                        batch_limit = new_caps.max_batch_uploads;
+                    } else {
+                        batch_limit = batch_limit.clamp(1, new_caps.max_batch_uploads);
+                    }
+                    hub_caps = new_caps;
+                    if hello.error.is_none() && hello.epoch == grant.epoch {
+                        let stream_id = collector.store.stream_id()?;
+                        let _ = collector.store.reconcile_confirmed(
+                            &stream_id,
+                            hello.confirmed_sequence,
+                            hello.confirmed_digest.as_deref(),
+                        )?;
+                    }
                     let answered = if hello.error.is_some() {
                         Link::Paused
                     } else {
@@ -462,26 +623,34 @@ pub async fn run(
             outbox_may_have_items = true;
         }
         if link == Link::Connected && outbox_may_have_items && Instant::now() >= next_upload {
-            let Some(pending) = collector.store.next_upload()? else {
+            let max_ops = if hub_caps.max_batch_uploads > 1 {
+                batch_limit.clamp(1, hub_caps.max_batch_uploads)
+            } else {
+                1
+            };
+            let max_raw_bytes = if hub_caps.supports_zstd {
+                MAX_BATCH_RAW_JSON_BYTES
+            } else {
+                hub_caps.max_batch_bytes
+            };
+            let pending = collector.store.next_upload_batch(max_ops, max_raw_bytes)?;
+            if pending.is_empty() {
                 outbox_may_have_items = false;
                 continue;
-            };
-            let request = Upload {
-                epoch: grant.epoch.clone(),
-                stream_id: collector.store.stream_id()?,
-                sequence: pending.sequence,
-                payload_version: pending.payload_version,
-                digest: pending.digest,
-                operation: pending.operation,
-            };
-            let result = client
+            }
+            let stream_id = collector.store.stream_id()?;
+            let (body, used_zstd, sent_count) =
+                encode_upload_request(&grant.epoch, &stream_id, &pending, hub_caps)?;
+            let mut request_builder = client
                 .post(origin.join("api/worker/upload")?)
                 .bearer_auth(&grant.credential)
+                .header("content-type", "application/json")
                 .header("x-codesesh-worker-version", env!("CARGO_PKG_VERSION"))
-                .header("x-codesesh-protocol-version", PROTOCOL_VERSION)
-                .json(&request)
-                .send()
-                .await;
+                .header("x-codesesh-protocol-version", PROTOCOL_VERSION);
+            if used_zstd {
+                request_builder = request_builder.header("content-encoding", "zstd");
+            }
+            let result = request_builder.body(body).send().await;
             match result {
                 Ok(response) if response.status().is_success() => {
                     let receipt: Receipt = response.json().await?;
@@ -489,12 +658,29 @@ pub async fn run(
                         receipt.epoch == grant.epoch,
                         "Receipt belongs to a different Hub epoch; queue preserved"
                     );
-                    collector.store.acknowledge(
-                        &receipt.stream_id,
-                        receipt.sequence,
-                        &receipt.digest,
-                    )?;
+                    if sent_count > 1 {
+                        collector.store.acknowledge_batch(
+                            &receipt.stream_id,
+                            receipt.sequence,
+                            &receipt.digest,
+                        )?;
+                    } else {
+                        collector.store.acknowledge(
+                            &receipt.stream_id,
+                            receipt.sequence,
+                            &receipt.digest,
+                        )?;
+                    }
                     retry_seconds = 1;
+                    if hub_caps.max_batch_uploads > 1 {
+                        batch_limit = (batch_limit * 2).min(hub_caps.max_batch_uploads);
+                    }
+                    next_upload = Instant::now();
+                }
+                Ok(response)
+                    if response.status() == StatusCode::UNSUPPORTED_MEDIA_TYPE && used_zstd =>
+                {
+                    hub_caps.supports_zstd = false;
                     next_upload = Instant::now();
                 }
                 Ok(response)
@@ -514,11 +700,17 @@ pub async fn run(
                 }
                 Ok(response) => {
                     request_failed("upload", Some(response.status()));
+                    if hub_caps.max_batch_uploads > 1 {
+                        batch_limit = (batch_limit / 2).max(1);
+                    }
                     next_upload = Instant::now() + retry_delay(&response, retry_seconds);
                     retry_seconds = (retry_seconds * 2).min(60);
                 }
                 Err(_) => {
                     request_failed("upload", None);
+                    if hub_caps.max_batch_uploads > 1 {
+                        batch_limit = (batch_limit / 2).max(1);
+                    }
                     link = link.unreachable();
                     next_hello = Instant::now() + backoff(retry_seconds);
                     retry_seconds = (retry_seconds * 2).min(60);

@@ -12,8 +12,17 @@ fn recovery_replays_acknowledged_chunks_and_rejects_old_receipts() {
         .unwrap();
     worker.bind("https://hub.example/", &grant).unwrap();
     let mut session = crate::storage::tests::source(dir.path(), "shared");
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut text = String::with_capacity(512 * 1024);
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    for _ in 0..512 * 1024 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        text.push(ALPHABET[(state & 63) as usize] as char);
+    }
     session.detail.messages[0].parts = vec![crate::model::MessagePart::Text {
-        text: "x".repeat(300_000),
+        text,
         time_created: None,
     }];
     let mut batch = ScanBatch {
