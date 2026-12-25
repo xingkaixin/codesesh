@@ -60,7 +60,7 @@ impl PricingManager {
     }
 
     pub(super) fn needs_refresh(&self) -> bool {
-        self.pending.is_none() && read_cache_prices(&self.path, true).is_none()
+        self.pending.is_none() && !is_cache_fresh(&self.path)
     }
 
     pub(crate) fn stage_remote(&mut self, data: &Value) -> bool {
@@ -105,6 +105,166 @@ fn now_ms() -> f64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as f64
+}
+
+fn is_cache_fresh(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    is_cache_bytes_fresh(&bytes, now_ms())
+}
+
+fn is_cache_bytes_fresh(bytes: &[u8], now: f64) -> bool {
+    use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, Visitor};
+    use std::fmt;
+
+    struct OptF64(Option<f64>);
+
+    impl<'de> serde::Deserialize<'de> for OptF64 {
+        fn deserialize<D: de::Deserializer<'de>>(
+            deserializer: D,
+        ) -> std::result::Result<Self, D::Error> {
+            struct NumVisitor;
+            impl<'de> Visitor<'de> for NumVisitor {
+                type Value = OptF64;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("optional number")
+                }
+                fn visit_f64<E: de::Error>(self, v: f64) -> std::result::Result<Self::Value, E> {
+                    Ok(OptF64(Some(v)))
+                }
+                fn visit_u64<E: de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+                    Ok(OptF64(Some(v as f64)))
+                }
+                fn visit_i64<E: de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
+                    Ok(OptF64(Some(v as f64)))
+                }
+                fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                    Ok(OptF64(None))
+                }
+                fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
+                    Ok(OptF64(None))
+                }
+                fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                    Ok(OptF64(None))
+                }
+                fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+                    Ok(OptF64(None))
+                }
+                fn visit_seq<A: de::SeqAccess<'de>>(
+                    self,
+                    mut seq: A,
+                ) -> std::result::Result<Self::Value, A::Error> {
+                    while seq.next_element::<IgnoredAny>()?.is_some() {}
+                    Ok(OptF64(None))
+                }
+                fn visit_map<A: MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> std::result::Result<Self::Value, A::Error> {
+                    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                    Ok(OptF64(None))
+                }
+            }
+            deserializer.deserialize_any(NumVisitor)
+        }
+    }
+
+    struct DataHasValidPrice;
+
+    impl<'de> DeserializeSeed<'de> for DataHasValidPrice {
+        type Value = bool;
+        fn deserialize<D: de::Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> std::result::Result<bool, D::Error> {
+            struct DataVisitor;
+            impl<'de> Visitor<'de> for DataVisitor {
+                type Value = bool;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("pricing data map")
+                }
+                fn visit_map<A: MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> std::result::Result<bool, A::Error> {
+                    let mut found = false;
+                    while map.next_key::<IgnoredAny>()?.is_some() {
+                        if found {
+                            let _: IgnoredAny = map.next_value()?;
+                        } else {
+                            let value: Value = map.next_value()?;
+                            if Price::from_cache(&value).is_some() {
+                                found = true;
+                            }
+                        }
+                    }
+                    Ok(found)
+                }
+            }
+            deserializer.deserialize_map(DataVisitor)
+        }
+    }
+
+    struct CacheFreshnessSeed {
+        now: f64,
+    }
+
+    impl<'de> DeserializeSeed<'de> for CacheFreshnessSeed {
+        type Value = bool;
+        fn deserialize<D: de::Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> std::result::Result<bool, D::Error> {
+            struct RootVisitor {
+                now: f64,
+            }
+            impl<'de> Visitor<'de> for RootVisitor {
+                type Value = bool;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("pricing cache object")
+                }
+                fn visit_map<A: MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> std::result::Result<bool, A::Error> {
+                    let mut timestamp_fresh = false;
+                    let mut has_valid_price = false;
+                    while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                        match key.as_ref() {
+                            "timestamp" => {
+                                let ts = map.next_value::<OptF64>()?.0;
+                                let Some(timestamp) = ts else {
+                                    return Err(de::Error::custom("invalid timestamp"));
+                                };
+                                if !timestamp.is_finite()
+                                    || timestamp > self.now
+                                    || self.now - timestamp >= CACHE_TTL_MS as f64
+                                {
+                                    // Abort before scanning the multi-MB data section when stale.
+                                    return Err(de::Error::custom("stale cache"));
+                                }
+                                timestamp_fresh = true;
+                            }
+                            "data" => {
+                                has_valid_price = map.next_value_seed(DataHasValidPrice)?;
+                            }
+                            _ => {
+                                let _: IgnoredAny = map.next_value()?;
+                            }
+                        }
+                    }
+                    Ok(timestamp_fresh && has_valid_price)
+                }
+            }
+            deserializer.deserialize_map(RootVisitor { now: self.now })
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    CacheFreshnessSeed { now }
+        .deserialize(&mut de)
+        .is_ok_and(|fresh| fresh && de.end().is_ok())
 }
 
 pub(super) fn read_cache_prices(path: &Path, fresh: bool) -> Option<HashMap<String, Price>> {
@@ -283,5 +443,41 @@ mod tests {
         assert!(read_cache(&path, false).is_none());
         fs::write(&path, json!({"timestamp":now_ms(),"data":{}}).to_string()).unwrap();
         assert!(read_cache(&path, false).is_none());
+    }
+
+    #[test]
+    fn needs_refresh_matches_read_cache_freshness_without_full_parse() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(".codesesh/models-dev-pricing.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let manager = PricingManager::load(home.path());
+        assert!(manager.needs_refresh());
+
+        let valid_data = json!({
+            "broken": {"inputCostPerToken": -1, "outputCostPerToken": 2},
+            "ok_model": {"inputCostPerToken": 0.000001, "outputCostPerToken": 0.000002},
+            "another": {"inputCostPerToken": 0.000003, "outputCostPerToken": 0.000004}
+        });
+        let fresh_ts = now_ms() - 60_000.0;
+        let stale_ts = now_ms() - CACHE_TTL_MS as f64 - 1_000.0;
+        let future_ts = now_ms() + 100_000.0;
+
+        for payload in [
+            json!({"timestamp": fresh_ts, "data": valid_data}).to_string(),
+            json!({"data": valid_data, "timestamp": fresh_ts}).to_string(),
+            json!({"timestamp": stale_ts, "data": valid_data}).to_string(),
+            json!({"timestamp": future_ts, "data": valid_data}).to_string(),
+            json!({"timestamp": fresh_ts, "data": {}}).to_string(),
+            json!({"timestamp": fresh_ts, "data": {"broken": {"inputCostPerToken": -1}}}).to_string(),
+            json!({"timestamp": "bad", "data": valid_data}).to_string(),
+            "{\"timestamp\": 1, \"data\": {\"ok_model\": {\"inputCostPerToken\":1,\"outputCostPerToken\":2}}, \"broken\": ".into(),
+        ] {
+            fs::write(&path, &payload).unwrap();
+            assert_eq!(
+                manager.needs_refresh(),
+                read_cache(&path, true).is_none(),
+                "mismatch for payload: {payload}"
+            );
+        }
     }
 }

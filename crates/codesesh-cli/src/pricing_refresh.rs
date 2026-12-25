@@ -43,10 +43,8 @@ pub async fn refresh_once(
     let download = pricing
         .refresh_from(url, Duration::from_secs(10), force)
         .await;
-    if matches!(download, Ok(true)) {
-        runtime.refresh_all();
-    }
     // Startup must reconcile the usable local prices even if the download failed.
+    // Repricing updates cached sessions directly from stored CostInputs without rescans.
     reprice_history(runtime, pricing.snapshot()?);
     download
 }
@@ -200,5 +198,81 @@ mod tests {
                 runtime.shutdown().await.unwrap();
             }
         }
+    }
+
+    #[tokio::test]
+    async fn pricing_download_reprices_cached_history_without_triggering_agent_rescan() {
+        use axum::{Json, Router, routing::get};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let home = tempfile::tempdir().unwrap();
+        let pricing = PricingController::load(home.path());
+        let scan_count = Arc::new(AtomicUsize::new(0));
+        let counter = scan_count.clone();
+        let source = codesesh_core::runtime::AgentSource {
+            name: "mock".into(),
+            roots: codesesh_core::runtime::WatchRoots::default(),
+            scan: Arc::new(move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok(codesesh_core::runtime::ScanBatch {
+                    source_presence: None,
+                    sessions: Vec::new(),
+                    removed: Vec::new(),
+                    checkpoint: None,
+                    complete: true,
+                    completion: None,
+                    on_reject: None,
+                    pricing: None,
+                })
+            }),
+            release_idle: None,
+        };
+        let runtime = Runtime::start(home.path().join("cache.db"), vec![source], 1)
+            .await
+            .unwrap();
+        let mut statuses = runtime.statuses();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            statuses.wait_for(|status| !status.active),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(scan_count.load(Ordering::SeqCst), 1);
+
+        let app = Router::new().route(
+            "/prices",
+            get(async || {
+                Json(json!({"openai":{"models":{"no-rescan-model":{"cost":{"input":5,"output":10}}}}}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/prices", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        assert!(refresh_once(&pricing, &runtime, &url, true).await.unwrap());
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            statuses.wait_for(|status| {
+                status.pricing_history.as_ref().is_some_and(|history| {
+                    history.generation == pricing.generation()
+                        && history.phase == PricingHistoryPhase::Current
+                })
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(
+            scan_count.load(Ordering::SeqCst),
+            1,
+            "pricing download must not trigger runtime.refresh_all() rescans"
+        );
+        runtime.shutdown().await.unwrap();
+        server.abort();
     }
 }
