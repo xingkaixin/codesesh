@@ -439,3 +439,123 @@ fn worker_store_open_sets_wal_journal_size_limit() {
         .unwrap();
     assert_eq!(limit, crate::storage::WAL_JOURNAL_SIZE_LIMIT);
 }
+
+#[test]
+fn schema3_migrates_pending_outbox_to_o1_stats_and_batch_ack_preserves_inflight_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("worker.db");
+    // Construct a schema 3 worker.db with payload BEFORE digest/created_at and 3 pending rows:
+    // seq 1 = snapshot-commit, seq 2 = snapshot-chunk (index 0), seq 3 = snapshot-commit.
+    let db = Connection::open(&db_path).unwrap();
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE worker_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+         CREATE TABLE worker_sources(agent TEXT PRIMARY KEY,state TEXT,checkpoint TEXT,complete INTEGER NOT NULL);
+         CREATE TABLE worker_source_fingerprints(agent TEXT NOT NULL,kind TEXT NOT NULL,entry_key TEXT NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(agent,kind,entry_key));
+         CREATE TABLE worker_sessions(agent TEXT NOT NULL,session_id TEXT NOT NULL,head TEXT NOT NULL,source TEXT NOT NULL,attachments TEXT NOT NULL,content_hash TEXT NOT NULL,metadata_hash TEXT NOT NULL,message_digests BLOB,PRIMARY KEY(agent,session_id));
+         CREATE TABLE worker_outbox(sequence INTEGER PRIMARY KEY AUTOINCREMENT,payload_version INTEGER NOT NULL,payload BLOB NOT NULL,digest TEXT NOT NULL,created_at INTEGER NOT NULL);
+         INSERT INTO worker_meta VALUES('stream_id','00000000-0000-4000-8000-000000000001');
+         INSERT INTO worker_meta VALUES('confirmed_sequence','0');
+         PRAGMA user_version=3;",
+    )
+    .unwrap();
+    let op1 = Operation::SnapshotCommit {
+        transfer_id: uuid::Uuid::new_v4().to_string(),
+        chunks: 0,
+        bytes: 2,
+        digest: digest(b"{}"),
+        data: Some(STANDARD.encode(b"{}")),
+        base: None,
+        messages: None,
+    };
+    let transfer2 = uuid::Uuid::new_v4().to_string();
+    let op2 = Operation::SnapshotChunk {
+        transfer_id: transfer2.clone(),
+        index: 0,
+        data: STANDARD.encode(b"part"),
+    };
+    let op3 = Operation::SnapshotCommit {
+        transfer_id: transfer2,
+        chunks: 1,
+        bytes: 4,
+        digest: digest(b"part"),
+        data: None,
+        base: None,
+        messages: None,
+    };
+    let mut expected_bytes = 0i64;
+    let mut digests = Vec::new();
+    for (idx, op) in [op1, op2, op3].iter().enumerate() {
+        let payload = serde_json::to_vec(op).unwrap();
+        let d = digest(&payload);
+        expected_bytes += payload.len() as i64;
+        digests.push(d.clone());
+        db.execute(
+            "INSERT INTO worker_outbox(payload_version,payload,digest,created_at) VALUES(1,?,?,?)",
+            params![payload, d, 1_700_000_000_000_i64 + idx as i64],
+        )
+        .unwrap();
+    }
+    drop(db);
+
+    let mut store = WorkerStore::open(&db_path).unwrap();
+    assert_eq!(
+        store
+            .db
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        WORKER_SCHEMA_VERSION
+    );
+    let status = store.queue_status().unwrap();
+    assert_eq!(status.batches, 3);
+    assert_eq!(status.bytes, expected_bytes);
+    assert_eq!(status.oldest_at, Some(1_700_000_000_000));
+
+    let stream = store.stream_id().unwrap();
+    // Batch-acknowledge through seq 2 (a SnapshotChunk): deletes completed seq 1, retains seq 2 for recovery.
+    store.acknowledge_batch(&stream, 2, &digests[1]).unwrap();
+    let after_chunk = store.queue_status().unwrap();
+    assert_eq!(after_chunk.batches, 1);
+    assert_eq!(after_chunk.oldest_at, Some(1_700_000_000_002));
+    let retained_seqs: Vec<i64> = store
+        .db
+        .prepare("SELECT sequence FROM worker_outbox ORDER BY sequence")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(retained_seqs, vec![2, 3]);
+
+    // Batch-acknowledge through seq 3 (SnapshotCommit): clears remaining rows and zeroes stats.
+    store.acknowledge_batch(&stream, 3, &digests[2]).unwrap();
+    let drained = store.queue_status().unwrap();
+    assert_eq!(drained.batches, 0);
+    assert_eq!(drained.bytes, 0);
+    assert_eq!(drained.oldest_at, None);
+    let remaining: i64 = store
+        .db
+        .query_row("SELECT COUNT(*) FROM worker_outbox", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[test]
+fn non_dsh_agent_skips_inline_attachment_reference_extraction() {
+    let (_dir, mut store, mut scanner) = setup();
+    let mut batch = scanner.refresh(None).unwrap();
+    batch.sessions[0].detail.messages[0]
+        .parts
+        .push(crate::model::MessagePart::Image {
+            url: None,
+            data: Some("AAAA".into()),
+            mime_type: Some("image/png".into()),
+            time_created: None,
+        });
+    store.save_batch("codex", &mut batch).unwrap();
+    let baseline = store.baseline("codex").unwrap();
+    assert_eq!(
+        serde_json::to_value(&baseline.sessions[0].attachments).unwrap(),
+        json!({"digests": [], "unavailable": false})
+    );
+}

@@ -14,7 +14,18 @@ use sha2::{Digest, Sha256};
 use std::{path::Path, time::Duration};
 
 pub(crate) const CHUNK_BYTES: usize = 256 * 1024;
-const WORKER_SCHEMA_VERSION: i64 = 3;
+const WORKER_SCHEMA_VERSION: i64 = 4;
+const OP_KIND_METADATA: i64 = 0;
+const OP_KIND_CHUNK: i64 = 1;
+const OP_KIND_COMMIT: i64 = 2;
+
+fn op_kind(operation: &Operation) -> i64 {
+    match operation {
+        Operation::Metadata { .. } => OP_KIND_METADATA,
+        Operation::SnapshotChunk { .. } => OP_KIND_CHUNK,
+        Operation::SnapshotCommit { .. } => OP_KIND_COMMIT,
+    }
+}
 
 pub struct WorkerStore {
     db: Connection,
@@ -80,19 +91,34 @@ pub(crate) fn digest(bytes: &[u8]) -> String {
 
 fn enqueue(tx: &Transaction<'_>, operation: &Operation) -> Result<()> {
     let payload = serde_json::to_vec(operation)?;
+    let payload_digest = digest(&payload);
+    let created_at = chrono::Utc::now().timestamp_millis();
+    let payload_bytes = i64::try_from(payload.len())?;
+    let kind = op_kind(operation);
     tx.execute(
-        "INSERT INTO worker_outbox(payload_version,payload,digest,created_at) VALUES(?,?,?,?)",
-        params![
-            PAYLOAD_VERSION,
-            payload,
-            digest(&payload),
-            chrono::Utc::now().timestamp_millis()
-        ],
+        "INSERT INTO worker_outbox(payload_version,digest,created_at,payload) VALUES(?,?,?,?)",
+        params![PAYLOAD_VERSION, payload_digest, created_at, payload],
     )?;
+    let sequence = tx.last_insert_rowid();
     ensure!(
-        tx.last_insert_rowid() <= 9_007_199_254_740_991,
+        sequence <= 9_007_199_254_740_991,
         "Upload sequence exhausted"
     );
+    tx.execute(
+        "INSERT INTO worker_outbox_meta(sequence,payload_version,digest,created_at,payload_bytes,op_kind) VALUES(?,?,?,?,?,?)",
+        params![
+            sequence,
+            PAYLOAD_VERSION,
+            payload_digest,
+            created_at,
+            payload_bytes,
+            kind
+        ],
+    )?;
+    tx.execute(
+        "UPDATE worker_queue_stats SET pending_batches=pending_batches+1,pending_bytes=pending_bytes+? WHERE id=1",
+        [payload_bytes],
+    )?;
     Ok(())
 }
 
@@ -133,8 +159,11 @@ impl WorkerStore {
                 CREATE TABLE worker_sources(agent TEXT PRIMARY KEY,state TEXT,checkpoint TEXT,complete INTEGER NOT NULL);
                 CREATE TABLE worker_source_fingerprints(agent TEXT NOT NULL,kind TEXT NOT NULL,entry_key TEXT NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(agent,kind,entry_key));
                 CREATE TABLE worker_sessions(agent TEXT NOT NULL,session_id TEXT NOT NULL,head TEXT NOT NULL,source TEXT NOT NULL,attachments TEXT NOT NULL,content_hash TEXT NOT NULL,metadata_hash TEXT NOT NULL,message_digests BLOB,PRIMARY KEY(agent,session_id));
-                CREATE TABLE worker_outbox(sequence INTEGER PRIMARY KEY AUTOINCREMENT,payload_version INTEGER NOT NULL,payload BLOB NOT NULL,digest TEXT NOT NULL,created_at INTEGER NOT NULL);
-                PRAGMA user_version=3;")?;
+                CREATE TABLE worker_outbox(sequence INTEGER PRIMARY KEY AUTOINCREMENT,payload_version INTEGER NOT NULL,digest TEXT NOT NULL,created_at INTEGER NOT NULL,payload BLOB NOT NULL);
+                CREATE TABLE worker_outbox_meta(sequence INTEGER PRIMARY KEY,payload_version INTEGER NOT NULL,digest TEXT NOT NULL,created_at INTEGER NOT NULL,payload_bytes INTEGER NOT NULL,op_kind INTEGER NOT NULL);
+                CREATE TABLE worker_queue_stats(id INTEGER PRIMARY KEY CHECK(id=1),pending_batches INTEGER NOT NULL,pending_bytes INTEGER NOT NULL);
+                INSERT INTO worker_queue_stats VALUES(1,0,0);
+                PRAGMA user_version=4;")?;
             tx.execute(
                 "INSERT INTO worker_meta VALUES('stream_id',?)",
                 [uuid::Uuid::new_v4().to_string()],
@@ -151,10 +180,15 @@ impl WorkerStore {
                 // Schema 2 adds per-message digests; releases before it refuse the file.
                 tx.execute_batch("ALTER TABLE worker_sessions ADD COLUMN message_digests BLOB;")?;
             }
-            tx.execute_batch(
-                "CREATE TABLE IF NOT EXISTS worker_source_fingerprints(agent TEXT NOT NULL,kind TEXT NOT NULL,entry_key TEXT NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(agent,kind,entry_key));",
-            )?;
-            migrate_worker_source_fingerprints(&tx)?;
+            if version < 3 {
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS worker_source_fingerprints(agent TEXT NOT NULL,kind TEXT NOT NULL,entry_key TEXT NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(agent,kind,entry_key));",
+                )?;
+                migrate_worker_source_fingerprints(&tx)?;
+            }
+            if version < 4 {
+                migrate_outbox_stats(&tx)?;
+            }
             tx.pragma_update(None, "user_version", WORKER_SCHEMA_VERSION)?;
             tx.commit()?;
             return Self::finish_open(db, path);
@@ -602,7 +636,11 @@ impl WorkerStore {
             } else if previous.is_some_and(|(_, metadata, _)| metadata != metadata_hash) {
                 enqueue(&tx, &metadata)?;
             }
-            let attachments = AttachmentReferences::from_messages(&session.detail.messages);
+            let attachments = if agent == "dsh" {
+                AttachmentReferences::from_messages(&session.detail.messages)
+            } else {
+                AttachmentReferences::default()
+            };
             tx.execute("INSERT INTO worker_sessions(agent,session_id,head,source,attachments,content_hash,metadata_hash,message_digests) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(agent,session_id) DO UPDATE SET head=excluded.head,source=excluded.source,attachments=excluded.attachments,content_hash=excluded.content_hash,metadata_hash=excluded.metadata_hash,message_digests=excluded.message_digests",
                 params![agent,session.head.reference.session_id,serde_json::to_string(&session.head)?,captured.source_path,serde_json::to_string(&attachments)?,content_hash,metadata_hash,digests.chain.concat()])?;
         }
@@ -650,7 +688,7 @@ impl WorkerStore {
             if batch.complete && progress.error.is_none() && progress.target_sequence.is_none() {
                 progress.pending_agents.retain(|pending| pending != agent);
                 if progress.pending_agents.is_empty() {
-                    progress.target_sequence = Some(tx.query_row("SELECT COALESCE((SELECT MAX(sequence) FROM worker_outbox),CAST((SELECT value FROM worker_meta WHERE key='confirmed_sequence') AS INTEGER))",[],|r|r.get(0))?);
+                    progress.target_sequence = Some(tx.query_row("SELECT COALESCE((SELECT MAX(sequence) FROM worker_outbox_meta),CAST((SELECT value FROM worker_meta WHERE key='confirmed_sequence') AS INTEGER))",[],|r|r.get(0))?);
                 }
                 tx.execute(
                     "UPDATE worker_meta SET value=? WHERE key='rescan'",
@@ -681,6 +719,25 @@ impl WorkerStore {
     }
 
     pub fn acknowledge(&mut self, stream_id: &str, sequence: i64, digest: &str) -> Result<()> {
+        self.acknowledge_inner(stream_id, sequence, digest, false)
+    }
+
+    pub fn acknowledge_batch(
+        &mut self,
+        stream_id: &str,
+        sequence: i64,
+        digest: &str,
+    ) -> Result<()> {
+        self.acknowledge_inner(stream_id, sequence, digest, true)
+    }
+
+    fn acknowledge_inner(
+        &mut self,
+        stream_id: &str,
+        sequence: i64,
+        digest: &str,
+        allow_batch: bool,
+    ) -> Result<()> {
         ensure!(
             self.stream_id()? == stream_id,
             "Confirmation belongs to another upload stream"
@@ -689,63 +746,117 @@ impl WorkerStore {
         if sequence <= confirmed {
             return Ok(());
         }
-        let next: Option<(i64, u32, String, Vec<u8>)> = self
-            .db
-            .query_row(
-                "SELECT sequence,payload_version,digest,substr(payload,1,32) FROM worker_outbox WHERE sequence>? ORDER BY sequence LIMIT 1",
-                [confirmed],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
-        let (next_sequence, payload_version, stored_digest, prefix) =
-            next.context("Confirmation has no pending upload")?;
+        let target: Option<(i64, u32, String, i64, i64)> = if allow_batch {
+            self.db
+                .query_row(
+                    "SELECT sequence,payload_version,digest,payload_bytes,op_kind FROM worker_outbox_meta WHERE sequence=?",
+                    [sequence],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()?
+        } else {
+            self.db
+                .query_row(
+                    "SELECT sequence,payload_version,digest,payload_bytes,op_kind FROM worker_outbox_meta WHERE sequence>? ORDER BY sequence LIMIT 1",
+                    [confirmed],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()?
+        };
+        let (target_sequence, payload_version, stored_digest, row_bytes, kind) =
+            target.context("Confirmation has no pending upload")?;
         ensure!(
             payload_version == PAYLOAD_VERSION,
             "Unsupported queued payload version {payload_version}; preserve the queue and upgrade Worker"
         );
         ensure!(
-            next_sequence == sequence,
+            target_sequence == sequence,
             "Confirmation does not match the pending upload"
         );
-        let is_chunk = match (stored_digest == digest, prefix.as_slice()) {
-            (true, p) if p.starts_with(b"{\"type\":\"snapshot-chunk\"") => true,
-            (true, p) if p.starts_with(b"{\"type\":\"snapshot-commit\"") => false,
-            _ => {
-                // Metadata payloads with `Some(null)` round-trip to a different digest than `worker_outbox.digest`.
-                let next = self
-                    .next_upload()?
-                    .context("Confirmation has no pending upload")?;
-                ensure!(
-                    next.sequence == sequence && next.digest == digest,
-                    "Confirmation does not match the pending upload"
-                );
-                matches!(next.operation, Operation::SnapshotChunk { .. })
-            }
+        if stored_digest != digest || kind == OP_KIND_METADATA {
+            // Metadata payloads with `Some(null)` round-trip to a different digest than `worker_outbox.digest`.
+            let payload: Vec<u8> = self.db.query_row(
+                "SELECT payload FROM worker_outbox WHERE sequence=?",
+                [sequence],
+                |r| r.get(0),
+            )?;
+            let operation: Operation = serde_json::from_slice(&payload)?;
+            let expected_digest = match operation {
+                Operation::Metadata { .. } => {
+                    super::worker_store::digest(&serde_json::to_vec(&operation)?)
+                }
+                Operation::SnapshotChunk { .. } | Operation::SnapshotCommit { .. } => stored_digest,
+            };
+            ensure!(
+                expected_digest == digest,
+                "Confirmation does not match the pending upload"
+            );
+        }
+        let (acked_batches, acked_bytes): (i64, i64) = if allow_batch {
+            self.db.query_row(
+                "SELECT COUNT(*),COALESCE(SUM(payload_bytes),0) FROM worker_outbox_meta WHERE sequence>? AND sequence<=?",
+                params![confirmed, sequence],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?
+        } else {
+            (1, row_bytes)
+        };
+        let delete_through = if kind != OP_KIND_CHUNK {
+            Some(sequence)
+        } else if allow_batch {
+            self.db.query_row(
+                "SELECT MAX(sequence) FROM worker_outbox_meta WHERE sequence<=? AND op_kind<>?",
+                params![sequence, OP_KIND_CHUNK],
+                |r| r.get::<_, Option<i64>>(0),
+            )?
+        } else {
+            None
         };
         let tx = self.db.transaction()?;
-        if !is_chunk {
-            tx.execute("DELETE FROM worker_outbox WHERE sequence<=?", [sequence])?;
+        if let Some(delete_through) = delete_through {
+            tx.execute(
+                "DELETE FROM worker_outbox WHERE sequence<=?",
+                [delete_through],
+            )?;
+            tx.execute(
+                "DELETE FROM worker_outbox_meta WHERE sequence<=?",
+                [delete_through],
+            )?;
         }
         tx.execute(
             "UPDATE worker_meta SET value=? WHERE key='confirmed_sequence'",
             [sequence.to_string()],
+        )?;
+        tx.execute(
+            "UPDATE worker_queue_stats SET pending_batches=MAX(0,pending_batches-?),pending_bytes=MAX(0,pending_bytes-?) WHERE id=1",
+            params![acked_batches, acked_bytes],
         )?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn queue_status(&self) -> Result<QueueStatus> {
-        Ok(self.db.query_row(
-            "SELECT COUNT(*),COALESCE(SUM(length(payload)),0),MIN(created_at) FROM worker_outbox WHERE sequence>CAST((SELECT value FROM worker_meta WHERE key='confirmed_sequence') AS INTEGER)",
+        let (batches, bytes): (i64, i64) = self.db.query_row(
+            "SELECT pending_batches,pending_bytes FROM worker_queue_stats WHERE id=1",
             [],
-            |r| {
-                Ok(QueueStatus {
-                    batches: r.get(0)?,
-                    bytes: r.get(1)?,
-                    oldest_at: r.get(2)?,
-                })
-            },
-        )?)
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let oldest_at = if batches > 0 {
+            self.db
+                .query_row(
+                    "SELECT created_at FROM worker_outbox_meta WHERE sequence>CAST((SELECT value FROM worker_meta WHERE key='confirmed_sequence') AS INTEGER) ORDER BY sequence LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+        } else {
+            None
+        };
+        Ok(QueueStatus {
+            batches,
+            bytes,
+            oldest_at,
+        })
     }
 }
 
@@ -767,7 +878,25 @@ fn delta_base(sent: &[u8], chain: &[[u8; 16]]) -> Option<super::SnapshotBase> {
 }
 
 fn reset_queue(tx: &rusqlite::Transaction<'_>, stream: &str) -> Result<()> {
-    tx.execute_batch("CREATE TEMP TABLE recovery_queue AS SELECT payload_version,payload,digest,created_at FROM worker_outbox ORDER BY sequence; DELETE FROM worker_outbox; DELETE FROM sqlite_sequence WHERE name='worker_outbox'; INSERT INTO worker_outbox(payload_version,payload,digest,created_at) SELECT payload_version,payload,digest,created_at FROM recovery_queue ORDER BY rowid; DROP TABLE recovery_queue;")?;
+    tx.execute_batch(
+        "CREATE TEMP TABLE recovery_queue AS \
+           SELECT o.payload_version,o.digest,o.created_at,o.payload,m.payload_bytes,m.op_kind \
+           FROM worker_outbox o \
+           JOIN worker_outbox_meta m ON m.sequence=o.sequence \
+           ORDER BY o.sequence; \
+         DELETE FROM worker_outbox; \
+         DELETE FROM worker_outbox_meta; \
+         DELETE FROM sqlite_sequence WHERE name='worker_outbox'; \
+         INSERT INTO worker_outbox(sequence,payload_version,digest,created_at,payload) \
+           SELECT rowid,payload_version,digest,created_at,payload FROM recovery_queue ORDER BY rowid; \
+         INSERT INTO worker_outbox_meta(sequence,payload_version,digest,created_at,payload_bytes,op_kind) \
+           SELECT rowid,payload_version,digest,created_at,payload_bytes,op_kind FROM recovery_queue ORDER BY rowid; \
+         UPDATE worker_queue_stats \
+           SET pending_batches=(SELECT COUNT(*) FROM worker_outbox_meta), \
+               pending_bytes=(SELECT COALESCE(SUM(payload_bytes),0) FROM worker_outbox_meta) \
+           WHERE id=1; \
+         DROP TABLE recovery_queue;",
+    )?;
     tx.execute(
         "UPDATE worker_meta SET value=? WHERE key='stream_id'",
         [stream],
@@ -775,6 +904,50 @@ fn reset_queue(tx: &rusqlite::Transaction<'_>, stream: &str) -> Result<()> {
     tx.execute(
         "UPDATE worker_meta SET value='0' WHERE key='confirmed_sequence'",
         [],
+    )?;
+    Ok(())
+}
+
+fn migrate_outbox_stats(tx: &Transaction<'_>) -> Result<()> {
+    let outbox_empty: bool =
+        tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM worker_outbox)", [], |r| {
+            r.get(0)
+        })?;
+    if outbox_empty {
+        let last_seq: Option<i64> = tx
+            .query_row(
+                "SELECT seq FROM sqlite_sequence WHERE name='worker_outbox'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        tx.execute_batch(
+            "DROP TABLE worker_outbox; \
+             CREATE TABLE worker_outbox(sequence INTEGER PRIMARY KEY AUTOINCREMENT,payload_version INTEGER NOT NULL,digest TEXT NOT NULL,created_at INTEGER NOT NULL,payload BLOB NOT NULL);",
+        )?;
+        if let Some(seq) = last_seq {
+            tx.execute(
+                "INSERT INTO sqlite_sequence(name,seq) VALUES('worker_outbox',?)",
+                [seq],
+            )?;
+        }
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS worker_outbox_meta(sequence INTEGER PRIMARY KEY,payload_version INTEGER NOT NULL,digest TEXT NOT NULL,created_at INTEGER NOT NULL,payload_bytes INTEGER NOT NULL,op_kind INTEGER NOT NULL); \
+         CREATE TABLE IF NOT EXISTS worker_queue_stats(id INTEGER PRIMARY KEY CHECK(id=1),pending_batches INTEGER NOT NULL,pending_bytes INTEGER NOT NULL); \
+         DELETE FROM worker_outbox_meta; \
+         INSERT INTO worker_outbox_meta(sequence,payload_version,digest,created_at,payload_bytes,op_kind) \
+           SELECT sequence,payload_version,digest,created_at,length(payload), \
+             CASE \
+               WHEN substr(payload,1,24)=CAST('{\"type\":\"snapshot-chunk\"' AS BLOB) THEN 1 \
+               WHEN substr(payload,1,25)=CAST('{\"type\":\"snapshot-commit\"' AS BLOB) THEN 2 \
+               ELSE 0 \
+             END \
+           FROM worker_outbox; \
+         INSERT OR REPLACE INTO worker_queue_stats(id,pending_batches,pending_bytes) \
+           SELECT 1,COUNT(*),COALESCE(SUM(payload_bytes),0) \
+           FROM worker_outbox_meta \
+           WHERE sequence>CAST((SELECT value FROM worker_meta WHERE key='confirmed_sequence') AS INTEGER);",
     )?;
     Ok(())
 }
