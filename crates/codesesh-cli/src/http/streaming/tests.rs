@@ -78,7 +78,7 @@ async fn sqlite_detail_stream_preserves_alias_cursor_and_large_transcript() {
     )
     .await;
     assert_eq!(response.status(), axum::http::StatusCode::OK);
-    assert_eq!(semaphore.available_permits(), 0);
+    assert_eq!(semaphore.available_permits(), 1);
     let mut stream = response.into_body().into_data_stream();
     let mut bytes = Vec::new();
     let mut chunks = 0;
@@ -200,7 +200,7 @@ async fn slow_detail_stream_does_not_hold_sqlite_reader_across_backpressure() {
     let response = detail_with_etag(
         runtime.clone(),
         codesesh_core::pricing::Pricing::bundled(),
-        reference,
+        reference.clone(),
         None,
         None,
         Arc::new(HashMap::new()),
@@ -211,7 +211,22 @@ async fn slow_detail_stream_does_not_hold_sqlite_reader_across_backpressure() {
     .await;
     assert_eq!(response.status(), axum::http::StatusCode::OK);
 
-    // Pause before draining the response stream; another SQLite reader must proceed immediately.
+    // Pause before draining the response stream; both the semaphore permit and SQLite reader
+    // must already be available for concurrent detail requests.
+    assert_eq!(semaphore.available_permits(), 1);
+    let concurrent = detail_with_etag(
+        runtime.clone(),
+        codesesh_core::pricing::Pricing::bundled(),
+        reference,
+        None,
+        Some(10),
+        Arc::new(HashMap::new()),
+        HeaderMap::new(),
+        uuid::Uuid::new_v4(),
+        semaphore.clone().try_acquire_owned().unwrap(),
+    )
+    .await;
+    assert_eq!(concurrent.status(), axum::http::StatusCode::OK);
     let count = tokio::time::timeout(
         std::time::Duration::from_secs(1),
         runtime.read(|conn| {

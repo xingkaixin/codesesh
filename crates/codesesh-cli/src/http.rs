@@ -162,7 +162,12 @@ impl State {
             .all(|agent| options.enabled_agents.contains(&agent.name));
         let query_scope = codesesh_core::search::QueryScope {
             source_node_id: None,
-            agents: options.enabled_agents.clone(),
+            // Omit the redundant all-agent IN-list so SQLite can use covering idx_sessions_heads.
+            agents: if all_agents_enabled {
+                Vec::new()
+            } else {
+                options.enabled_agents.clone()
+            },
             project_scope: options
                 .cwd
                 .as_deref()
@@ -407,7 +412,7 @@ fn matches_scope(head: &SessionHead, scope: &codesesh_core::search::QueryScope) 
         .source_node_id
         .as_ref()
         .is_none_or(|source| source == &head.reference.source_node_id)
-        && scope.agents.contains(&head.reference.agent_name)
+        && (scope.agents.is_empty() || scope.agents.contains(&head.reference.agent_name))
         && scope
             .project_scope
             .as_ref()

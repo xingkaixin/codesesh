@@ -83,6 +83,7 @@ impl FilterParts {
 }
 
 const DIRECT_MODEL_REF_BIND_LIMIT: usize = 200;
+const DIRECT_TOOL_ROW_PROBE_LIMIT: usize = 500;
 
 pub fn build_parts(
     connection: &Connection,
@@ -223,11 +224,72 @@ pub fn build_parts(
             .extra
             .text("s.smart_tags_json LIKE ?", &format!("%\"{tag}\"%"));
     }
+    let mut narrowed_tool_sessions: Option<std::collections::BTreeSet<(String, String, String)>> =
+        None;
+    let mut fallback_tools = Vec::new();
     for tool in &options.tools {
         let tool = tool.trim().to_lowercase();
-        if !tool.is_empty() {
-            parts.extra.text("EXISTS (SELECT 1 FROM message_tools mt WHERE mt.tool_name = ? AND mt.source_node_id = s.source_node_id AND mt.agent_name = s.agent_name AND mt.session_id = s.session_id)", &tool);
+        if tool.is_empty() {
+            continue;
         }
+        let mut probe = connection.prepare_cached(
+            "SELECT source_node_id, agent_name, session_id FROM message_tools WHERE tool_name = ? LIMIT ?",
+        )?;
+        let rows = probe
+            .query_map(
+                rusqlite::params![&tool, (DIRECT_TOOL_ROW_PROBE_LIMIT + 1) as i64],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.is_empty() {
+            parts.impossible = true;
+            parts.session_cheap.clauses.push("0".into());
+            return Ok(parts);
+        }
+        if rows.len() <= DIRECT_TOOL_ROW_PROBE_LIMIT {
+            let distinct: std::collections::BTreeSet<_> = rows.into_iter().collect();
+            if distinct.len() <= DIRECT_MODEL_REF_BIND_LIMIT {
+                match &mut narrowed_tool_sessions {
+                    Some(existing) => existing.retain(|key| distinct.contains(key)),
+                    None => narrowed_tool_sessions = Some(distinct),
+                }
+                if narrowed_tool_sessions
+                    .as_ref()
+                    .is_some_and(std::collections::BTreeSet::is_empty)
+                {
+                    parts.impossible = true;
+                    parts.session_cheap.clauses.push("0".into());
+                    return Ok(parts);
+                }
+                continue;
+            }
+        }
+        fallback_tools.push(tool);
+    }
+    if let Some(references) = narrowed_tool_sessions {
+        let mut placeholders = String::with_capacity(references.len() * 8);
+        for (i, (source_node_id, agent_name, session_id)) in references.into_iter().enumerate() {
+            if i > 0 {
+                placeholders.push(',');
+            }
+            placeholders.push_str("(?,?,?)");
+            parts.session_cheap.params.push(Value::Text(source_node_id));
+            parts.session_cheap.params.push(Value::Text(agent_name));
+            parts.session_cheap.params.push(Value::Text(session_id));
+        }
+        parts.session_cheap.clauses.push(format!(
+            "(s.source_node_id,s.agent_name,s.session_id) IN (VALUES {placeholders})"
+        ));
+        parts.session_cheap.has_dynamic_sql = true;
+    }
+    for tool in fallback_tools {
+        parts.extra.text("EXISTS (SELECT 1 FROM message_tools mt WHERE mt.tool_name = ? AND mt.source_node_id = s.source_node_id AND mt.agent_name = s.agent_name AND mt.session_id = s.session_id)", &tool);
     }
     if options.file.is_some() || options.file_kind.is_some() {
         let mut files = Filters::default();

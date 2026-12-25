@@ -128,10 +128,9 @@ pub async fn search(
                     .collect()
             };
             let ranked = if uses_sql_search {
-                search::execute_with_snapshot(conn, &query, &options, &[])?
+                search::execute_with_snapshot_refs(conn, &query, &options, &[])?
             } else {
-                let snapshot = scoped.iter().map(|s| (*s).clone()).collect::<Vec<_>>();
-                search::execute_with_snapshot(conn, &query, &options, &snapshot)?
+                search::execute_with_snapshot_refs(conn, &query, &options, &scoped)?
             };
             let needle = parsed.text.trim().to_lowercase();
             let mut candidates = Vec::new();

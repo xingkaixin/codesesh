@@ -193,7 +193,7 @@ CREATE TABLE message_tools (
     );
 
 CREATE INDEX idx_message_tools_filter
-      ON message_tools(tool_name, agent_name, session_id);
+      ON message_tools(tool_name, source_node_id, agent_name, session_id);
 
 CREATE TABLE session_file_activity (
       source_node_id TEXT NOT NULL DEFAULT 'local',
@@ -223,7 +223,7 @@ CREATE INDEX idx_file_activity_path
       ON session_file_activity(path);
 
 CREATE INDEX idx_file_activity_kind
-      ON session_file_activity(kind);
+      ON session_file_activity(kind, latest_time DESC, count DESC, path);
 
 CREATE VIRTUAL TABLE session_file_activity_path_fts USING fts5(
       path,
