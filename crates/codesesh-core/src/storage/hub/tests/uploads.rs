@@ -1,5 +1,18 @@
 use super::*;
 
+fn incompressible_text(len: usize) -> String {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut out = String::with_capacity(len);
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    for _ in 0..len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        out.push(ALPHABET[(state & 63) as usize] as char);
+    }
+    out
+}
+
 #[test]
 fn receiver_deduplicates_and_metadata_does_not_rewrite_messages() {
     let dir = tempfile::tempdir().unwrap();
@@ -112,7 +125,7 @@ fn snapshot_validation_preserves_chunks_for_a_valid_retry() {
         .unwrap();
     let mut session = crate::storage::tests::source(dir.path(), "chunked");
     session.detail.messages[0].parts = vec![crate::model::MessagePart::Text {
-        text: "中文 🔎".repeat(40_000),
+        text: format!("中文 🔎{}", incompressible_text(512 * 1024)),
         time_created: None,
     }];
     let mut batch = ScanBatch {
@@ -181,6 +194,7 @@ fn snapshot_validation_preserves_chunks_for_a_valid_retry() {
             data: None,
             base: None,
             messages: None,
+            compression: Some(crate::sync::SnapshotCompression::Zstd),
         };
         invalid.digest = digest(&serde_json::to_vec(&invalid.operation).unwrap());
         assert_eq!(
@@ -229,7 +243,7 @@ fn failed_commit_rolls_back_content_and_receipt_and_retries() {
         .unwrap();
     let mut session = crate::storage::tests::source(dir.path(), "shared");
     session.detail.messages[0].parts = vec![crate::model::MessagePart::Text {
-        text: "x".repeat(300_000),
+        text: incompressible_text(512 * 1024),
         time_created: None,
     }];
     let mut batch = ScanBatch {
@@ -634,23 +648,15 @@ fn inline_single_chunk_commit_round_trips_without_hub_chunks_and_respects_bounda
         session.detail.messages
     );
 
-    // Exact 256 KiB serialized payload stays inline; 256 KiB + 1 spills into SnapshotChunk.
+    // Repetitive 256 KiB+ payload compresses into a single inline SnapshotCommit;
+    // incompressible >256 KiB compressed payload spills into SnapshotChunk.
     let mut exact = session;
-    let base_len = serde_json::to_vec(&CapturedSession::from_parsed(exact.clone()))
-        .unwrap()
-        .len();
     let crate::model::MessagePart::Text { text, .. } = &mut exact.detail.messages[0].parts[0]
     else {
         panic!("expected text part");
     };
     let chunk_bytes = 256 * 1024;
-    text.push_str(&"a".repeat(chunk_bytes - base_len));
-    assert_eq!(
-        serde_json::to_vec(&CapturedSession::from_parsed(exact.clone()))
-            .unwrap()
-            .len(),
-        chunk_bytes
-    );
+    text.push_str(&"a".repeat(chunk_bytes));
     batch.sessions = vec![exact.clone()];
     worker.save_batch("codex", &mut batch).unwrap();
     assert_eq!(worker.queue_status().unwrap().batches, 1);
@@ -660,8 +666,9 @@ fn inline_single_chunk_commit_round_trips_without_hub_chunks_and_respects_bounda
             chunks: 0,
             bytes,
             data: Some(_),
+            compression: Some(crate::sync::SnapshotCompression::Zstd),
             ..
-        } if bytes == chunk_bytes as u64
+        } if bytes < chunk_bytes as u64
     ));
     transfer(&mut cache, &mut worker, &grant);
 
@@ -673,16 +680,10 @@ fn inline_single_chunk_commit_round_trips_without_hub_chunks_and_respects_bounda
     else {
         panic!("expected text part");
     };
-    text.push('b');
-    assert_eq!(
-        serde_json::to_vec(&CapturedSession::from_parsed(exact.clone()))
-            .unwrap()
-            .len(),
-        chunk_bytes + 1
-    );
+    *text = incompressible_text(chunk_bytes * 2);
     batch.sessions = vec![exact];
     worker.save_batch("codex", &mut batch).unwrap();
-    assert_eq!(worker.queue_status().unwrap().batches, 3);
+    assert!(worker.queue_status().unwrap().batches >= 3);
     assert!(matches!(
         worker.next_upload().unwrap().unwrap().operation,
         Operation::SnapshotChunk { index: 0, .. }
@@ -776,6 +777,7 @@ fn hub_accepts_legacy_chunked_single_snapshot_and_validates_inline_integrity() {
                 data: Some(encoded.clone()),
                 base: None,
                 messages: None,
+                compression: None,
             },
             "SNAPSHOT_INCOMPLETE",
         ),
@@ -788,6 +790,7 @@ fn hub_accepts_legacy_chunked_single_snapshot_and_validates_inline_integrity() {
                 data: Some(String::new()),
                 base: None,
                 messages: None,
+                compression: None,
             },
             "SNAPSHOT_INCOMPLETE",
         ),
@@ -800,6 +803,7 @@ fn hub_accepts_legacy_chunked_single_snapshot_and_validates_inline_integrity() {
                 data: Some(encoded.clone()),
                 base: None,
                 messages: None,
+                compression: None,
             },
             "SNAPSHOT_CHECKSUM_MISMATCH",
         ),
@@ -812,6 +816,7 @@ fn hub_accepts_legacy_chunked_single_snapshot_and_validates_inline_integrity() {
                 data: Some(encoded),
                 base: None,
                 messages: None,
+                compression: None,
             },
             "SNAPSHOT_CHECKSUM_MISMATCH",
         ),
@@ -824,6 +829,7 @@ fn hub_accepts_legacy_chunked_single_snapshot_and_validates_inline_integrity() {
                 data: Some(oversized_encoded),
                 base: None,
                 messages: None,
+                compression: None,
             },
             "Snapshot chunk exceeds transport limit",
         ),
@@ -836,6 +842,7 @@ fn hub_accepts_legacy_chunked_single_snapshot_and_validates_inline_integrity() {
                 data: Some("A".repeat(350_001)),
                 base: None,
                 messages: None,
+                compression: None,
             },
             "Snapshot chunk exceeds transport limit",
         ),
@@ -1563,6 +1570,7 @@ fn snapshot_commit_rejects_oversized_stored_transfers_before_allocation() {
                     data: None,
                     base: None,
                     messages: None,
+                    compression: None,
                 },
             ),
             &Pricing::bundled(),
@@ -1601,10 +1609,355 @@ fn snapshot_commit_rejects_oversized_stored_transfers_before_allocation() {
                     data: None,
                     base: None,
                     messages: None,
+                    compression: None,
                 },
             ),
             &Pricing::bundled(),
         )
         .unwrap_err();
     assert_eq!(err.to_string(), "Snapshot transfer exceeds size limit");
+}
+
+#[test]
+fn priced_appends_update_facts_incrementally_bit_exact_and_metadata_skips_facts_rebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut worker = WorkerStore::open(&dir.path().join("worker.db")).unwrap();
+    let mut hub = Cache::open(Some(&dir.path().join("hub.db"))).unwrap();
+    hub.initialize_hub("hub-facts-inc").unwrap();
+    let token = hub.create_pairing_token().unwrap();
+    let grant = hub
+        .pair_worker(&token, "Laptop", "1.6.0", &worker.stream_id().unwrap())
+        .unwrap();
+
+    let t0 = 1_790_326_800_000.0;
+    let make_msg =
+        |id: &str, cost: Option<f64>, model: Option<&str>, offset_ms: f64| crate::model::Message {
+            cost_inputs: Vec::new(),
+            cost_breakdown: None,
+            id: id.into(),
+            role: if cost.is_some() {
+                crate::model::Role::Assistant
+            } else {
+                crate::model::Role::User
+            },
+            agent: Some("codex".into()),
+            time_created: t0 + offset_ms,
+            time_completed: Some(t0 + offset_ms + 500.0),
+            mode: None,
+            model: model.map(str::to_owned),
+            provider: None,
+            tokens: Some(crate::model::MessageTokens {
+                input: Some(100.0),
+                output: Some(50.0),
+                ..Default::default()
+            }),
+            cost,
+            cost_source: cost.map(|_| crate::model::CostSource::Recorded),
+            parts: vec![crate::model::MessagePart::Text {
+                text: id.into(),
+                time_created: Some(t0 + offset_ms),
+            }],
+            subagent_id: None,
+            nickname: None,
+            automated: None,
+        };
+
+    let mut session = crate::storage::tests::source(dir.path(), "priced-inc");
+    session.detail.messages = vec![make_msg("m0", Some(0.1), Some("gpt-5"), 0.0)];
+    session.head.stats.message_count = 1;
+    session.head.stats.total_cost = 0.1;
+    session.detail.head = session.head.clone();
+
+    let save_and_send = |worker: &mut WorkerStore,
+                         hub: &mut Cache,
+                         grant: &PairingGrant,
+                         session: &crate::agents::ParsedSession| {
+        let mut batch = ScanBatch {
+            source_presence: None,
+            sessions: vec![session.clone()],
+            removed: Vec::new(),
+            checkpoint: None,
+            complete: true,
+            completion: None,
+            on_reject: None,
+            pricing: None,
+        };
+        worker.save_batch("codex", &mut batch).unwrap();
+        transfer(hub, worker, grant);
+    };
+
+    save_and_send(&mut worker, &mut hub, &grant, &session);
+
+    // Forbid full facts rebuilds (DELETE on any aggregate table) during incremental appends.
+    hub.connection
+        .execute_batch(
+            "CREATE TRIGGER forbid_del_model_cost BEFORE DELETE ON session_model_cost BEGIN SELECT RAISE(ABORT,'rebuilt model_cost'); END;
+             CREATE TRIGGER forbid_del_cost_summary BEFORE DELETE ON session_cost_summary BEGIN SELECT RAISE(ABORT,'rebuilt cost_summary'); END;
+             CREATE TRIGGER forbid_del_usage_bucket BEFORE DELETE ON session_usage_bucket BEGIN SELECT RAISE(ABORT,'rebuilt usage_bucket'); END;",
+        )
+        .unwrap();
+
+    let hits_before =
+        crate::storage::facts::INCREMENTAL_PRICED_FACTS_HITS.with(std::cell::Cell::get);
+
+    // Interleave unpriced user turns and priced fractional turns across buckets & models.
+    for (idx, (cost, model, offset)) in [
+        (None, None, 1_000.0),
+        (Some(0.2), Some("gpt-5"), 2_000.0),
+        (Some(0.3), Some("gpt-5"), 3_000.0),
+        (Some(0.07), Some("claude-4"), 900_000.0),
+        (Some(0.13), Some("gpt-5"), 905_000.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        session
+            .detail
+            .messages
+            .push(make_msg(&format!("m{}", idx + 1), cost, model, offset));
+        session.head.stats.message_count = session.detail.messages.len();
+        session.head.stats.total_cost = session.detail.messages.iter().filter_map(|m| m.cost).sum();
+        session.detail.head = session.head.clone();
+        save_and_send(&mut worker, &mut hub, &grant, &session);
+    }
+
+    let hits_after =
+        crate::storage::facts::INCREMENTAL_PRICED_FACTS_HITS.with(std::cell::Cell::get);
+    assert_eq!(hits_after - hits_before, 4);
+
+    // Metadata-only update must not touch any facts aggregate table at all.
+    hub.connection
+        .execute_batch(
+            "CREATE TRIGGER forbid_upd_cost_summary BEFORE UPDATE ON session_cost_summary BEGIN SELECT RAISE(ABORT,'updated cost_summary'); END;",
+        )
+        .unwrap();
+    session.head.title = "Metadata-only rename".into();
+    session.detail.head = session.head.clone();
+    save_and_send(&mut worker, &mut hub, &grant, &session);
+
+    // Verify bit-for-bit parity against a fresh SQLite SUM() and full replace_from_db.
+    let head = hub.snapshot().unwrap().remove(0);
+    assert_eq!(head.title, "Metadata-only rename");
+    let expected_total: f64 = hub
+        .connection
+        .query_row(
+            "SELECT SUM(COALESCE(cost,0)) FROM messages WHERE session_id=?",
+            [&head.reference.session_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let inc_summary: (i64, i64, i64, f64) = hub
+        .connection
+        .query_row(
+            "SELECT message_count,input_tokens,output_tokens,message_cost FROM session_cost_summary",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(inc_summary.0, 6);
+    assert_eq!(inc_summary.1, 600);
+    assert_eq!(inc_summary.2, 300);
+    assert_eq!(inc_summary.3.to_bits(), expected_total.to_bits());
+
+    let inc_models: Vec<(String, u64, u64)> = hub
+        .connection
+        .prepare("SELECT model,cost,cost_recorded FROM session_model_cost ORDER BY model")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get::<_, f64>(1)?.to_bits(),
+                r.get::<_, f64>(2)?.to_bits(),
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let inc_buckets: Vec<(i64, String, String, i64, i64, u64)> = hub
+        .connection
+        .prepare("SELECT bucket_start,model,cost_source,message_count,input_tokens,cost FROM session_usage_bucket ORDER BY bucket_start,model,cost_source")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get::<_, f64>(5)?.to_bits(),
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+
+    hub.connection
+        .execute_batch(
+            "DROP TRIGGER forbid_del_model_cost; DROP TRIGGER forbid_del_cost_summary; DROP TRIGGER forbid_del_usage_bucket; DROP TRIGGER forbid_upd_cost_summary;",
+        )
+        .unwrap();
+    crate::storage::facts::replace_from_db(hub.connection(), &head.reference).unwrap();
+
+    let full_models: Vec<(String, u64, u64)> = hub
+        .connection
+        .prepare("SELECT model,cost,cost_recorded FROM session_model_cost ORDER BY model")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get::<_, f64>(1)?.to_bits(),
+                r.get::<_, f64>(2)?.to_bits(),
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let full_buckets: Vec<(i64, String, String, i64, i64, u64)> = hub
+        .connection
+        .prepare("SELECT bucket_start,model,cost_source,message_count,input_tokens,cost FROM session_usage_bucket ORDER BY bucket_start,model,cost_source")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get::<_, f64>(5)?.to_bits(),
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(inc_models, full_models);
+    assert_eq!(inc_buckets, full_buckets);
+}
+
+#[test]
+fn zstd_snapshot_zip_bomb_is_rejected_without_oom_and_batch_upload_is_atomic_and_idempotent() {
+    use super::super::receive::MAX_SNAPSHOT_BYTES;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut worker = WorkerStore::open(&dir.path().join("worker.db")).unwrap();
+    let mut hub = Cache::open(Some(&dir.path().join("hub.db"))).unwrap();
+    hub.initialize_hub("hub-batch").unwrap();
+    let token = hub.create_pairing_token().unwrap();
+    let stream = worker.stream_id().unwrap();
+    let grant = hub.pair_worker(&token, "Laptop", "1.6.0", &stream).unwrap();
+
+    // 1. Zip bomb: tiny zstd payload expanding beyond MAX_SNAPSHOT_BYTES (64 MiB + 1 KiB).
+    let mut bomb = Vec::new();
+    {
+        use std::io::Write;
+        let mut enc = zstd::stream::write::Encoder::new(&mut bomb, 3).unwrap();
+        let zeros = vec![b'0'; 1024 * 1024];
+        for _ in 0..65 {
+            enc.write_all(&zeros).unwrap();
+        }
+        enc.finish().unwrap();
+    }
+    assert!(bomb.len() < crate::sync::worker_store::CHUNK_BYTES);
+    let bomb_op = Operation::SnapshotCommit {
+        transfer_id: uuid::Uuid::new_v4().to_string(),
+        chunks: 0,
+        bytes: bomb.len() as u64,
+        digest: digest(&bomb),
+        data: Some(STANDARD.encode(&bomb)),
+        base: None,
+        messages: None,
+        compression: Some(crate::sync::SnapshotCompression::Zstd),
+    };
+    let bomb_upload = Upload {
+        epoch: grant.epoch.clone(),
+        stream_id: stream.clone(),
+        sequence: 1,
+        payload_version: PAYLOAD_VERSION,
+        digest: digest(&serde_json::to_vec(&bomb_op).unwrap()),
+        operation: bomb_op,
+    };
+    let err = hub
+        .receive_upload(&grant.node_id, &bomb_upload, &Pricing::bundled())
+        .unwrap_err();
+    assert_eq!(err.to_string(), "Snapshot transfer exceeds size limit");
+    assert_eq!(MAX_SNAPSHOT_BYTES, 64 * 1024 * 1024);
+
+    // 2. Batch upload: enqueue 5 sessions, send 3 in batch 1, retry overlapping [1..=5] after "dropped response".
+    let sessions: Vec<_> = (0..5)
+        .map(|i| crate::storage::tests::source(dir.path(), &format!("batch-{i}")))
+        .collect();
+    let mut scan = ScanBatch {
+        source_presence: None,
+        sessions,
+        removed: Vec::new(),
+        checkpoint: None,
+        complete: true,
+        completion: None,
+        on_reject: None,
+        pricing: None,
+    };
+    worker.save_batch("codex", &mut scan).unwrap();
+    assert_eq!(worker.queue_status().unwrap().batches, 5);
+
+    let all_raw = worker.next_upload_batch(10, 4 * 1024 * 1024).unwrap();
+    assert_eq!(all_raw.len(), 5);
+    let all_items: Vec<crate::sync::BatchUploadItem> = all_raw
+        .iter()
+        .map(|item| crate::sync::BatchUploadItem {
+            sequence: item.sequence,
+            payload_version: item.payload_version,
+            digest: item.digest.clone(),
+            operation: serde_json::from_str(item.operation_json.get()).unwrap(),
+        })
+        .collect();
+
+    // Commit first 3 atomically.
+    let (receipt1, changed1) = hub
+        .receive_upload_batch(
+            &grant.node_id,
+            &grant.epoch,
+            &stream,
+            &all_items[..3],
+            &Pricing::bundled(),
+        )
+        .unwrap();
+    assert_eq!(receipt1.sequence, 3);
+    assert_eq!(changed1.len(), 3);
+    assert_eq!(hub.snapshot().unwrap().len(), 3);
+
+    // Idempotent exact retry of [1..=3] returns same receipt and zero new changes.
+    let (retry_receipt, retry_changed) = hub
+        .receive_upload_batch(
+            &grant.node_id,
+            &grant.epoch,
+            &stream,
+            &all_items[..3],
+            &Pricing::bundled(),
+        )
+        .unwrap();
+    assert_eq!(retry_receipt.sequence, 3);
+    assert_eq!(retry_receipt.digest, receipt1.digest);
+    assert!(retry_changed.is_empty());
+
+    // Overlapping retry [1..=5] skips already-confirmed [1..=3] after verifying seq 3 digest, applies [4..=5].
+    let (receipt2, changed2) = hub
+        .receive_upload_batch(
+            &grant.node_id,
+            &grant.epoch,
+            &stream,
+            &all_items,
+            &Pricing::bundled(),
+        )
+        .unwrap();
+    assert_eq!(receipt2.sequence, 5);
+    assert_eq!(changed2.len(), 2);
+    assert_eq!(hub.snapshot().unwrap().len(), 5);
+
+    // Worker reconciles via HubHello confirmed_sequence + confirmed_digest in one step.
+    assert!(
+        worker
+            .reconcile_confirmed(&stream, receipt2.sequence, Some(&receipt2.digest))
+            .unwrap()
+    );
+    assert_eq!(worker.queue_status().unwrap().batches, 0);
+    assert_eq!(worker.confirmed_sequence().unwrap(), 5);
 }

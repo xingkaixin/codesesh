@@ -108,6 +108,9 @@ pub(super) fn run(
                         cache
                             .reprice_batch(active_pricing)
                             .map(|(changed, complete)| {
+                                if !changed.is_empty() {
+                                    cache.clear_facts_cache();
+                                }
                                 unpublished_heads.extend(changed);
                                 complete
                             });
@@ -139,6 +142,10 @@ pub(super) fn run(
                 pricing,
                 response,
             } => {
+                let mut reclaim = matches!(
+                    upload.operation,
+                    crate::sync::Operation::SnapshotCommit { .. }
+                );
                 let result = pricing.with_latest(|active_pricing| {
                     let node = cache.authenticate_worker(&credential).map_err(|err| {
                         if err.is::<crate::sync::WorkerAuthRejection>() {
@@ -158,23 +165,50 @@ pub(super) fn run(
                                 }
                             })?;
                     }
-                    let receipt = cache.receive_upload(&node, &upload, active_pricing)?;
-                    if let Some(reference) = &receipt.changed {
-                        unpublished_heads.push(reference.clone());
-                        publish_changes(
-                            &cache,
-                            &snapshots,
-                            &events,
-                            &mut unpublished_heads,
-                            Vec::new(),
-                        )?;
+                    match &upload.operation {
+                        crate::sync::Operation::Batch(items) => {
+                            reclaim = items.iter().any(|item| {
+                                matches!(
+                                    item.operation,
+                                    crate::sync::Operation::SnapshotCommit { .. }
+                                )
+                            });
+                            let (receipt, changed) = cache.receive_upload_batch(
+                                &node,
+                                &upload.epoch,
+                                &upload.stream_id,
+                                items,
+                                active_pricing,
+                            )?;
+                            if !changed.is_empty() {
+                                unpublished_heads.extend(changed);
+                                publish_changes(
+                                    &cache,
+                                    &snapshots,
+                                    &events,
+                                    &mut unpublished_heads,
+                                    Vec::new(),
+                                )?;
+                            }
+                            Ok(receipt)
+                        }
+                        _ => {
+                            let receipt = cache.receive_upload(&node, &upload, active_pricing)?;
+                            if let Some(reference) = &receipt.changed {
+                                unpublished_heads.push(reference.clone());
+                                publish_changes(
+                                    &cache,
+                                    &snapshots,
+                                    &events,
+                                    &mut unpublished_heads,
+                                    Vec::new(),
+                                )?;
+                            }
+                            Ok(receipt)
+                        }
                     }
-                    Ok(receipt)
                 });
-                let reclaim = matches!(
-                    upload.operation,
-                    crate::sync::Operation::SnapshotCommit { .. }
-                ) || result
+                reclaim |= result
                     .as_ref()
                     .is_ok_and(|receipt| receipt.changed.is_some());
                 drop(upload);
@@ -386,15 +420,9 @@ fn publish_changes(
         let current = snapshots.borrow();
         (current.revision, current.heads.clone())
     };
-    let heads = Arc::new(cache.refresh_snapshot(previous_heads.as_ref(), references)?);
-    let changed_references: std::collections::HashSet<_> = references.iter().collect();
-    let changed = Arc::new(
-        heads
-            .iter()
-            .filter(|head| changed_references.contains(&head.reference))
-            .cloned()
-            .collect(),
-    );
+    let refreshed = cache.refresh_snapshot_delta(previous_heads.as_ref(), references, &removed)?;
+    let heads = Arc::new(refreshed.heads);
+    let changed = Arc::new(refreshed.changed);
     let analytics_revision =
         crate::storage::analytics_revision_from_connection(cache.connection())?;
     let revision = previous_revision.wrapping_add(1);

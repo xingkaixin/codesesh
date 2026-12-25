@@ -21,20 +21,26 @@ impl Cache {
             grant.epoch = epoch;
             worker.finish_recovery(&origin, &grant)?;
         }
-        while let Some(pending) = worker.next_upload()? {
-            let receipt = self.receive_upload(
-                &grant.node_id,
-                &Upload {
-                    epoch: grant.epoch.clone(),
-                    stream_id: worker.stream_id()?,
-                    sequence: pending.sequence,
-                    payload_version: pending.payload_version,
-                    digest: pending.digest,
-                    operation: pending.operation,
-                },
-                pricing,
-            )?;
-            worker.acknowledge(&receipt.stream_id, receipt.sequence, &receipt.digest)?;
+        loop {
+            let raw_batch = worker.next_upload_batch(64, 4 * 1024 * 1024)?;
+            if raw_batch.is_empty() {
+                break;
+            }
+            let items: Vec<crate::sync::BatchUploadItem> = raw_batch
+                .into_iter()
+                .map(|item| {
+                    Ok(crate::sync::BatchUploadItem {
+                        sequence: item.sequence,
+                        payload_version: item.payload_version,
+                        digest: item.digest,
+                        operation: serde_json::from_str(item.operation_json.get())?,
+                    })
+                })
+                .collect::<Result<_>>()?;
+            let stream = worker.stream_id()?;
+            let (receipt, _) =
+                self.receive_upload_batch(&grant.node_id, &grant.epoch, &stream, &items, pricing)?;
+            worker.acknowledge_batch(&receipt.stream_id, receipt.sequence, &receipt.digest)?;
         }
         let marker = format!("{}:{}", worker.stream_id()?, worker.confirmed_sequence()?);
         let previous: Option<String> = self
@@ -76,6 +82,7 @@ impl Cache {
                     Some((&agent.name, &Some(checkpoint), baseline.complete)),
                     None,
                     &self.reclaim_connection,
+                    &self.facts_cache,
                 )?;
             }
             tx.execute("INSERT INTO cache_meta VALUES('local_worker_baseline',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&marker])?;

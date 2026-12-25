@@ -43,7 +43,10 @@ fn local_address(ip: IpAddr) -> bool {
 pub(super) async fn client(origin: &url::Url, headers: HeaderMap) -> Result<Client> {
     let mut builder = Client::builder()
         .default_headers(headers)
-        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
+        .tcp_keepalive(Duration::from_secs(30))
+        .pool_idle_timeout(Duration::from_secs(60))
         .redirect(reqwest::redirect::Policy::none());
     if origin.scheme() == "http" {
         let host = origin

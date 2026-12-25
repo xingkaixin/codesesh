@@ -177,11 +177,11 @@ impl Cache {
         minimum: &str,
     ) -> Result<crate::sync::HubHello> {
         let tx = self.connection.transaction()?;
-        let (stream, confirmed_sequence): (String, i64) = tx
+        let (stream, confirmed_sequence, confirmed_digest): (String, i64, Option<String>) = tx
             .query_row(
-                "SELECT stream_id,confirmed_sequence FROM hub_nodes WHERE id=? AND revoked=0 AND id IN (SELECT id FROM hub_control.nodes WHERE revoked=0)",
+                "SELECT stream_id,confirmed_sequence,confirmed_digest FROM hub_nodes WHERE id=? AND revoked=0 AND id IN (SELECT id FROM hub_control.nodes WHERE revoked=0)",
                 [node],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
             .context("Worker is unknown or revoked")?;
@@ -301,8 +301,12 @@ impl Cache {
             payload_version: crate::sync::PAYLOAD_VERSION,
             error,
             confirmed_sequence,
+            confirmed_digest,
             heartbeat_seconds: 15,
             max_in_flight: 1,
+            max_batch_uploads: Some(64),
+            max_batch_bytes: Some(900 * 1024),
+            upload_encodings: vec!["zstd".into()],
             rescan,
         };
         tx.commit()?;

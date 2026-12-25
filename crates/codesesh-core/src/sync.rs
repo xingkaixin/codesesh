@@ -4,14 +4,20 @@ mod protocol;
 pub(crate) mod worker_store;
 
 pub(crate) use capture::CapturedSession;
-pub(crate) use protocol::{MessageState, Operation, PayloadError, SnapshotBase};
-pub use protocol::{PAYLOAD_VERSION, PROTOCOL_VERSION, check_compatibility};
+pub use protocol::{
+    DecompressError, MAX_BATCH_UPLOADS, MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_CHUNKS, PAYLOAD_VERSION,
+    PROTOCOL_VERSION, check_compatibility, decompress_zstd_bounded,
+};
+pub(crate) use protocol::{
+    MessageState, Operation, PayloadError, SnapshotBase, SnapshotCompression,
+};
 pub(crate) use worker_store::QueueStatus;
-pub use worker_store::{HistoryChoice, WorkerStore};
+pub use worker_store::{HistoryChoice, PendingRawUpload, WorkerStore};
 
 pub use hub_types::{
-    CollectionStatus, HostInfo, HubHello, HubNodes, LocalNode, Node, NodeAgentActivity,
-    PairingGrant, Receipt, Recovery, RescanHistory, Upload, WorkerHello,
+    BatchUploadItem, CollectionStatus, HostInfo, HubHello, HubNodes, LocalNode, Node,
+    NodeAgentActivity, PairingGrant, Receipt, Recovery, RescanHistory, Upload, UploadBatch,
+    UploadPayload, WorkerHello,
 };
 pub(crate) use hub_types::{
     NodeHealth, NodeTask, RescanProgress, RescanRequest, RescanScanProgress, RescanStatus,
@@ -21,6 +27,31 @@ pub(crate) use hub_types::{
 pub enum WorkerAuthRejection {
     InvalidCredentialOrInstance,
     InstanceConflict,
+}
+
+pub fn is_transient_storage_error(failure: &anyhow::Error) -> bool {
+    for cause in failure.chain() {
+        if cause.is::<crate::runtime::ReadBusy>() {
+            return true;
+        }
+        if let Some(rusqlite::Error::SqliteFailure(err, _)) =
+            cause.downcast_ref::<rusqlite::Error>()
+            && matches!(
+                err.code,
+                rusqlite::ErrorCode::DatabaseBusy
+                    | rusqlite::ErrorCode::DatabaseLocked
+                    | rusqlite::ErrorCode::SystemIoFailure
+                    | rusqlite::ErrorCode::DiskFull
+                    | rusqlite::ErrorCode::OutOfMemory
+            )
+        {
+            return true;
+        }
+        if cause.is::<std::io::Error>() {
+            return true;
+        }
+    }
+    false
 }
 
 impl std::fmt::Display for WorkerAuthRejection {
