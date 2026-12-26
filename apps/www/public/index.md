@@ -114,6 +114,8 @@ The initial scan persists backfill progress. Later starts restore from the SQLit
 - Getting started: https://codesesh.xingkaixin.me/guides/getting-started/
 - Session history: https://codesesh.xingkaixin.me/guides/session-history/
 - Claude Code session history: https://codesesh.xingkaixin.me/guides/claude-code-session-history/
+- Claude Code session replay: https://codesesh.xingkaixin.me/guides/claude-code-session-replay/
+- Claude Code token usage and costs: https://codesesh.xingkaixin.me/guides/claude-code-token-cost/
 - Codex session history: https://codesesh.xingkaixin.me/guides/codex-session-history/
 - Cursor chat history: https://codesesh.xingkaixin.me/guides/cursor-session-history/
 - OpenCode session history: https://codesesh.xingkaixin.me/guides/opencode-session-history/

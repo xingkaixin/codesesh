@@ -222,6 +222,103 @@ export const guides: Guide[] = [
     },
   },
   {
+    slug: "claude-code-session-replay",
+    category: "start",
+    published: "2026-12-26",
+    updated: "2026-12-26",
+    quickCommand: "npx codesesh --agent claudecode --days 0",
+    quickAnswer: {
+      storagePath: "~/.claude/projects/",
+      nativeCommand: "claude --resume",
+      searchCommand: "npx codesesh --agent claudecode --days 0",
+    },
+    previewAgent: "claude-code",
+    copy: {
+      en: {
+        title: "Claude Code Session Replay: Tool Calls, File Changes & Subagents",
+        description:
+          "Replay local Claude Code conversations step by step: inspect thinking blocks, tool calls, and command outputs, trace edited files, expand nested subagents, and export Markdown.",
+        faq: [
+          {
+            question: "Does replaying a Claude Code session re-run shell commands or edit files?",
+            answer:
+              "No. CodeSesh replays recorded JSONL transcripts in strictly read-only mode. It never executes Bash commands, invokes tools, or modifies your working tree or ~/.claude/projects/ files.",
+          },
+          {
+            question: "Can CodeSesh replay very long Claude Code sessions without lagging?",
+            answer:
+              "Yes. Long timelines load in 200-message pages and virtualize rendering, while Find in session still searches across unloaded pages and jumps straight to distant matches.",
+          },
+          {
+            question: "How do I inspect what Claude Code subagents executed during a task?",
+            answer:
+              "CodeSesh reads <session>/subagents/*.jsonl and workflow runs under subagents/workflows/, matches .meta.json and toolUseId links, and nests child runs directly under the parent session so you can replay them in place.",
+          },
+          {
+            question: "Can I export a replayed Claude Code conversation as Markdown?",
+            answer:
+              "Yes. From any session detail page you can click Copy as Markdown or Download .md, or open the Session Receipt for a quick summary of messages, tool calls, and estimated cost.",
+          },
+        ],
+      },
+      zh: {
+        title: "Claude Code 会话回放指南：工具调用、文件改动与子 Agent 复盘",
+        description:
+          "在本地按时间线完整回放 Claude Code 历史会话：筛选消息、思考过程与工具输出，按文件路径反查改过哪次对话，展开嵌套子 Agent，并支持会内查找与 Markdown 导出。",
+        faq: [
+          {
+            question: "回放 Claude Code 会话会重新执行里面的 Bash 命令或修改代码吗？",
+            answer:
+              "不会。CodeSesh 全程只读解析本地 JSONL 历史记录，不会重新执行任何命令或工具，也不会改动你的代码仓库和 ~/.claude/projects/ 原始文件。",
+          },
+          {
+            question: "几百条消息的超长 Claude Code 会话回放会卡顿吗？",
+            answer:
+              "不会。长会话按每页 200 条分页加载并做视口虚拟化，同时「在会话中查找」支持跨未加载页面检索并直接跳转到远处的命中消息。",
+          },
+          {
+            question: "如何在回放里查看 Claude Code 启动的子 Agent 执行了什么？",
+            answer:
+              "CodeSesh 会自动读取 <session>/subagents/*.jsonl 及工作流子目录里的 .meta.json 与 toolUseId，把子 Agent 挂在父会话下方，展开即可按时间线回放子任务的提示词与工具输出。",
+          },
+          {
+            question: "能把回放好的 Claude Code 对话导出成 Markdown 吗？",
+            answer:
+              "可以。在会话详情页的操作菜单中支持直接「复制为 Markdown」或「下载 .md」，也可以打开「会话小票」查看消息数、工具调用和估算成本摘要。",
+          },
+        ],
+      },
+      ja: {
+        title:
+          "Claude Code セッション再生ガイド：ツール呼び出し・変更ファイル・サブエージェント確認",
+        description:
+          "ローカルの Claude Code 会話を時系列で再生し、推論・ツール出力・変更ファイルの逆引き・サブエージェント階層・セッション内検索と Markdown 書き出しを解説します。",
+        faq: [
+          {
+            question: "Claude Code のセッション再生でコマンド再実行やファイル変更は起きますか？",
+            answer:
+              "起きません。CodeSesh はローカルの JSONL ログを読み取り専用で表示するだけで、Bash コマンドの再実行やソースコード・~/.claude/projects/ の書き換えは一切行いません。",
+          },
+          {
+            question: "数百メッセージある長い Claude Code 会話でも快適に再生できますか？",
+            answer:
+              "はい。長い会話は 200 件単位のページ読み込みと仮想化表示で軽快に動作し、セッション内検索は未読み込みページの一致も含めて直接ジャンプできます。",
+          },
+          {
+            question: "タスク中に起動した Claude Code サブエージェントの実行内容も見られますか？",
+            answer:
+              "はい。<session>/subagents/*.jsonl や subagents/workflows/ の記録を .meta.json と toolUseId で紐づけ、親セッション配下にネスト表示してそのまま再生できます。",
+          },
+          {
+            question: "再生した Claude Code の会話を Markdown で書き出せますか？",
+            answer:
+              "はい。詳細画面のメニューから「Markdown としてコピー」または「.md をダウンロード」を実行でき、セッションのレシートで要約も確認できます。",
+          },
+        ],
+      },
+    },
+  },
+  {
     slug: "codex-session-history",
     category: "start",
     published: "2026-11-22",
@@ -788,6 +885,106 @@ export const guides: Guide[] = [
         title: "AI コーディングのトークン消費量とコストを確認する",
         description:
           "Claude Code や Codex のトークン消費量と費用をプロジェクト・モデル・期間別にローカルで可視化。記録された費用と推定額、キャッシュトークン、請求書との差を説明します。",
+      },
+    },
+  },
+  {
+    slug: "claude-code-token-cost",
+    category: "understand",
+    published: "2026-12-26",
+    updated: "2026-12-26",
+    quickCommand: "npx codesesh --agent claudecode --days 0",
+    quickAnswer: {
+      storagePath: "~/.claude/projects/*/*.jsonl",
+      nativeNote: {
+        en: "/cost inside session (current session only)",
+        zh: "会话内 /cost（仅当前会话）",
+        ja: "セッション内の /cost（現在の会話のみ）",
+      },
+      searchCommand: "npx codesesh --agent claudecode --days 0",
+    },
+    previewAgent: "claude-code",
+    copy: {
+      en: {
+        title: "Claude Code Token Usage & Cost Tracking: Cache, Projects & Overrides",
+        description:
+          "Track local Claude Code input, output, and prompt-cache tokens across projects and models, roll up subagent spend, configure custom pricing overrides, and compare against Anthropic bills.",
+        faq: [
+          {
+            question: "How do I track Claude Code token usage and costs by project and date?",
+            answer:
+              "Run npx codesesh --agent claudecode --days 0 (or add --cwd . for a single repo). CodeSesh parses local ~/.claude/projects/ JSONL transcripts and nested subagents into SQLite, deduplicates streaming usage by requestId, and rolls up tokens and estimated spend by project, model, and date range.",
+          },
+          {
+            question: "Why do cache_read tokens account for most of my Claude Code token total?",
+            answer:
+              "Each turn in a long Claude Code session resends the conversation prefix through Anthropic's prompt cache. Cache-read tokens therefore dominate raw token counts, while being priced much lower per million tokens than uncached input tokens.",
+          },
+          {
+            question: "Why look at local cost estimates if I use Claude Pro or Max?",
+            answer:
+              "Claude Pro and Max are flat-rate subscriptions rather than pay-per-token bills. CodeSesh displays API-equivalent estimated spend so you can see which projects, models, or subagents consume the largest share of your usage.",
+          },
+          {
+            question: "What if custom proxy, Bedrock, or Vertex model names are unmatched?",
+            answer:
+              "Open Model Pricing / custom pricing rules in the CodeSesh Web UI to remap an aliased or prefixed model ID to an official model, or enter manual per-million rates for input, output, cache read, and cache write without modifying your JSONL files.",
+          },
+        ],
+      },
+      zh: {
+        title: "Claude Code Token 用量与成本统计：缓存命中、按项目核算与价格覆盖",
+        description:
+          "本地统计 Claude Code 历史会话的输入、输出与 Prompt Cache 读写 Token，按项目和模型估算成本，归并子 Agent 消耗，并支持自定义定价规则与订阅账单口径核对。",
+        faq: [
+          {
+            question: "Claude Code 怎么按项目和日期统计历史 Token 与费用？",
+            answer:
+              "运行 npx codesesh --agent claudecode --days 0（只看当前仓库可加 --cwd .）。CodeSesh 会只读解析 ~/.claude/projects/ 及子 Agent JSONL，按 requestId 去重流式记录，并按项目、模型和日期窗口汇总 Token 与估算成本。",
+          },
+          {
+            question: "为什么 Claude Code 的缓存读取（cache_read）Token 占比那么高？",
+            answer:
+              "长会话每一轮都会重复携带前缀上下文并命中 Prompt Cache，因此 cache_read_input_tokens 在总 Token 里往往占绝大多数，但其每百万 Token 单价远低于未缓存输入，核算费用时不会按普通输入全价计算。",
+          },
+          {
+            question: "Claude Pro 或 Max 订阅用户看本地成本估算有什么用？",
+            answer:
+              "Pro 和 Max 是定额订阅而不是按 Token 计费。CodeSesh 展示的是等价 API 估算成本，帮助你衡量哪些仓库、模型或子 Agent 吃掉了最多的额度，并定位高消耗会话。",
+          },
+          {
+            question: "使用第三方中转、Bedrock 或 Vertex 模型名导致无法估算成本怎么办？",
+            answer:
+              "无需修改原始 JSONL，直接在 CodeSesh 界面的自定义定价规则里把该模型名映射到对应官方模型（自动继承阶梯价和倍率），或手动填写每百万输入/输出/缓存读写单价即可立即重算。",
+          },
+        ],
+      },
+      ja: {
+        title: "Claude Code のトークン使用量とコスト集計：キャッシュ・プロジェクト別・単価上書き",
+        description:
+          "ローカルの Claude Code JSONL ログから入力・出力・キャッシュトークンをプロジェクトやモデル別に集計し、サブエージェント合算、カスタム料金ルール、請求額との差異を解説します。",
+        faq: [
+          {
+            question: "Claude Code の過去のトークン数と費用をプロジェクト・日付別に集計するには？",
+            answer:
+              "npx codesesh --agent claudecode --days 0（現在のリポジトリのみなら --cwd . を追加）を実行してください。~/.claude/projects/ とサブエージェントの JSONL を requestId で重複排除しながら集計し、プロジェクト・モデル・期間別に表示します。",
+          },
+          {
+            question: "なぜ cache_read トークンが全体の大部分を占めるのですか？",
+            answer:
+              "長い会話では毎ターン共通コンテキストが Prompt Cache 経由で再送されるため、cache_read_input_tokens が件数上は大半になります。ただし 100 万トークンあたりの単価は通常入力より低く計算されます。",
+          },
+          {
+            question: "Claude Pro / Max の定額ユーザーでも推定コストを見る意味はありますか？",
+            answer:
+              "はい。定額プランでは実際の請求額は変わりませんが、API 換算の推定コストを見ることで、どのプロジェクト・モデル・サブエージェントが多くの利用枠を消費しているかを比較できます。",
+          },
+          {
+            question: "プロキシや Bedrock / Vertex の独自モデル名で料金が未一致になる場合は？",
+            answer:
+              "元ファイルを変更せず、CodeSesh のカスタム料金ルールで該当モデル名を公式モデルへマップするか、入力・出力・キャッシュ読み書きの 100 万トークン単価を手動登録すれば即座に再計算されます。",
+          },
+        ],
       },
     },
   },

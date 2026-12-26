@@ -48,4 +48,4 @@ codesesh --cwd . --days 0
 
 ## 从统计回到具体会话
 
-高用量的项目或模型可以作为检查入口。通过[会话搜索与回放](/zh/guides/session-history/)查看对应对话和工具活动。需要汇总自己的多台电脑时，可以配置 [Hub 和 Worker](/zh/guides/multi-machine-sync/)。
+高用量的项目或模型可以作为检查入口。通过[会话搜索与回放](/zh/guides/session-history/)查看对应对话和工具活动；如果你主要使用 Claude Code，需要了解 JSONL 缓存计费、子 Agent 归并与自定义定价规则，可以继续阅读 [Claude Code Token 用量与成本统计指南](/zh/guides/claude-code-token-cost/)。需要汇总自己的多台电脑时，可以配置 [Hub 和 Worker](/zh/guides/multi-machine-sync/)。

@@ -66,8 +66,8 @@ npx codesesh --agent claudecode --days 0 --cwd .
 
 In the Web UI, you can:
 
-- **Search across projects:** Match user messages, assistant replies, tool outputs, and file paths in one query, then jump directly to the matching message inside the replay timeline.
-- **Inspect nested subagents and costs:** View parent and child agent runs together with rolled-up input, output, cache-read tokens, and estimated costs by project or model. See the [usage and costs guide](/guides/usage-and-costs/) for how token accounting and cost estimates work.
+- **Search across projects:** Match user messages, assistant replies, tool outputs, and file paths in one query, then jump directly to the matching message inside the replay timeline. See the [Claude Code session replay guide](/guides/claude-code-session-replay/) for message filters, in-session find, and Markdown export.
+- **Inspect nested subagents and costs:** View parent and child agent runs together with rolled-up input, output, cache-read tokens, and estimated costs by project or model. See [Claude Code token usage and cost tracking](/guides/claude-code-token-cost/) or the [cross-agent usage and costs guide](/guides/usage-and-costs/) for how token accounting and cost estimates work.
 - **Track file activity:** Look up a path such as `src/auth.ts` to find every Claude Code session that read, edited, or created it.
 - **Copy worktree-aware resume commands:** Click copy on any session detail page to get the exact `claude --resume <session-id>` command for that workspace.
 
