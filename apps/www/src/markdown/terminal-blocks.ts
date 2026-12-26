@@ -1,6 +1,6 @@
-import { CheckIcon, CopyIcon } from "@hugeicons/core-free-icons";
 import { guideCopy } from "../data/guides";
 import { copy, type Locale } from "../data/landing";
+import { iconHref } from "../lib/icons";
 
 interface HastNode {
   type: string;
@@ -23,14 +23,10 @@ const el = (
 ): HastNode => ({ type: "element", tagName, properties, children });
 const text = (value: string): HastNode => ({ type: "text", value });
 
-const svg = (icon: typeof CopyIcon) =>
-  el(
-    "svg",
-    { xmlns: "http://www.w3.org/2000/svg", viewBox: "0 0 24 24", fill: "none", ariaHidden: "true" },
-    icon.map(([tag, attrs]) =>
-      el(tag, Object.fromEntries(Object.entries(attrs).filter(([key]) => key !== "key"))),
-    ),
-  );
+const svg = (name: "copy" | "check") =>
+  el("svg", { viewBox: "0 0 24 24", fill: "none", ariaHidden: "true" }, [
+    el("use", { href: iconHref(name) }),
+  ]);
 
 const withPlaceholders = (line: string) =>
   line
@@ -69,8 +65,8 @@ function terminalBlock(source: string, meta: string | null | undefined, locale: 
         },
         [
           el("span", { className: ["copy-icon-stack"] }, [
-            el("span", { dataCopyIcon: "idle", dataActive: "true" }, [svg(CopyIcon)]),
-            el("span", { dataCopyIcon: "done" }, [svg(CheckIcon)]),
+            el("span", { dataCopyIcon: "idle", dataActive: "true" }, [svg("copy")]),
+            el("span", { dataCopyIcon: "done" }, [svg("check")]),
           ]),
           el("span", { className: ["copy-label-stack"] }, [
             el("span", { className: ["copy-label-ghost"], ariaHidden: "true" }, [

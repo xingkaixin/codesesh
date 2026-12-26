@@ -8,7 +8,7 @@ export default defineConfig({
   site: "https://codesesh.xingkaixin.me",
   trailingSlash: "always",
   build: {
-    inlineStylesheets: "always",
+    inlineStylesheets: "auto",
   },
   markdown: {
     syntaxHighlight: false,
