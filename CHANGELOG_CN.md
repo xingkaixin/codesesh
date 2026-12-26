@@ -1,5 +1,43 @@
 # Changelog
 
+## [1.6.1] - 2026-12-26
+
+本版新增 Pi Roam 会话接入与 Widget 可视化（受支持 Agent 增至 21 款），从 SQLite 查询与检索、CLI/MCP 增量发现、文件监听启动、Zstd 压缩批量 Worker-Hub 同步、HTTP ETag/深链分页到 Web 界面查找与滚动全链路大幅提速；同时带来克制的数值过渡动效、带搜索命中标记的自定义悬浮滚动条和纸张/回形针触感音效，将远程定价目录解析移出 Tokio 工作线程，并精简产品站资源体积、新增 Claude Code 回放与成本指南。（#1053–#1057、#1059–#1067）
+
+### 功能
+
+- 新增 Pi Roam（`pi-roam`）SQLite 发现、解析与 Web 界面可视化：在 macOS、Linux、Windows 上只读解析多实例 `server/store.sqlite` 与单会话 `workers/<id>/store.sqlite` WAL 数据库（支持 `PI_ROAM_DATA_DIR`），关联子代理会话且不重复计入 Fork 前缀，解析结构化 `widget · send` 事件、从服务端目录补全 Widget 名称与 HTML、保留 mention 图片块并在 macOS 轮询 `.sqlite` WAL 变化；Web 端新增 Pi Roam 图标、HTML/Chord Delta Widget 卡片与可读插件工具标签。（#1053）
+- 为 Web 端 KPI 指标、微计数以及产品站 `ProductShowcase` 新增克制的数值过渡动效（`AnimatedNumber`），并引入自定义悬浮滚动条（`ScrollArea`）、吸底横向滚动条（`StickyHorizontalScroll`）与带搜索命中刻度、标记和气泡预览的会话滚动轨道叠加层（`SessionScrollTrackOverlay`）。（#1054）
+- 在 `@codesesh/sound` 与 Web 端中为小票走纸和收藏添加/取消升级专属纸张与回形针采样音效（`receipt-feed.wav`、`bookmark-add.wav`、`bookmark-remove.wav`）。（#1061）
+
+### 修复
+
+- 异步拉取 `models.dev` 远程定价目录原始字节，并在获取定价写锁前通过 `tokio::task::spawn_blocking` 解析数 MB 的 JSON，避免后台刷新阻塞 Tokio 工作线程；同时在 `hub_worker` 与 `pricing_overrides` CLI 集成测试中预置本地定价缓存（并配置 `no_proxy` 与 15 秒回环超时），避免 Windows CI 超时。（#1066）
+- 增强 Worker 上传抗断连能力（可在请求体传输中途断开后安全恢复并替代固定超时）、修正 Windows 下 Pi Roam 定向路径归一化、补齐非 Unix 平台 MCP `DbIdentity` 创建时间戳，并在虚拟列表 `MessageList` 捕获阅读锚点前缓冲行高更新以消除滚动跳动。（#1053、#1063、#1064、#1065）
+
+### 性能
+
+- **SQLite 查询、搜索与 CLI 分页**：为 `session_file_activity` 详情查询强制主键查找，原地升级 `idx_message_tools_filter`（补充 `source_node_id`）与 `idx_file_activity_kind`（`latest_time DESC, count DESC, path`）；在 `EXISTS` 前先探测稀疏/空工具，以小会话主键查找、三元组 FTS 快速路径和有序索引遍历替换 `search_files` 双重连接；按选择性重排多词 FTS `AND` 分组，`/api/search` 不再整份克隆会话快照，详情接口在流式发送前释放并发许可；以纯汉字 FTS 收窄与有界并行扫描加速会话内查找，并将 `codesesh show` 的角色/偏移/条数窗口下推至 SQL（`load_session_window`）。（#1062）
+- **Worker-Hub 同步与存储**：对会话快照启用 Zstd 压缩并协商 Worker 到 Hub 的 Zstd 压缩批量上传（单批最多 128 条，Hub 侧有界解压），在入队前拦截超限快照；新增 `worker_outbox_meta` 与 `worker_queue_stats` 实现 `O(1)` 队列统计，非 DSH Agent 跳过内联附件引用提取；Hub 快照改为增量更新并保留数据版本号，且在已计价追加写入时增量更新费用事实表。（#1063）
+- **增量发现、文件监听、MCP 与定价刷新**：为 `Cache::reprice` 增加全局与按 Agent 的 `repriced_generation` 守卫和 256 会话批处理；CLI/MCP 增量 `json_scan` 跟踪分 Agent 数据库戳并复用 Web/Hub 的 `source_fingerprints` 与 `database_stamp`，仅重解析变更来源；`codesesh mcp` 在连续工具调用间复用只读 `QueryCache` 与 `Pricing`；将 macOS 首次监听 `metadata_snapshot` 移入后台任务、限制 Cursor `workspaceStorage`（深度 2）与 Gemini `tmp` `chats/`（深度 4）遍历、按受影响根目录局部重置监听并在实时刷新后释放 `SessionHead` 内存；移除定价刷新后多余的 `runtime.refresh_all()` 重扫风暴，并以流式方式检查 `PricingManager::needs_refresh`。（#1064）
+- **HTTP 与 Web 端大规模交互**：为分页 `/api/projects` 发出 ETag 并在获取 SQLite 读槽前按 `analytics_revision` 校验 `If-None-Match` 与目录缓存；支持无界 `days=0` 时间窗、按范围投影会话列表与 `messageTarget` 定向深链窗口加载（保持 `x-codesesh-message-offset` 与游标一致）；通过 `useDeferredValue`、高亮正则缓存、单遍原始文本扫描、折叠工具 JSON 懒格式化与独立展开状态订阅提升会话内查找响应速度；消除 `ScrollArea`、`SessionScrollTrackOverlay`、`StickyHorizontalScroll` 与 `MessageList` 的滚动抖动和 DOM 冗余；跟踪 SSE 快照版本跳过无变化重连全量同步并限制后台标签页增量累积。（#1065）
+- **产品站性能**：压缩 `og-image.png`（`775 KB` -> `92 KB`），并改用外部样式表（`inlineStylesheets: "auto"`）与共享 `/icons.svg` 图标雪碧图缩减 HTML 体积。（#1067）
+
+### 构建
+
+- 更新 Rust、npm 与 GitHub Actions 依赖：升级 `icu_locale` 至 2.4.1、`libc` 至 0.2.192、`@base-ui/react` 至 1.10.0、`@tanstack/react-query` 至 5.108.9、`react-router-dom` 至 7.18.8、`astro` 至 7.5.2、`vite` 至 8.4.4、`playwright` 至 1.66.1、`turbo` 至 2.11.17、`softprops/action-gh-release` 至 v3.1.0 与 `jdx/mr-boxington-action` 至 v1.10.2。（#1055、#1056、#1057、#1059、#1060）
+
+### 文档
+
+- 在产品站新增英/中/日三语 **Claude Code 会话回放** 与 **Claude Code Token 与成本** 指南，并在页脚、关联指南、`index.md`、`llms.txt` 与 `llms-full.txt` 中完成互链。（#1067）
+- 在 `docs/agents/pi-roam.md`、`README.md`、`README_CN.md`、`crates/codesesh-cli/README.md`、`docs/architecture.md` 与产品站补充 Pi Roam 接入说明和兼容边界。（#1053）
+
+### 兼容性
+
+- `cache.db` 保持 schema 42，启动时原地重建 `idx_message_tools_filter` 与 `idx_file_activity_kind` 索引，无需重建数据表或重新扫描历史。（#1062）
+- `worker.db` 从 schema 3 原地升级至 schema 4，自动将已有待发队列迁入 `worker_outbox_meta` 与 `worker_queue_stats`，实现 `O(1)` 队列状态查询。（#1063）
+- Hub v1.6.1 保持向后兼容旧版 Worker（>= 1.1.1）；v1.6.1 Worker 会入队 Zstd 压缩快照载荷（`compression: "zstd"`），需配合 v1.6.1 及以上版本 Hub 使用（建议先升级 Hub 再升级 Worker）。（#1063）
+
 ## [1.6.0] - 2026-12-21
 
 本版新增 `codesesh usage` CLI 用量报表命令，全面补强 Codex、Antigravity、Grok、Pi、OpenCode V2、DeepChat 与 Claude Code 七款 Agent 的历史解析，从扫描解析、FTS/CJK 搜索、模型统计到 Hub 增量提交与 HTTP 状态读取全链路提速，加固 Zstd 解压与 Hub 上传配额边界，并为 Web 界面与产品站带来更清爽的布局、微动效图标、轻量 Web Audio 触感音效及 WCAG 2.2 无障碍升级。（#1005–#1027、#1029–#1030、#1032–#1039、#1042、#1044–#1048）
