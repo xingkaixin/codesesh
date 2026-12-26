@@ -48,4 +48,4 @@ Large archives can take time to populate statistics on first open. If the dashbo
 
 ## Use the figures to find the conversation
 
-A high-usage project or model is a starting point for inspection. Use [session search and replay](/guides/session-history/) to read the associated conversation and tool activity. To combine the same view across your own computers, configure [Hub and Workers](/guides/multi-machine-sync/).
+A high-usage project or model is a starting point for inspection. Use [session search and replay](/guides/session-history/) to read the associated conversation and tool activity. If you primarily use Claude Code and want details on JSONL prompt-cache accounting, subagent rollups, and custom pricing rules, see the [Claude Code token usage and cost guide](/guides/claude-code-token-cost/). To combine the same view across your own computers, configure [Hub and Workers](/guides/multi-machine-sync/).

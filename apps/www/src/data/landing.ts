@@ -113,6 +113,8 @@ interface LandingCopy {
     guideStart: string;
     guideHistory: string;
     guideClaude: string;
+    guideClaudeReplay: string;
+    guideClaudeCost: string;
     guideCodex: string;
     guideCursor: string;
     guideOpenCode: string;
@@ -131,7 +133,7 @@ interface LandingCopy {
   };
 }
 
-export const landingUpdated = "2026-12-17";
+export const landingUpdated = "2026-12-26";
 
 export const siteUrl = "https://codesesh.xingkaixin.me";
 
@@ -386,6 +388,8 @@ export const copy = {
       guideStart: "快速开始",
       guideHistory: "查找历史会话",
       guideClaude: "Claude Code 历史",
+      guideClaudeReplay: "Claude Code 会话回放",
+      guideClaudeCost: "Claude Code Token 与成本",
       guideCodex: "Codex 历史",
       guideCursor: "Cursor 历史",
       guideOpenCode: "OpenCode 历史",
@@ -603,6 +607,8 @@ export const copy = {
       guideStart: "Getting started",
       guideHistory: "Session history",
       guideClaude: "Claude Code history",
+      guideClaudeReplay: "Claude Code replay",
+      guideClaudeCost: "Claude Code token costs",
       guideCodex: "Codex history",
       guideCursor: "Cursor history",
       guideOpenCode: "OpenCode history",
@@ -830,6 +836,8 @@ export const copy = {
       guideStart: "はじめ方",
       guideHistory: "会話履歴の探し方",
       guideClaude: "Claude Code 履歴",
+      guideClaudeReplay: "Claude Code セッション再生",
+      guideClaudeCost: "Claude Code トークン・コスト",
       guideCodex: "Codex 履歴",
       guideCursor: "Cursor 履歴",
       guideOpenCode: "OpenCode 履歴",

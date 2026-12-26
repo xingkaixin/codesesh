@@ -48,4 +48,4 @@ codesesh --cwd . --days 0
 
 ## 集計から会話へ進む
 
-使用量の多いプロジェクトやモデルを手がかりに、[会話の検索と閲覧](/ja/guides/session-history/)で対話とツール操作を確認します。自分の複数端末をまとめる場合は [Hub と Worker](/ja/guides/multi-machine-sync/)を設定してください。
+使用量の多いプロジェクトやモデルを手がかりに、[会話の検索と閲覧](/ja/guides/session-history/)で対話とツール操作を確認します。Claude Code の JSONL キャッシュ計算やサブエージェント合算、カスタム料金ルールの詳細は [Claude Code トークン使用量・コストガイド](/ja/guides/claude-code-token-cost/)も参照してください。自分の複数端末をまとめる場合は [Hub と Worker](/ja/guides/multi-machine-sync/)を設定してください。

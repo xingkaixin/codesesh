@@ -66,8 +66,8 @@ npx codesesh --agent claudecode --days 0 --cwd .
 
 打开 Web 界面后，你可以：
 
-- **跨项目全文搜索：** 一次检索标题、消息正文、工具输出和文件路径，点击命中结果直接定位到对应消息。
-- **查看嵌套子 Agent 与成本：** 在同一个会话树里展开父会话与子 Agent，按项目和模型汇总输入、输出、缓存读取 Token 与估算成本，详见 [Token 用量与成本指南](/zh/guides/usage-and-costs/)。
+- **跨项目全文搜索：** 一次检索标题、消息正文、工具输出和文件路径，点击命中结果直接定位到对应消息；完整时间线过滤、会内查找与 Markdown 导出见 [Claude Code 会话回放指南](/zh/guides/claude-code-session-replay/)。
+- **查看嵌套子 Agent 与成本：** 在同一个会话树里展开父会话与子 Agent，按项目和模型汇总输入、输出、缓存读取 Token 与估算成本，详见 [Claude Code Token 用量与成本统计](/zh/guides/claude-code-token-cost/)和[跨工具用量指南](/zh/guides/usage-and-costs/)。
 - **按文件反查历史：** 输入 `src/auth.ts` 这类路径，列出所有读取、修改或创建过该文件的 Claude Code 会话。
 - **一键复制恢复命令：** 在会话详情页复制带工作目录上下文的 `claude --resume <session-id>` 命令，直接回到终端继续。
 
