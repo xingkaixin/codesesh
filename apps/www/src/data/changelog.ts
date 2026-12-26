@@ -101,6 +101,37 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.6.1",
+        date: "2026-12-26",
+        title: "Pi Roam support, end-to-end scale speedups, and calmer navigation",
+        summary:
+          "CodeSesh 1.6.1 adds read-only Pi Roam support with widget visualization (bringing the total to 21 supported agents), accelerates search, CLI/MCP refreshes, background watching, Worker-to-Hub sync, and long-session Web UI interactions, adds subtle number transitions, overlay scrollbars with search markers, and paper/clip audio cues, and publishes lighter product pages with new Claude Code replay and cost guides.",
+        direction:
+          "Keep CodeSesh responsive as local coding archives grow to thousands of sessions and gigabytes of agent databases, while expanding read-only support and making long transcripts easier to scan.",
+        highlights: [
+          {
+            title: "Pi Roam session support and widget replay (21 agents)",
+            description:
+              "Discover multi-instance Pi Roam SQLite histories read-only across macOS, Linux, and Windows, link subagent conversations without double-counting forked prefixes, recover widget HTML and display names, and inspect widget events and state changes directly inside session replay.",
+          },
+          {
+            title: "Faster search, incremental CLI/MCP scans, and Zstd Hub sync",
+            description:
+              "Upgraded SQLite indexes and query plans speed up file search, multi-term queries, and paginated CLI reads; CLI and MCP refreshes reuse existing fingerprints to re-parse only changed sources; background watchers start faster and release memory after updates; and Workers batch and Zstd-compress uploads to Hub while recovering cleanly from mid-transfer disconnects.",
+          },
+          {
+            title: "Snappier long sessions, overlay scrollbars, and subtle motion",
+            description:
+              "Targeted deep-link loading, scoped project queries, cached ETags, and deferred in-session find keep large transcripts responsive without SSE reconnect storms or scroll jumps. KPI numbers animate with restraint, custom overlay scrollbars mark search hits along the track, and receipts and bookmarks use tailored paper and clip sounds.",
+          },
+          {
+            title: "Lighter product site and new Claude Code guides",
+            description:
+              "Compressed preview images, external stylesheets, and a shared icon sprite trim page weight across the site, alongside new English, Chinese, and Japanese guides for Claude Code session replay and token cost tracking.",
+          },
+        ],
+      },
+      {
         version: "1.6.0",
         date: "2026-12-21",
         title: "Terminal usage reports, sharper agent replay, faster queries, and WCAG 2.2 polish",
@@ -1284,6 +1315,37 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.6.1",
+        date: "2026-12-26",
+        title: "支持 Pi Roam、全链路大规模提速与更顺手的滚动查找体验",
+        summary:
+          "CodeSesh 1.6.1 新增只读的 Pi Roam 会话接入与 Widget 卡片展示（累计支持 21 款 Agent），全面加快检索、CLI/MCP 增量刷新、后台监听、Worker 到 Hub 同步与长会话页面交互，加入克制的数值过渡、带命中刻度的悬浮滚动条与纸张/回形针音效，同时大幅减重产品站并上线 Claude Code 回放与成本指南。",
+        direction:
+          "随着本地编码历史增长到数千个会话与数 GB 数据库，持续把启动、监听、同步和长会话阅读维持在轻快稳定的水准，同时稳步扩展只读 Agent 覆盖面。",
+        highlights: [
+          {
+            title: "支持 Pi Roam 会话与 Widget 可视化（已覆盖 21 款 Agent）",
+            description:
+              "在 macOS、Linux 与 Windows 上只读发现多实例 Pi Roam SQLite 会话，关联子代理对话且不重复统计 Fork 前缀，自动还原 Widget 名称与 HTML，并在会话回放中结构化呈现 Widget 事件与状态变更。",
+          },
+          {
+            title: "检索、CLI/MCP 增量刷新与 Zstd 压缩同步全面提速",
+            description:
+              "原地升级的 SQLite 索引与查询计划让文件搜索、多词检索和 CLI 分页明显变快；CLI 与 MCP 复用指纹只重解析变更来源，后台监听启动更快且刷新后及时释放内存；Worker 改为 Zstd 压缩批量上传并可从传输中途断连中安全恢复。",
+          },
+          {
+            title: "长会话浏览更跟手，新增悬浮滚动条命中刻度与轻触反馈",
+            description:
+              "定向深链分页、按范围拉取、ETag 校验与防抖延后的会话内查找让超长对话也能顺滑操作，并消除无变化重连同步与滚动跳动；指标数值加入克制过渡，自定义悬浮滚动条会在轨道标出搜索命中位置，小票与收藏也换上了专属纸张和回形针音效。",
+          },
+          {
+            title: "产品站页面减重，新增 Claude Code 回放与成本指南",
+            description:
+              "通过压缩分享预览图、拆出外部样式表与共享图标雪碧图明显减小页面体积，并同步发布中、英、日三语的 Claude Code 会话回放与 Token 成本追踪指南。",
+          },
+        ],
+      },
+      {
         version: "1.6.0",
         date: "2026-12-21",
         title: "命令行用量报表、七款 Agent 解析增强、检索与同步提速及无障碍升级",
@@ -2440,6 +2502,37 @@ export const changelogCopy = {
       itemsOne: "{count} 件",
     },
     releases: [
+      {
+        version: "1.6.1",
+        date: "2026-12-26",
+        title: "Pi Roam 対応、大規模履歴の全面高速化、快適なスクロールと検索体験",
+        summary:
+          "CodeSesh 1.6.1 では Widget 表示を備えた Pi Roam の読み取り専用サポート（対応エージェントは計 21 種）を追加しました。SQLite 検索、CLI/MCP の差分更新、バックグラウンド監視、Zstd 圧縮による Worker-Hub 同期、長大セッションの描画とページ内検索をまとめて高速化し、控えめな数値アニメーション、検索位置を示すオーバーレイスクロールバー、紙とクリップの効果音、軽量化した製品サイトと新しい Claude Code ガイドも届けています。",
+        direction:
+          "ローカルの会話ログが数千件・数 GB 規模へ増えても起動・監視・同期・閲覧の軽快さを保ちつつ、対応エージェントの広がりと長いセッションの見通しやすさを両立していきます。",
+        highlights: [
+          {
+            title: "Pi Roam セッション対応と Widget の構造化再生（21 エージェント）",
+            description:
+              "macOS・Linux・Windows で複数インスタンスの Pi Roam SQLite 履歴を読み取り専用で検出し、フォーク元の重複計上を避けながらサブエージェントを紐付けます。Widget の名称や HTML も復元し、送信イベントや状態変化をセッション再生上で見やすく確認できます。",
+          },
+          {
+            title: "検索、CLI/MCP の差分更新、Zstd 圧縮による Hub 同期を高速化",
+            description:
+              "SQLite インデックスとクエリ計画の最適化でファイル検索・複数語検索・CLI ページ取得を高速化しました。CLI や MCP は既存指紋を再利用して変更分のみ再解析し、ファイル監視の起動軽量化とメモリ解放、Worker の Zstd 圧縮バッチ送信と途中切断からの回復にも対応しています。",
+          },
+          {
+            title: "長大セッションを軽快に保ち、軌道マーカー付きスクロールバーを追加",
+            description:
+              "目的メッセージ周辺のピンポイント取得、ETag 検証、遅延評価による高速なセッション内検索、不要な SSE 再同期やスクロール飛びの解消で大きな会話も滑らかに扱えます。KPI の控えめな数値遷移、検索一致を軌道上に示すオーバーレイスクロールバー、レシートとブックマーク向けの紙・クリップ効果音も備えました。",
+          },
+          {
+            title: "製品サイトの軽量化と Claude Code ガイドの拡充",
+            description:
+              "共有プレビュー画像の圧縮、外部スタイルシート化、共通アイコンスプライトによってページ転送量を削減し、Claude Code のセッション再生とトークン・コスト管理を解説する日・英・中の新ガイドを追加しました。",
+          },
+        ],
+      },
       {
         version: "1.6.0",
         date: "2026-12-21",

@@ -1,5 +1,43 @@
 # Changelog
 
+## [1.6.1] - 2026-12-26
+
+This release adds Pi Roam session support and widget visualization (bringing supported agents to 21), delivers broad end-to-end performance improvements across SQLite search, CLI/MCP incremental discovery, watcher startup, Zstd-compressed batched Worker-to-Hub sync, HTTP ETag/deep-link reads, and Web UI rendering/find/scrolling, introduces restrained number transitions, custom overlay scrollbars with track search marks, and paper/clip audio cues, offloads remote pricing catalog parsing off Tokio workers, and streamlines the product site with new Claude Code replay and token cost guides. (#1053–#1057, #1059–#1067)
+
+### Features
+
+- Add Pi Roam (`pi-roam`) SQLite discovery, parsing, and Web UI visualization: read multi-instance `server/store.sqlite` and per-session `workers/<id>/store.sqlite` WAL databases read-only across macOS, Linux, and Windows (plus `PI_ROAM_DATA_DIR`), link subagent conversations without double-counting forked prefixes, parse structured `widget · send` events, recover widget HTML and display names from the server catalog, retain mention image blocks, poll `.sqlite` WAL updates on macOS, and render the Pi Roam icon, HTML/Chord Delta widget views, and readable plugin tool labels. (#1053)
+- Add restrained number transitions (`AnimatedNumber`) for Web UI KPIs, micro-counts, and product site `ProductShowcase` counters, alongside custom overlay scrollbars (`ScrollArea`), sticky horizontal scrollbars (`StickyHorizontalScroll`), and a session scrollbar track overlay (`SessionScrollTrackOverlay`) with search marks, ticks, and preview bubbles. (#1054)
+- Upgrade Web UI receipt-feed and bookmark add/remove audio feedback in `@codesesh/sound` with dedicated paper and clip WAV samples (`receipt-feed.wav`, `bookmark-add.wav`, `bookmark-remove.wav`). (#1061)
+
+### Bug Fixes
+
+- Fetch `models.dev` remote pricing catalog bytes asynchronously and parse the multi-MB JSON inside `tokio::task::spawn_blocking` before acquiring the pricing write lock, avoiding Tokio worker stalls during background refreshes; seed fresh local pricing caches in `hub_worker` and `pricing_overrides` CLI integration tests (with `no_proxy` and 15s loopback timeouts) to prevent Windows CI timeouts. (#1066)
+- Survive mid-body HTTP disconnects in Worker uploads (replacing fixed timeouts), normalize Pi Roam targeted paths on Windows, record creation timestamps in non-Unix MCP `DbIdentity`, and buffer virtualized row height updates before capturing reading anchors in `MessageList` to prevent scroll jumps. (#1053, #1063, #1064, #1065)
+
+### Performance
+
+- **SQLite queries, search, and CLI pagination**: Force primary-key seeks on `session_file_activity` detail queries, extend `idx_message_tools_filter` (adding `source_node_id`) and `idx_file_activity_kind` (`latest_time DESC, count DESC, path`) in place, probe `message_tools` for rare/empty tools before `EXISTS`, replace `search_files` double-joins with small-session seeks, trigram FTS fast paths, and ordered index walks, order multi-term FTS `AND` groups by selectivity, avoid cloning session snapshots in `/api/search`, release detail semaphore permits before streaming, accelerate in-session matches with pure-Han FTS narrowing and bounded parallel scanning, and push `codesesh show` role/offset/limit windows directly into SQL (`load_session_window`). (#1062)
+- **Worker-Hub sync and storage**: Compress session snapshots and negotiate Zstd-compressed batched Worker-to-Hub uploads (up to 128 items per batch with bounded Zstd decompression on Hub), reject oversized snapshots before enqueuing chunks, add `O(1)` Worker outbox queue stats (`worker_outbox_meta` and `worker_queue_stats`), skip inline attachment extraction for non-DSH agents, update Hub snapshots incrementally while retaining data versions, and enable incremental cost-fact updates on priced appends. (#1063)
+- **Incremental discovery, watcher, MCP, and pricing**: Guard `Cache::reprice` with global and per-agent `repriced_generation` markers and 256-session batches; track per-agent DB stamps and reuse Web/Hub `source_fingerprints` / `database_stamp` in incremental CLI/MCP `json_scan`; cache read-only `QueryCache` and `Pricing` across sequential `codesesh mcp` tool calls; defer initial macOS watcher `metadata_snapshot` to the background task, bound Cursor `workspaceStorage` (depth 2) and Gemini `tmp` `chats/` (depth 4) traversal, scope watch resets to affected roots, and evict `SessionHead` copies after live refreshes to prevent memory retention; remove the redundant `runtime.refresh_all()` rescan storm after pricing refreshes and stream-check `PricingManager::needs_refresh`. (#1064)
+- **HTTP and Web UI scale**: Emit ETags on paginated `/api/projects` responses and check `If-None-Match` and catalog caches against `analytics_revision` before acquiring SQLite reader slots; support unbounded `days=0` windows, scoped session projections, and `messageTarget` targeted/windowed session detail loading (`x-codesesh-message-offset` + cursor parity); accelerate in-session find INP with `useDeferredValue`, cached highlight RegExps, single-pass raw text scanning, lazy tool JSON formatting, and isolated expand subscriptions; eliminate scroll thrashing and overlay DOM churn in `ScrollArea`, `SessionScrollTrackOverlay`, `StickyHorizontalScroll`, and `MessageList`; track SSE snapshot revision to skip no-op reconnect resyncs and cap hidden-tab delta accumulation. (#1065)
+- **Product site**: Compress `og-image.png` (`775 KB` -> `92 KB`) and trim HTML payload size with external stylesheets (`inlineStylesheets: "auto"`) and a shared `/icons.svg` icon sprite. (#1067)
+
+### Build
+
+- Refresh Rust, npm, and GitHub Actions dependencies: update `icu_locale` to 2.4.1, `libc` to 0.2.192, `@base-ui/react` to 1.10.0, `@tanstack/react-query` to 5.108.9, `react-router-dom` to 7.18.8, `astro` to 7.5.2, `vite` to 8.4.4, `playwright` to 1.66.1, `turbo` to 2.11.17, `softprops/action-gh-release` to v3.1.0, and `jdx/mr-boxington-action` to v1.10.2. (#1055, #1056, #1057, #1059, #1060)
+
+### Documentation
+
+- Add English, Chinese, and Japanese product site guides for **Claude Code session replay** and **Claude Code token usage & costs**, cross-linked across the footer, related guides, `index.md`, `llms.txt`, and `llms-full.txt`. (#1067)
+- Document Pi Roam support, storage paths, and compatibility notes across `docs/agents/pi-roam.md`, `README.md`, `README_CN.md`, `crates/codesesh-cli/README.md`, `docs/architecture.md`, and the product site. (#1053)
+
+### Compatibility
+
+- `cache.db` stays on schema 42 and replaces `idx_message_tools_filter` and `idx_file_activity_kind` in place on startup without rebuilding tables or re-scanning history. (#1062)
+- `worker.db` upgrades in place from schema 3 to schema 4, migrating pending outbox rows into `worker_outbox_meta` and `worker_queue_stats` for `O(1)` queue status checks. (#1063)
+- Hub v1.6.1 remains backward-compatible with older Workers (>= 1.1.1); v1.6.1 Workers enqueue Zstd-compressed snapshot payloads (`compression: "zstd"`) and should pair with a v1.6.1+ Hub (upgrade Hub before Workers). (#1063)
+
 ## [1.6.0] - 2026-12-21
 
 This release adds the `codesesh usage` CLI subcommand for terminal token and cost reporting, overhauls parser fidelity across Codex, Antigravity, Grok, Pi, OpenCode V2, DeepChat, and Claude Code, speeds up scanning, FTS/CJK search, model analytics, Hub delta commits, and HTTP state reads, hardens Zstd decompression and Hub upload quotas, and upgrades the Web UI and landing page with decluttered layouts, tactile motion icons, procedural Web Audio feedback, and WCAG 2.2 accessibility improvements. (#1005–#1027, #1029–#1030, #1032–#1039, #1042, #1044–#1048)
