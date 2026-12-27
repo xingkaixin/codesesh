@@ -272,6 +272,12 @@ export function createApiClient(access: RemoteAccess) {
     });
   }
 
+  async function removeNode(nodeId: string): Promise<void> {
+    await fetchJson(`/api/nodes/${encodeURIComponent(nodeId)}`, {
+      method: "DELETE",
+    });
+  }
+
   async function setSourceIgnored(nodeId: string, agent: string, ignored: boolean): Promise<void> {
     await fetchJson(
       `/api/nodes/${encodeURIComponent(nodeId)}/sources/${encodeURIComponent(agent)}/ignored`,
@@ -636,6 +642,7 @@ export function createApiClient(access: RemoteAccess) {
     createPairingToken,
     fetchPairingStatus,
     updateNode,
+    removeNode,
     setSourceIgnored,
     requestRescan,
     fetchSourceSessions,

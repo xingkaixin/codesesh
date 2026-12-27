@@ -1,14 +1,17 @@
-import { render, screen, cleanup, act } from "@testing-library/react";
+import { render, screen, cleanup, act, fireEvent, within, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../lib/api";
 import { createQueryWrapper } from "../../test/query-wrapper";
 import { NodeSummary } from "../app/SidebarFooter";
+import { NodePanel } from "./NodePanel";
 import { SessionSourceDetails } from "./SessionSourceDetails";
+import { SourceFilter } from "./SourceFilter";
 
 // oxlint-disable-next-line anti-slop/no-module-mocking -- Drive node status responses over time without a Hub server.
 vi.mock("../../lib/api", async (original) => ({
   ...(await original<typeof import("../../lib/api")>()),
   fetchNodes: vi.fn(),
+  removeNode: vi.fn(),
 }));
 
 const node = {
@@ -114,5 +117,80 @@ describe("NodePanel", () => {
     );
     expect(intervalSpy).toHaveBeenCalledWith(expect.any(Function), 5000);
     intervalSpy.mockRestore();
+  });
+
+  it("hides revoked empty nodes from SourceFilter while keeping revoked nodes with history", async () => {
+    vi.mocked(api.fetchNodes).mockResolvedValue({
+      nodes: [
+        { ...node, id: "active-1", name: "MacBook" },
+        { ...node, id: "revoked-empty", name: "Ghost", revoked: true, agents: {} },
+        {
+          ...node,
+          id: "revoked-archived",
+          name: "Old laptop",
+          revoked: true,
+          agents: { codex: { sessions: 4, lastActivity: 100 } },
+        },
+      ],
+      tasks: [],
+      local: null,
+      version: "1.6.1",
+      minimumWorkerVersion: "1.1.1",
+    });
+    const { client, Wrapper } = createQueryWrapper();
+    client.setQueryData(["config"], { window: {}, hubEnabled: true });
+    render(<SourceFilter onChange={vi.fn()} />, { wrapper: Wrapper });
+
+    const select = await screen.findByRole("combobox", { name: "Source node" });
+    const labels = within(select)
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+    expect(labels).toEqual(["All sources", "MacBook", "Old laptop"]);
+  });
+
+  it("groups revoked nodes separately and removes only revoked empty remote nodes", async () => {
+    const activeNode = { ...node, id: "active-1", name: "MacBook" };
+    const revokedEmpty = { ...node, id: "revoked-empty", name: "Ghost", revoked: true, agents: {} };
+    const revokedArchived = {
+      ...node,
+      id: "revoked-archived",
+      name: "Old laptop",
+      revoked: true,
+      agents: { codex: { sessions: 2, lastActivity: 100 } },
+    };
+    vi.mocked(api.fetchNodes).mockResolvedValue({
+      nodes: [revokedEmpty, activeNode, revokedArchived],
+      tasks: [],
+      local: null,
+      version: "1.6.1",
+      minimumWorkerVersion: "1.1.1",
+    });
+    vi.mocked(api.removeNode).mockResolvedValue(undefined);
+
+    const { client, Wrapper } = createQueryWrapper();
+    client.setQueryData(["config"], { window: {}, hubEnabled: true });
+    render(<NodePanel onClose={vi.fn()} />, { wrapper: Wrapper });
+
+    // Defaults to selecting the active node rather than the first revoked entry.
+    const activeList = await screen.findByRole("list", { name: "Source nodes" });
+    const revokedList = screen.getByRole("list", { name: "Revoked" });
+    expect(within(activeList).getByRole("button", { name: /MacBook/ })).toBeTruthy();
+    expect(within(revokedList).getByRole("button", { name: /Ghost/ })).toBeTruthy();
+    expect(within(revokedList).getByRole("button", { name: /Old laptop/ })).toBeTruthy();
+
+    // Revoked node with history cannot be removed.
+    fireEvent.click(within(revokedList).getByRole("button", { name: /Old laptop/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Node options" }));
+    expect(screen.queryByRole("menuitem", { name: "Remove node" })).toBeNull();
+
+    // Revoked empty node can be removed with confirmation.
+    fireEvent.click(within(revokedList).getByRole("button", { name: /Ghost/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Node options" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Remove node" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm remove" }));
+
+    await waitFor(() => {
+      expect(api.removeNode).toHaveBeenCalledWith("revoked-empty");
+    });
   });
 });

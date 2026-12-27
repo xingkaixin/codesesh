@@ -2,6 +2,7 @@ import { NativeSelect } from "../ui/native-select";
 import { useNodes } from "../../hooks/useNodes";
 import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
+import { nodeSessionCount } from "./node-status";
 
 export function SourceFilter({
   value,
@@ -13,12 +14,15 @@ export function SourceFilter({
   useLocale();
   const nodes = useNodes();
   if (!nodes.data) return null;
-  const sourceCount = (nodes.data.local ? 1 : 0) + nodes.data.nodes.length;
+  const visibleNodes = nodes.data.nodes.filter(
+    (node) => !node.revoked || nodeSessionCount(node) > 0 || node.id === value,
+  );
+  const sourceCount = (nodes.data.local ? 1 : 0) + visibleNodes.length;
   if (sourceCount <= 1 && !value) return null;
   const hasKnownValue =
     !value ||
     (value === "local" && Boolean(nodes.data.local)) ||
-    nodes.data.nodes.some((node) => node.id === value);
+    visibleNodes.some((node) => node.id === value);
   return (
     <NativeSelect
       aria-label={t("Source node")}
@@ -28,7 +32,7 @@ export function SourceFilter({
     >
       <option value="">{t("All sources")}</option>
       {nodes.data.local && <option value="local">{t("Local source")}</option>}
-      {nodes.data.nodes.map((node) => (
+      {visibleNodes.map((node) => (
         <option key={node.id} value={node.id}>
           {node.name}
         </option>

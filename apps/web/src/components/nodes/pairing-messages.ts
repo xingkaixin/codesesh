@@ -18,6 +18,12 @@ const messages = {
       "このソースを引き継ぐマシンでのみペアリングコマンドを実行してください。新しいトークンは、このノードの以前の置き換えトークンを無効にします。",
     ],
   "Create replacement token": ["生成替换令牌", "置き換えトークンを発行"],
+  "Remove {0}?": ["移除 {0}？", "{0} を削除しますか？"],
+  "Remove this revoked node from Source nodes. It has no saved history on this Hub.": [
+    "从来源节点中移除此已撤销节点。该节点在当前 Hub 上没有已保存的历史。",
+    "取り消し済みのこのノードを接続ノードから削除します。この Hub に保存された履歴はありません。",
+  ],
+  "Confirm remove": ["确认移除", "削除を確定"],
 
   Connection: ["连接方式", "接続方法"],
   "This machine": ["本机", "このマシン"],

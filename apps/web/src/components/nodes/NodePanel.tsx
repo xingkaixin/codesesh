@@ -13,8 +13,10 @@ import { NodeDialog, nodeButton, nodePrimary } from "./NodeDialog";
 import { NodeActions, type NodeAction } from "./NodeActions";
 import { CollectionSources } from "../CollectionStatus";
 import { NodeTasks } from "./NodeTasks";
+import type { SourceNode } from "@codesesh/contract";
 import {
   agentDisplayName,
+  canRemoveNode,
   collectionStatus,
   hostSummary,
   missingSources,
@@ -48,8 +50,51 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
   });
   const nodes = query.data?.nodes ?? [];
   const active = nodes.filter((node) => !node.revoked);
-  const selected = nodes.find((node) => node.id === selectedId) ?? nodes[0];
+  const revoked = nodes.filter((node) => node.revoked);
+  const orderedNodes = [...active, ...revoked];
+  const selected = orderedNodes.find((node) => node.id === selectedId) ?? orderedNodes[0];
   const recoveryHint = selected ? nodeRecoveryHint(selected) : null;
+  const renderNodeItem = (node: SourceNode) => {
+    const online = isNodeOnline(node, now) && !query.isError;
+    const attention = nodeNeedsAttention(node);
+    const isSelected = selected?.id === node.id;
+    return (
+      <li key={node.id}>
+        <button
+          aria-pressed={isSelected}
+          onClick={() => {
+            setSelectedId(node.id);
+            setOperation((current) => (current.status === "done" ? IDLE : current));
+          }}
+          className={`motion-hover w-full rounded-md px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] ${isSelected ? "bg-[var(--console-surface)] shadow-[var(--shadow-raised)]" : "hover:bg-[var(--console-surface)]/60"} ${node.revoked && !isSelected ? "opacity-70 hover:opacity-100" : ""}`}
+        >
+          <span className="console-mono block truncate text-sm font-medium">{node.name}</span>
+          <span className="mt-1 flex items-center gap-1.5 text-xs text-[var(--console-muted)] tabular-nums">
+            <span
+              aria-hidden="true"
+              className={`size-1.5 shrink-0 rounded-full ${attention ? "bg-[var(--console-warning)]" : online ? "bg-[var(--console-success)]" : "bg-[var(--console-muted)]"}`}
+            />
+            {query.isError
+              ? t("Node status unavailable")
+              : node.revoked
+                ? t("Access revoked")
+                : node.error
+                  ? t("Needs attention")
+                  : online
+                    ? node.queue?.batches
+                      ? t("Uploading · {0} batches", [node.queue.batches])
+                      : t("Synced {0}", [formatRelativeTime(node.lastConfirmedAt ?? node.lastSeen)])
+                    : t("Offline · last seen {0}", [formatRelativeTime(node.lastSeen)])}
+          </span>
+          {!node.error && attention && (
+            <span className="mt-1 block text-xs text-[var(--console-warning)] tabular-nums">
+              {t("{0} sources need attention", [missingSources(node).length])}
+            </span>
+          )}
+        </button>
+      </li>
+    );
+  };
   const toggleIgnored = async (nodeId: string, agent: string, ignored: boolean) => {
     setOperation({ status: "ignoring" });
     try {
@@ -114,59 +159,33 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
       {selected && (
         <div
           className={
-            nodes.length > 1 ? "mt-4 grid gap-5 lg:grid-cols-[232px_minmax(0,1fr)]" : "mt-4"
+            orderedNodes.length > 1 ? "mt-4 grid gap-5 lg:grid-cols-[232px_minmax(0,1fr)]" : "mt-4"
           }
         >
-          {nodes.length > 1 && (
-            <ul
-              aria-label={t("Source nodes")}
-              className="space-y-1 self-start rounded-lg bg-[var(--console-sidebar-bg)] p-1.5"
-            >
-              {nodes.map((node) => {
-                const online = isNodeOnline(node, now) && !query.isError;
-                const attention = nodeNeedsAttention(node);
-                return (
-                  <li key={node.id}>
-                    <button
-                      aria-pressed={selected.id === node.id}
-                      onClick={() => {
-                        setSelectedId(node.id);
-                        setOperation((current) => (current.status === "done" ? IDLE : current));
-                      }}
-                      className={`motion-hover w-full rounded-md px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] ${selected.id === node.id ? "bg-[var(--console-surface)] shadow-[var(--shadow-raised)]" : "hover:bg-[var(--console-surface)]/60"}`}
-                    >
-                      <span className="console-mono block truncate text-sm font-medium">
-                        {node.name}
-                      </span>
-                      <span className="mt-1 flex items-center gap-1.5 text-xs text-[var(--console-muted)] tabular-nums">
-                        <span
-                          aria-hidden="true"
-                          className={`size-1.5 shrink-0 rounded-full ${attention ? "bg-[var(--console-warning)]" : online ? "bg-[var(--console-success)]" : "bg-[var(--console-muted)]"}`}
-                        />
-                        {query.isError
-                          ? t("Node status unavailable")
-                          : node.revoked
-                            ? t("Access revoked")
-                            : node.error
-                              ? t("Needs attention")
-                              : online
-                                ? node.queue?.batches
-                                  ? t("Uploading · {0} batches", [node.queue.batches])
-                                  : t("Synced {0}", [
-                                      formatRelativeTime(node.lastConfirmedAt ?? node.lastSeen),
-                                    ])
-                                : t("Offline · last seen {0}", [formatRelativeTime(node.lastSeen)])}
-                      </span>
-                      {!node.error && attention && (
-                        <span className="mt-1 block text-xs text-[var(--console-warning)] tabular-nums">
-                          {t("{0} sources need attention", [missingSources(node).length])}
-                        </span>
-                      )}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+          {orderedNodes.length > 1 && (
+            <div className="self-start rounded-lg bg-[var(--console-sidebar-bg)] p-1.5">
+              {active.length > 0 && (
+                <ul aria-label={t("Source nodes")} className="space-y-1">
+                  {active.map(renderNodeItem)}
+                </ul>
+              )}
+              {revoked.length > 0 && (
+                <div
+                  className={
+                    active.length > 0
+                      ? "mt-2 border-t border-[var(--console-border)] pt-2"
+                      : undefined
+                  }
+                >
+                  <p className="px-3 pb-1 text-[11px] font-medium text-[var(--console-muted)]">
+                    {t("Revoked")}
+                  </p>
+                  <ul aria-label={t("Revoked")} className="space-y-1">
+                    {revoked.map(renderNodeItem)}
+                  </ul>
+                </div>
+              )}
+            </div>
           )}
           <section key={selected.id} className="min-w-0">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -231,6 +250,20 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
                               className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--console-error)] outline-none data-[highlighted]:bg-[var(--console-error-bg)] disabled:opacity-50"
                             >
                               {t("Revoke access")}
+                            </Menu.Item>
+                          </>
+                        ) : canRemoveNode(selected) ? (
+                          <>
+                            <div
+                              role="separator"
+                              className="my-1 h-px bg-[var(--console-border)]"
+                            />
+                            <Menu.Item
+                              disabled={query.isError}
+                              onClick={() => setAction({ kind: "remove", node: selected })}
+                              className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--console-error)] outline-none data-[highlighted]:bg-[var(--console-error-bg)] disabled:opacity-50"
+                            >
+                              {t("Remove node")}
                             </Menu.Item>
                           </>
                         ) : null}
@@ -456,9 +489,17 @@ export function NodePanel({ onClose }: { onClose: () => void }) {
           action={action}
           onClose={() => setAction(null)}
           onUpdated={() => {
+            if (action.kind === "remove") {
+              setSelectedId((current) => (current === action.node.id ? null : current));
+            }
             setOperation({
               status: "done",
-              message: action.kind === "rescan" ? t("Rescan requested.") : t("Node updated."),
+              message:
+                action.kind === "rescan"
+                  ? t("Rescan requested.")
+                  : action.kind === "remove"
+                    ? t("Node removed.")
+                    : t("Node updated."),
             });
             void query.refetch();
           }}

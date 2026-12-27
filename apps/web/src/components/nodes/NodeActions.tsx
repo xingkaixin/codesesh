@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AGENT_CATALOG, type SourceNode } from "@codesesh/contract";
 import { t } from "./pairing-messages";
-import { createPairingToken, requestRescan, updateNode } from "../../lib/api";
+import { createPairingToken, removeNode, requestRescan, updateNode } from "../../lib/api";
 import { NodePairing } from "./NodePairing";
 import { NativeSelect } from "../ui/native-select";
 import { BusyButtonLabel } from "../ui/stable-button-label";
@@ -11,6 +11,7 @@ export type NodeAction =
   | { kind: "pair"; token: string; expires: number }
   | { kind: "rescan"; nodes: SourceNode[]; all: boolean }
   | { kind: "revoke"; node: SourceNode }
+  | { kind: "remove"; node: SourceNode }
   | { kind: "replace"; node: SourceNode }
   | { kind: "rename"; node: SourceNode };
 
@@ -38,9 +39,11 @@ export function NodeActions({
           ? t("Rename")
           : action.kind === "revoke"
             ? t("Revoke access to {0}?", [action.node.name])
-            : action.all
-              ? t("Rescan all Workers")
-              : t("Rescan {0}", [action.nodes[0]?.name ?? "Worker"]);
+            : action.kind === "remove"
+              ? t("Remove {0}?", [action.node.name])
+              : action.all
+                ? t("Rescan all Workers")
+                : t("Rescan {0}", [action.nodes[0]?.name ?? "Worker"]);
   const description =
     action.kind === "pair"
       ? t("Run this command on the Worker machine, then paste the one-time token.")
@@ -54,9 +57,13 @@ export function NodeActions({
             ? t(
                 "This Worker will stop uploading. Saved history remains. Reconnecting requires pairing again.",
               )
-            : t(
-                "Re-read source files and update existing sessions. Offline Workers will run this task when they reconnect.",
-              );
+            : action.kind === "remove"
+              ? t(
+                  "Remove this revoked node from Source nodes. It has no saved history on this Hub.",
+                )
+              : t(
+                  "Re-read source files and update existing sessions. Offline Workers will run this task when they reconnect.",
+                );
   const submit = async () => {
     if (busy) return;
     setBusy(true);
@@ -73,6 +80,7 @@ export function NodeActions({
           agent ? [agent] : [],
         );
       if (action.kind === "revoke") await updateNode(action.node.id, "revoke");
+      if (action.kind === "remove") await removeNode(action.node.id);
       if (action.kind === "rename") await updateNode(action.node.id, "name", name.trim());
       onUpdated();
       setFinished(true);
@@ -171,7 +179,7 @@ export function NodeActions({
             <button
               disabled={busy || (action.kind === "rename" && !name.trim())}
               className={
-                action.kind === "revoke"
+                action.kind === "revoke" || action.kind === "remove"
                   ? `${nodeButton} text-[var(--console-error)] border-[var(--console-error)]`
                   : nodePrimary
               }
@@ -179,11 +187,13 @@ export function NodeActions({
               <BusyButtonLabel busy={busy} busyLabel={t("Working…")}>
                 {action.kind === "revoke"
                   ? t("Confirm revoke")
-                  : action.kind === "replace"
-                    ? t("Create replacement token")
-                    : action.kind === "rename"
-                      ? t("Save")
-                      : t("Confirm rescan")}
+                  : action.kind === "remove"
+                    ? t("Confirm remove")
+                    : action.kind === "replace"
+                      ? t("Create replacement token")
+                      : action.kind === "rename"
+                        ? t("Save")
+                        : t("Confirm rescan")}
               </BusyButtonLabel>
             </button>
           </div>

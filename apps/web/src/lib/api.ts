@@ -20,6 +20,7 @@ export const {
   createPairingToken,
   fetchPairingStatus,
   updateNode,
+  removeNode,
   setSourceIgnored,
   requestRescan,
   fetchSourceSessions,
