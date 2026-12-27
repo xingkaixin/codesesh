@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use codesesh_core::sync::{
-    DecompressError, MAX_BATCH_UPLOADS, PAYLOAD_VERSION, Upload, UploadPayload,
+    DecompressError, MAX_BATCH_UPLOADS, NodeRemovalError, PAYLOAD_VERSION, Upload, UploadPayload,
     WorkerAuthRejection, WorkerHello, check_compatibility, decompress_zstd_bounded,
 };
 use serde::Deserialize;
@@ -451,6 +451,31 @@ pub async fn revoke(AxumState(state): AxumState<Arc<State>>, Path(node): Path<St
         Ok(()) => Json(json!({"revoked":true})).into_response(),
         Err(failure) if failure.is::<codesesh_core::runtime::ReadBusy>() => retry("Hub is busy"),
         Err(_) => error(StatusCode::NOT_FOUND, "Unknown node"),
+    }
+}
+
+pub async fn remove(AxumState(state): AxumState<Arc<State>>, Path(node): Path<String>) -> Response {
+    if !state.hub_enabled {
+        return error(StatusCode::NOT_FOUND, "Hub mode is not enabled");
+    }
+    match state
+        .runtime
+        .hub_control(move |cache| cache.remove_worker(&node))
+        .await
+    {
+        Ok(()) => Json(json!({"removed":true})).into_response(),
+        Err(failure) if failure.is::<codesesh_core::runtime::ReadBusy>() => retry("Hub is busy"),
+        Err(failure) => match failure.downcast_ref::<NodeRemovalError>() {
+            Some(reason @ NodeRemovalError::NotFound) => {
+                error(StatusCode::NOT_FOUND, &reason.to_string())
+            }
+            Some(
+                reason @ (NodeRemovalError::LocalSource
+                | NodeRemovalError::NotRevoked
+                | NodeRemovalError::HasHistory),
+            ) => error(StatusCode::CONFLICT, &reason.to_string()),
+            None => retry("Node removal is temporarily unavailable"),
+        },
     }
 }
 

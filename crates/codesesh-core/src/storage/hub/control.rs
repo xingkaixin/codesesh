@@ -1,5 +1,5 @@
 use super::*;
-use crate::sync::WorkerAuthRejection;
+use crate::sync::{NodeRemovalError, WorkerAuthRejection};
 
 use std::time::{Duration, Instant};
 
@@ -403,6 +403,48 @@ impl Cache {
             "Unknown node"
         );
         super::tasks::end_active_rescans(&self.connection, node, RescanStatus::Cancelled)?;
+        Ok(())
+    }
+
+    pub fn remove_worker(&mut self, node: &str) -> Result<()> {
+        if node == crate::model::LOCAL_SOURCE_NODE_ID {
+            return Err(NodeRemovalError::LocalSource.into());
+        }
+        let tx = self.connection.transaction()?;
+        let Some(revoked) = tx
+            .query_row("SELECT revoked FROM hub_nodes WHERE id=?", [node], |r| {
+                r.get::<_, bool>(0)
+            })
+            .optional()?
+        else {
+            return Err(NodeRemovalError::NotFound.into());
+        };
+        if !revoked {
+            return Err(NodeRemovalError::NotRevoked.into());
+        }
+        let has_history: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE source_node_id=?) OR EXISTS(SELECT 1 FROM hub_orphans WHERE node_id=?)",
+            params![node, node],
+            |r| r.get(0),
+        )?;
+        if has_history {
+            return Err(NodeRemovalError::HasHistory.into());
+        }
+        tx.execute(
+            "DELETE FROM hub_pairing WHERE token_hash IN (SELECT token_hash FROM hub_replacements WHERE node_id=?)",
+            [node],
+        )?;
+        tx.execute("DELETE FROM hub_replacements WHERE node_id=?", [node])?;
+        tx.execute("DELETE FROM hub_pairing_results WHERE node_id=?", [node])?;
+        tx.execute("DELETE FROM hub_node_health WHERE node_id=?", [node])?;
+        tx.execute("DELETE FROM hub_ignored_sources WHERE node_id=?", [node])?;
+        tx.execute("DELETE FROM hub_rescans WHERE node_id=?", [node])?;
+        tx.execute("DELETE FROM hub_chunks WHERE node_id=?", [node])?;
+        tx.execute("DELETE FROM hub_message_bases WHERE node_id=?", [node])?;
+        tx.execute("DELETE FROM hub_nodes WHERE id=?", [node])?;
+        tx.execute("DELETE FROM hub_control.nodes WHERE id=?", [node])?;
+        tx.commit()?;
+        self.worker_leases.remove(node);
         Ok(())
     }
 

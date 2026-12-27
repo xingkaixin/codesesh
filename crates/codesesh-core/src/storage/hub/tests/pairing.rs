@@ -491,3 +491,113 @@ fn adopt_local_history_and_resume_local_worker_preserve_source_fingerprints() {
     );
     assert!(!resumed.empty_sources.contains("/path/empty.jsonl"));
 }
+
+#[test]
+fn remove_worker_only_deletes_revoked_empty_remote_nodes() {
+    use crate::sync::NodeRemovalError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut cache = Cache::open(None).unwrap();
+    cache.initialize_hub("hub-fixture").unwrap();
+    cache.configure_local_worker("local-key").unwrap();
+
+    assert_eq!(
+        cache
+            .remove_worker("missing")
+            .unwrap_err()
+            .downcast_ref::<NodeRemovalError>(),
+        Some(&NodeRemovalError::NotFound)
+    );
+
+    // Local source can never be removed even when revoked and empty.
+    let local_stream = uuid::Uuid::new_v4().to_string();
+    let local_token = cache.create_pairing_token().unwrap();
+    let local_proof =
+        crate::sync::local_worker_proof("local-key", "hub-fixture", &local_token, &local_stream);
+    cache
+        .pair_worker_with_origin(
+            &local_token,
+            "Local",
+            "1.1.1",
+            &local_stream,
+            Some(("hub-fixture", &local_proof)),
+        )
+        .unwrap();
+    cache.revoke_worker("local").unwrap();
+    assert_eq!(
+        cache
+            .remove_worker("local")
+            .unwrap_err()
+            .downcast_ref::<NodeRemovalError>(),
+        Some(&NodeRemovalError::LocalSource)
+    );
+
+    // A revoked node with archived sessions cannot be removed.
+    let token_with_history = cache.create_pairing_token().unwrap();
+    let with_history = cache
+        .pair_worker(
+            &token_with_history,
+            "WithHistory",
+            "1.1.1",
+            &uuid::Uuid::new_v4().to_string(),
+        )
+        .unwrap();
+    let mut session = crate::storage::tests::source(dir.path(), "archived-1");
+    session.head.reference.source_node_id = with_history.node_id.clone();
+    session.detail.head.reference.source_node_id = with_history.node_id.clone();
+    cache.publish(std::slice::from_mut(&mut session)).unwrap();
+    cache.revoke_worker(&with_history.node_id).unwrap();
+    assert_eq!(
+        cache
+            .remove_worker(&with_history.node_id)
+            .unwrap_err()
+            .downcast_ref::<NodeRemovalError>(),
+        Some(&NodeRemovalError::HasHistory)
+    );
+
+    // An active empty node must be revoked first, then can be removed cleanly.
+    let token_empty = cache.create_pairing_token().unwrap();
+    let empty = cache
+        .pair_worker(
+            &token_empty,
+            "Empty",
+            "1.1.1",
+            &uuid::Uuid::new_v4().to_string(),
+        )
+        .unwrap();
+    cache
+        .request_rescan(std::slice::from_ref(&empty.node_id), &[], "manual")
+        .unwrap();
+    cache
+        .set_source_ignored(&empty.node_id, "codex", true)
+        .unwrap();
+    assert_eq!(
+        cache
+            .remove_worker(&empty.node_id)
+            .unwrap_err()
+            .downcast_ref::<NodeRemovalError>(),
+        Some(&NodeRemovalError::NotRevoked)
+    );
+
+    cache.revoke_worker(&empty.node_id).unwrap();
+    cache.remove_worker(&empty.node_id).unwrap();
+
+    // Removed node stays gone after hub re-initialization (deleted from hub_control.nodes too).
+    cache.initialize_hub("hub-fixture").unwrap();
+    assert!(!cache.nodes().unwrap().iter().any(|n| n.id == empty.node_id));
+    assert!(
+        !cache
+            .rescan_tasks()
+            .unwrap()
+            .iter()
+            .any(|t| t.node_id == empty.node_id)
+    );
+    assert!(cache.pairing_status(&token_empty).unwrap().is_none());
+    assert!(
+        cache
+            .nodes()
+            .unwrap()
+            .iter()
+            .any(|n| n.id == with_history.node_id)
+    );
+}

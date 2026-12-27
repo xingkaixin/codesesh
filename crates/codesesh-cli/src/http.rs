@@ -319,6 +319,7 @@ pub fn router(state: Arc<State>) -> Router {
         )
         .route("/api/nodes/pairing-token", post(sync::pairing_token))
         .route("/api/nodes/pairing-status", post(sync::pairing_status))
+        .route("/api/nodes/{node}", delete(sync::remove))
         .route("/api/nodes/{node}/revoke", post(sync::revoke))
         .route(
             "/api/nodes/{node}/replacement-token",

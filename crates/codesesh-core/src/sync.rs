@@ -65,6 +65,27 @@ impl std::fmt::Display for WorkerAuthRejection {
 
 impl std::error::Error for WorkerAuthRejection {}
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum NodeRemovalError {
+    NotFound,
+    LocalSource,
+    NotRevoked,
+    HasHistory,
+}
+
+impl std::fmt::Display for NodeRemovalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotFound => "Unknown node",
+            Self::LocalSource => "The local source cannot be removed",
+            Self::NotRevoked => "Revoke this node before removing it",
+            Self::HasHistory => "Nodes with saved history cannot be removed",
+        })
+    }
+}
+
+impl std::error::Error for NodeRemovalError {}
+
 fn local_worker_mac(
     key: &str,
     hub_id: &str,
