@@ -1,7 +1,7 @@
 mod control;
 mod native;
 
-pub use control::{finished, paired, report, shutdown_requested, stopping};
+pub use control::{finished, report, shutdown_requested, stopping};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -427,6 +427,9 @@ async fn start_or_stop(
     if matches!(action, Action::Stop | Action::Restart) {
         stop_service(home, role).await?;
         if action == Action::Stop {
+            if role == ServiceRole::Worker {
+                remove_file_if_exists(&path(home, role, "pairing"))?;
+            }
             println!("{}: stopped", role.name());
             return Ok(());
         }
@@ -452,10 +455,34 @@ async fn stop_service(home: &Path, role: ServiceRole) -> Result<()> {
     native::stop(home, role).await?;
     let _stopped = crate::node_identity::lock(home, role.lock_name())
         .context("Service process is still running; stop was not confirmed")?;
-    match std::fs::remove_file(path(home, role, "enabled")) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+    remove_file_if_exists(&path(home, role, "enabled"))?;
+    Ok(())
+}
+
+fn remove_file_if_exists(file: &Path) -> Result<()> {
+    match std::fs::remove_file(file) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn clear_pairing(home: &Path) {
+    let _ = std::fs::remove_file(path(home, ServiceRole::Worker, "pairing"));
+}
+
+fn sync_pairing_file(
+    home: &Path,
+    role: ServiceRole,
+    action: Action,
+    pairing: Option<&str>,
+) -> Result<()> {
+    let file = path(home, role, "pairing");
+    if let Some(token) = pairing {
+        write_private(&file, token.as_bytes())?;
+    } else if role == ServiceRole::Worker && action != Action::Restart {
+        // Drop any unconsumed token from an earlier failed start so a tokenless start never silently re-pairs.
+        remove_file_if_exists(&file)?;
     }
     Ok(())
 }
@@ -473,9 +500,7 @@ async fn start_service(
         &path(home, role, "json"),
         &serde_json::to_vec_pretty(&config)?,
     )?;
-    if let Some(token) = pairing {
-        write_private(&path(home, role, "pairing"), token.as_bytes())?;
-    }
+    sync_pairing_file(home, role, action, pairing.as_deref())?;
     if role == ServiceRole::Hub && !args.no_open {
         write_private(&path(home, role, "open"), b"open")?;
     }
@@ -489,11 +514,7 @@ async fn start_service(
         options.mode(0o600);
     }
     options.open(&log)?;
-    match std::fs::remove_file(path(home, role, "last.json")) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
+    remove_file_if_exists(&path(home, role, "last.json"))?;
     drop(role_lock);
     native::start(home, role).await?;
     write_private(&path(home, role, "enabled"), b"enabled")?;
@@ -946,5 +967,39 @@ mod tests {
                 "application_log_dir": expected_app_logs,
             })
         );
+    }
+
+    #[test]
+    fn worker_pairing_token_is_cleared_on_tokenless_start_and_bind() {
+        let home = tempfile::tempdir().unwrap();
+        let file = path(home.path(), ServiceRole::Worker, "pairing");
+
+        sync_pairing_file(
+            home.path(),
+            ServiceRole::Worker,
+            Action::Start,
+            Some("tok1"),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "tok1");
+
+        // Restarting an unpaired service keeps its pending token until pairing succeeds.
+        sync_pairing_file(home.path(), ServiceRole::Worker, Action::Restart, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "tok1");
+
+        // Starting without a token clears stale tokens left by an earlier failed start.
+        sync_pairing_file(home.path(), ServiceRole::Worker, Action::Start, None).unwrap();
+        assert!(!file.exists());
+
+        // Foreground pairing also clears any leftover background pairing token file.
+        sync_pairing_file(
+            home.path(),
+            ServiceRole::Worker,
+            Action::Start,
+            Some("tok2"),
+        )
+        .unwrap();
+        clear_pairing(home.path());
+        assert!(!file.exists());
     }
 }
