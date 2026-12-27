@@ -165,6 +165,7 @@ export const messages = {
   "Confirm rescan": ["确认重新采集", "再収集を確認"],
   "Rescan requested.": ["已下发重采集任务。", "再収集をリクエストしました。"],
   "Node updated.": ["节点已更新。", "ノードを更新しました。"],
+  "Node removed.": ["节点已移除。", "ノードを削除しました。"],
   "Node status unavailable": ["暂时无法获取节点状态", "ノードの状態を取得できません"],
   "{0}/{1} online": ["{0}/{1} 在线", "{0}/{1} オンライン"],
   "Uploading · {0} batches": ["上传中 · {0} 批", "アップロード中 · {0} バッチ"],
@@ -251,6 +252,8 @@ export const messages = {
   "Not connected yet": ["尚未连接", "未接続"],
   "Browse sessions": ["浏览会话", "セッションを表示"],
   "Revoke access": ["撤销接入", "アクセスを取り消す"],
+  "Remove node": ["移除节点", "ノードを削除"],
+  Revoked: ["已撤销", "取り消し済み"],
   "Stop this node from uploading? Saved history will remain.": [
     "停止此节点上传？已保存的历史会保留。",
     "このノードのアップロードを停止しますか？保存済みの履歴は残ります。",

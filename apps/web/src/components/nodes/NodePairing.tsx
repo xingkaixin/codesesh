@@ -102,7 +102,7 @@ export function NodePairing({
           }}
         >
           <option value="local">{t("This machine")}</option>
-          <option value="lan">{t("Local network")}</option>
+          <option value="lan">{t("Local / private network (LAN, Tailscale)")}</option>
           <option value="public">{t("Public network")}</option>
         </NativeSelect>
       </label>
@@ -121,9 +121,9 @@ export function NodePairing({
             ? t("Loopback addresses work only on the Hub machine.")
             : scope === "lan"
               ? `${t(
-                  "Use a LAN IP or hostname. HTTP is unencrypted; use it only on a trusted network. Worker verifies the resolved addresses.",
+                  "Use a LAN or Tailscale IP or hostname (with port). Worker verifies that resolved addresses stay on a private or Tailscale network.",
                 )} ${t(
-                  "Hub must listen on a LAN interface with --remote-access. Allow its port through the firewall.",
+                  "Hub must run with --remote-access and listen on a reachable address. Allow its port through the firewall.",
                 )}`
               : t("Public connections require HTTPS with a trusted certificate.")}
         </span>

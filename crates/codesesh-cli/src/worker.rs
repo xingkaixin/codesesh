@@ -302,7 +302,7 @@ pub async fn run(
             grant
         }
     };
-    crate::service::paired();
+    crate::service::clear_pairing(&environment.home);
     if grant.node_id == codesesh_core::model::LOCAL_SOURCE_NODE_ID {
         let root = codesesh_core::app_paths::root(&environment.home);
         let identity = std::fs::read_to_string(root.join("hub-identity"))

@@ -117,6 +117,19 @@ export function nodeNeedsAttention(node: SourceNode) {
   return !node.revoked && (Boolean(node.error) || missingSources(node).length > 0);
 }
 
+export function nodeSessionCount(node: SourceNode) {
+  return Object.values(node.agents).reduce((total, entry) => total + entry.sessions, 0);
+}
+
+export function canRemoveNode(node: SourceNode) {
+  return (
+    node.revoked &&
+    node.id !== "local" &&
+    node.incompleteSessions === 0 &&
+    nodeSessionCount(node) === 0
+  );
+}
+
 export type HubNodesHealth = "healthy" | "degraded" | "offline" | "error" | "loading";
 
 export interface HubNodesSummary {

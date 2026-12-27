@@ -18,10 +18,19 @@ const messages = {
       "このソースを引き継ぐマシンでのみペアリングコマンドを実行してください。新しいトークンは、このノードの以前の置き換えトークンを無効にします。",
     ],
   "Create replacement token": ["生成替换令牌", "置き換えトークンを発行"],
+  "Remove {0}?": ["移除 {0}？", "{0} を削除しますか？"],
+  "Remove this revoked node from Source nodes. It has no saved history on this Hub.": [
+    "从来源节点中移除此已撤销节点。该节点在当前 Hub 上没有已保存的历史。",
+    "取り消し済みのこのノードを接続ノードから削除します。この Hub に保存された履歴はありません。",
+  ],
+  "Confirm remove": ["确认移除", "削除を確定"],
 
   Connection: ["连接方式", "接続方法"],
   "This machine": ["本机", "このマシン"],
-  "Local network": ["局域网", "ローカルネットワーク"],
+  "Local / private network (LAN, Tailscale)": [
+    "局域网 / 私网（含 Tailscale）",
+    "LAN / プライベートネットワーク（Tailscale 含む）",
+  ],
   "Public network": ["公网", "パブリックネットワーク"],
   "Hub address reachable from the Worker": [
     "Worker 可访问的 Hub 地址",
@@ -31,19 +40,20 @@ const messages = {
     "回环地址仅适用于 Hub 所在机器。",
     "ループバックアドレスは Hub と同じマシンでのみ利用できます。",
   ],
-  "Use a LAN IP or hostname. HTTP is unencrypted; use it only on a trusted network. Worker verifies the resolved addresses.":
+  "Use a LAN or Tailscale IP or hostname (with port). Worker verifies that resolved addresses stay on a private or Tailscale network.":
     [
-      "使用内网 IP 或域名。HTTP 未加密，请仅在可信局域网使用；Worker 会验证域名解析地址。",
-      "LAN の IP またはホスト名を使ってください。HTTP は暗号化されません。信頼できるネットワークでのみ利用してください。Worker は名前解決後のアドレスを検証します。",
+      "使用局域网或 Tailscale 的 IP / 域名（含端口）。Worker 会校验解析结果仅落在私网或 Tailscale 地址段。",
+      "LAN または Tailscale の IP・ホスト名（ポート含む）を入力してください。Worker は名前解決後のアドレスがプライベート範囲または Tailscale 範囲であることを検証します。",
     ],
   "Public connections require HTTPS with a trusted certificate.": [
     "公网连接需要 HTTPS 和受信任的证书。",
     "パブリック接続には信頼できる証明書を使った HTTPS が必要です。",
   ],
-  "Hub must listen on a LAN interface with --remote-access. Allow its port through the firewall.": [
-    "Hub 需监听局域网接口并启用 --remote-access，同时允许该端口通过防火墙。",
-    "Hub を LAN インターフェースで起動し、--remote-access を指定してください。ファイアウォールでポートを許可してください。",
-  ],
+  "Hub must run with --remote-access and listen on a reachable address. Allow its port through the firewall.":
+    [
+      "Hub 需启用 --remote-access 并监听对应地址，同时允许该端口通过防火墙。",
+      "Hub は --remote-access を指定して到達可能なアドレスで待受し、ファイアウォールでポートを許可してください。",
+    ],
   "Run mode": ["运行方式", "実行方法"],
   "Foreground \u2014 try the connection": ["前台运行：验证连接", "フォアグラウンド：接続を確認"],
   "Background service \u2014 keep collecting": [

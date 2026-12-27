@@ -18,7 +18,6 @@ struct Control {
     descriptor: Descriptor,
     report: Arc<Mutex<Report>>,
     last_path: PathBuf,
-    pairing_path: PathBuf,
     stop: watch::Sender<bool>,
 }
 static CONTROL: OnceLock<Control> = OnceLock::new();
@@ -33,7 +32,6 @@ pub(super) async fn start(home: &Path, role: ServiceRole) -> Result<()> {
     let control = Control {
         descriptor: descriptor.clone(),
         last_path: path(home, role, "last.json"),
-        pairing_path: path(home, role, "pairing"),
         report: Arc::new(Mutex::new(Report {
             pid: std::process::id(),
             phase: Phase::Starting,
@@ -134,11 +132,5 @@ pub fn finished(error: Option<&anyhow::Error>) {
         && let Ok(bytes) = serde_json::to_vec(&*report)
     {
         let _ = write_private(&control.last_path, &bytes);
-    }
-}
-
-pub fn paired() {
-    if let Some(control) = CONTROL.get() {
-        let _ = std::fs::remove_file(&control.pairing_path);
     }
 }

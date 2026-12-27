@@ -2832,3 +2832,71 @@ async fn state_store_read_fallbacks_when_unavailable_or_poisoned() {
 
     runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn delete_node_removes_only_revoked_empty_nodes() {
+    let (app, runtime, _dir) = app_mode(true).await;
+    let admin = [
+        ("authorization", "Bearer secret"),
+        ("content-type", "application/json"),
+    ];
+    let (status, token) =
+        request(&app, Method::POST, "/api/nodes/pairing-token", &admin, "{}").await;
+    assert_eq!(status, StatusCode::OK);
+    let hello = json!({"version":env!("CARGO_PKG_VERSION"),"protocolVersion":1,"payloadVersion":1,"streamId":uuid::Uuid::new_v4().to_string(),"queue":{"batches":0,"bytes":0,"oldestAt":null}});
+    let pair = json!({"token":token["token"],"name":"Ghost","hello":hello});
+    let (status, grant) = request(
+        &app,
+        Method::POST,
+        "/api/worker/pair",
+        &[("content-type", "application/json")],
+        &pair.to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let node_id = grant["nodeId"].as_str().unwrap();
+    let delete_path = format!("/api/nodes/{node_id}");
+
+    // Requires admin authentication.
+    assert_eq!(
+        request(&app, Method::DELETE, &delete_path, &[], "").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Active node cannot be removed before revocation.
+    assert_eq!(
+        request(&app, Method::DELETE, &delete_path, &[admin[0]], "")
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+
+    // Revoke then remove succeeds.
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            &format!("/api/nodes/{node_id}/revoke"),
+            &admin,
+            "{}"
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (status, body) = request(&app, Method::DELETE, &delete_path, &[admin[0]], "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["removed"], true);
+
+    // Already removed returns 404 and no longer appears in /api/nodes.
+    assert_eq!(
+        request(&app, Method::DELETE, &delete_path, &[admin[0]], "")
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, nodes) = request(&app, Method::GET, "/api/nodes", &[admin[0]], "").await;
+    assert!(nodes["nodes"].as_array().unwrap().is_empty());
+
+    runtime.shutdown().await.unwrap();
+}

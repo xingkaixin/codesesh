@@ -149,7 +149,7 @@ Worker 产品版本必须在 Hub 声明的最低版本与 Hub 当前版本之间
 
 节点改名不改变身份。Hub 地址改变时，使用新 `--hub` 地址启动 Worker；Worker 使用原凭据验证仍是同一个 Hub，验证成功后保存新地址。
 
-撤销节点只拒绝后续接入，保留已归档历史，同时使之前生成的替换令牌失效。
+撤销节点只拒绝后续接入，保留已归档历史，同时使之前生成的替换令牌失效。已撤销且无任何归档会话的非本机空节点可以移除。
 
 更换机器或恢复丢失的 Worker 凭据时，在原节点选择“替换 Worker”，确认后生成绑定该来源的一次性令牌，再在替代 Worker 上执行配对命令。令牌有效期 10 分钟；重新生成会使该节点前一个替换令牌失效。生成令牌不会中断旧 Worker，替代 Worker 配对成功后才轮换凭据、释放旧实例租约，并安排重采集。旧凭据及仍在排队的旧请求不能继续写入。原来源 ID、节点名称、归档和 Hub 上的收藏、标题、分组保持不变。已撤销节点也可通过新的替换令牌恢复访问。本机 `local` 来源仍要求此 Hub 数据目录中的安装证明，不能交给其他机器冒认。
 
@@ -183,6 +183,6 @@ Worker 产品版本必须在 Hub 声明的最低版本与 Hub 当前版本之间
 
 ## 当前实现的接口与边界
 
-Worker 入口为 `POST /api/worker/pair`、`hello`、`upload`、`recover`。管理入口为 `/api/nodes`、`/api/nodes/pairing-token`、`/api/nodes/rescan`、`/api/nodes/{node}/name`、`/api/nodes/{node}/revoke`。Worker 与浏览器使用不同授权边界。
+Worker 入口为 `POST /api/worker/pair`、`hello`、`upload`、`recover`。管理入口为 `/api/nodes`、`/api/nodes/pairing-token`、`/api/nodes/rescan`、`/api/nodes/{node}/name`、`/api/nodes/{node}/revoke`、`DELETE /api/nodes/{node}`。Worker 与浏览器使用不同授权边界。
 
 系统级常驻服务、开机自启动、通用消息中间件、多 Hub、副本选举、附件传输、远程 shell、自动删除旧归档均不在第一版范围内。
