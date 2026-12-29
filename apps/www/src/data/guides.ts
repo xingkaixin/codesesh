@@ -53,18 +53,18 @@ export const guides: Guide[] = [
     slug: "session-history",
     category: "start",
     published: "2026-10-03",
-    updated: "2026-12-17",
+    updated: "2026-12-29",
     quickCommand: "npx codesesh --days 0",
     copy: {
       en: {
-        title: "AI Coding Agent Session History: Paths & Unified Search",
+        title: "Compare AI Coding Agent Session History Paths",
         description:
-          "Compare where Claude Code, Codex, Cursor, OpenCode, and Gemini CLI store local session history, and search across all tools with CodeSesh.",
+          "Compare default local storage paths and environment overrides across 21 AI coding agents, and search past sessions across tools in one Web UI.",
         faq: [
           {
             question: "How do I find a past conversation when I forgot which agent I used?",
             answer:
-              "Run npx codesesh --days 0 to index supported local agents into one searchable Web UI. You can search prompts, tool output, and touched file paths across all repositories and tools, or open a dedicated guide for Claude Code, Codex, Cursor, OpenCode, or Gemini CLI.",
+              "Run npx codesesh --days 0 to index supported local agents into one searchable Web UI. You can search prompts, tool output, and touched file paths across all repositories and tools, or open a dedicated guide for each tool.",
           },
           {
             question: "Why does npx codesesh only show recent conversations at first?",
@@ -79,9 +79,9 @@ export const guides: Guide[] = [
         ],
       },
       zh: {
-        title: "AI 编码 Agent 历史会话路径对比与跨工具搜索",
+        title: "AI 编码 Agent 本地历史路径总表与跨工具搜索",
         description:
-          "对比常见 AI 编码工具的本地历史路径与原生恢复方式，解决忘记所用工具或跨仓库查找旧对话的问题，并用 CodeSesh 统一检索回放。",
+          "汇总 21 种本地 AI 编码 Agent 的默认历史路径与环境变量覆盖，解决忘记所用工具或跨仓库查找旧对话的问题，并用 CodeSesh 统一检索。",
         faq: [
           {
             question: "不记得某次改动用的是哪个 AI 编码工具，怎么找回对话？",
@@ -101,9 +101,9 @@ export const guides: Guide[] = [
         ],
       },
       ja: {
-        title: "AI コーディングエージェント履歴の保存場所比較と横断検索",
+        title: "AI コーディング履歴の保存先比較表と横断検索",
         description:
-          "主要 AI コーディングツールのローカル保存先と標準再開コマンドを比較し、ツールをまたいで過去の会話を CodeSesh で検索・再生する方法を整理します。",
+          "21 種のローカル AI コーディングエージェントの既定保存先と環境変数を一覧比較し、ツールをまたいで過去の会話を CodeSesh で横断検索する方法を整理します。",
         faq: [
           {
             question:
@@ -897,23 +897,89 @@ export const guides: Guide[] = [
     slug: "usage-and-costs",
     category: "understand",
     published: "2026-10-03",
-    updated: "2026-11-27",
-    quickCommand: "npx codesesh --days 0",
+    updated: "2026-12-29",
+    quickCommand: "npx codesesh usage daily --breakdown",
     copy: {
       en: {
-        title: "Track AI coding token usage and costs locally",
+        title: "AI Coding Token Usage & Cost Tracking Dashboard",
         description:
-          "Review Claude Code, Codex, and multi-agent token usage by project, model, and date in CodeSesh. Understand recorded versus estimated cost, cache tokens, and provider bill differences.",
+          "Track AI coding token usage and costs across Claude Code, Codex, OpenCode, and 18 other agents via CLI reports or a local Web UI dashboard.",
+        faq: [
+          {
+            question: "How can I check daily or monthly AI coding token spend from the terminal?",
+            answer:
+              "Run codesesh usage daily --breakdown (or weekly, monthly, or session) to print token and cost tables directly in your terminal without starting the Web UI. Add --cwd ., --agent <name>, --days <n>, --timezone <IANA>, or --json for scripts and budget audits.",
+          },
+          {
+            question: "Which AI coding agents record actual cost vs. token-only usage?",
+            answer:
+              "OpenCode, Pi, Pi Roam, oh-my-pi, Grok, MiniMax Code, ZCode, and Cherry Studio write cost figures into local history, which CodeSesh shows as recorded cost. Claude Code, Codex, Cursor, Gemini CLI, Droid, Kimi, and Antigravity record token counts without billed USD totals, so CodeSesh calculates estimated cost from model unit prices.",
+          },
+          {
+            question: "How do I estimate monthly spend or compare costs across projects and machines?",
+            answer:
+              "Run npx codesesh --days 0 to inspect project, agent, and model breakdowns in the local Web UI, or run codesesh usage monthly --breakdown in the terminal. Across multiple computers, pair Workers with a self-hosted CodeSesh Hub to roll up usage by machine and repository.",
+          },
+          {
+            question: "Why do local cost estimates differ from provider invoices or flat-rate plans?",
+            answer:
+              "Flat-rate plans such as Claude Pro/Max or ChatGPT/Codex subscriptions do not bill per token, so CodeSesh displays API-equivalent estimates for comparing relative workload. Even on API billing, credits, discounts, missing local logs, or unrecognized custom model aliases can create differences from the final invoice.",
+          },
+        ],
       },
       zh: {
-        title: "查看 AI 编码的 Token 用量和成本",
+        title: "AI 编码 Token 用量与成本看板：终端报表与多工具核算",
         description:
-          "用 CodeSesh 按项目、模型和时间查看 Claude Code、Codex 等工具的 Token 用量，区分记录成本与估算成本，理解缓存 Token，以及统计与服务商账单的差异。",
+          "用终端 codesesh usage 报表或本地 Web 看板按项目、模型和日期统计 21 种 AI 编码工具的 Token 与成本，清晰区分记录成本与估算成本。",
+        faq: [
+          {
+            question: "怎么在终端直接查看每日或每月的 AI 编码 Token 与费用？",
+            answer:
+              "运行 codesesh usage daily --breakdown（也支持 weekly、monthly、session），无需启动 Web 服务即可在终端输出 Token 和成本表；可配合 --cwd .、--agent、--days、--timezone 与 --json 做按项目或自动化核算。",
+          },
+          {
+            question: "哪些 AI 编码工具会原生记录费用，哪些只能按 Token 估算？",
+            answer:
+              "OpenCode、Pi、Pi Roam、oh-my-pi、Grok、MiniMax Code、ZCode 与 Cherry Studio 会在本地记录原生费用，CodeSesh 标注为记录成本；Claude Code、Codex、Cursor、Gemini CLI、Droid、Kimi 与 Antigravity 只记录 Token 用量，CodeSesh 会按模型单价展示估算成本。",
+          },
+          {
+            question: "如何按项目或跨多台电脑核算月度 AI 编码消耗？",
+            answer:
+              "单机运行 npx codesesh --days 0 可在 Web Dashboard 按仓库、模型和 Agent 对比消耗，或用 codesesh usage monthly --breakdown 输出月度汇总；多机协作可部署自托管 Hub 与 Worker，按来源机器和项目统一统计。",
+          },
+          {
+            question: "为什么本地统计的费用和官方账单或定额订阅不一致？",
+            answer:
+              "Claude Pro/Max、ChatGPT 等定额订阅不是按 Token 扣费，CodeSesh 展示的是等价 API 估算成本，用来对比不同项目与模型的相对消耗；即使走 API 计费，账单中的赠金、折扣、本地已清理日志或未匹配模型别名也会造成口径差异。",
+          },
+        ],
       },
       ja: {
-        title: "AI コーディングのトークン消費量とコストを確認する",
+        title: "AI コーディングのトークン使用量・コスト集計ガイド",
         description:
-          "Claude Code や Codex のトークン消費量と費用をプロジェクト・モデル・期間別にローカルで可視化。記録された費用と推定額、キャッシュトークン、請求書との差を説明します。",
+          "codesesh usage のターミナル集計やローカル Web ダッシュボードで、21 種の AI コーディングツールのトークン数・記録費用・推定コストを可視化します。",
+        faq: [
+          {
+            question: "ターミナルから日次・月次の AI トークン消費量と費用を確認できますか？",
+            answer:
+              "はい。codesesh usage daily --breakdown（weekly / monthly / session も指定可）を実行すると、Web サーバーを起動せずに集計表を出力できます。--cwd .、--agent、--days、--timezone、--json も併用可能です。",
+          },
+          {
+            question: "費用をそのまま記録するツールとトークンから推定するツールの違いは？",
+            answer:
+              "OpenCode、Pi、Pi Roam、oh-my-pi、Grok、MiniMax Code、ZCode、Cherry Studio はローカル履歴に費用を記録するため「記録済みコスト」として表示されます。Claude Code、Codex、Cursor、Gemini CLI、Droid、Kimi、Antigravity はトークン数のみ記録するため、モデル単価から推定コストを計算します。",
+          },
+          {
+            question: "プロジェクト別や複数端末の月次コストをまとめて比較するには？",
+            answer:
+              "ローカルでは npx codesesh --days 0 で Web ダッシュボードを開くか codesesh usage monthly --breakdown を使います。複数マシンをまとめる場合は自己ホストの Hub と Worker をペアリングして端末・リポジトリ別に集計できます。",
+          },
+          {
+            question: "ローカルの推定コストが請求書や定額プランと一致しない理由は？",
+            answer:
+              "Claude Pro / Max などの定額プランでは実際の請求額ではなく API 換算の相対比較値が表示されます。API 課金でも、クレジット・割引・自動削除されたローカル履歴・未一致のカスタムモデル名などにより請求書と差が出る場合があります。",
+          },
+        ],
       },
     },
   },
