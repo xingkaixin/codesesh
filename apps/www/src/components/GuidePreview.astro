@@ -4,7 +4,15 @@ import AgentIcon from "./AgentIcon.astro";
 import Icon from "./Icon.astro";
 
 export type AgentPreviewKey =
-  "claude-code" | "codex" | "cursor" | "opencode" | "gemini-cli";
+  | "claude-code"
+  | "codex"
+  | "cursor"
+  | "opencode"
+  | "gemini-cli"
+  | "antigravity"
+  | "pi"
+  | "droid"
+  | "kimi";
 
 interface Props {
   locale: Locale;
@@ -129,6 +137,89 @@ const specs: Record<AgentPreviewKey, PreviewSpec> = {
     tokens: "2.1M tokens",
     cost: "$0.98",
     resumeCommand: "gemini --resume 9b2e1d",
+  },
+  antigravity: {
+    agentName: "Antigravity CLI",
+    sourcePath: "~/.gemini/antigravity-cli/conversations/",
+    project: "core-service",
+    title: {
+      en: "Trace SQLite WAL contention under worker sync",
+      zh: "排查 Worker 同步时的 SQLite WAL 竞争",
+      ja: "Worker 同期時の SQLite WAL 競合を調査",
+    },
+    meta: {
+      en: "28 messages · 2 subagents · gemini-2.5-pro",
+      zh: "28 条消息 · 2 个子 Agent · gemini-2.5-pro",
+      ja: "28 件のメッセージ · サブ 2 · gemini-2.5-pro",
+    },
+    toolName: "bash",
+    toolTarget: "cargo test storage::wal",
+    toolResult: "19 passed",
+    tokens: "3.4M tokens",
+    cost: "$1.82",
+  },
+  pi: {
+    agentName: "Pi",
+    sourcePath: "~/.pi/agent/sessions/",
+    project: "cli-tools",
+    title: {
+      en: "Stream JSONL parser benchmarks & subagent trees",
+      zh: "优化 JSONL 流式解析性能与子会话树",
+      ja: "JSONL ストリーミング解析とサブセッション木を改善",
+    },
+    meta: {
+      en: "24 messages · 1 subagent · recorded cost",
+      zh: "24 条消息 · 1 个子会话 · 原生记录成本",
+      ja: "24 件のメッセージ · サブ 1 · 記録済みコスト",
+    },
+    toolName: "edit",
+    toolTarget: "src/parser/jsonl.rs",
+    toolResult: "+31 −14",
+    tokens: "2.6M tokens",
+    cost: "$1.45",
+    resumeCommand: "pi --session ses_8f2a1c",
+  },
+  droid: {
+    agentName: "Droid",
+    sourcePath: "~/.factory/sessions/",
+    project: "backend-api",
+    title: {
+      en: "Add retry backoff for webhook delivery jobs",
+      zh: "为 Webhook 投递任务补充指数退避重试",
+      ja: "Webhook 配信ジョブに指数バックオフを追加",
+    },
+    meta: {
+      en: "21 messages · 1 subagent · session usage",
+      zh: "21 条消息 · 1 个子会话 · 会话级用量",
+      ja: "21 件のメッセージ · サブ 1 · セッション集計",
+    },
+    toolName: "bash",
+    toolTarget: "pnpm test webhooks",
+    toolResult: "14 passed",
+    tokens: "1.9M tokens",
+    cost: "$1.12",
+    resumeCommand: "droid --resume drd_5c91e0",
+  },
+  kimi: {
+    agentName: "Kimi-Code",
+    sourcePath: "~/.kimi-code/sessions/",
+    project: "web-console",
+    title: {
+      en: "Fix keyboard focus trap inside search dialog",
+      zh: "修复搜索弹窗内的键盘焦点捕获问题",
+      ja: "検索ダイアログのフォーカス制御を修正",
+    },
+    meta: {
+      en: "17 messages · 4 tool calls · kimi-for-coding",
+      zh: "17 条消息 · 4 次工具调用 · kimi-for-coding",
+      ja: "17 件のメッセージ · 4 回のツール実行 · kimi-for-coding",
+    },
+    toolName: "edit",
+    toolTarget: "src/components/SearchModal.tsx",
+    toolResult: "+22 −8",
+    tokens: "1.5M tokens",
+    cost: "$0.74",
+    resumeCommand: "kimi -r 6d3b9a",
   },
 };
 

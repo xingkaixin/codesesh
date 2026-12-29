@@ -50,18 +50,18 @@ npx codesesh --cwd . --days 0
 
 ローカル履歴に残る統計フィールドはツールごとに異なります。CodeSesh は元データをそのまま表示し、記録費用がない（または 0 の）場合だけモデル単価で推定します。
 
-| Agent                                                  | トークン統計 | コスト区分 | 補足                                                               |
-| ------------------------------------------------------ | ------------ | ---------- | ------------------------------------------------------------------ |
-| [Claude Code](/ja/guides/claude-code-session-history/) | 完全         | 推定       | 入力・出力・5m/1h キャッシュ書込・読取、サブエージェント合算に対応 |
-| [Codex](/ja/guides/codex-session-history/)             | 完全         | 推定       | rollout JSONL のトークン・推論を集計（フォーク履歴の重複計上なし） |
-| [OpenCode](/ja/guides/opencode-session-history/)       | 完全         | 記録済み ✓ | `opencode.db`（V1/V2）の記録済み費用とトークン合計を読み取り       |
-| [Cursor](/ja/guides/cursor-session-history/)           | 一部         | 推定       | モデル名とトークン数が記録されたセッションで推定可能               |
-| [Gemini CLI](/ja/guides/gemini-cli-session-history/)   | 完全         | 推定       | `~/.gemini/tmp/` 配下の入力・出力・推論・キャッシュトークンを集計  |
-| Pi / Pi Roam / oh-my-pi                                | 完全         | 記録済み ✓ | ネイティブの記録費用とメッセージ単位のトークン数を保持             |
-| Grok / MiniMax Code / Cherry Studio                    | 完全         | 記録済み ✓ | 非ゼロの USD 費用を保持し、欠損・0 の場合はモデル単価で推定        |
-| Droid                                                  | 一部         | 推定       | セッション単位の合計をルートセッション最終活動日に計上             |
-| Kimi-Cli / Kimi-Code                                   | 一部 / 完全  | 推定       | サブエージェント使用量を含み、一致したモデル単価で推定             |
-| Antigravity Desktop / CLI                              | 完全         | 推定       | SQLite のリクエスト別トークンとキャッシュを集計（記録費用なし）    |
+| Agent                                                                | トークン統計 | コスト区分 | 補足                                                               |
+| -------------------------------------------------------------------- | ------------ | ---------- | ------------------------------------------------------------------ |
+| [Claude Code](/ja/guides/claude-code-session-history/)               | 完全         | 推定       | 入力・出力・5m/1h キャッシュ書込・読取、サブエージェント合算に対応 |
+| [Codex](/ja/guides/codex-session-history/)                           | 完全         | 推定       | rollout JSONL のトークン・推論を集計（フォーク履歴の重複計上なし） |
+| [OpenCode](/ja/guides/opencode-session-history/)                     | 完全         | 記録済み ✓ | `opencode.db`（V1/V2）の記録済み費用とトークン合計を読み取り       |
+| [Cursor](/ja/guides/cursor-session-history/)                         | 一部         | 推定       | モデル名とトークン数が記録されたセッションで推定可能               |
+| [Gemini CLI](/ja/guides/gemini-cli-session-history/)                 | 完全         | 推定       | `~/.gemini/tmp/` 配下の入力・出力・推論・キャッシュトークンを集計  |
+| [Pi](/ja/guides/pi-session-history/) / Pi Roam / oh-my-pi            | 完全         | 記録済み ✓ | ネイティブの記録費用とメッセージ単位のトークン数を保持             |
+| Grok / MiniMax Code / Cherry Studio                                  | 完全         | 記録済み ✓ | 非ゼロの USD 費用を保持し、欠損・0 の場合はモデル単価で推定        |
+| [Droid](/ja/guides/droid-session-history/)                           | 一部         | 推定       | セッション単位の合計をルートセッション最終活動日に計上             |
+| [Kimi-Cli / Kimi-Code](/ja/guides/kimi-session-history/)             | 一部 / 完全  | 推定       | サブエージェント使用量を含み、一致したモデル単価で推定             |
+| [Antigravity Desktop / CLI](/ja/guides/antigravity-session-history/) | 完全         | 推定       | SQLite のリクエスト別トークンとキャッシュを集計（記録費用なし）    |
 
 ## トークン区分と「記録費用 vs 推定額」の見方
 

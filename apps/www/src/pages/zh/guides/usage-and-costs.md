@@ -50,18 +50,18 @@ npx codesesh --cwd . --days 0
 
 不同 AI 编码工具写入本地日志的字段差异较大。CodeSesh 如实展示来源字段，仅在没有原生费用或费用为 0 时按模型单价补充估算：
 
-| Agent                                                  | Token 用量  | 成本口径  | 说明                                                     |
-| ------------------------------------------------------ | ----------- | --------- | -------------------------------------------------------- |
-| [Claude Code](/zh/guides/claude-code-session-history/) | 完整        | 估算      | 含输入、输出、5m/1h 缓存写入与读取；子 Agent 自动归并    |
-| [Codex](/zh/guides/codex-session-history/)             | 完整        | 估算      | 解析 rollout JSONL 与推理 Token；避免重复累计 fork 历史  |
-| [OpenCode](/zh/guides/opencode-session-history/)       | 完整        | 原生记录 ✓ | 直接读取 `opencode.db`（V1/V2）中的费用与 Token 汇总    |
-| [Cursor](/zh/guides/cursor-session-history/)           | 部分        | 估算      | 在包含模型名与 Token 计数的会话中可估算                  |
-| [Gemini CLI](/zh/guides/gemini-cli-session-history/)   | 完整        | 估算      | 读取 `~/.gemini/tmp/` 下的输入、输出、推理与缓存 Token   |
-| Pi / Pi Roam / oh-my-pi                                | 完整        | 原生记录 ✓ | 保留原生记录费用与逐消息 Token 统计                      |
-| Grok / MiniMax Code / Cherry Studio                    | 完整        | 原生记录 ✓ | 保留非零美元费用；缺失或为 0 时按模型单价估算            |
-| Droid                                                  | 部分        | 估算      | 按会话级记录汇总，计入根会话最后活跃日                   |
-| Kimi-Cli / Kimi-Code                                   | 部分 / 完整 | 估算      | 包含子 Agent 用量，按匹配模型单价估算                    |
-| Antigravity Desktop / CLI                              | 完整        | 估算      | 解析 SQLite 按请求 Token 与缓存字段，无原生费用记录      |
+| Agent                                                                | Token 用量  | 成本口径   | 说明                                                    |
+| -------------------------------------------------------------------- | ----------- | ---------- | ------------------------------------------------------- |
+| [Claude Code](/zh/guides/claude-code-session-history/)               | 完整        | 估算       | 含输入、输出、5m/1h 缓存写入与读取；子 Agent 自动归并   |
+| [Codex](/zh/guides/codex-session-history/)                           | 完整        | 估算       | 解析 rollout JSONL 与推理 Token；避免重复累计 fork 历史 |
+| [OpenCode](/zh/guides/opencode-session-history/)                     | 完整        | 原生记录 ✓ | 直接读取 `opencode.db`（V1/V2）中的费用与 Token 汇总    |
+| [Cursor](/zh/guides/cursor-session-history/)                         | 部分        | 估算       | 在包含模型名与 Token 计数的会话中可估算                 |
+| [Gemini CLI](/zh/guides/gemini-cli-session-history/)                 | 完整        | 估算       | 读取 `~/.gemini/tmp/` 下的输入、输出、推理与缓存 Token  |
+| [Pi](/zh/guides/pi-session-history/) / Pi Roam / oh-my-pi            | 完整        | 原生记录 ✓ | 保留原生记录费用与逐消息 Token 统计                     |
+| Grok / MiniMax Code / Cherry Studio                                  | 完整        | 原生记录 ✓ | 保留非零美元费用；缺失或为 0 时按模型单价估算           |
+| [Droid](/zh/guides/droid-session-history/)                           | 部分        | 估算       | 按会话级记录汇总，计入根会话最后活跃日                  |
+| [Kimi-Cli / Kimi-Code](/zh/guides/kimi-session-history/)             | 部分 / 完整 | 估算       | 包含子 Agent 用量，按匹配模型单价估算                   |
+| [Antigravity Desktop / CLI](/zh/guides/antigravity-session-history/) | 完整        | 估算       | 解析 SQLite 按请求 Token 与缓存字段，无原生费用记录     |
 
 ## 理解 Token 分类与“记录成本 vs 估算成本”
 

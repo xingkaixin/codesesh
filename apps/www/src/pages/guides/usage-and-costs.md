@@ -50,18 +50,18 @@ By default, `npx codesesh` opens with the last 7 local calendar days. Switch bet
 
 Different AI coding agents write different telemetry fields locally. CodeSesh reports what each source records and fills in model-price estimates only when recorded USD cost is absent or zero:
 
-| Agent                                               | Token usage | Recorded cost | Notes                                                                 |
-| --------------------------------------------------- | ----------- | ------------- | --------------------------------------------------------------------- |
-| [Claude Code](/guides/claude-code-session-history/) | Full        | Estimated     | Input, output, 5m/1h cache write, cache read; subagents rolled up     |
-| [Codex](/guides/codex-session-history/)             | Full        | Estimated     | Rollout JSONL tokens & reasoning; fork usage not double-counted       |
-| [OpenCode](/guides/opencode-session-history/)       | Full        | Recorded ✓    | Reads native cost & token totals from `opencode.db` (V1 & V2)         |
-| [Cursor](/guides/cursor-session-history/)           | Partial     | Estimated     | Available on sessions that include model and token counts             |
-| [Gemini CLI](/guides/gemini-cli-session-history/)   | Full        | Estimated     | Input, output, reasoning, and cached tokens under `~/.gemini/tmp/`    |
-| Pi / Pi Roam / oh-my-pi                             | Full        | Recorded ✓    | Native recorded costs plus per-message token totals                   |
-| Grok / MiniMax Code / Cherry Studio                 | Full        | Recorded ✓    | Preserves native USD cost; estimates when cost is missing or zero     |
-| Droid                                               | Partial     | Estimated     | Session-level totals attributed to the root session's last active day |
-| Kimi-Cli / Kimi-Code                                | Partial / Full | Estimated  | Subagent usage included; estimated from matched model rates           |
-| Antigravity Desktop / CLI                           | Full        | Estimated     | Per-request tokens & cache fields from SQLite; no recorded USD cost   |
+| Agent                                                             | Token usage    | Recorded cost | Notes                                                                 |
+| ----------------------------------------------------------------- | -------------- | ------------- | --------------------------------------------------------------------- |
+| [Claude Code](/guides/claude-code-session-history/)               | Full           | Estimated     | Input, output, 5m/1h cache write, cache read; subagents rolled up     |
+| [Codex](/guides/codex-session-history/)                           | Full           | Estimated     | Rollout JSONL tokens & reasoning; fork usage not double-counted       |
+| [OpenCode](/guides/opencode-session-history/)                     | Full           | Recorded ✓    | Reads native cost & token totals from `opencode.db` (V1 & V2)         |
+| [Cursor](/guides/cursor-session-history/)                         | Partial        | Estimated     | Available on sessions that include model and token counts             |
+| [Gemini CLI](/guides/gemini-cli-session-history/)                 | Full           | Estimated     | Input, output, reasoning, and cached tokens under `~/.gemini/tmp/`    |
+| [Pi](/guides/pi-session-history/) / Pi Roam / oh-my-pi            | Full           | Recorded ✓    | Native recorded costs plus per-message token totals                   |
+| Grok / MiniMax Code / Cherry Studio                               | Full           | Recorded ✓    | Preserves native USD cost; estimates when cost is missing or zero     |
+| [Droid](/guides/droid-session-history/)                           | Partial        | Estimated     | Session-level totals attributed to the root session's last active day |
+| [Kimi-Cli / Kimi-Code](/guides/kimi-session-history/)             | Partial / Full | Estimated     | Subagent usage included; estimated from matched model rates           |
+| [Antigravity Desktop / CLI](/guides/antigravity-session-history/) | Full           | Estimated     | Per-request tokens & cache fields from SQLite; no recorded USD cost   |
 
 ## Read token categories and recorded vs. estimated cost
 

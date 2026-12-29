@@ -13,23 +13,27 @@ slug: session-history
 - [Cursor チャット履歴ガイド](/ja/guides/cursor-session-history/)
 - [OpenCode セッション履歴ガイド](/ja/guides/opencode-session-history/)
 - [Gemini CLI 会話履歴ガイド](/ja/guides/gemini-cli-session-history/)
+- [Antigravity 会話履歴ガイド](/ja/guides/antigravity-session-history/)
+- [Pi セッション履歴ガイド](/ja/guides/pi-session-history/)
+- [Factory Droid セッション履歴ガイド](/ja/guides/droid-session-history/)
+- [Kimi CLI セッション履歴ガイド](/ja/guides/kimi-session-history/)
 
 ## エージェント別の標準保存場所一覧
 
 `~` は現在のユーザーのホームディレクトリです。CodeSesh は以下の場所を読み取り専用でスキャンします。
 
-| Agent                                                  | 標準の保存先                                                                                                               | 環境変数による上書き                                    | 標準の再開コマンド |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- | ------------------ |
-| [Claude Code](/ja/guides/claude-code-session-history/) | `~/.claude/projects/`                                                                                                      | `CLAUDE_CONFIG_DIR`                                     | `claude --resume`  |
-| [Codex](/ja/guides/codex-session-history/)             | `~/.codex/sessions/`                                                                                                       | `CODEX_HOME`                                            | `codex resume`     |
-| [Cursor](/ja/guides/cursor-session-history/)           | `~/Library/Application Support/Cursor/User`（macOS）、`~/.config/Cursor/User`（Linux）、`%APPDATA%\Cursor\User`（Windows） | `CURSOR_DATA_PATH`                                      | —                  |
-| [OpenCode](/ja/guides/opencode-session-history/)       | `~/.local/share/opencode/opencode.db`                                                                                      | `OPENCODE_DB` / `XDG_DATA_HOME`                         | `opencode -s`      |
-| [Gemini CLI](/ja/guides/gemini-cli-session-history/)   | `~/.gemini/tmp/`                                                                                                           | `GEMINI_CLI_HOME`                                       | `gemini --resume`  |
-| Droid                                                  | `~/.factory/sessions/`                                                                                                     | `FACTORY_HOME_OVERRIDE`                                 | `droid --resume`   |
-| Kimi-Cli / Kimi-Code                                   | `~/.kimi/sessions/` · `~/.kimi-code/sessions/`                                                                             | `KIMI_SHARE_DIR` / `KIMI_CODE_HOME`                     | `kimi -r`          |
-| Pi                                                     | `~/.pi/agent/sessions/`                                                                                                    | `PI_CODING_AGENT_DIR`                                   | `pi --session`     |
-| Pi Roam                                                | `~/Library/Application Support/Pi/pis/`（macOS）、`~/.local/share/pi/pis/`（Linux）、`%LOCALAPPDATA%\Pi\pis\`（Windows）   | `PI_ROAM_DATA_DIR`                                      | —                  |
-| Antigravity Desktop / CLI                              | `~/.gemini/antigravity/conversations/` · `~/.gemini/antigravity-cli/conversations/`                                        | `ANTIGRAVITY_CONVERSATIONS_DIR` / `AGY_CONVERSATIONS_DIR` | —                |
+| Agent                                                                | 標準の保存先                                                                                                               | 環境変数による上書き                                      | 標準の再開コマンド |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ------------------ |
+| [Claude Code](/ja/guides/claude-code-session-history/)               | `~/.claude/projects/`                                                                                                      | `CLAUDE_CONFIG_DIR`                                       | `claude --resume`  |
+| [Codex](/ja/guides/codex-session-history/)                           | `~/.codex/sessions/`                                                                                                       | `CODEX_HOME`                                              | `codex resume`     |
+| [Cursor](/ja/guides/cursor-session-history/)                         | `~/Library/Application Support/Cursor/User`（macOS）、`~/.config/Cursor/User`（Linux）、`%APPDATA%\Cursor\User`（Windows） | `CURSOR_DATA_PATH`                                        | —                  |
+| [OpenCode](/ja/guides/opencode-session-history/)                     | `~/.local/share/opencode/opencode.db`                                                                                      | `OPENCODE_DB` / `XDG_DATA_HOME`                           | `opencode -s`      |
+| [Gemini CLI](/ja/guides/gemini-cli-session-history/)                 | `~/.gemini/tmp/`                                                                                                           | `GEMINI_CLI_HOME`                                         | `gemini --resume`  |
+| [Droid](/ja/guides/droid-session-history/)                           | `~/.factory/sessions/`                                                                                                     | `FACTORY_HOME_OVERRIDE`                                   | `droid --resume`   |
+| [Kimi-Cli / Kimi-Code](/ja/guides/kimi-session-history/)             | `~/.kimi/sessions/` · `~/.kimi-code/sessions/`                                                                             | `KIMI_SHARE_DIR` / `KIMI_CODE_HOME`                       | `kimi -r`          |
+| [Pi](/ja/guides/pi-session-history/)                                 | `~/.pi/agent/sessions/`                                                                                                    | `PI_CODING_AGENT_DIR`                                     | `pi --session`     |
+| Pi Roam                                                              | `~/Library/Application Support/Pi/pis/`（macOS）、`~/.local/share/pi/pis/`（Linux）、`%LOCALAPPDATA%\Pi\pis\`（Windows）   | `PI_ROAM_DATA_DIR`                                        | —                  |
+| [Antigravity Desktop / CLI](/ja/guides/antigravity-session-history/) | `~/.gemini/antigravity/conversations/` · `~/.gemini/antigravity-cli/conversations/`                                        | `ANTIGRAVITY_CONVERSATIONS_DIR` / `AGY_CONVERSATIONS_DIR` | —                  |
 
 コーディングツールと同じ環境変数が有効なシェルから CodeSesh を起動してください。`CLAUDE_CONFIG_DIR` や `CODEX_HOME` は各ツールのルートディレクトリを指定します。
 
