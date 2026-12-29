@@ -40,15 +40,7 @@ pub struct AgentCollectionStatus {
 
 impl AgentCollectionStatus {
     pub fn collected(&mut self, presence: SourcePresence, complete: bool) {
-        self.presence = if presence == SourcePresence::NotFound
-            && matches!(
-                self.presence,
-                SourcePresence::Available | SourcePresence::Missing
-            ) {
-            SourcePresence::Missing
-        } else {
-            presence
-        };
+        self.presence = presence;
         self.complete = complete;
         self.error = None;
     }
