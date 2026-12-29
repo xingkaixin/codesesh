@@ -4,48 +4,79 @@ locale: zh
 slug: usage-and-costs
 ---
 
-CodeSesh 从受支持的 AI 编码会话记录中汇总 Token 和成本。先在总览选择日期范围，再按项目、Agent 或来源缩小范围。这些数字描述已建立索引的活动，不能代替服务商账单或订阅用量页面。
+CodeSesh 支持从 21 种本地 AI 编码 Agent 的历史记录中汇总 Token 用量与成本——既可以直接在终端用 `codesesh usage` 输出报表，也可以打开本地 Web Dashboard 可视化对比。所有统计全程只读，并明确区分“来源记录成本”与“按模型单价估算的成本”，不上传会话数据。
 
-## 先确定时间和范围
+## 用终端命令直接输出用量与成本报表
 
-启动 CodeSesh 后打开总览，选择最近一段时间或自定义日期。查看较早历史时，可以启动全部历史范围：
-
-```sh
-codesesh --days 0
-```
-
-只看一个项目时，在项目目录中运行：
+不想启动浏览器界面、只想快速看每日/每周/每月或单会话消耗时，直接运行 `codesesh usage`：
 
 ```sh
-codesesh --cwd . --days 0
+npx codesesh usage daily --breakdown
 ```
 
-也可以在界面中打开对应项目。Hub 模式下，通过来源筛选区分某台电脑与合并归档。对比数字时，保持日期和筛选条件一致。
+常用核算命令示例：
 
-默认启动范围是最近七个本地日历日。Worker 采集范围与 Hub 浏览窗口相互独立；改变 Hub 时间范围，不会要求 Worker 丢弃更早的源历史。
+```sh
+# 按周或按月汇总并展开每个模型明细
+codesesh usage weekly --breakdown
+codesesh usage monthly --breakdown --timezone Asia/Shanghai
 
-## 理解 Token 分类
+# 只看当前仓库消耗最高的最近 20 个会话
+codesesh usage session --cwd . --limit 20
 
-除了输入和输出 Token，受支持的记录还可能提供推理、缓存读取和缓存创建 Token。字段是否存在、如何计数，取决于源 Agent 的记录方式和适配器对字段的解释。
+# 输出 JSON，方便导入表格或做团队预算统计
+codesesh usage monthly --agent claudecode,codex --json
+```
 
-不要在未确认定义时，把所有显示分类直接相加后与服务商数字比较。有些服务商会把缓存或推理用量包含在其他汇总字段中。模型分布和项目统计可以帮助定位用量来源，再打开会话检查上下文。
+`codesesh usage` 与 Web 看板共用同一份本地 SQLite 索引和自定义定价规则，并支持 `--days`、`--from`、`--to`、`--agent`、`--cwd` 等全局筛选参数。
 
-## 区分记录成本与估算成本
+## 打开本地 Token 成本看板
 
-成本分解会区分来自 Agent 记录的金额与按模型单价计算的估算金额。记录成本来自源数据；估算成本依赖识别到的模型名称、Token 数量，以及 CodeSesh 使用的价格数据。
+如果需要查看每日趋势图、活跃时段分布、仓库消耗排行，并从高消耗记录一键跳转回放对话，启动 Web 界面：
 
-无法识别的模型、不完整的用量记录或缺失的价格，可能让成本统计不完整。显示零成本本身不能证明那次工作免费。模型标签或价格数据不同，也可能导致估算结果变化。
+```sh
+npx codesesh --days 0
+```
+
+只查看当前项目目录的统计：
+
+```sh
+npx codesesh --cwd . --days 0
+```
+
+默认启动窗口为最近 7 个本地日历日。在看板顶部可随时切换 7 天、14 天、30 天、90 天、全部或自定义区间重算指标。在 Hub 模式下，可以通过来源节点筛选单台机器或全部机器的合并归档。
+
+## 主流 Agent 的 Token 与记录成本支持对比
+
+不同 AI 编码工具写入本地日志的字段差异较大。CodeSesh 如实展示来源字段，仅在没有原生费用或费用为 0 时按模型单价补充估算：
+
+| Agent                                                                | Token 用量  | 成本口径   | 说明                                                    |
+| -------------------------------------------------------------------- | ----------- | ---------- | ------------------------------------------------------- |
+| [Claude Code](/zh/guides/claude-code-session-history/)               | 完整        | 估算       | 含输入、输出、5m/1h 缓存写入与读取；子 Agent 自动归并   |
+| [Codex](/zh/guides/codex-session-history/)                           | 完整        | 估算       | 解析 rollout JSONL 与推理 Token；避免重复累计 fork 历史 |
+| [OpenCode](/zh/guides/opencode-session-history/)                     | 完整        | 原生记录 ✓ | 直接读取 `opencode.db`（V1/V2）中的费用与 Token 汇总    |
+| [Cursor](/zh/guides/cursor-session-history/)                         | 部分        | 估算       | 在包含模型名与 Token 计数的会话中可估算                 |
+| [Gemini CLI](/zh/guides/gemini-cli-session-history/)                 | 完整        | 估算       | 读取 `~/.gemini/tmp/` 下的输入、输出、推理与缓存 Token  |
+| [Pi](/zh/guides/pi-session-history/) / Pi Roam / oh-my-pi            | 完整        | 原生记录 ✓ | 保留原生记录费用与逐消息 Token 统计                     |
+| Grok / MiniMax Code / Cherry Studio                                  | 完整        | 原生记录 ✓ | 保留非零美元费用；缺失或为 0 时按模型单价估算           |
+| [Droid](/zh/guides/droid-session-history/)                           | 部分        | 估算       | 按会话级记录汇总，计入根会话最后活跃日                  |
+| [Kimi-Cli / Kimi-Code](/zh/guides/kimi-session-history/)             | 部分 / 完整 | 估算       | 包含子 Agent 用量，按匹配模型单价估算                   |
+| [Antigravity Desktop / CLI](/zh/guides/antigravity-session-history/) | 完整        | 估算       | 解析 SQLite 按请求 Token 与缓存字段，无原生费用记录     |
+
+## 理解 Token 分类与“记录成本 vs 估算成本”
+
+除了未缓存输入和输出 Token，受支持记录还可能包含推理、缓存读取和缓存写入 Token。不要在未核对口径前把所有显示列简单相加并与服务商面板比对，因为部分平台已把缓存或推理 Token 计入总输入/总输出中。
+
+成本视图会清晰区分**记录成本**（源数据直接写入）与**估算成本**（按 Token 和模型价格推算）。使用第三方中转、Bedrock、Vertex 或自定义模型别名时，如果出现未匹配模型，可直接在 Web 界面添加自定义定价规则（映射到官方模型或手填每百万单价），无需修改原始日志即可重算。
 
 ## 数字不符合预期时怎么查
 
-1. 确认日期，以及项目、Agent、来源筛选符合你的对比目标。
-2. 检查初次索引是否完成，Worker 是否还有待上传数据。
-3. 打开相关会话，查看实际记录了哪些模型和 Token 分类。
-4. 分别比较估算成本和记录成本。
-5. 核对实际扣费时，以服务商账户记录为准。订阅费用、赠送额度、折扣，以及本地日志未记录的活动，不一定能与这份归档对应。
+1. 核对日期区间、时区（`--timezone`）、项目、Agent 与来源节点筛选是否一致。
+2. 确认首次后台回填已完成，且远程 Worker 没有积压待上传会话。
+3. 点开消耗最高的会话，查看实际命中的模型、子 Agent 占比和缓存命中率。
+4. 分别核对记录成本与估算成本，确认是否存在未匹配定价的模型名。
+5. 核对实际扣费时以服务商账单为准——Claude Pro/Max、ChatGPT/Codex 等定额订阅不是按 Token 扣费，本地估算用于横向衡量各项目与模型的等价 API 消耗，也不包含赠金、折扣或被本地清理的旧日志。
 
-大量归档首次打开统计时可能需要等待。如果总览持续缓慢，反馈时附上 CodeSesh 版本与应用日志中的相关耗时。日志位置见[后台服务指南](/zh/guides/background-services/)。
+## 从统计钻取到具体会话
 
-## 从统计回到具体会话
-
-高用量的项目或模型可以作为检查入口。通过[会话搜索与回放](/zh/guides/session-history/)查看对应对话和工具活动；如果你主要使用 Claude Code，需要了解 JSONL 缓存计费、子 Agent 归并与自定义定价规则，可以继续阅读 [Claude Code Token 用量与成本统计指南](/zh/guides/claude-code-token-cost/)。需要汇总自己的多台电脑时，可以配置 [Hub 和 Worker](/zh/guides/multi-machine-sync/)。
+高消耗的日期、仓库或模型是最直接的复盘入口。在看板中点进会话即可回放完整上下文；如果主要使用 Claude Code，继续阅读 [Claude Code Token 用量与成本核算指南](/zh/guides/claude-code-token-cost/)了解 Prompt Cache 与自定义定价。汇总多台电脑消耗请配置 [Hub 与 Worker 多机同步](/zh/guides/multi-machine-sync/)，服务日志排查见[后台服务指南](/zh/guides/background-services/)。

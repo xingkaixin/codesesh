@@ -120,6 +120,10 @@ The initial scan persists backfill progress. Later starts restore from the SQLit
 - Cursor chat history: https://codesesh.xingkaixin.me/guides/cursor-session-history/
 - OpenCode session history: https://codesesh.xingkaixin.me/guides/opencode-session-history/
 - Gemini CLI session history: https://codesesh.xingkaixin.me/guides/gemini-cli-session-history/
+- Antigravity session history: https://codesesh.xingkaixin.me/guides/antigravity-session-history/
+- Pi session history: https://codesesh.xingkaixin.me/guides/pi-session-history/
+- Factory Droid session history: https://codesesh.xingkaixin.me/guides/droid-session-history/
+- Kimi CLI session history: https://codesesh.xingkaixin.me/guides/kimi-session-history/
 - LAN access: https://codesesh.xingkaixin.me/guides/lan-access/
 - Tailscale access: https://codesesh.xingkaixin.me/guides/tailscale-access/
 - Multi-machine sync: https://codesesh.xingkaixin.me/guides/multi-machine-sync/

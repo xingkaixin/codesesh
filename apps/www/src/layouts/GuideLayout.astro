@@ -148,7 +148,13 @@ const toc = [
           </aside>
           <article class="min-w-0">
             {quickRows.length > 0 && (
-              <section class="qref" aria-label={t.quickLabel}>
+              <section
+                class:list={[
+                  "qref",
+                  guide.previewAgent && "qref-before-preview",
+                ]}
+                aria-label={t.quickLabel}
+              >
                 <dl class="qref-list">
                   {quickRows.map((row) => (
                     <div
@@ -223,17 +229,17 @@ const toc = [
                 </dl>
               </section>
             )}
-            <div class="prose">
-              <slot />
-            </div>
             {guide.previewAgent && (
               <div class="gpreview">
                 <GuidePreview locale={locale} agent={guide.previewAgent} />
               </div>
             )}
+            <div class="prose">
+              <slot />
+            </div>
             <section
               id="guide-install-section"
-              class:list={["gcta", guide.previewAgent && "gcta-after-preview"]}
+              class="gcta"
               aria-labelledby="guide-cta-heading"
             >
               <div class="gcta-top">
@@ -320,7 +326,7 @@ const toc = [
       </div>
     </main>
   </div>
-  <Footer locale={locale} />
+  <Footer locale={locale} languageRoutes={guideRoutes(slug)} />
   <p class="sr-only" aria-live="polite" data-copy-value-status></p>
 </LandingLayout>
 
@@ -628,6 +634,9 @@ const toc = [
     background: var(--surface);
     box-shadow: var(--sh-raised);
   }
+  .qref-before-preview {
+    margin-bottom: 16px;
+  }
   .qref-list {
     margin: 0;
   }
@@ -725,7 +734,7 @@ const toc = [
     color: var(--text);
   }
   .gpreview {
-    margin-top: 56px;
+    margin: 0 0 36px;
   }
   .gpreview :global(.gp) {
     margin-bottom: 0;
@@ -739,9 +748,6 @@ const toc = [
     box-shadow: var(--sh-raised);
     color: #f3f2ef;
     scroll-margin-top: 92px;
-  }
-  .gcta-after-preview {
-    margin-top: 20px;
   }
   .gcta-top {
     display: flex;

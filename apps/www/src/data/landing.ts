@@ -119,6 +119,10 @@ interface LandingCopy {
     guideCursor: string;
     guideOpenCode: string;
     guideGemini: string;
+    guideAntigravity: string;
+    guidePi: string;
+    guideDroid: string;
+    guideKimi: string;
     guideLan: string;
     guideTailscale: string;
     guideMultiMachine: string;
@@ -133,7 +137,7 @@ interface LandingCopy {
   };
 }
 
-export const landingUpdated = "2026-12-26";
+export const landingUpdated = "2026-12-29";
 
 export const siteUrl = "https://codesesh.xingkaixin.me";
 
@@ -394,6 +398,10 @@ export const copy = {
       guideCursor: "Cursor 历史",
       guideOpenCode: "OpenCode 历史",
       guideGemini: "Gemini CLI 历史",
+      guideAntigravity: "Antigravity 历史",
+      guidePi: "Pi 历史",
+      guideDroid: "Droid 历史",
+      guideKimi: "Kimi CLI 历史",
       guideLan: "局域网访问",
       guideTailscale: "Tailscale 访问",
       guideMultiMachine: "多机同步",
@@ -613,6 +621,10 @@ export const copy = {
       guideCursor: "Cursor history",
       guideOpenCode: "OpenCode history",
       guideGemini: "Gemini CLI history",
+      guideAntigravity: "Antigravity history",
+      guidePi: "Pi history",
+      guideDroid: "Droid history",
+      guideKimi: "Kimi CLI history",
       guideLan: "LAN access",
       guideTailscale: "Tailscale access",
       guideMultiMachine: "Multi-machine sync",
@@ -842,6 +854,10 @@ export const copy = {
       guideCursor: "Cursor 履歴",
       guideOpenCode: "OpenCode 履歴",
       guideGemini: "Gemini CLI 履歴",
+      guideAntigravity: "Antigravity 履歴",
+      guidePi: "Pi 履歴",
+      guideDroid: "Droid 履歴",
+      guideKimi: "Kimi CLI 履歴",
       guideLan: "LAN アクセス",
       guideTailscale: "Tailscale アクセス",
       guideMultiMachine: "マルチマシン同期",

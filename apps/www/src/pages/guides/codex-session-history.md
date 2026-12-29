@@ -26,7 +26,7 @@ Open the interactive session list and pick a thread to resume:
 codex resume
 ```
 
-Jump straight back into your most recent session:
+Jump straight back into your most recent session (Codex uses `resume --last` rather than a `--continue` flag):
 
 ```sh
 codex resume --last
@@ -38,11 +38,14 @@ Resume a specific session by ID (for example, copied from CodeSesh or from a `ro
 codex resume <session-id>
 ```
 
-To inspect archived files on disk directly from the shell:
+Inspect active date-nested files or archived threads directly from the shell:
 
 ```sh
+find "${CODEX_HOME:-$HOME/.codex}/sessions" -name 'rollout-*.jsonl*' | sort -r | head -n 20
 ls -lt "${CODEX_HOME:-$HOME/.codex}/archived_sessions"
 ```
+
+Note that `codex resume` defaults to threads associated with your current working directory. If you switched repositories, moved to a different git worktree, or archived a thread, those older sessions can be hidden from the quick picker even though their rollout files remain on disk under `sessions/` or `archived_sessions/`.
 
 ## Browse and search Codex history with CodeSesh
 

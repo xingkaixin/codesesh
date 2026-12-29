@@ -53,18 +53,18 @@ export const guides: Guide[] = [
     slug: "session-history",
     category: "start",
     published: "2026-10-03",
-    updated: "2026-12-17",
+    updated: "2026-12-29",
     quickCommand: "npx codesesh --days 0",
     copy: {
       en: {
-        title: "AI Coding Agent Session History: Paths & Unified Search",
+        title: "Compare AI Coding Agent Session History Paths",
         description:
-          "Compare where Claude Code, Codex, Cursor, OpenCode, and Gemini CLI store local session history, and search across all tools with CodeSesh.",
+          "Compare default local storage paths and environment overrides across 21 AI coding agents, and search past sessions across tools in one Web UI.",
         faq: [
           {
             question: "How do I find a past conversation when I forgot which agent I used?",
             answer:
-              "Run npx codesesh --days 0 to index supported local agents into one searchable Web UI. You can search prompts, tool output, and touched file paths across all repositories and tools, or open a dedicated guide for Claude Code, Codex, Cursor, OpenCode, or Gemini CLI.",
+              "Run npx codesesh --days 0 to index supported local agents into one searchable Web UI. You can search prompts, tool output, and touched file paths across all repositories and tools, or open a dedicated guide for each tool.",
           },
           {
             question: "Why does npx codesesh only show recent conversations at first?",
@@ -79,9 +79,9 @@ export const guides: Guide[] = [
         ],
       },
       zh: {
-        title: "AI 编码 Agent 历史会话路径对比与跨工具搜索",
+        title: "AI 编码 Agent 本地历史路径总表与跨工具搜索",
         description:
-          "对比常见 AI 编码工具的本地历史路径与原生恢复方式，解决忘记所用工具或跨仓库查找旧对话的问题，并用 CodeSesh 统一检索回放。",
+          "汇总 21 种本地 AI 编码 Agent 的默认历史路径与环境变量覆盖，解决忘记所用工具或跨仓库查找旧对话的问题，并用 CodeSesh 统一检索。",
         faq: [
           {
             question: "不记得某次改动用的是哪个 AI 编码工具，怎么找回对话？",
@@ -101,9 +101,9 @@ export const guides: Guide[] = [
         ],
       },
       ja: {
-        title: "AI コーディングエージェント履歴の保存場所比較と横断検索",
+        title: "AI コーディング履歴の保存先比較表と横断検索",
         description:
-          "主要 AI コーディングツールのローカル保存先と標準再開コマンドを比較し、ツールをまたいで過去の会話を CodeSesh で検索・再生する方法を整理します。",
+          "21 種のローカル AI コーディングエージェントの既定保存先と環境変数を一覧比較し、ツールをまたいで過去の会話を CodeSesh で横断検索する方法を整理します。",
         faq: [
           {
             question:
@@ -129,7 +129,7 @@ export const guides: Guide[] = [
     slug: "claude-code-session-history",
     category: "start",
     published: "2026-11-22",
-    updated: "2026-12-17",
+    updated: "2026-12-29",
     quickCommand: "npx codesesh --agent claudecode --days 0",
     quickAnswer: {
       storagePath: "~/.claude/projects/",
@@ -139,9 +139,9 @@ export const guides: Guide[] = [
     previewAgent: "claude-code",
     copy: {
       en: {
-        title: "Claude Code Session History: Storage, Resume & Search",
+        title: "Claude Code Session History: Find, Store & Resume",
         description:
-          "Find where Claude Code stores conversations (~/.claude/projects/ and history.jsonl), list or resume previous sessions, and search history locally.",
+          "Find where Claude Code stores conversations (~/.claude/projects/), list or resume past sessions with claude --resume, and search across projects.",
         faq: [
           {
             question: "Where is Claude Code history stored on disk?",
@@ -225,7 +225,7 @@ export const guides: Guide[] = [
     slug: "claude-code-session-replay",
     category: "start",
     published: "2026-12-26",
-    updated: "2026-12-26",
+    updated: "2026-12-29",
     quickCommand: "npx codesesh --agent claudecode --days 0",
     quickAnswer: {
       storagePath: "~/.claude/projects/",
@@ -235,9 +235,9 @@ export const guides: Guide[] = [
     previewAgent: "claude-code",
     copy: {
       en: {
-        title: "Claude Code Session Replay: Tool Calls, File Changes & Subagents",
+        title: "Claude Code Session Replay: Tools & Subagents",
         description:
-          "Replay local Claude Code conversations step by step: inspect thinking blocks, tool calls, and command outputs, trace edited files, expand nested subagents, and export Markdown.",
+          "Replay local Claude Code JSONL transcripts step by step: inspect thinking, tool calls, edited files, nested subagents, and export to Markdown.",
         faq: [
           {
             question: "Does replaying a Claude Code session re-run shell commands or edit files?",
@@ -289,10 +289,9 @@ export const guides: Guide[] = [
         ],
       },
       ja: {
-        title:
-          "Claude Code セッション再生ガイド：ツール呼び出し・変更ファイル・サブエージェント確認",
+        title: "Claude Code セッション再生：ツール・変更ファイル・サブ確認",
         description:
-          "ローカルの Claude Code 会話を時系列で再生し、推論・ツール出力・変更ファイルの逆引き・サブエージェント階層・セッション内検索と Markdown 書き出しを解説します。",
+          "ローカルの Claude Code 会話を時系列で再生。推論、ツール出力、変更ファイル逆引き、サブエージェント階層、セッション内検索と Markdown 出力を解説します。",
         faq: [
           {
             question: "Claude Code のセッション再生でコマンド再実行やファイル変更は起きますか？",
@@ -322,7 +321,7 @@ export const guides: Guide[] = [
     slug: "codex-session-history",
     category: "start",
     published: "2026-11-22",
-    updated: "2026-12-17",
+    updated: "2026-12-29",
     quickCommand: "npx codesesh --agent codex --days 0",
     quickAnswer: {
       storagePath: "~/.codex/sessions/",
@@ -332,9 +331,9 @@ export const guides: Guide[] = [
     previewAgent: "codex",
     copy: {
       en: {
-        title: "Codex CLI History: Find, List & Resume Past Sessions",
+        title: "Codex CLI History: List, Find & Resume Sessions",
         description:
-          "Locate ~/.codex/sessions/ and archived_sessions, list or resume past threads with codex resume, and search Codex CLI history across repos locally.",
+          "Find ~/.codex/sessions/ and archived_sessions, list or resume past threads with codex resume, and search Codex CLI transcripts across all repos.",
         faq: [
           {
             question: "Where does Codex store session history files?",
@@ -344,7 +343,7 @@ export const guides: Guide[] = [
           {
             question: "How do I list or resume a previous Codex session from the CLI?",
             answer:
-              "Run codex resume to open the interactive session picker, codex resume --last to jump back into your most recent session, or codex resume <session-id> when you already have the thread ID.",
+              "Run codex resume to open the interactive session picker, codex resume --last to jump back into your most recent session, or codex resume <session-id> when you already have the thread ID. Codex does not use a --continue flag; codex resume --last is the equivalent.",
           },
           {
             question: "Does CodeSesh read ~/.codex/archived_sessions/?",
@@ -356,12 +355,17 @@ export const guides: Guide[] = [
             answer:
               "Run npx codesesh --agent codex --days 0. CodeSesh indexes every local Codex rollout-*.jsonl file into SQLite so you can search prompts, assistant replies, shell output, and touched file paths across all repositories and copy worktree-aware codex resume commands.",
           },
+          {
+            question: "Why does codex resume not show a session from another directory?",
+            answer:
+              "Codex scopes interactive resume lists to the current repository or working directory by default. Check ~/.codex/sessions/ and ~/.codex/archived_sessions/ directly or open CodeSesh with npx codesesh --agent codex --days 0 to browse all repositories and copy the exact worktree-aware resume command.",
+          },
         ],
       },
       zh: {
         title: "Codex CLI 历史对话查看：目录、归档与 codex resume",
         description:
-          "快速找到 ~/.codex/sessions/ 与 archived_sessions 归档对话，掌握 codex resume 恢复命令，并用 CodeSesh 跨仓库搜索回放 Codex CLI 历史。",
+          "定位 ~/.codex/sessions/ 与 archived_sessions 归档对话，掌握 codex resume 与 --last 恢复命令，并用 CodeSesh 跨仓库全文搜索历史。",
         faq: [
           {
             question: "Codex 的会话历史文件保存在哪个目录？",
@@ -371,7 +375,7 @@ export const guides: Guide[] = [
           {
             question: "如何在命令行列出或恢复之前的 Codex 会话？",
             answer:
-              "运行 codex resume 可打开交互式列表选择历史会话，运行 codex resume --last 直接回到最近一次会话，已知 ID 时可运行 codex resume <session-id>。",
+              "运行 codex resume 可打开交互式列表选择历史会话，运行 codex resume --last 直接回到最近一次会话（Codex 没有 --continue 参数，对应命令就是 --last），已知 ID 时可运行 codex resume <session-id>。",
           },
           {
             question: "CodeSesh 会扫描 ~/.codex/archived_sessions/ 吗？",
@@ -383,12 +387,17 @@ export const guides: Guide[] = [
             answer:
               "运行 npx codesesh --agent codex --days 0。CodeSesh 会把本地所有 rollout-*.jsonl 建立 SQLite 索引，支持按关键词、命令输出和文件路径跨仓库检索，并可一键复制带目录上下文的 codex resume 命令。",
           },
+          {
+            question: "为什么 codex resume 看不到其他目录或已归档的会话？",
+            answer:
+              "Codex 原生交互列表默认只关注当前仓库或活跃会话，换了目录、切了 git worktree 或已移入 archived_sessions/ 的对话往往不会直接出现。用 npx codesesh --agent codex --days 0 可以统一检索全部目录与归档，并复制带正确路径的恢复命令。",
+          },
         ],
       },
       ja: {
         title: "Codex CLI 過去のセッション一覧・保存場所・再開コマンド",
         description:
-          "~/.codex/sessions/ と archived_sessions の場所、codex resume での一覧・再開方法、CodeSesh によるリポジトリ横断検索をまとめて解説。",
+          "~/.codex/sessions/ と archived_sessions の場所、codex resume や --last での一覧・再開手順、CodeSesh によるリポジトリ横断検索を解説。",
         faq: [
           {
             question: "Codex のセッション履歴はどこに保存されますか？",
@@ -398,7 +407,7 @@ export const guides: Guide[] = [
           {
             question: "CLI から過去の Codex セッションを一覧表示・再開するには？",
             answer:
-              "codex resume で対話式ピッカーを開き、codex resume --last で直前のセッションに戻れます。セッション ID がある場合は codex resume <session-id> を直接実行します。",
+              "codex resume で対話式ピッカーを開き、codex resume --last で直前のセッションに戻れます（--continue ではなく --last を使います）。セッション ID がある場合は codex resume <session-id> を直接実行します。",
           },
           {
             question: "CodeSesh は ~/.codex/archived_sessions/ もスキャンしますか？",
@@ -410,6 +419,11 @@ export const guides: Guide[] = [
             answer:
               "npx codesesh --agent codex --days 0 を実行してください。ローカルの rollout-*.jsonl を SQLite に索引化し、プロンプト本文、コマンド出力、ファイルパスを横断検索でき、codex resume コマンドもそのままコピーできます。",
           },
+          {
+            question: "別ディレクトリやアーカイブ済みの Codex セッションが一覧に出ないのは？",
+            answer:
+              "codex resume のピッカーは既定で現在の作業ディレクトリ中心に表示され、archived_sessions/ に移ったスレッドも隠れます。npx codesesh --agent codex --days 0 なら全リポジトリとアーカイブをまとめて検索し、ディレクトリ付きの再開コマンドをコピーできます。",
+          },
         ],
       },
     },
@@ -418,7 +432,7 @@ export const guides: Guide[] = [
     slug: "cursor-session-history",
     category: "start",
     published: "2026-11-27",
-    updated: "2026-12-17",
+    updated: "2026-12-29",
     quickCommand: "npx codesesh --agent cursor --days 0",
     quickAnswer: {
       storagePath: "globalStorage/state.vscdb",
@@ -432,7 +446,7 @@ export const guides: Guide[] = [
     previewAgent: "cursor",
     copy: {
       en: {
-        title: "Cursor Chat History: Find Archived Chats & state.vscdb",
+        title: "Cursor Chat History: Archived & state.vscdb",
         description:
           "Find archived Cursor Composer chats and globalStorage/state.vscdb on macOS, Linux, and Windows, and search past Cursor sessions locally.",
         faq: [
@@ -533,7 +547,7 @@ export const guides: Guide[] = [
     slug: "opencode-session-history",
     category: "start",
     published: "2026-11-27",
-    updated: "2026-12-17",
+    updated: "2026-12-29",
     quickCommand: "npx codesesh --agent opencode --days 0",
     quickAnswer: {
       storagePath: "~/.local/share/opencode/opencode.db",
@@ -543,9 +557,9 @@ export const guides: Guide[] = [
     previewAgent: "opencode",
     copy: {
       en: {
-        title: "OpenCode Session History: List, Find & Resume Chats",
+        title: "OpenCode Session History: List, Store & Resume",
         description:
-          "Find where OpenCode stores chat history (opencode.db), list and reopen past sessions with opencode session list and opencode -s, or search locally.",
+          "Locate opencode.db, list and reopen chats with opencode session list and opencode -s, or run full-text search across every repo with CodeSesh.",
         faq: [
           {
             question: "Where does OpenCode store local session history?",
@@ -553,9 +567,14 @@ export const guides: Guide[] = [
               "OpenCode stores sessions, messages, tool calls, reasoning, and recorded costs in an SQLite database at ~/.local/share/opencode/opencode.db (or $XDG_DATA_HOME/opencode/opencode.db). Set OPENCODE_DB to point to a custom database file.",
           },
           {
-            question: "How do I resume a previous OpenCode session from the CLI?",
+            question: "How do I list all OpenCode sessions and resume one from the CLI?",
             answer:
-              "Run opencode -s <session-id> in your terminal. CodeSesh lets you search past OpenCode conversations across repositories and copy the exact worktree-aware opencode -s command from the session detail view.",
+              "Run opencode session list to view local session IDs, then run opencode -s <session-id> to resume that conversation. Because native listing only shows IDs and titles, run npx codesesh --agent opencode --days 0 when you need full-text search across messages, tool output, and file paths.",
+          },
+          {
+            question: "How can I inspect opencode.db safely with sqlite3?",
+            answer:
+              "Open the file in read-only URI mode—for example sqlite3 'file:~/.local/share/opencode/opencode.db?mode=ro' '.tables'—so you do not acquire write locks while OpenCode is running. V1 databases store threads in session, while V2 databases use session_v2 and session_message.",
           },
           {
             question: "Does CodeSesh support both OpenCode V1 and V2 databases?",
@@ -572,7 +591,7 @@ export const guides: Guide[] = [
       zh: {
         title: "OpenCode 查看历史对话：会话列表、opencode.db 与恢复",
         description:
-          "用 opencode session list 与 opencode -s 查看和恢复历史会话，定位 opencode.db 路径，并通过 CodeSesh 本地跨项目搜索与核对成本。",
+          "定位 opencode.db 并用 sqlite3 只读查看，掌握 opencode session list 与 opencode -s 恢复命令，或用 CodeSesh 跨仓库全文搜索与核对成本。",
         faq: [
           {
             question: "OpenCode 的本地会话历史保存在哪里？",
@@ -580,9 +599,14 @@ export const guides: Guide[] = [
               "OpenCode 将会话、消息、工具调用、推理步骤与记录成本保存在 ~/.local/share/opencode/opencode.db（设置 XDG_DATA_HOME 时位于 $XDG_DATA_HOME/opencode/opencode.db），也可以通过 OPENCODE_DB 指定自定义路径。",
           },
           {
-            question: "如何在终端恢复之前的 OpenCode 会话？",
+            question: "如何在终端列出全部 OpenCode 会话并恢复某次对话？",
             answer:
-              "在终端运行 opencode -s <session-id>。你可以先用 CodeSesh 跨仓库检索历史对话，再从会话详情页一键复制带工作目录上下文的恢复命令。",
+              "先运行 opencode session list 查看本地会话 ID，再运行 opencode -s <session-id> 恢复。原生命令只列出标题和 ID；如需按报错、命令输出或文件路径跨仓库搜索，可运行 npx codesesh --agent opencode --days 0 并直接复制带目录上下文的恢复命令。",
+          },
+          {
+            question: "怎么用 sqlite3 安全只读查看 opencode.db？",
+            answer:
+              '使用只读 URI 打开数据库（例如 sqlite3 "file:$HOME/.local/share/opencode/opencode.db?mode=ro" ".tables"），避免与运行中的 OpenCode 冲突。V1 库把会话存在 session 表，V2 库使用 session_v2 与 session_message 表。',
           },
           {
             question: "CodeSesh 支持 OpenCode V1 和 V2 数据库吗？",
@@ -599,7 +623,7 @@ export const guides: Guide[] = [
       ja: {
         title: "OpenCode セッション一覧・履歴の場所と再開コマンド",
         description:
-          "opencode session list・opencode -s での過去セッション一覧と再開手順、opencode.db の保存場所、CodeSesh による横断検索を解説。",
+          "opencode.db の場所と sqlite3 読み取り確認、opencode session list・opencode -s の再開手順、CodeSesh での横断検索を解説。",
         faq: [
           {
             question: "OpenCode のセッション履歴はどこに保存されますか？",
@@ -607,9 +631,14 @@ export const guides: Guide[] = [
               "~/.local/share/opencode/opencode.db（XDG_DATA_HOME 設定時は $XDG_DATA_HOME/opencode/opencode.db）に SQLite 形式で保存されます。OPENCODE_DB で任意のデータベースパスを指定することもできます。",
           },
           {
-            question: "過去の OpenCode セッションを CLI から再開するには？",
+            question: "過去の OpenCode セッションを一覧表示して CLI から再開するには？",
             answer:
-              "ターミナルで opencode -s <session-id> を実行します。CodeSesh で履歴を検索したあと、詳細画面からディレクトリ情報付きの再開コマンドをそのままコピーできます。",
+              "opencode session list でセッション ID を確認し、opencode -s <session-id> で再開します。本文やツール出力から横断検索したい場合は npx codesesh --agent opencode --days 0 を起動し、詳細画面から再開コマンドをコピーできます。",
+          },
+          {
+            question: "sqlite3 で opencode.db を安全に読み取り確認できますか？",
+            answer:
+              '実行中の OpenCode と競合しないよう、sqlite3 "file:$HOME/.local/share/opencode/opencode.db?mode=ro" ".tables" のように読み取り専用 URI で開いてください。V1 は session テーブル、V2 は session_v2 と session_message テーブルを使います。',
           },
           {
             question: "OpenCode の V1 と V2 の両方のデータベースに対応していますか？",
@@ -629,7 +658,7 @@ export const guides: Guide[] = [
     slug: "gemini-cli-session-history",
     category: "start",
     published: "2026-11-27",
-    updated: "2026-12-17",
+    updated: "2026-12-29",
     quickCommand: "npx codesesh --agent gemini-cli --days 0",
     quickAnswer: {
       storagePath: "~/.gemini/tmp/",
@@ -639,9 +668,9 @@ export const guides: Guide[] = [
     previewAgent: "gemini-cli",
     copy: {
       en: {
-        title: "Gemini CLI session history: storage, resume & viewer",
+        title: "Gemini CLI Session History: Storage & Resume",
         description:
-          "Find where Gemini CLI stores chat logs under ~/.gemini/tmp/, reopen past sessions with gemini --resume, and search Gemini CLI transcripts across projects with CodeSesh.",
+          "Find where Gemini CLI stores chats under ~/.gemini/tmp/, reopen past sessions with gemini --resume, and search transcripts across projects.",
         faq: [
           {
             question: "Where does Gemini CLI store local chat history?",
@@ -716,6 +745,364 @@ export const guides: Guide[] = [
             question: "複数プロジェクトをまたいで Gemini CLI の履歴を検索するには？",
             answer:
               "npx codesesh --agent gemini-cli --days 0 を実行してください。~/.gemini/tmp/*/chats/ の記録をローカル SQLite に索引化し、本文、ツール出力、推論、ファイルパスを横断検索できます。",
+          },
+        ],
+      },
+    },
+  },
+  {
+    slug: "antigravity-session-history",
+    category: "start",
+    published: "2026-12-29",
+    updated: "2026-12-29",
+    quickCommand: "npx codesesh --agent antigravity,antigravity-cli --days 0",
+    quickAnswer: {
+      storagePath: "~/.gemini/antigravity*/conversations/*.db",
+      nativeNote: {
+        en: "SQLite DBs (Desktop, CLI & T3 ACP)",
+        zh: "SQLite 对话库（Desktop、CLI 与 T3 ACP）",
+        ja: "SQLite DB（Desktop・CLI・T3 ACP）",
+      },
+      searchCommand: "npx codesesh --agent antigravity,antigravity-cli --days 0",
+    },
+    previewAgent: "antigravity",
+    copy: {
+      en: {
+        title: "Antigravity Session History: SQLite & Search",
+        description:
+          "Find Antigravity Desktop, CLI, and T3 ACP SQLite conversation databases under ~/.gemini/, and search or replay past threads locally with CodeSesh.",
+        faq: [
+          {
+            question: "Where does Antigravity store local conversation history?",
+            answer:
+              "Antigravity Desktop writes SQLite databases under ~/.gemini/antigravity/conversations/*.db (override with ANTIGRAVITY_CONVERSATIONS_DIR). Antigravity CLI writes to ~/.gemini/antigravity-cli/conversations/*.db, and T3 Code ACP profiles live under ~/.t3/userdata/providers/antigravity/<instance>/antigravity-acp/conversations/*.db.",
+          },
+          {
+            question: "Does CodeSesh support legacy Antigravity .pb conversation files?",
+            answer:
+              "No. CodeSesh reads the current SQLite conversation database format in read-only mode. Legacy .pb history files are ignored and are not imported.",
+          },
+          {
+            question: "Why do Antigravity Desktop and Antigravity CLI appear as separate agents?",
+            answer:
+              "CodeSesh shares the SQLite parser between both while keeping Desktop (antigravity) and CLI/T3 ACP (antigravity-cli) separate so you can filter or compare them cleanly. Setting AGY_CONVERSATIONS_DIR targets one explicit directory and disables automatic T3 profile discovery.",
+          },
+          {
+            question: "Does CodeSesh generate a CLI resume command for Antigravity?",
+            answer:
+              "No. Antigravity support is partial and does not expose a CLI resume command in CodeSesh, though you can search prompts, tool calls, reasoning, nested subagents, and estimated token costs locally.",
+          },
+        ],
+      },
+      zh: {
+        title: "Antigravity 历史对话查看：SQLite 路径、T3 ACP 与搜索",
+        description:
+          "定位 Antigravity Desktop、CLI 与 T3 ACP 的本地 SQLite 对话数据库，用 CodeSesh 跨项目全文搜索、回放工具调用与子 Agent，并估算 Token 成本。",
+        faq: [
+          {
+            question: "Antigravity 的本地对话历史保存在哪里？",
+            answer:
+              "Antigravity Desktop 保存在 ~/.gemini/antigravity/conversations/*.db（可用 ANTIGRAVITY_CONVERSATIONS_DIR 覆盖）；Antigravity CLI 保存在 ~/.gemini/antigravity-cli/conversations/*.db；通过 T3 Code 运行的 ACP 会话保存在 ~/.t3/userdata/providers/antigravity/<instance>/antigravity-acp/conversations/*.db。",
+          },
+          {
+            question: "CodeSesh 支持旧版 Antigravity 的 .pb 历史文件吗？",
+            answer:
+              "不支持。CodeSesh 仅以只读方式解析新版 SQLite 对话库，旧版 .pb 历史文件会被忽略且不会导入。",
+          },
+          {
+            question: "为什么 Antigravity Desktop 和 CLI 会分开显示？",
+            answer:
+              "两者复用同一套 SQLite 解析器，但在 CodeSesh 中拆分为 antigravity（Desktop）与 antigravity-cli（CLI 及 T3 ACP）两个独立 Agent 身份，方便按来源筛选。若设置 AGY_CONVERSATIONS_DIR，将只读取该目录并关闭 T3 profile 自动发现。",
+          },
+          {
+            question: "CodeSesh 支持一键复制 Antigravity 的命令行恢复指令吗？",
+            answer:
+              "暂不支持。Antigravity 目前为部分支持，不提供终端恢复命令，但支持本地只读检索对话、推理、工具输出、嵌套子 Agent 与按模型估算成本。",
+          },
+        ],
+      },
+      ja: {
+        title: "Antigravity 会話履歴の保存場所・T3 ACP とローカル検索",
+        description:
+          "Antigravity Desktop・CLI・T3 ACP の SQLite 会話データベースの場所を確認し、CodeSesh でプロジェクト横断検索・再生・トークン推定を行う手順を解説します。",
+        faq: [
+          {
+            question: "Antigravity のローカル会話履歴はどこに保存されますか？",
+            answer:
+              "Antigravity Desktop は ~/.gemini/antigravity/conversations/*.db（ANTIGRAVITY_CONVERSATIONS_DIR で上書き可）、Antigravity CLI は ~/.gemini/antigravity-cli/conversations/*.db、T3 Code の ACP プロファイルは ~/.t3/userdata/providers/antigravity/<instance>/antigravity-acp/conversations/*.db に保存されます。",
+          },
+          {
+            question: "旧形式の .pb 履歴ファイルには対応していますか？",
+            answer:
+              "いいえ。CodeSesh は現行の SQLite 形式のみを読み取り専用で解析し、旧 .pb ファイルは取り込みません。",
+          },
+          {
+            question: "Antigravity Desktop と CLI が別のエージェントとして表示される理由は？",
+            answer:
+              "SQLite パーサーを共有しつつ、Desktop（antigravity）と CLI / T3 ACP（antigravity-cli）を分けて絞り込めるようにしています。AGY_CONVERSATIONS_DIR を指定するとそのディレクトリのみを読み込み、T3 プロファイルの自動検出は無効になります。",
+          },
+          {
+            question: "Antigravity の CLI 再開コマンドはコピーできますか？",
+            answer:
+              "対応していません。Antigravity は一部対応のため再開コマンドは生成されませんが、本文・推論・ツール出力・サブエージェント階層・推定トークンコストをローカルで検索・確認できます。",
+          },
+        ],
+      },
+    },
+  },
+  {
+    slug: "pi-session-history",
+    category: "start",
+    published: "2026-12-29",
+    updated: "2026-12-29",
+    quickCommand: "npx codesesh --agent pi --days 0",
+    quickAnswer: {
+      storagePath: "~/.pi/agent/sessions/",
+      nativeCommand: "pi --session <session-id>",
+      searchCommand: "npx codesesh --agent pi --days 0",
+    },
+    previewAgent: "pi",
+    copy: {
+      en: {
+        title: "Pi Session History: Paths, Resume & Search",
+        description:
+          "Locate Pi JSONL transcripts under ~/.pi/agent/sessions/, reopen sessions with pi --session, and search Pi, Pi Roam, and oh-my-pi history locally.",
+        faq: [
+          {
+            question: "Where does Pi store local session history?",
+            answer:
+              "Pi stores session transcripts as JSONL files under ~/.pi/agent/sessions/. You can override the root with PI_CODING_AGENT_DIR, point directly to a sessions folder with PI_CODING_AGENT_SESSION_DIR, or configure an absolute sessionDir in ~/.pi/agent/settings.json.",
+          },
+          {
+            question: "How do I resume a previous Pi session from the CLI?",
+            answer:
+              "Run pi --session <session-id> in your terminal. CodeSesh indexes all local Pi transcripts so you can search across repositories first and copy the exact resume command from any session detail page.",
+          },
+          {
+            question: "Does CodeSesh support Pi subagents, forks, and recorded costs?",
+            answer:
+              "Yes. CodeSesh reads Pi's native recorded costs and token counts, preserves delegated subagent transcripts (such as pi-subagents) as child sessions, and links recorded fork and clone lineage without presenting forks as delegated tasks.",
+          },
+          {
+            question: "How do I browse Pi Roam or oh-my-pi history alongside Pi?",
+            answer:
+              "Run npx codesesh --agent pi,pi-roam,omp --days 0 (or drop --agent to include all 21 supported agents). CodeSesh reads Pi Roam SQLite stores and oh-my-pi JSONL histories in the same local interface.",
+          },
+        ],
+      },
+      zh: {
+        title: "Pi 历史会话查看与搜索：目录、pi --session 与成本",
+        description:
+          "查找 ~/.pi/agent/sessions/ 下的 Pi JSONL 会话，掌握 pi --session 恢复命令，并用 CodeSesh 跨仓库搜索 Pi、Pi Roam 与 oh-my-pi 历史与原生费用。",
+        faq: [
+          {
+            question: "Pi 的本地会话历史保存在哪里？",
+            answer:
+              "默认以 JSONL 文件保存在 ~/.pi/agent/sessions/。可通过 PI_CODING_AGENT_DIR 覆盖根目录，通过 PI_CODING_AGENT_SESSION_DIR 直接指定会话目录，或在 ~/.pi/agent/settings.json 中配置绝对路径 sessionDir。",
+          },
+          {
+            question: "如何在命令行恢复之前的 Pi 会话？",
+            answer:
+              "运行 pi --session <session-id>。可以先用 CodeSesh 跨项目搜索提示词、工具输出和文件路径，再在详情页一键复制恢复命令。",
+          },
+          {
+            question: "CodeSesh 支持 Pi 的子 Agent、fork 关系和原生费用吗？",
+            answer:
+              "支持。CodeSesh 读取 Pi 原生记录的 Token 与费用，把子 Agent 委托会话嵌套在父会话下方，并保留 fork / clone 谱系而不与子任务混淆。",
+          },
+          {
+            question: "怎么把 Pi Roam 和 oh-my-pi 的历史和 Pi 放一起看？",
+            answer:
+              "运行 npx codesesh --agent pi,pi-roam,omp --days 0（或直接运行 npx codesesh --days 0 查看全部 21 种工具），即可在同一本地界面统一浏览。",
+          },
+        ],
+      },
+      ja: {
+        title: "Pi セッション履歴の保存場所・pi --session 再開と検索",
+        description:
+          "~/.pi/agent/sessions/ 配下の Pi JSONL 履歴と環境変数、pi --session での再開手順、CodeSesh による Pi・Pi Roam・oh-my-pi 横断検索を解説します。",
+        faq: [
+          {
+            question: "Pi のローカルセッション履歴はどこに保存されますか？",
+            answer:
+              "既定では ~/.pi/agent/sessions/ 配下に JSONL ファイルとして保存されます。PI_CODING_AGENT_DIR、PI_CODING_AGENT_SESSION_DIR、または ~/.pi/agent/settings.json の絶対パス sessionDir で変更できます。",
+          },
+          {
+            question: "CLI から過去の Pi セッションを再開するには？",
+            answer:
+              "ターミナルで pi --session <session-id> を実行します。CodeSesh で全リポジトリを横断検索したあと、詳細画面から再開コマンドを直接コピーできます。",
+          },
+          {
+            question: "Pi のサブエージェント、フォーク関係、記録済みコストに対応していますか？",
+            answer:
+              "はい。Pi が記録したトークン数とコストをそのまま表示し、サブエージェントの記録を親セッション配下にネストするほか、fork / clone の系譜も区別して保持します。",
+          },
+          {
+            question: "Pi Roam や oh-my-pi の履歴もあわせて検索できますか？",
+            answer:
+              "npx codesesh --agent pi,pi-roam,omp --days 0（または --agent を外して全ツール対象）を実行すると、Pi Roam の SQLite 履歴や oh-my-pi の履歴も同じ Web UI で検索できます。",
+          },
+        ],
+      },
+    },
+  },
+  {
+    slug: "droid-session-history",
+    category: "start",
+    published: "2026-12-29",
+    updated: "2026-12-29",
+    quickCommand: "npx codesesh --agent droid --days 0",
+    quickAnswer: {
+      storagePath: "~/.factory/sessions/",
+      nativeCommand: "droid --resume",
+      searchCommand: "npx codesesh --agent droid --days 0",
+    },
+    previewAgent: "droid",
+    copy: {
+      en: {
+        title: "Factory Droid Session History: Paths & Resume",
+        description:
+          "Find Factory Droid JSONL sessions under ~/.factory/sessions/, reopen threads with droid --resume, and search Droid history across repos locally.",
+        faq: [
+          {
+            question: "Where does Factory Droid store local session history?",
+            answer:
+              "Factory Droid saves local session transcripts as JSONL files under ~/.factory/sessions/ and reads custom model mappings from ~/.factory/settings.json. Set FACTORY_HOME_OVERRIDE to point to another home directory containing .factory/.",
+          },
+          {
+            question: "How do I resume a previous Factory Droid session?",
+            answer:
+              "Run droid --resume <session-id> in your terminal. CodeSesh lets you search Droid prompts, tool calls, and touched files across all projects first, then copy the resume command directly.",
+          },
+          {
+            question: "How does CodeSesh calculate token usage and costs for Droid?",
+            answer:
+              "Droid records token usage per session rather than per individual message, so CodeSesh rolls a session and its subagents into the root session's last active day and estimates USD cost when a model name is present.",
+          },
+        ],
+      },
+      zh: {
+        title: "Factory Droid 历史会话查看：目录、droid --resume 与搜索",
+        description:
+          "定位 ~/.factory/sessions/ 下的 Factory Droid 会话日志，掌握 droid --resume 恢复命令，并用 CodeSesh 跨仓库搜索回放对话与工具输出。",
+        faq: [
+          {
+            question: "Factory Droid 的本地会话历史保存在哪里？",
+            answer:
+              "Factory Droid 将会话记录以 JSONL 形式保存在 ~/.factory/sessions/，自定义模型映射位于 ~/.factory/settings.json。如果设置了 FACTORY_HOME_OVERRIDE，会改读该目录下的 .factory/。",
+          },
+          {
+            question: "如何在命令行恢复之前的 Factory Droid 会话？",
+            answer:
+              "在终端运行 droid --resume <session-id>。可以先用 CodeSesh 跨项目搜索对话内容、命令输出和文件路径，再在会话详情页直接复制恢复命令。",
+          },
+          {
+            question: "CodeSesh 如何统计 Droid 的 Token 用量和成本？",
+            answer:
+              "Droid 按会话级记录用量而不是逐条消息记录，因此 Dashboard 会把会话及其子 Agent 的 Token 与估算成本计入根会话的最后活跃日；未记录模型名的旧会话不显示费用。",
+          },
+        ],
+      },
+      ja: {
+        title: "Factory Droid セッション履歴：保存場所・再開と検索",
+        description:
+          "~/.factory/sessions/ 配下の Factory Droid JSONL 履歴、droid --resume での再開手順、CodeSesh によるリポジトリ横断検索を解説します。",
+        faq: [
+          {
+            question: "Factory Droid のセッション履歴はどこに保存されますか？",
+            answer:
+              "~/.factory/sessions/ 配下に JSONL 形式で保存され、カスタムモデル設定は ~/.factory/settings.json から読み込まれます。FACTORY_HOME_OVERRIDE を設定すると、その配下の .factory/ を参照します。",
+          },
+          {
+            question: "過去の Factory Droid セッションを再開するには？",
+            answer:
+              "ターミナルで droid --resume <session-id> を実行します。CodeSesh で複数リポジトリを横断検索してから、詳細画面の再開コマンドをコピーできます。",
+          },
+          {
+            question: "Droid のトークン使用量とコストはどのように集計されますか？",
+            answer:
+              "Droid はメッセージ単位ではなくセッション単位で使用量を記録するため、子エージェント分も含めてルートセッションの最終活動日に合算し、モデル名がある場合にコストを推定します。",
+          },
+        ],
+      },
+    },
+  },
+  {
+    slug: "kimi-session-history",
+    category: "start",
+    published: "2026-12-29",
+    updated: "2026-12-29",
+    quickCommand: "npx codesesh --agent kimi,kimi-code --days 0",
+    quickAnswer: {
+      storagePath: "~/.kimi/sessions/ · ~/.kimi-code/sessions/",
+      nativeCommand: "kimi -r <session-id>",
+      searchCommand: "npx codesesh --agent kimi,kimi-code --days 0",
+    },
+    previewAgent: "kimi",
+    copy: {
+      en: {
+        title: "Kimi CLI Session History: Paths & Resume",
+        description:
+          "Find Kimi-Cli (~/.kimi/sessions/) and Kimi-Code (~/.kimi-code/sessions/) logs, reopen threads with kimi -r, and search across repos locally.",
+        faq: [
+          {
+            question: "Where do Kimi-Cli and Kimi-Code store local session history?",
+            answer:
+              "Kimi-Cli stores local sessions under ~/.kimi/sessions/ (override the root with KIMI_SHARE_DIR). Kimi-Code stores sessions under ~/.kimi-code/sessions/ (override with KIMI_CODE_HOME).",
+          },
+          {
+            question: "How do I resume a previous Kimi CLI session?",
+            answer:
+              "Run kimi -r <session-id> in your terminal. CodeSesh lets you search past Kimi conversations, tool outputs, and touched files across repositories and copy the exact kimi -r command.",
+          },
+          {
+            question: "Does CodeSesh track Kimi token usage and estimated costs?",
+            answer:
+              "Yes. CodeSesh reads recorded token usage (including Kimi-Cli subagent usage and full Kimi-Code usage) and estimates USD spend from model pricing rules without uploading session history.",
+          },
+        ],
+      },
+      zh: {
+        title: "Kimi CLI 历史对话查看：目录、kimi -r 恢复与搜索",
+        description:
+          "定位 Kimi-Cli（~/.kimi/sessions/）与 Kimi-Code（~/.kimi-code/sessions/）会话目录，掌握 kimi -r 恢复命令，并用 CodeSesh 跨仓库全文搜索。",
+        faq: [
+          {
+            question: "Kimi-Cli 和 Kimi-Code 的本地会话保存在哪里？",
+            answer:
+              "Kimi-Cli 保存在 ~/.kimi/sessions/（可用 KIMI_SHARE_DIR 覆盖根目录）；Kimi-Code 保存在 ~/.kimi-code/sessions/（可用 KIMI_CODE_HOME 覆盖根目录）。",
+          },
+          {
+            question: "如何在终端恢复之前的 Kimi CLI 对话？",
+            answer:
+              "运行 kimi -r <session-id>。可以先用 CodeSesh 按关键词、工具输出或文件路径跨仓库定位会话，再在详情页一键复制恢复命令。",
+          },
+          {
+            question: "CodeSesh 支持统计 Kimi 的 Token 和估算成本吗？",
+            answer:
+              "支持。CodeSesh 会读取 Kimi-Cli（含子 Agent）与 Kimi-Code 记录的 Token 用量，并按模型单价在本地估算成本，不上传任何对话数据。",
+          },
+        ],
+      },
+      ja: {
+        title: "Kimi CLI 会話履歴の保存場所・kimi -r 再開と検索",
+        description:
+          "Kimi-Cli（~/.kimi/sessions/）と Kimi-Code（~/.kimi-code/sessions/）の保存先、kimi -r での再開、CodeSesh での横断検索を解説します。",
+        faq: [
+          {
+            question: "Kimi-Cli と Kimi-Code の会話履歴はどこに保存されますか？",
+            answer:
+              "Kimi-Cli は ~/.kimi/sessions/（KIMI_SHARE_DIR でルート上書き）、Kimi-Code は ~/.kimi-code/sessions/（KIMI_CODE_HOME で上書き）に保存されます。",
+          },
+          {
+            question: "過去の Kimi CLI セッションを再開するには？",
+            answer:
+              "ターミナルで kimi -r <session-id> を実行します。CodeSesh でリポジトリ横断検索したあと、詳細画面から再開コマンドをコピーできます。",
+          },
+          {
+            question: "Kimi のトークン使用量や推定コストも確認できますか？",
+            answer:
+              "はい。Kimi-Cli（サブエージェント分を含む）および Kimi-Code のトークン記録を読み取り、ローカルのモデル単価から推定コストを計算します。",
           },
         ],
       },
@@ -827,7 +1214,7 @@ export const guides: Guide[] = [
       en: {
         title: "Collect AI coding history from multiple computers",
         description:
-          "Use a CodeSesh Hub and paired Workers to browse AI coding sessions from several computers. Connect a local Worker, pair a remote node, and check sync status.",
+          "Use a CodeSesh Hub and paired Workers to browse AI coding sessions from multiple computers, pair remote nodes, and verify sync status.",
       },
       zh: {
         title: "用 Hub 和 Worker 汇总多台电脑的 AI 编码历史",
@@ -850,7 +1237,7 @@ export const guides: Guide[] = [
       en: {
         title: "Run CodeSesh Hub and Worker in the background",
         description:
-          "Keep CodeSesh running after closing the terminal. Start, stop, inspect, and upgrade Hub and Worker background services, and locate startup and application logs.",
+          "Keep CodeSesh running after closing the terminal. Start, stop, inspect, and upgrade Hub and Worker background services and find their logs.",
       },
       zh: {
         title: "让 CodeSesh Hub 和 Worker 在后台运行",
@@ -868,23 +1255,91 @@ export const guides: Guide[] = [
     slug: "usage-and-costs",
     category: "understand",
     published: "2026-10-03",
-    updated: "2026-11-27",
-    quickCommand: "npx codesesh --days 0",
+    updated: "2026-12-29",
+    quickCommand: "npx codesesh usage daily --breakdown",
     copy: {
       en: {
-        title: "Track AI coding token usage and costs locally",
+        title: "AI Coding Token Usage & Cost Tracking Dashboard",
         description:
-          "Review Claude Code, Codex, and multi-agent token usage by project, model, and date in CodeSesh. Understand recorded versus estimated cost, cache tokens, and provider bill differences.",
+          "Track AI coding token usage and costs across Claude Code, Codex, OpenCode, and 18 other agents via CLI reports or a local Web UI dashboard.",
+        faq: [
+          {
+            question: "How can I check daily or monthly AI coding token spend from the terminal?",
+            answer:
+              "Run codesesh usage daily --breakdown (or weekly, monthly, or session) to print token and cost tables directly in your terminal without starting the Web UI. Add --cwd ., --agent <name>, --days <n>, --timezone <IANA>, or --json for scripts and budget audits.",
+          },
+          {
+            question: "Which AI coding agents record actual cost vs. token-only usage?",
+            answer:
+              "OpenCode, Pi, Pi Roam, oh-my-pi, Grok, MiniMax Code, ZCode, and Cherry Studio write cost figures into local history, which CodeSesh shows as recorded cost. Claude Code, Codex, Cursor, Gemini CLI, Droid, Kimi, and Antigravity record token counts without billed USD totals, so CodeSesh calculates estimated cost from model unit prices.",
+          },
+          {
+            question:
+              "How do I estimate monthly spend or compare costs across projects and machines?",
+            answer:
+              "Run npx codesesh --days 0 to inspect project, agent, and model breakdowns in the local Web UI, or run codesesh usage monthly --breakdown in the terminal. Across multiple computers, pair Workers with a self-hosted CodeSesh Hub to roll up usage by machine and repository.",
+          },
+          {
+            question:
+              "Why do local cost estimates differ from provider invoices or flat-rate plans?",
+            answer:
+              "Flat-rate plans such as Claude Pro/Max or ChatGPT/Codex subscriptions do not bill per token, so CodeSesh displays API-equivalent estimates for comparing relative workload. Even on API billing, credits, discounts, missing local logs, or unrecognized custom model aliases can create differences from the final invoice.",
+          },
+        ],
       },
       zh: {
-        title: "查看 AI 编码的 Token 用量和成本",
+        title: "AI 编码 Token 用量与成本看板：终端报表与多工具核算",
         description:
-          "用 CodeSesh 按项目、模型和时间查看 Claude Code、Codex 等工具的 Token 用量，区分记录成本与估算成本，理解缓存 Token，以及统计与服务商账单的差异。",
+          "用终端 codesesh usage 报表或本地 Web 看板按项目、模型和日期统计 21 种 AI 编码工具的 Token 与成本，清晰区分记录成本与估算成本。",
+        faq: [
+          {
+            question: "怎么在终端直接查看每日或每月的 AI 编码 Token 与费用？",
+            answer:
+              "运行 codesesh usage daily --breakdown（也支持 weekly、monthly、session），无需启动 Web 服务即可在终端输出 Token 和成本表；可配合 --cwd .、--agent、--days、--timezone 与 --json 做按项目或自动化核算。",
+          },
+          {
+            question: "哪些 AI 编码工具会原生记录费用，哪些只能按 Token 估算？",
+            answer:
+              "OpenCode、Pi、Pi Roam、oh-my-pi、Grok、MiniMax Code、ZCode 与 Cherry Studio 会在本地记录原生费用，CodeSesh 标注为记录成本；Claude Code、Codex、Cursor、Gemini CLI、Droid、Kimi 与 Antigravity 只记录 Token 用量，CodeSesh 会按模型单价展示估算成本。",
+          },
+          {
+            question: "如何按项目或跨多台电脑核算月度 AI 编码消耗？",
+            answer:
+              "单机运行 npx codesesh --days 0 可在 Web Dashboard 按仓库、模型和 Agent 对比消耗，或用 codesesh usage monthly --breakdown 输出月度汇总；多机协作可部署自托管 Hub 与 Worker，按来源机器和项目统一统计。",
+          },
+          {
+            question: "为什么本地统计的费用和官方账单或定额订阅不一致？",
+            answer:
+              "Claude Pro/Max、ChatGPT 等定额订阅不是按 Token 扣费，CodeSesh 展示的是等价 API 估算成本，用来对比不同项目与模型的相对消耗；即使走 API 计费，账单中的赠金、折扣、本地已清理日志或未匹配模型别名也会造成口径差异。",
+          },
+        ],
       },
       ja: {
-        title: "AI コーディングのトークン消費量とコストを確認する",
+        title: "AI コーディングのトークン使用量・コスト集計ガイド",
         description:
-          "Claude Code や Codex のトークン消費量と費用をプロジェクト・モデル・期間別にローカルで可視化。記録された費用と推定額、キャッシュトークン、請求書との差を説明します。",
+          "codesesh usage のターミナル集計やローカル Web ダッシュボードで、21 種の AI コーディングツールのトークン数・記録費用・推定コストを可視化します。",
+        faq: [
+          {
+            question: "ターミナルから日次・月次の AI トークン消費量と費用を確認できますか？",
+            answer:
+              "はい。codesesh usage daily --breakdown（weekly / monthly / session も指定可）を実行すると、Web サーバーを起動せずに集計表を出力できます。--cwd .、--agent、--days、--timezone、--json も併用可能です。",
+          },
+          {
+            question: "費用をそのまま記録するツールとトークンから推定するツールの違いは？",
+            answer:
+              "OpenCode、Pi、Pi Roam、oh-my-pi、Grok、MiniMax Code、ZCode、Cherry Studio はローカル履歴に費用を記録するため「記録済みコスト」として表示されます。Claude Code、Codex、Cursor、Gemini CLI、Droid、Kimi、Antigravity はトークン数のみ記録するため、モデル単価から推定コストを計算します。",
+          },
+          {
+            question: "プロジェクト別や複数端末の月次コストをまとめて比較するには？",
+            answer:
+              "ローカルでは npx codesesh --days 0 で Web ダッシュボードを開くか codesesh usage monthly --breakdown を使います。複数マシンをまとめる場合は自己ホストの Hub と Worker をペアリングして端末・リポジトリ別に集計できます。",
+          },
+          {
+            question: "ローカルの推定コストが請求書や定額プランと一致しない理由は？",
+            answer:
+              "Claude Pro / Max などの定額プランでは実際の請求額ではなく API 換算の相対比較値が表示されます。API 課金でも、クレジット・割引・自動削除されたローカル履歴・未一致のカスタムモデル名などにより請求書と差が出る場合があります。",
+          },
+        ],
       },
     },
   },
@@ -892,7 +1347,7 @@ export const guides: Guide[] = [
     slug: "claude-code-token-cost",
     category: "understand",
     published: "2026-12-26",
-    updated: "2026-12-26",
+    updated: "2026-12-29",
     quickCommand: "npx codesesh --agent claudecode --days 0",
     quickAnswer: {
       storagePath: "~/.claude/projects/*/*.jsonl",
@@ -906,9 +1361,9 @@ export const guides: Guide[] = [
     previewAgent: "claude-code",
     copy: {
       en: {
-        title: "Claude Code Token Usage & Cost Tracking: Cache, Projects & Overrides",
+        title: "Claude Code Token Usage & Cost Tracking Guide",
         description:
-          "Track local Claude Code input, output, and prompt-cache tokens across projects and models, roll up subagent spend, configure custom pricing overrides, and compare against Anthropic bills.",
+          "Track Claude Code input, output, and prompt-cache tokens by project and model, roll up subagent spend, and set custom pricing overrides locally.",
         faq: [
           {
             question: "How do I track Claude Code token usage and costs by project and date?",
@@ -933,9 +1388,9 @@ export const guides: Guide[] = [
         ],
       },
       zh: {
-        title: "Claude Code Token 用量与成本统计：缓存命中、按项目核算与价格覆盖",
+        title: "Claude Code Token 用量与成本核算：缓存与自定义定价",
         description:
-          "本地统计 Claude Code 历史会话的输入、输出与 Prompt Cache 读写 Token，按项目和模型估算成本，归并子 Agent 消耗，并支持自定义定价规则与订阅账单口径核对。",
+          "本地统计 Claude Code 历史会话的输入、输出与 Prompt Cache 读写 Token，按项目和模型估算成本，归并子 Agent 消耗并支持自定义定价。",
         faq: [
           {
             question: "Claude Code 怎么按项目和日期统计历史 Token 与费用？",
@@ -960,9 +1415,9 @@ export const guides: Guide[] = [
         ],
       },
       ja: {
-        title: "Claude Code のトークン使用量とコスト集計：キャッシュ・プロジェクト別・単価上書き",
+        title: "Claude Code トークン使用量・コスト集計：キャッシュと単価上書き",
         description:
-          "ローカルの Claude Code JSONL ログから入力・出力・キャッシュトークンをプロジェクトやモデル別に集計し、サブエージェント合算、カスタム料金ルール、請求額との差異を解説します。",
+          "ローカルの Claude Code JSONL ログから入力・出力・キャッシュトークンを集計。サブエージェント合算やカスタム料金ルール、請求額との差を解説。",
         faq: [
           {
             question: "Claude Code の過去のトークン数と費用をプロジェクト・日付別に集計するには？",
@@ -996,6 +1451,12 @@ export const agentGuideSlugs: Partial<Record<string, string>> = {
   Cursor: "cursor-session-history",
   OpenCode: "opencode-session-history",
   "Gemini CLI": "gemini-cli-session-history",
+  "Antigravity Desktop": "antigravity-session-history",
+  "Antigravity CLI": "antigravity-session-history",
+  Pi: "pi-session-history",
+  Droid: "droid-session-history",
+  "Kimi-Cli": "kimi-session-history",
+  "Kimi-Code": "kimi-session-history",
 };
 
 export const guideCopy = {
@@ -1131,6 +1592,22 @@ export function guideRoutes(slug = ""): Record<Locale, string> {
   };
 }
 
+const guideOgLocales: Partial<Record<string, readonly Locale[]>> = {
+  "session-history": ["en", "zh", "ja"],
+  "claude-code-session-history": ["en", "zh", "ja"],
+  "claude-code-session-replay": ["en"],
+  "claude-code-token-cost": ["en"],
+  "codex-session-history": ["en", "zh", "ja"],
+  "cursor-session-history": ["en", "zh", "ja"],
+  "opencode-session-history": ["en", "zh", "ja"],
+  "gemini-cli-session-history": ["en"],
+  "antigravity-session-history": ["en"],
+  "pi-session-history": ["en"],
+  "droid-session-history": ["en"],
+  "kimi-session-history": ["en"],
+  "usage-and-costs": ["en", "zh", "ja"],
+};
+
 export function guidePageConfig(locale: Locale, guide?: Guide) {
   const t = guideCopy[locale];
   const content = guide?.copy[locale];
@@ -1157,6 +1634,10 @@ export function guidePageConfig(locale: Locale, guide?: Guide) {
     route: routes[locale],
     alternateRoutes: routes,
     ogType: guide ? "article" : "website",
+    ogImage:
+      guide && guideOgLocales[guide.slug]?.includes(locale)
+        ? `/og/${locale === "en" ? guide.slug : `${locale}-${guide.slug}`}.png`
+        : undefined,
     schema: [
       {
         "@type": guide ? "WebPage" : "CollectionPage",

@@ -32,6 +32,30 @@ opencode -s <session-id>
 
 When you need full-text search across repositories (prompts, tool output, or touched file paths), open CodeSesh with `npx codesesh --agent opencode --days 0` and copy the exact `opencode -s <session-id>` command (with working directory context) from any session detail page.
 
+## Inspect `opencode.db` read-only with `sqlite3`
+
+If you want to verify which schema OpenCode uses or pull recent session IDs directly from disk without opening a Web UI, query the database in read-only URI mode so you never take write locks while OpenCode is active:
+
+```sh
+sqlite3 "file:${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db?mode=ro" ".tables"
+```
+
+List the latest 20 sessions on OpenCode V2 (`session_v2`):
+
+```sh
+sqlite3 "file:${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db?mode=ro" \
+  "SELECT id, directory, title FROM session_v2 ORDER BY time_updated DESC LIMIT 20;"
+```
+
+On OpenCode V1 databases (where `session_v2` does not exist), query the `session` table instead:
+
+```sh
+sqlite3 "file:${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db?mode=ro" \
+  "SELECT id, directory, title FROM session ORDER BY time_updated DESC LIMIT 20;"
+```
+
+If you back up `opencode.db` manually, close OpenCode first or copy the main `.db` file together with any active `-wal` and `-shm` sidecar files so the SQLite snapshot stays consistent.
+
 ## Browse and search OpenCode history with CodeSesh
 
 Because OpenCode stores conversations inside SQLite, searching across repositories for an error trace, a shell command, or a file edit requires querying the database directly. CodeSesh opens `opencode.db` read-only and indexes every conversation into a fast local Web UI.
@@ -57,7 +81,8 @@ In the Web UI at `http://localhost:4521`, you can:
 
 ## Troubleshoot missing OpenCode sessions
 
-- **Match `OPENCODE_DB` and `XDG_DATA_HOME`.** Start CodeSesh from a shell that exports the same environment variables OpenCode uses.
+- **Match `OPENCODE_DB` and `XDG_DATA_HOME`.** Start CodeSesh from a shell that exports the same environment variables OpenCode uses. If `OPENCODE_DB` is a relative filename, both OpenCode and CodeSesh resolve it under `$XDG_DATA_HOME/opencode/` (or `~/.local/share/opencode/`).
+- **Check `opencode -s` session ID errors.** If `opencode -s <session-id>` says a session cannot be found, verify you are using the same `OPENCODE_DB` database and check whether the ID comes from an older channel-specific database file (such as `opencode-*.db`), which is separate from default `opencode.db`.
 - **Pass `--days 0`.** Plain `npx codesesh` defaults to the last 7 local calendar days; use `--days 0` or switch the UI window to All for older sessions.
 - **Check in-memory mode.** If `OPENCODE_DB` is set to `:memory:`, sessions are not persisted on disk and cannot be indexed.
 

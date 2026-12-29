@@ -9,9 +9,10 @@ import InstallOptions from "./InstallOptions.astro";
 interface Props {
   locale: Locale;
   showInstall?: boolean;
+  languageRoutes?: Record<Locale, string>;
 }
 
-const { locale, showInstall = false } = Astro.props;
+const { locale, showInstall = false, languageRoutes } = Astro.props;
 const t = copy[locale].footer;
 const h = copy[locale].header;
 const exp = experience[locale];
@@ -48,7 +49,7 @@ const version = changelogCopy[locale].releases[0]!.version;
           <span class="ft-langs" role="group" aria-label={h.languageLabel}>
             {locales.map((item) => (
               <a
-                href={localeConfig[item].route}
+                href={languageRoutes?.[item] ?? localeConfig[item].route}
                 aria-current={locale === item ? "page" : undefined}
                 lang={localeConfig[item].language}
               >
@@ -121,6 +122,24 @@ const version = changelogCopy[locale].releases[0]!.version;
           <li>
             <a href={guideRoutes("gemini-cli-session-history")[locale]}>
               {t.guideGemini}
+            </a>
+          </li>
+          <li>
+            <a href={guideRoutes("antigravity-session-history")[locale]}>
+              {t.guideAntigravity}
+            </a>
+          </li>
+          <li>
+            <a href={guideRoutes("pi-session-history")[locale]}>{t.guidePi}</a>
+          </li>
+          <li>
+            <a href={guideRoutes("droid-session-history")[locale]}>
+              {t.guideDroid}
+            </a>
+          </li>
+          <li>
+            <a href={guideRoutes("kimi-session-history")[locale]}>
+              {t.guideKimi}
             </a>
           </li>
           <li>

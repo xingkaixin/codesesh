@@ -19,6 +19,7 @@ interface PageConfig {
   schema: Record<string, unknown>[];
   markdownUrl?: string;
   ogType?: string;
+  ogImage?: string;
 }
 
 interface Props {
@@ -53,7 +54,8 @@ const analyticsHost = new URL(siteUrl).hostname;
 const featureList = t.features.groups.flatMap((group) =>
   group.items.map((item) => item.title),
 );
-const ogImageUrl = `${siteUrl}/og-image.png`;
+const defaultOgImage = locale === "en" ? "/og-image.png" : `/og/${locale}.png`;
+const ogImageUrl = new URL(page?.ogImage ?? defaultOgImage, siteUrl).toString();
 const authorId = `${siteUrl}/#author`;
 const websiteId = `${siteUrl}/#website`;
 const softwareId = `${siteUrl}/#software`;
