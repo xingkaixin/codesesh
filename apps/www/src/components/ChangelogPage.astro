@@ -1,5 +1,9 @@
 ---
-import { changelogCopy, formatReleaseDate } from "../data/changelog";
+import {
+  changelogCopy,
+  changelogRoutes,
+  formatReleaseDate,
+} from "../data/changelog";
 import { experience } from "../data/experience";
 import { localeConfig, type Locale } from "../data/landing";
 import { fill, splitTitle } from "../data/showcase";
@@ -197,7 +201,7 @@ const itemCount = (count: number) =>
     </section>
   </main>
 </div>
-<Footer locale={locale} />
+<Footer locale={locale} languageRoutes={changelogRoutes} />
 
 <noscript>
   <style>

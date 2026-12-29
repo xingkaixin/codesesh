@@ -281,8 +281,9 @@ export function initHeroStage(): void {
   };
 
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const compactViewport = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT}px)`);
   const isStill = new URLSearchParams(window.location.search).has("still");
-  if (reducedMotion.matches || isStill) {
+  if (reducedMotion.matches || compactViewport.matches || isStill) {
     clearAnimState();
     return;
   }

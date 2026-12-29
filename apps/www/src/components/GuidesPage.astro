@@ -159,7 +159,7 @@ const categories = guideCategories.map((category, index) => ({
       ))}
     </main>
   </div>
-  <Footer locale={locale} />
+  <Footer locale={locale} languageRoutes={guideRoutes()} />
   <p class="sr-only" aria-live="polite" data-copy-value-status></p>
 </LandingLayout>
 

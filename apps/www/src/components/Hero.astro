@@ -39,7 +39,6 @@ const remainingCount = Math.max(0, agents.length - featuredAgents.length);
         height="1024"
         loading="eager"
         decoding="async"
-        fetchpriority="high"
       />
     </picture>
     <canvas
@@ -56,8 +55,11 @@ const remainingCount = Math.max(0, agents.length - featuredAgents.length);
         var reduced =
           typeof window.matchMedia === "function" &&
           window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        var compact =
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(max-width: 760px)").matches;
         var still = window.location.search.indexOf("still") !== -1;
-        if (!reduced && !still) stage.dataset.heroAnim = "pending";
+        if (!reduced && !compact && !still) stage.dataset.heroAnim = "pending";
       })();
     </script>
     <div class="hero-veil" aria-hidden="true"></div>
