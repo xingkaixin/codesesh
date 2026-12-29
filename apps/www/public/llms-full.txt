@@ -285,13 +285,13 @@ CodeSesh uses a Rust backend with a TypeScript frontend workspace managed by pnp
 - `crates/codesesh-cli`: native command line, HTTP server, embedded Web assets, and logging.
 - `crates/codesesh-cli/npm`: thin npm launcher for platform binaries.
 - `packages/contract`: browser-safe contracts, Rust-generated wire types, and pure presentation logic.
-- `apps/web`: React application.
+- `apps/web`: Solid application.
 - `apps/www`: Astro product site.
 
 ## Technology Stack
 
 - Rust, Cargo, Clap, Axum, Tokio, rusqlite, and SQLite FTS5 for the backend.
-- TypeScript, React, React Router, Tailwind CSS, and Base UI for the app.
+- TypeScript, Solid, Solid Router, and Tailwind CSS for the app.
 - Astro for the public website.
 - Cargo tests, rustfmt, and Clippy for Rust; Vitest, oxlint, and oxfmt for TypeScript.
 - Playwright and backend process contracts for integrated behavior.
