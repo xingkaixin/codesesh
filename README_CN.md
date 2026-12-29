@@ -7,7 +7,7 @@
 
 > **一个地方，看遍你所有的 AI 编程会话。**
 
-[官网](https://codesesh.xingkaixin.me/zh/) · [查找 Claude Code 和 Codex 历史](https://codesesh.xingkaixin.me/zh/guides/session-history/) · [安装指南](https://codesesh.xingkaixin.me/zh/guides/getting-started/)
+[官网](https://codesesh.xingkaixin.me/zh/) · [历史会话路径总表](https://codesesh.xingkaixin.me/zh/guides/session-history/) · [Token 用量与成本](https://codesesh.xingkaixin.me/zh/guides/usage-and-costs/) · [安装指南](https://codesesh.xingkaixin.me/zh/guides/getting-started/)
 
 你在用多个 AI 编程 Agent，会话散落在文件系统各处。**CodeSesh** 找到它们，并放进同一个 Web UI。
 
@@ -81,6 +81,8 @@ CodeSesh 做三件事：
 <!-- repo-fact:agents:end -->
 
 ✓ 可用 · ◐ 部分可用（例如只有输入和输出 Token）· — 不可用。没有记录费用或记录为 0 时，CodeSesh 按模型价格估算。
+
+各工具专题指南：[Claude Code 历史会话](https://codesesh.xingkaixin.me/zh/guides/claude-code-session-history/) · [Codex CLI 历史对话](https://codesesh.xingkaixin.me/zh/guides/codex-session-history/) · [OpenCode 历史会话](https://codesesh.xingkaixin.me/zh/guides/opencode-session-history/) · [Cursor 历史对话](https://codesesh.xingkaixin.me/zh/guides/cursor-session-history/) · [Gemini CLI](https://codesesh.xingkaixin.me/zh/guides/gemini-cli-session-history/) · [Antigravity](https://codesesh.xingkaixin.me/zh/guides/antigravity-session-history/) · [Pi](https://codesesh.xingkaixin.me/zh/guides/pi-session-history/) · [Droid](https://codesesh.xingkaixin.me/zh/guides/droid-session-history/) · [Kimi CLI](https://codesesh.xingkaixin.me/zh/guides/kimi-session-history/) · [Token 用量与成本](https://codesesh.xingkaixin.me/zh/guides/usage-and-costs/)。
 
 oh-my-pi 读取默认 profile 的 `~/.omp/agent/sessions`；在 macOS 和 Linux 上，若 `$XDG_DATA_HOME/omp` 存在，则读取 `$XDG_DATA_HOME/omp/sessions`。子 Agent 和 advisor 会话显示为子会话。暂不包含命名 profile 和 `model_usage` 记录（标题生成等对话之外的模型调用）。
 

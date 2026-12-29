@@ -7,7 +7,7 @@
 
 > **One place to see every AI coding session you've ever had.**
 
-[Website](https://codesesh.xingkaixin.me/) · [Find Claude Code and Codex history](https://codesesh.xingkaixin.me/guides/session-history/) · [Installation guide](https://codesesh.xingkaixin.me/guides/getting-started/)
+[Website](https://codesesh.xingkaixin.me/) · [Session history guides](https://codesesh.xingkaixin.me/guides/session-history/) · [Token usage & costs](https://codesesh.xingkaixin.me/guides/usage-and-costs/) · [Installation guide](https://codesesh.xingkaixin.me/guides/getting-started/)
 
 You use several AI coding agents, and their sessions are scattered across your filesystem. **CodeSesh** finds them and puts them in one Web UI.
 
@@ -81,6 +81,8 @@ Run `codesesh hub` for a query-only Web UI and pair an independent `codesesh wor
 <!-- repo-fact:agents:end -->
 
 ✓ available · ◐ partial (for example, input and output tokens only) · — not available. When an agent records no cost or a cost of 0, CodeSesh estimates cost from model prices.
+
+Dedicated guides: [Claude Code session history](https://codesesh.xingkaixin.me/guides/claude-code-session-history/) · [Codex CLI session history](https://codesesh.xingkaixin.me/guides/codex-session-history/) · [OpenCode session history](https://codesesh.xingkaixin.me/guides/opencode-session-history/) · [Cursor chat history](https://codesesh.xingkaixin.me/guides/cursor-session-history/) · [Gemini CLI](https://codesesh.xingkaixin.me/guides/gemini-cli-session-history/) · [Antigravity](https://codesesh.xingkaixin.me/guides/antigravity-session-history/) · [Pi](https://codesesh.xingkaixin.me/guides/pi-session-history/) · [Droid](https://codesesh.xingkaixin.me/guides/droid-session-history/) · [Kimi CLI](https://codesesh.xingkaixin.me/guides/kimi-session-history/) · [Token usage & costs](https://codesesh.xingkaixin.me/guides/usage-and-costs/).
 
 oh-my-pi reads the default profile from `~/.omp/agent/sessions`, or from `$XDG_DATA_HOME/omp/sessions` on macOS and Linux when `$XDG_DATA_HOME/omp` exists. Subagent and advisor transcripts appear as child sessions. Named profiles and `model_usage` records (model calls outside the transcript, such as title generation) are not included yet.
 
