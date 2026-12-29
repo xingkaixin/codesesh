@@ -32,6 +32,30 @@ opencode -s <session-id>
 
 如果需要跨仓库全文搜索消息正文、命令输出或文件路径，可运行 `npx codesesh --agent opencode --days 0`，在详情页一键复制带工作目录上下文的 `opencode -s <session-id>` 命令。
 
+## 用 `sqlite3` 只读查看 `opencode.db`
+
+如果只想确认当前 OpenCode 使用的是 V1 还是 V2 表结构，或直接在终端拉取最近的会话 ID，请使用 SQLite 只读 URI，避免与运行中的 OpenCode 争抢写锁：
+
+```sh
+sqlite3 "file:${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db?mode=ro" ".tables"
+```
+
+在 OpenCode V2（存在 `session_v2` 表）中查看最近 20 条会话：
+
+```sh
+sqlite3 "file:${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db?mode=ro" \
+  "SELECT id, directory, title FROM session_v2 ORDER BY time_updated DESC LIMIT 20;"
+```
+
+在 OpenCode V1 库中改查 `session` 表：
+
+```sh
+sqlite3 "file:${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db?mode=ro" \
+  "SELECT id, directory, title FROM session ORDER BY time_updated DESC LIMIT 20;"
+```
+
+手动备份 `opencode.db` 时，建议先关闭 OpenCode，或连同同目录下的 `-wal`、`-shm` 文件一起拷贝，保证数据库快照完整。
+
 ## 用 CodeSesh 搜索和回放 OpenCode 历史
 
 由于 OpenCode 的历史记录封装在 SQLite 数据库中，仅靠文件系统很难跨项目搜索报错信息、命令输出或某次文件修改。CodeSesh 以只读方式打开 `opencode.db`，将历史对话整理为按项目归组的本地 Web 视图。
@@ -57,7 +81,8 @@ npx codesesh --agent opencode --days 0 --cwd .
 
 ## 找不到 OpenCode 会话时怎么排查
 
-- **检查 `OPENCODE_DB` 与 `XDG_DATA_HOME`。** 确保启动 CodeSesh 的终端与运行 OpenCode 的终端使用一致的环境变量。
+- **检查 `OPENCODE_DB` 与 `XDG_DATA_HOME`。** 确保启动 CodeSesh 的终端与运行 OpenCode 的终端使用一致的环境变量；当 `OPENCODE_DB` 为相对文件名时，会基于 `$XDG_DATA_HOME/opencode/`（默认 `~/.local/share/opencode/`）解析。
+- **排查 `opencode -s` 报找不到 ID。** 先确认当前 `OPENCODE_DB` 指向同一个数据库文件，并检查目标会话是否写在独立渠道库（如 `opencode-*.db`）而不是默认的 `opencode.db` 中。
 - **加上 `--days 0`。** 默认启动只展示最近 7 天活跃的会话，使用 `--days 0` 或在界面切换到「全部」可查看更早历史。
 - **确认未使用 `:memory:` 模式。** 若 `OPENCODE_DB=:memory:`，会话不会落盘，无法被外部工具读取。
 

@@ -26,7 +26,7 @@ JSONL ファイルをエディターで直接開くときは、元のファイ�
 codex resume
 ```
 
-直前のセッションをそのまま再開する：
+直前のセッションをそのまま再開する（Codex には `--continue` フラグはなく、`codex resume --last` が相当します）：
 
 ```sh
 codex resume --last
@@ -38,11 +38,14 @@ codex resume --last
 codex resume <session-id>
 ```
 
-ディスク上のアーカイブファイルをターミナルから直接確認する場合：
+ディスク上のアクティブ履歴やアーカイブファイルをターミナルから直接確認する場合：
 
 ```sh
+find "${CODEX_HOME:-$HOME/.codex}/sessions" -name 'rollout-*.jsonl*' | sort -r | head -n 20
 ls -lt "${CODEX_HOME:-$HOME/.codex}/archived_sessions"
 ```
+
+`codex resume` の対話式ピッカーは既定で現在の作業ディレクトリに紐づくアクティブなスレッドだけを表示します。別リポジトリや別 git worktree に移動した場合や、`archived_sessions/` にアーカイブ済みの場合は、ディスクにファイルが残っていても一覧から見つからないことがあります。
 
 ## CodeSesh で Codex の履歴を検索・再生する
 

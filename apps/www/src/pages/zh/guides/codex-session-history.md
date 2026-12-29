@@ -26,7 +26,7 @@ OpenAI Codex CLI 将本地活跃会话按日期保存为 `~/.codex/sessions/YYYY
 codex resume
 ```
 
-直接回到最近一次会话：
+直接回到最近一次会话（Codex 不使用 `--continue` 参数，对应的命令就是 `codex resume --last`）：
 
 ```sh
 codex resume --last
@@ -38,11 +38,14 @@ codex resume --last
 codex resume <session-id>
 ```
 
-如需在终端直接查看磁盘上的归档文件列表：
+如需在终端直接查看活跃日期目录或归档目录里的原始文件：
 
 ```sh
+find "${CODEX_HOME:-$HOME/.codex}/sessions" -name 'rollout-*.jsonl*' | sort -r | head -n 20
 ls -lt "${CODEX_HOME:-$HOME/.codex}/archived_sessions"
 ```
+
+注意 `codex resume` 默认只列出与当前工作目录相关的活跃会话。如果你切换了代码仓库、换了 git worktree，或者把旧对话移进了 `archived_sessions/`，即使 rollout 文件仍在磁盘上，交互列表里也常常找不到。
 
 ## 用 CodeSesh 浏览和搜索 Codex 历史会话
 

@@ -32,6 +32,30 @@ opencode -s <session-id>
 
 リポジトリ横断で本文・ツール出力・変更ファイルから探したい場合は、`npx codesesh --agent opencode --days 0` で CodeSesh を開き、詳細画面から作業ディレクトリ付きの `opencode -s <session-id>` コマンドをワンクリックでコピーできます。
 
+## `sqlite3` で `opencode.db` を読み取り専用確認する
+
+V1 / V2 のどちらのスキーマが使われているか確認したり、ディスクから直接最新のセッション ID を一覧したりしたい場合は、実行中の OpenCode とロックが競合しない読み取り専用 URI を使います。
+
+```sh
+sqlite3 "file:${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db?mode=ro" ".tables"
+```
+
+OpenCode V2（`session_v2` がある場合）で直近 20 件を確認する：
+
+```sh
+sqlite3 "file:${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db?mode=ro" \
+  "SELECT id, directory, title FROM session_v2 ORDER BY time_updated DESC LIMIT 20;"
+```
+
+OpenCode V1 の場合は `session` テーブルを参照します：
+
+```sh
+sqlite3 "file:${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db?mode=ro" \
+  "SELECT id, directory, title FROM session ORDER BY time_updated DESC LIMIT 20;"
+```
+
+`opencode.db` を手動バックアップする際は、OpenCode を終了するか、同じ場所にある `-wal` / `-shm` ファイルも一緒にコピーしてください。
+
 ## CodeSesh で OpenCode の履歴を検索・再生する
 
 SQLite データベース内のログは通常のファイル検索で見つけにくいですが、CodeSesh は `opencode.db` を読み取り専用で開き、プロジェクト別に整理されたローカル Web UI に索引化します。
@@ -57,7 +81,8 @@ npx codesesh --agent opencode --days 0 --cwd .
 
 ## OpenCode のセッションが見つからない場合
 
-- **`OPENCODE_DB` と `XDG_DATA_HOME` をそろえる。** OpenCode を起動したときと同じ環境変数を持つシェルから CodeSesh を起動してください。
+- **`OPENCODE_DB` と `XDG_DATA_HOME` をそろえる。** OpenCode を起動したときと同じ環境変数を持つシェルから CodeSesh を起動してください。`OPENCODE_DB` に相対パスを指定した場合は `$XDG_DATA_HOME/opencode/`（既定は `~/.local/share/opencode/`）基準で解決されます。
+- **`opencode -s` でセッション ID が見つからないとき。** 同じ `OPENCODE_DB` を参照しているか確認し、既定の `opencode.db` ではなく別チャネル用ファイル（`opencode-*.db` など）に保存されていないか確認します。
 - **`--days 0` を付ける。** 既定では直近 7 日間のみ表示されるため、古い履歴を見るには `--days 0` または画面の「全期間」を選びます。
 - **`:memory:` モードを確認する。** `OPENCODE_DB=:memory:` の場合はディスクに保存されないため索引化できません。
 
