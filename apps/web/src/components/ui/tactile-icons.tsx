@@ -1,5 +1,6 @@
 /* oxlint-disable shadcn/no-raw-colors -- Multi-stop SVG material gradients and miniature illustration palettes. */
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { For, createEffect, createSignal, createUniqueId, onCleanup } from "solid-js";
+import type { JSX } from "@solidjs/web";
 
 function prefersReducedMotion(): boolean {
   return (
@@ -12,8 +13,8 @@ function prefersReducedMotion(): boolean {
 const SPARK_ANGLES = [-152, -121, -90, -59, -28] as const;
 const COIN_EDGE_DEPTHS = [-2.1, -1.4, -0.7, 0, 0.7, 1.4, 2.1] as const;
 
-export function ResumeSticker() {
-  const id = useId();
+export function ResumeSticker(): JSX.Element {
+  const id = createUniqueId();
   const gradId = `${id}-grad`;
   const shapeId = `${id}-shape`;
 
@@ -22,8 +23,8 @@ export function ResumeSticker() {
       <svg viewBox="0 0 118 82">
         <defs>
           <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#27272c" />
-            <stop offset="100%" stopColor="#16161a" />
+            <stop offset="0%" stop-color="#27272c" />
+            <stop offset="100%" stop-color="#16161a" />
           </linearGradient>
           <path
             id={shapeId}
@@ -34,9 +35,9 @@ export function ResumeSticker() {
           href={`#${shapeId}`}
           fill="var(--tactile-cut)"
           stroke="var(--tactile-cut)"
-          strokeWidth="9.5"
-          strokeLinejoin="round"
-          strokeLinecap="round"
+          stroke-width="9.5"
+          stroke-linejoin="round"
+          stroke-linecap="round"
         />
         <use href={`#${shapeId}`} fill={`url(#${gradId})`} />
         <rect
@@ -48,7 +49,7 @@ export function ResumeSticker() {
           rx="1.15"
           fill="#ff7a45"
         />
-        <text data-tactile-resume-text="" x="56" y="40" textAnchor="middle">
+        <text data-tactile-resume-text="" x="56" y="40" text-anchor="middle">
           <tspan fill="#ff7a45">$_</tspan>
           <tspan fill="#f3f2ef"> bash</tspan>
         </text>
@@ -56,9 +57,9 @@ export function ResumeSticker() {
           data-tactile-resume-ret=""
           fill="none"
           stroke="#8be6cf"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
         >
           <path d="M 96,31 L 96,38 L 89.5,38" />
           <path d="M 92,35.3 L 89.2,38 L 92,40.7" />
@@ -68,16 +69,16 @@ export function ResumeSticker() {
   );
 }
 
-export function ReplaySticker() {
+export function ReplaySticker(): JSX.Element {
   return (
     <span data-tactile-sticker="replay" aria-hidden="true">
       <svg data-tactile-nb-backing="" viewBox="0 0 70 62">
         <g
           fill="var(--tactile-cut)"
           stroke="var(--tactile-cut)"
-          strokeWidth="8"
-          strokeLinejoin="round"
-          strokeLinecap="round"
+          stroke-width="8"
+          stroke-linejoin="round"
+          stroke-linecap="round"
         >
           <rect x="6" y="6" width="58" height="50" rx="9" />
           <polygon points="32.6,54.5 37.4,54.5 37.4,60.5 35,59 32.6,60.5" />
@@ -99,7 +100,7 @@ export function ReplaySticker() {
                 rx="3"
                 fill="#e4f5f0"
                 stroke="#478b7d"
-                strokeWidth="1.4"
+                stroke-width="1.4"
               />
               <rect x="9" y="63" width="28" height="3.5" rx="1.75" fill="#45403b" opacity="0.65" />
               <rect x="9" y="71" width="18" height="3.5" rx="1.75" fill="#45403b" opacity="0.45" />
@@ -115,8 +116,8 @@ export function ReplaySticker() {
                 x2="36"
                 y2="30.5"
                 stroke="#15803d"
-                strokeWidth="2.4"
-                strokeLinecap="round"
+                stroke-width="2.4"
+                stroke-linecap="round"
               />
               <rect x="7" y="39" width="36" height="9" rx="2.5" fill="#dcfce7" />
               <line
@@ -125,8 +126,8 @@ export function ReplaySticker() {
                 x2="31"
                 y2="43.5"
                 stroke="#15803d"
-                strokeWidth="2.4"
-                strokeLinecap="round"
+                stroke-width="2.4"
+                stroke-linecap="round"
               />
               <rect x="7" y="52" width="36" height="9" rx="2.5" fill="#fee2e2" />
               <line
@@ -135,8 +136,8 @@ export function ReplaySticker() {
                 x2="29"
                 y2="56.5"
                 stroke="#b91c1c"
-                strokeWidth="2.4"
-                strokeLinecap="round"
+                stroke-width="2.4"
+                stroke-linecap="round"
               />
               <rect x="7" y="68" width="28" height="3.5" rx="1.75" fill="#5c5b63" opacity="0.55" />
             </svg>
@@ -171,7 +172,7 @@ export function ReplaySticker() {
                   rx="3"
                   fill="#fdede5"
                   stroke="#e8622e"
-                  strokeWidth="1.3"
+                  stroke-width="1.3"
                 />
                 <rect x="9" y="68" width="22" height="3.5" rx="1.75" fill="#45403b" opacity="0.5" />
               </svg>
@@ -212,8 +213,8 @@ export function ReplaySticker() {
   );
 }
 
-export function QuerySticker() {
-  const id = useId();
+export function QuerySticker(): JSX.Element {
+  const id = createUniqueId();
   const gradId = `${id}-grad`;
   const shapeId = `${id}-shape`;
 
@@ -222,8 +223,8 @@ export function QuerySticker() {
       <svg viewBox="0 0 116 86">
         <defs>
           <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#e5e3dc" />
-            <stop offset="100%" stopColor="#d7d4cb" />
+            <stop offset="0%" stop-color="#e5e3dc" />
+            <stop offset="100%" stop-color="#d7d4cb" />
           </linearGradient>
           <path
             id={shapeId}
@@ -234,31 +235,31 @@ export function QuerySticker() {
           href={`#${shapeId}`}
           fill="var(--tactile-cut)"
           stroke="var(--tactile-cut)"
-          strokeWidth="9.5"
-          strokeLinejoin="round"
-          strokeLinecap="round"
+          stroke-width="9.5"
+          stroke-linejoin="round"
+          stroke-linecap="round"
         />
         <use href={`#${shapeId}`} fill={`url(#${gradId})`} />
 
         <g data-tactile-q-idle="">
-          <circle cx="43.5" cy="38" r="7.5" fill="none" stroke="#16161a" strokeWidth="2.9" />
+          <circle cx="43.5" cy="38" r="7.5" fill="none" stroke="#16161a" stroke-width="2.9" />
           <line
             x1="49"
             y1="43.5"
             x2="54.2"
             y2="48.7"
             stroke="#16161a"
-            strokeWidth="2.9"
-            strokeLinecap="round"
+            stroke-width="2.9"
+            stroke-linecap="round"
           />
           <text
             x="69"
             y="43.5"
-            textAnchor="middle"
+            text-anchor="middle"
             fill="#16161a"
-            fontFamily="var(--font-mono)"
-            fontSize="13.5"
-            fontWeight="600"
+            font-family="var(--font-mono)"
+            font-size="13.5"
+            font-weight="600"
           >
             #
           </text>
@@ -300,11 +301,11 @@ export function QuerySticker() {
           <text
             x="88"
             y="62.2"
-            textAnchor="middle"
+            text-anchor="middle"
             fill="#ffffff"
-            fontFamily="var(--font-mono)"
-            fontSize="10.5"
-            fontWeight="700"
+            font-family="var(--font-mono)"
+            font-size="10.5"
+            font-weight="700"
           >
             ⌘K
           </text>
@@ -314,50 +315,53 @@ export function QuerySticker() {
   );
 }
 
-export function PairSticker({ sparkSignal = 0 }: { sparkSignal?: number }) {
-  const id = useId();
+export function PairSticker(props: { sparkSignal?: number }): JSX.Element {
+  const id = createUniqueId();
   const plugId = `${id}-plug`;
   const pillId = `${id}-pill`;
-  const sparksRef = useRef<SVGGElement>(null);
+  let sparksEl: SVGGElement | undefined;
 
-  useEffect(() => {
-    if (sparkSignal === 0 || prefersReducedMotion()) return;
-    const group = sparksRef.current;
-    if (!group) return;
-    const rays = Array.from(group.querySelectorAll<SVGLineElement>("[data-tactile-spark-ray]"));
-    let rafId = 0;
-    const t0 = performance.now();
-    const duration = 430;
+  createEffect(
+    () => props.sparkSignal ?? 0,
+    (signal) => {
+      if (signal === 0 || prefersReducedMotion()) return;
+      const group = sparksEl;
+      if (!group) return;
+      const rays = Array.from(group.querySelectorAll<SVGLineElement>("[data-tactile-spark-ray]"));
+      let rafId = 0;
+      const t0 = performance.now();
+      const duration = 430;
 
-    const step = (now: number) => {
-      const t = Math.min(1, (now - t0) / duration);
-      const eOut = 1 - Math.pow(1 - t, 3);
-      const eIn = t * t;
-      const inner = 3 + 12 * eIn;
-      const outer = 6 + 15 * eOut;
-      const opacity = t < 0.2 ? t / 0.2 : Math.max(0, 1 - (t - 0.2) / 0.8);
+      const step = (now: number) => {
+        const t = Math.min(1, (now - t0) / duration);
+        const eOut = 1 - Math.pow(1 - t, 3);
+        const eIn = t * t;
+        const inner = 3 + 12 * eIn;
+        const outer = 6 + 15 * eOut;
+        const opacity = t < 0.2 ? t / 0.2 : Math.max(0, 1 - (t - 0.2) / 0.8);
 
-      for (let i = 0; i < rays.length; i++) {
-        const ray = rays[i]!;
-        const rad = (SPARK_ANGLES[i]! * Math.PI) / 180;
-        const cos = Math.cos(rad);
-        const sin = Math.sin(rad);
-        ray.setAttribute("x1", (cos * inner).toFixed(2));
-        ray.setAttribute("y1", (sin * inner).toFixed(2));
-        ray.setAttribute("x2", (cos * outer).toFixed(2));
-        ray.setAttribute("y2", (sin * outer).toFixed(2));
-        ray.style.opacity = opacity.toFixed(2);
-      }
-      if (t < 1) {
-        rafId = requestAnimationFrame(step);
-      } else {
-        for (const ray of rays) ray.style.opacity = "0";
-      }
-    };
+        for (let i = 0; i < rays.length; i++) {
+          const ray = rays[i]!;
+          const rad = (SPARK_ANGLES[i]! * Math.PI) / 180;
+          const cos = Math.cos(rad);
+          const sin = Math.sin(rad);
+          ray.setAttribute("x1", (cos * inner).toFixed(2));
+          ray.setAttribute("y1", (sin * inner).toFixed(2));
+          ray.setAttribute("x2", (cos * outer).toFixed(2));
+          ray.setAttribute("y2", (sin * outer).toFixed(2));
+          ray.style.opacity = opacity.toFixed(2);
+        }
+        if (t < 1) {
+          rafId = requestAnimationFrame(step);
+        } else {
+          for (const ray of rays) ray.style.opacity = "0";
+        }
+      };
 
-    rafId = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(rafId);
-  }, [sparkSignal]);
+      rafId = requestAnimationFrame(step);
+      return () => cancelAnimationFrame(rafId);
+    },
+  );
 
   return (
     <span data-tactile-pair-stage="" aria-hidden="true">
@@ -372,8 +376,8 @@ export function PairSticker({ sparkSignal = 0 }: { sparkSignal?: number }) {
               <path
                 d="M 0,26 C 0,34 -8,36 -14,34"
                 fill="none"
-                strokeWidth="6.5"
-                strokeLinecap="round"
+                stroke-width="6.5"
+                stroke-linecap="round"
               />
             </g>
             <g id={pillId} transform="translate(83, 35) rotate(5)">
@@ -383,9 +387,9 @@ export function PairSticker({ sparkSignal = 0 }: { sparkSignal?: number }) {
           <g
             fill="var(--tactile-cut)"
             stroke="var(--tactile-cut)"
-            strokeWidth="11"
-            strokeLinejoin="round"
-            strokeLinecap="round"
+            stroke-width="11"
+            stroke-linejoin="round"
+            stroke-linecap="round"
           >
             <use href={`#${plugId}`} />
             <use href={`#${pillId}`} />
@@ -395,8 +399,8 @@ export function PairSticker({ sparkSignal = 0 }: { sparkSignal?: number }) {
               d="M 0,25 C 0,33 -8,35 -14,33"
               fill="none"
               stroke="#16161a"
-              strokeWidth="5.2"
-              strokeLinecap="round"
+              stroke-width="5.2"
+              stroke-linecap="round"
             />
             <rect
               x="-10"
@@ -406,7 +410,7 @@ export function PairSticker({ sparkSignal = 0 }: { sparkSignal?: number }) {
               rx="2.2"
               fill="#e6e4de"
               stroke="#16161a"
-              strokeWidth="3.1"
+              stroke-width="3.1"
             />
             <rect
               x="3.5"
@@ -416,7 +420,7 @@ export function PairSticker({ sparkSignal = 0 }: { sparkSignal?: number }) {
               rx="2.2"
               fill="#e6e4de"
               stroke="#16161a"
-              strokeWidth="3.1"
+              stroke-width="3.1"
             />
             <rect
               x="-7"
@@ -426,7 +430,7 @@ export function PairSticker({ sparkSignal = 0 }: { sparkSignal?: number }) {
               rx="3.2"
               fill="#27272c"
               stroke="#16161a"
-              strokeWidth="2.8"
+              stroke-width="2.8"
             />
             <rect
               x="-17"
@@ -436,7 +440,7 @@ export function PairSticker({ sparkSignal = 0 }: { sparkSignal?: number }) {
               rx="8.5"
               fill="#ffffff"
               stroke="#16161a"
-              strokeWidth="3.4"
+              stroke-width="3.4"
             />
             <line
               x1="-10"
@@ -444,8 +448,8 @@ export function PairSticker({ sparkSignal = 0 }: { sparkSignal?: number }) {
               x2="10"
               y2="-5"
               stroke="#d6d3cb"
-              strokeWidth="2.6"
-              strokeLinecap="round"
+              stroke-width="2.6"
+              stroke-linecap="round"
             />
             <circle data-tactile-pair-led="" cx="0" cy="4" r="3.6" fill="#e8622e" />
           </g>
@@ -454,12 +458,12 @@ export function PairSticker({ sparkSignal = 0 }: { sparkSignal?: number }) {
             <text
               x="0"
               y="4"
-              textAnchor="middle"
+              text-anchor="middle"
               fill="#ffffff"
-              fontFamily="var(--font-mono)"
-              fontSize="11.2"
-              fontWeight="700"
-              letterSpacing="0.06em"
+              font-family="var(--font-mono)"
+              font-size="11.2"
+              font-weight="700"
+              letter-spacing="0.06em"
             >
               HUB
             </text>
@@ -467,112 +471,112 @@ export function PairSticker({ sparkSignal = 0 }: { sparkSignal?: number }) {
         </svg>
       </span>
       <svg data-tactile-pair-sparks="" viewBox="0 0 116 96">
-        <g ref={sparksRef} transform="translate(49, 55) rotate(-24) translate(0, -33)">
-          {SPARK_ANGLES.map((angle) => (
-            <line key={angle} data-tactile-spark-ray="" x1="0" y1="0" x2="0" y2="0" />
-          ))}
+        <g
+          ref={(el) => {
+            sparksEl = el;
+          }}
+          transform="translate(49, 55) rotate(-24) translate(0, -33)"
+        >
+          <For each={SPARK_ANGLES}>
+            {() => <line data-tactile-spark-ray="" x1="0" y1="0" x2="0" y2="0" />}
+          </For>
         </g>
       </svg>
     </span>
   );
 }
 
-export function TokenCoinIllustration() {
-  const id = useId();
+export function TokenCoinIllustration(): JSX.Element {
+  const id = createUniqueId();
   const paperId = `${id}-paper`;
   const shadowId = `${id}-sh`;
   const rimId = `${id}-rim`;
   const faceId = `${id}-face`;
 
-  const coinRef = useRef<HTMLDivElement>(null);
-  const shadowRef = useRef<HTMLDivElement>(null);
-  const stateRef = useRef({
+  let coinEl: HTMLDivElement | undefined;
+  let shadowEl: HTMLDivElement | undefined;
+  const state = {
     angle: 0,
     hovering: false,
     target: null as number | null,
     rafId: 0,
     last: 0,
-  });
+  };
 
   const applyAngle = (deg: number) => {
-    if (coinRef.current) coinRef.current.style.transform = `rotateY(${deg}deg)`;
-    if (shadowRef.current) {
+    if (coinEl) coinEl.style.transform = `rotateY(${deg}deg)`;
+    if (shadowEl) {
       const cos = Math.abs(Math.cos((deg * Math.PI) / 180));
-      shadowRef.current.style.transform = `scaleX(${0.38 + 0.62 * cos})`;
+      shadowEl.style.transform = `scaleX(${0.38 + 0.62 * cos})`;
     }
   };
 
-  const kick = useCallback(() => {
-    const s = stateRef.current;
-    if (s.rafId) return;
-    s.last = 0;
+  const kick = () => {
+    if (state.rafId) return;
+    state.last = 0;
 
     const tick = (now: number) => {
-      const dt = s.last ? Math.min(0.05, (now - s.last) / 1000) : 0.016;
-      s.last = now;
+      const dt = state.last ? Math.min(0.05, (now - state.last) / 1000) : 0.016;
+      state.last = now;
 
-      if (s.hovering) {
-        s.angle += 248 * dt;
-        applyAngle(s.angle);
-        s.rafId = requestAnimationFrame(tick);
+      if (state.hovering) {
+        state.angle += 248 * dt;
+        applyAngle(state.angle);
+        state.rafId = requestAnimationFrame(tick);
         return;
       }
 
-      if (s.target !== null) {
-        const remaining = s.target - s.angle;
+      if (state.target !== null) {
+        const remaining = state.target - state.angle;
         if (remaining <= 0.6) {
-          s.angle = 0;
-          s.target = null;
+          state.angle = 0;
+          state.target = null;
           applyAngle(0);
-          s.rafId = 0;
+          state.rafId = 0;
           return;
         }
-        s.angle += Math.max(remaining * 9.5, 115) * dt;
-        if (s.angle >= s.target) {
-          s.angle = 0;
-          s.target = null;
+        state.angle += Math.max(remaining * 9.5, 115) * dt;
+        if (state.angle >= state.target) {
+          state.angle = 0;
+          state.target = null;
           applyAngle(0);
-          s.rafId = 0;
+          state.rafId = 0;
           return;
         }
-        applyAngle(s.angle);
-        s.rafId = requestAnimationFrame(tick);
+        applyAngle(state.angle);
+        state.rafId = requestAnimationFrame(tick);
         return;
       }
 
-      s.rafId = 0;
+      state.rafId = 0;
     };
 
-    s.rafId = requestAnimationFrame(tick);
-  }, []);
+    state.rafId = requestAnimationFrame(tick);
+  };
 
-  useEffect(() => {
-    const s = stateRef.current;
-    return () => {
-      if (s.rafId) cancelAnimationFrame(s.rafId);
-    };
-  }, []);
+  onCleanup(() => {
+    if (state.rafId) cancelAnimationFrame(state.rafId);
+  });
 
   const handleEnter = () => {
     if (prefersReducedMotion()) return;
-    stateRef.current.hovering = true;
-    stateRef.current.target = null;
+    state.hovering = true;
+    state.target = null;
     kick();
   };
 
   const handleLeave = () => {
-    const s = stateRef.current;
-    s.hovering = false;
-    const mod = ((s.angle % 360) + 360) % 360;
+    state.hovering = false;
+    const mod = ((state.angle % 360) + 360) % 360;
     if (mod > 1) {
-      s.target = s.angle + (360 - mod);
+      state.target = state.angle + (360 - mod);
       kick();
     }
   };
 
   const handleClick = () => {
     if (prefersReducedMotion()) return;
-    stateRef.current.target = stateRef.current.angle + 360;
+    state.target = state.angle + 360;
     kick();
   };
 
@@ -584,12 +588,7 @@ export function TokenCoinIllustration() {
       onMouseLeave={handleLeave}
       onClick={handleClick}
     >
-      <svg
-        className="absolute inset-0 size-full"
-        viewBox="0 0 112 108"
-        fill="none"
-        aria-hidden="true"
-      >
+      <svg class="absolute inset-0 size-full" viewBox="0 0 112 108" fill="none" aria-hidden="true">
         <defs>
           <linearGradient
             id={paperId}
@@ -599,16 +598,16 @@ export function TokenCoinIllustration() {
             y2="88"
             gradientUnits="userSpaceOnUse"
           >
-            <stop offset="0%" stopColor="#ffffff" />
-            <stop offset="100%" stopColor="#f3efe7" />
+            <stop offset="0%" stop-color="#ffffff" />
+            <stop offset="100%" stop-color="#f3efe7" />
           </linearGradient>
           <filter id={shadowId} x="-20%" y="-15%" width="145%" height="145%">
             <feDropShadow
               dx="0"
               dy="4"
               stdDeviation="3.5"
-              floodColor="#16161a"
-              floodOpacity="0.11"
+              flood-color="#16161a"
+              flood-opacity="0.11"
             />
           </filter>
         </defs>
@@ -621,7 +620,7 @@ export function TokenCoinIllustration() {
             rx="7.5"
             fill={`url(#${paperId})`}
             stroke="#d6d1c6"
-            strokeWidth="1.2"
+            stroke-width="1.2"
           />
           <rect
             x="21.2"
@@ -630,7 +629,7 @@ export function TokenCoinIllustration() {
             height="69.6"
             rx="6.4"
             stroke="#ffffff"
-            strokeWidth="0.9"
+            stroke-width="0.9"
             opacity="0.9"
           />
           <rect x="28" y="24.5" width="22" height="4.2" rx="2.1" fill="#16161a" />
@@ -642,26 +641,36 @@ export function TokenCoinIllustration() {
           <path
             d="M28.5 66 L40 56 L49 60.5 L62 50"
             stroke="#e8622e"
-            strokeWidth="2.7"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+            stroke-width="2.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
           />
           <path
             d="M55.5 50 L62.5 49.5 L62 56.5"
             stroke="#e8622e"
-            strokeWidth="2.7"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+            stroke-width="2.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
           />
           <rect x="28" y="74" width="24" height="2.4" rx="1.2" fill="#d8d3c9" />
         </g>
       </svg>
-      <div ref={shadowRef} data-tactile-coin-shadow="" />
+      <div
+        ref={(el) => {
+          shadowEl = el;
+        }}
+        data-tactile-coin-shadow=""
+      />
       <div data-tactile-coin-scene="">
-        <div ref={coinRef} data-tactile-coin-3d="">
-          {COIN_EDGE_DEPTHS.map((z) => (
-            <div key={z} data-tactile-coin-edge="" style={{ transform: `translateZ(${z}px)` }} />
-          ))}
+        <div
+          ref={(el) => {
+            coinEl = el;
+          }}
+          data-tactile-coin-3d=""
+        >
+          <For each={COIN_EDGE_DEPTHS}>
+            {(z) => <div data-tactile-coin-edge="" style={{ transform: `translateZ(${z}px)` }} />}
+          </For>
           <svg data-tactile-coin-layer="front" viewBox="0 0 44 44" fill="none">
             <defs>
               <linearGradient
@@ -672,14 +681,14 @@ export function TokenCoinIllustration() {
                 y2="40"
                 gradientUnits="userSpaceOnUse"
               >
-                <stop offset="0%" stopColor="#ffe1b8" />
-                <stop offset="48%" stopColor="#e8793b" />
-                <stop offset="100%" stopColor="#a84114" />
+                <stop offset="0%" stop-color="#ffe1b8" />
+                <stop offset="48%" stop-color="#e8793b" />
+                <stop offset="100%" stop-color="#a84114" />
               </linearGradient>
               <radialGradient id={faceId} cx="38%" cy="32%" r="70%">
-                <stop offset="0%" stopColor="#ffebd2" />
-                <stop offset="52%" stopColor="#f29254" />
-                <stop offset="100%" stopColor="#cc521b" />
+                <stop offset="0%" stop-color="#ffebd2" />
+                <stop offset="52%" stop-color="#f29254" />
+                <stop offset="100%" stop-color="#cc521b" />
               </radialGradient>
             </defs>
             <circle
@@ -688,7 +697,7 @@ export function TokenCoinIllustration() {
               r="20.5"
               fill={`url(#${rimId})`}
               stroke="#9e3d12"
-              strokeWidth="1"
+              stroke-width="1"
             />
             <circle
               cx="22"
@@ -696,16 +705,16 @@ export function TokenCoinIllustration() {
               r="16.8"
               fill={`url(#${faceId})`}
               stroke="#b84917"
-              strokeWidth="1"
+              stroke-width="1"
             />
-            <circle cx="22" cy="22" r="15.8" stroke="#fff3e2" strokeWidth="0.8" opacity="0.8" />
+            <circle cx="22" cy="22" r="15.8" stroke="#fff3e2" stroke-width="0.8" opacity="0.8" />
             <text
               x="22.4"
               y="29.4"
-              textAnchor="middle"
-              fontFamily="var(--font-mono)"
-              fontWeight="700"
-              fontSize="20"
+              text-anchor="middle"
+              font-family="var(--font-mono)"
+              font-weight="700"
+              font-size="20"
               fill="#ffebd2"
               opacity="0.65"
             >
@@ -714,10 +723,10 @@ export function TokenCoinIllustration() {
             <text
               x="22"
               y="29"
-              textAnchor="middle"
-              fontFamily="var(--font-mono)"
-              fontWeight="700"
-              fontSize="20"
+              text-anchor="middle"
+              font-family="var(--font-mono)"
+              font-weight="700"
+              font-size="20"
               fill="#7a2a08"
             >
               $
@@ -730,7 +739,7 @@ export function TokenCoinIllustration() {
               r="20.5"
               fill={`url(#${rimId})`}
               stroke="#9e3d12"
-              strokeWidth="1"
+              stroke-width="1"
             />
             <circle
               cx="22"
@@ -738,16 +747,16 @@ export function TokenCoinIllustration() {
               r="16.8"
               fill={`url(#${faceId})`}
               stroke="#b84917"
-              strokeWidth="1"
+              stroke-width="1"
             />
-            <circle cx="22" cy="22" r="15.8" stroke="#fff3e2" strokeWidth="0.8" opacity="0.8" />
+            <circle cx="22" cy="22" r="15.8" stroke="#fff3e2" stroke-width="0.8" opacity="0.8" />
             <text
               x="22"
               y="25.5"
-              textAnchor="middle"
-              fontFamily="var(--font-mono)"
-              fontWeight="700"
-              fontSize="11.5"
+              text-anchor="middle"
+              font-family="var(--font-mono)"
+              font-weight="700"
+              font-size="11.5"
               fill="#7a2a08"
             >
               TOK
@@ -759,26 +768,28 @@ export function TokenCoinIllustration() {
   );
 }
 
-export function NodeMapIllustration() {
-  const id = useId();
-  const [dropping, setDropping] = useState(false);
-  const timerRef = useRef<number | null>(null);
+export function NodeMapIllustration(): JSX.Element {
+  const id = createUniqueId();
+  const [dropping, setDropping] = createSignal(false);
+  let timer: number | null = null;
+  let rafId = 0;
 
-  const playDrop = useCallback(() => {
+  const playDrop = () => {
     if (prefersReducedMotion()) return;
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    if (timer !== null) window.clearTimeout(timer);
+    if (rafId) cancelAnimationFrame(rafId);
     setDropping(false);
-    requestAnimationFrame(() => {
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
       setDropping(true);
-      timerRef.current = window.setTimeout(() => setDropping(false), 900);
+      timer = window.setTimeout(() => setDropping(false), 900);
     });
-  }, []);
+  };
 
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    };
-  }, []);
+  onCleanup(() => {
+    if (timer !== null) window.clearTimeout(timer);
+    if (rafId) cancelAnimationFrame(rafId);
+  });
 
   const gL = `${id}-l`;
   const gM = `${id}-m`;
@@ -793,7 +804,7 @@ export function NodeMapIllustration() {
     <div data-tactile-object="" aria-hidden="true" onMouseEnter={playDrop} onClick={playDrop}>
       <svg
         data-tactile-map=""
-        data-dropping={dropping ? "true" : undefined}
+        data-dropping={dropping() ? "true" : undefined}
         viewBox="0 0 112 108"
         width="112"
         height="108"
@@ -801,27 +812,27 @@ export function NodeMapIllustration() {
       >
         <defs>
           <linearGradient id={gL} x1="16" y1="36" x2="42" y2="86" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#ffffff" />
-            <stop offset="100%" stopColor="#f3efe7" />
+            <stop offset="0%" stop-color="#ffffff" />
+            <stop offset="100%" stop-color="#f3efe7" />
           </linearGradient>
           <linearGradient id={gM} x1="42" y1="32" x2="68" y2="88" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#efeae0" />
-            <stop offset="100%" stopColor="#e3ddd2" />
+            <stop offset="0%" stop-color="#efeae0" />
+            <stop offset="100%" stop-color="#e3ddd2" />
           </linearGradient>
           <linearGradient id={gR} x1="68" y1="36" x2="94" y2="86" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#ffffff" />
-            <stop offset="100%" stopColor="#f0ece3" />
+            <stop offset="0%" stop-color="#ffffff" />
+            <stop offset="100%" stop-color="#f0ece3" />
           </linearGradient>
           <radialGradient id={gHead} cx="34%" cy="28%" r="68%">
-            <stop offset="0%" stopColor="#ffaa82" />
-            <stop offset="36%" stopColor="#e8622e" />
-            <stop offset="82%" stopColor="#b4441a" />
-            <stop offset="100%" stopColor="#7a2c0e" />
+            <stop offset="0%" stop-color="#ffaa82" />
+            <stop offset="36%" stop-color="#e8622e" />
+            <stop offset="82%" stop-color="#b4441a" />
+            <stop offset="100%" stop-color="#7a2c0e" />
           </radialGradient>
           <linearGradient id={gNeedle} x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stopColor="#d4d1c9" />
-            <stop offset="50%" stopColor="#ffffff" />
-            <stop offset="100%" stopColor="#86837c" />
+            <stop offset="0%" stop-color="#d4d1c9" />
+            <stop offset="50%" stop-color="#ffffff" />
+            <stop offset="100%" stop-color="#86837c" />
           </linearGradient>
           <clipPath id={clipId}>
             <polygon points="18,41 42,31 67,38 92,31 95,77 70,86 45,79 21,88" />
@@ -831,8 +842,8 @@ export function NodeMapIllustration() {
               dx="0"
               dy="4"
               stdDeviation="3.2"
-              floodColor="#16161a"
-              floodOpacity="0.12"
+              flood-color="#16161a"
+              flood-opacity="0.12"
             />
           </filter>
           <filter id={fPin} x="-30%" y="-25%" width="165%" height="165%">
@@ -840,8 +851,8 @@ export function NodeMapIllustration() {
               dx="0"
               dy="3"
               stdDeviation="2.2"
-              floodColor="#7a2c0e"
-              floodOpacity="0.25"
+              flood-color="#7a2c0e"
+              flood-opacity="0.25"
             />
           </filter>
         </defs>
@@ -849,8 +860,8 @@ export function NodeMapIllustration() {
           <polygon points="18,41 42,31 45,79 21,88" fill={`url(#${gL})`} />
           <polygon points="42,31 67,38 70,86 45,79" fill={`url(#${gM})`} />
           <polygon points="67,38 92,31 95,77 70,86" fill={`url(#${gR})`} />
-          <g clipPath={`url(#${clipId})`}>
-            <g stroke="#dfd9ce" strokeWidth="0.9">
+          <g clip-path={`url(#${clipId})`}>
+            <g stroke="#dfd9ce" stroke-width="0.9">
               <line x1="18" y1="53" x2="43" y2="43" />
               <line x1="19" y1="65" x2="44" y2="55" />
               <line x1="20" y1="76" x2="45" y2="67" />
@@ -867,27 +878,27 @@ export function NodeMapIllustration() {
             <path
               d="M54 31 C50 45 59 54 55 66 C52 75 58 80 57 87"
               stroke="#d5e5f2"
-              strokeWidth="5"
-              strokeLinecap="round"
+              stroke-width="5"
+              stroke-linecap="round"
               fill="none"
             />
           </g>
           <polygon
             points="18,41 42,31 67,38 92,31 95,77 70,86 45,79 21,88"
             stroke="#cfc9bd"
-            strokeWidth="1.15"
-            strokeLinejoin="round"
+            stroke-width="1.15"
+            stroke-linejoin="round"
             fill="none"
           />
-          <line x1="42" y1="31" x2="45" y2="79" stroke="#cfc9bd" strokeWidth="1" />
-          <line x1="67" y1="38" x2="70" y2="86" stroke="#c8c2b6" strokeWidth="1" />
+          <line x1="42" y1="31" x2="45" y2="79" stroke="#cfc9bd" stroke-width="1" />
+          <line x1="67" y1="38" x2="70" y2="86" stroke="#c8c2b6" stroke-width="1" />
         </g>
         <path
           d="M31 70 C39 66 44 63 50 65 C57 67 64 65 71 58.5"
           stroke="#16161a"
-          strokeWidth="2"
-          strokeDasharray="3.2 2.8"
-          strokeLinecap="round"
+          stroke-width="2"
+          stroke-dasharray="3.2 2.8"
+          stroke-linecap="round"
           fill="none"
         />
         <circle cx="31" cy="70" r="3.4" fill="#16161a" />
@@ -897,7 +908,7 @@ export function NodeMapIllustration() {
           cy="58"
           r="5"
           stroke="#218c77"
-          strokeWidth="2.2"
+          stroke-width="2.2"
           fill="none"
         />
         <circle cx="71.5" cy="58" r="3.6" fill="#ffffff" />
@@ -907,7 +918,7 @@ export function NodeMapIllustration() {
             d="M71.5 57.5 L77.5 34.5 L80 35.2 L72.3 57.8 Z"
             fill={`url(#${gNeedle})`}
             stroke="#9e9a92"
-            strokeWidth="0.4"
+            stroke-width="0.4"
           />
           <circle cx="81.5" cy="27.5" r="11.5" fill={`url(#${gHead})`} />
           <ellipse
@@ -925,19 +936,19 @@ export function NodeMapIllustration() {
   );
 }
 
-export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: boolean }) {
-  const id = useId();
-  const [open, setOpen] = useState(false);
-  const [stamped, setStamped] = useState(false);
-  const [stampPhase, setStampPhase] = useState<"idle" | "hover" | "press" | "lift">("idle");
-  const timersRef = useRef<number[]>([]);
+export function WorkerPassportIllustration(props: { autoPlay?: boolean }): JSX.Element {
+  const id = createUniqueId();
+  const [open, setOpen] = createSignal(false);
+  const [stamped, setStamped] = createSignal(false);
+  const [stampPhase, setStampPhase] = createSignal<"idle" | "hover" | "press" | "lift">("idle");
+  let timers: number[] = [];
 
-  const clearTimers = useCallback(() => {
-    for (const timer of timersRef.current) window.clearTimeout(timer);
-    timersRef.current = [];
-  }, []);
+  const clearTimers = () => {
+    for (const timer of timers) window.clearTimeout(timer);
+    timers = [];
+  };
 
-  const playStamp = useCallback(() => {
+  const playStamp = () => {
     clearTimers();
     if (prefersReducedMotion()) {
       setOpen(true);
@@ -949,32 +960,35 @@ export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: bo
     setStamped(false);
     setOpen(true);
     const later = (fn: () => void, ms: number) => {
-      timersRef.current.push(window.setTimeout(fn, ms));
+      timers.push(window.setTimeout(fn, ms));
     };
     later(() => setStampPhase("hover"), 240);
     later(() => setStampPhase("press"), 460);
     later(() => setStamped(true), 560);
     later(() => setStampPhase("lift"), 660);
     later(() => setStampPhase("idle"), 920);
-  }, [clearTimers]);
+  };
 
-  const closePassport = useCallback(() => {
+  const closePassport = () => {
     clearTimers();
     setStampPhase("idle");
     setOpen(false);
-    timersRef.current.push(window.setTimeout(() => setStamped(false), 340));
-  }, [clearTimers]);
+    timers.push(window.setTimeout(() => setStamped(false), 340));
+  };
 
-  useEffect(() => {
-    if (autoPlay) {
-      const t = window.setTimeout(() => playStamp(), 80);
+  createEffect(
+    () => props.autoPlay ?? false,
+    (autoPlay) => {
+      if (!autoPlay) return;
+      const timer = window.setTimeout(() => playStamp(), 80);
       return () => {
-        window.clearTimeout(t);
+        window.clearTimeout(timer);
         clearTimers();
       };
-    }
-    return clearTimers;
-  }, [autoPlay, clearTimers, playStamp]);
+    },
+  );
+
+  onCleanup(clearTimers);
 
   const gCov = `${id}-cov`;
   const gKnob = `${id}-knob`;
@@ -987,14 +1001,16 @@ export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: bo
       data-tactile-object=""
       aria-hidden="true"
       onMouseEnter={playStamp}
-      onMouseLeave={autoPlay ? undefined : closePassport}
+      onMouseLeave={() => {
+        if (!props.autoPlay) closePassport();
+      }}
       onClick={playStamp}
     >
       <div
         data-tactile-pass=""
-        data-open={open ? "true" : undefined}
-        data-stamped={stamped ? "true" : undefined}
-        data-stamp={stampPhase === "idle" ? undefined : stampPhase}
+        data-open={open() ? "true" : undefined}
+        data-stamped={stamped() ? "true" : undefined}
+        data-stamp={stampPhase() === "idle" ? undefined : stampPhase()}
       >
         <div data-tactile-pass-book="">
           <div data-tactile-pass-right="">
@@ -1010,22 +1026,22 @@ export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: bo
                 </g>
                 <g data-tactile-pass-ink="">
                   <g transform="rotate(-7 24 35)">
-                    <circle cx="24" cy="35" r="14.5" stroke="#218c77" strokeWidth="2" />
+                    <circle cx="24" cy="35" r="14.5" stroke="#218c77" stroke-width="2" />
                     <circle
                       cx="24"
                       cy="35"
                       r="12.2"
                       stroke="#218c77"
-                      strokeWidth="0.65"
+                      stroke-width="0.65"
                       opacity="0.5"
                     />
                     <text
                       x="24"
                       y="38.2"
-                      textAnchor="middle"
-                      fontFamily="var(--font-mono)"
-                      fontSize="7.4"
-                      fontWeight="700"
+                      text-anchor="middle"
+                      font-family="var(--font-mono)"
+                      font-size="7.4"
+                      font-weight="700"
                       fill="#218c77"
                     >
                       PAIRED
@@ -1047,9 +1063,9 @@ export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: bo
                   y2="72"
                   gradientUnits="userSpaceOnUse"
                 >
-                  <stop offset="0%" stopColor="#854428" />
-                  <stop offset="48%" stopColor="#582a17" />
-                  <stop offset="100%" stopColor="#35180d" />
+                  <stop offset="0%" stop-color="#854428" />
+                  <stop offset="48%" stop-color="#582a17" />
+                  <stop offset="100%" stop-color="#35180d" />
                 </linearGradient>
               </defs>
               <rect x="2.5" y="68.5" width="48" height="4.5" rx="2.2" fill="#e6e1d7" />
@@ -1062,7 +1078,7 @@ export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: bo
                 rx="5.5"
                 fill={`url(#${gCov})`}
                 stroke="rgba(255,214,186,0.28)"
-                strokeWidth="1"
+                stroke-width="1"
               />
               <line
                 x1="6.5"
@@ -1070,7 +1086,7 @@ export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: bo
                 x2="6.5"
                 y2="69"
                 stroke="#0c0c0f"
-                strokeWidth="1.2"
+                stroke-width="1.2"
                 opacity="0.55"
               />
               <line
@@ -1079,22 +1095,22 @@ export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: bo
                 x2="7.7"
                 y2="69"
                 stroke="#ffffff"
-                strokeWidth="0.7"
+                stroke-width="0.7"
                 opacity="0.16"
               />
               <text
                 x="28"
                 y="15"
-                textAnchor="middle"
-                fontFamily="var(--font-mono)"
-                fontSize="6.1"
-                fontWeight="600"
-                letterSpacing="0.12em"
+                text-anchor="middle"
+                font-family="var(--font-mono)"
+                font-size="6.1"
+                font-weight="600"
+                letter-spacing="0.12em"
                 fill="#f2a877"
               >
                 WORKER
               </text>
-              <g transform="translate(28 36.5)" stroke="#f2a877" strokeWidth="1.35" fill="none">
+              <g transform="translate(28 36.5)" stroke="#f2a877" stroke-width="1.35" fill="none">
                 <circle cx="0" cy="0" r="11.5" />
                 <circle cx="0" cy="-4.5" r="2.2" fill="#e8622e" stroke="none" />
                 <circle cx="-5.5" cy="4.2" r="2" fill="#f2a877" stroke="none" />
@@ -1109,7 +1125,7 @@ export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: bo
                 height="5.5"
                 rx="2.75"
                 stroke="#f2a877"
-                strokeWidth="1.1"
+                stroke-width="1.1"
               />
             </svg>
             <div data-tactile-pass-face="inside">
@@ -1132,15 +1148,15 @@ export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: bo
                       height="22"
                       rx="3.5"
                       stroke="#b4441a"
-                      strokeWidth="1.8"
+                      stroke-width="1.8"
                     />
                     <text
                       x="24"
                       y="38.2"
-                      textAnchor="middle"
-                      fontFamily="var(--font-mono)"
-                      fontSize="8.6"
-                      fontWeight="700"
+                      text-anchor="middle"
+                      font-family="var(--font-mono)"
+                      font-size="8.6"
+                      font-weight="700"
                       fill="#b4441a"
                     >
                       NODE
@@ -1155,10 +1171,10 @@ export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: bo
         <svg data-tactile-pass-rubber="" viewBox="0 0 48 54" fill="none">
           <defs>
             <radialGradient id={gKnob} cx="35%" cy="28%" r="68%">
-              <stop offset="0%" stopColor="#ffaa82" />
-              <stop offset="35%" stopColor="#e8622e" />
-              <stop offset="82%" stopColor="#b4441a" />
-              <stop offset="100%" stopColor="#7a2c0e" />
+              <stop offset="0%" stop-color="#ffaa82" />
+              <stop offset="35%" stop-color="#e8622e" />
+              <stop offset="82%" stop-color="#b4441a" />
+              <stop offset="100%" stop-color="#7a2c0e" />
             </radialGradient>
             <linearGradient
               id={gBase}
@@ -1168,9 +1184,9 @@ export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: bo
               y2="48"
               gradientUnits="userSpaceOnUse"
             >
-              <stop offset="0%" stopColor="#ffffff" />
-              <stop offset="55%" stopColor="#dfdcd4" />
-              <stop offset="100%" stopColor="#9e9a92" />
+              <stop offset="0%" stop-color="#ffffff" />
+              <stop offset="55%" stop-color="#dfdcd4" />
+              <stop offset="100%" stop-color="#9e9a92" />
             </linearGradient>
             <linearGradient
               id={gNeck}
@@ -1180,17 +1196,17 @@ export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: bo
               y2="34"
               gradientUnits="userSpaceOnUse"
             >
-              <stop offset="0%" stopColor="#f7d698" />
-              <stop offset="50%" stopColor="#d49535" />
-              <stop offset="100%" stopColor="#9a6818" />
+              <stop offset="0%" stop-color="#f7d698" />
+              <stop offset="50%" stop-color="#d49535" />
+              <stop offset="100%" stop-color="#9a6818" />
             </linearGradient>
             <filter id={fSt} x="-25%" y="-25%" width="150%" height="150%">
               <feDropShadow
                 dx="0"
                 dy="3"
                 stdDeviation="2.5"
-                floodColor="#16161a"
-                floodOpacity="0.24"
+                flood-color="#16161a"
+                flood-opacity="0.24"
               />
             </filter>
           </defs>
@@ -1203,7 +1219,7 @@ export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: bo
               ry="8.2"
               fill={`url(#${gBase})`}
               stroke="#b0aca4"
-              strokeWidth="0.8"
+              stroke-width="0.8"
             />
             <ellipse
               cx="24"
@@ -1212,7 +1228,7 @@ export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: bo
               ry="5.5"
               fill="#eeebe4"
               stroke="#ffffff"
-              strokeWidth="0.7"
+              stroke-width="0.7"
             />
             <path d="M19.5 26.5 L28.5 26.5 L30 37.5 Q24 40 18 37.5 Z" fill={`url(#${gNeck})`} />
             <circle cx="24" cy="17" r="11.5" fill={`url(#${gKnob})`} />
@@ -1232,26 +1248,28 @@ export function WorkerPassportIllustration({ autoPlay = false }: { autoPlay?: bo
   );
 }
 
-export function ActiveCalendarIllustration() {
-  const id = useId();
-  const [drawing, setDrawing] = useState(false);
-  const timerRef = useRef<number | null>(null);
+export function ActiveCalendarIllustration(): JSX.Element {
+  const id = createUniqueId();
+  const [drawing, setDrawing] = createSignal(false);
+  let timer: number | null = null;
+  let rafId = 0;
 
-  const playDraw = useCallback(() => {
+  const playDraw = () => {
     if (prefersReducedMotion()) return;
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    if (timer !== null) window.clearTimeout(timer);
+    if (rafId) cancelAnimationFrame(rafId);
     setDrawing(false);
-    requestAnimationFrame(() => {
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
       setDrawing(true);
-      timerRef.current = window.setTimeout(() => setDrawing(false), 640);
+      timer = window.setTimeout(() => setDrawing(false), 640);
     });
-  }, []);
+  };
 
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    };
-  }, []);
+  onCleanup(() => {
+    if (timer !== null) window.clearTimeout(timer);
+    if (rafId) cancelAnimationFrame(rafId);
+  });
 
   const gBody = `${id}-body`;
   const gHead = `${id}-head`;
@@ -1262,7 +1280,7 @@ export function ActiveCalendarIllustration() {
     <div data-tactile-object="" aria-hidden="true" onMouseEnter={playDraw} onClick={playDraw}>
       <svg
         data-tactile-cal=""
-        data-drawing={drawing ? "true" : undefined}
+        data-drawing={drawing() ? "true" : undefined}
         viewBox="0 0 112 108"
         width="112"
         height="108"
@@ -1270,26 +1288,26 @@ export function ActiveCalendarIllustration() {
       >
         <defs>
           <linearGradient id={gBody} x1="22" y1="24" x2="90" y2="92" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#ffffff" />
-            <stop offset="100%" stopColor="#f3efe7" />
+            <stop offset="0%" stop-color="#ffffff" />
+            <stop offset="100%" stop-color="#f3efe7" />
           </linearGradient>
           <linearGradient id={gHead} x1="56" y1="22" x2="56" y2="43" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#f07845" />
-            <stop offset="100%" stopColor="#d4501d" />
+            <stop offset="0%" stop-color="#f07845" />
+            <stop offset="100%" stop-color="#d4501d" />
           </linearGradient>
           <linearGradient id={gRing} x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stopColor="#9e9a92" />
-            <stop offset="38%" stopColor="#ffffff" />
-            <stop offset="72%" stopColor="#d5d2ca" />
-            <stop offset="100%" stopColor="#807d76" />
+            <stop offset="0%" stop-color="#9e9a92" />
+            <stop offset="38%" stop-color="#ffffff" />
+            <stop offset="72%" stop-color="#d5d2ca" />
+            <stop offset="100%" stop-color="#807d76" />
           </linearGradient>
           <filter id={fSh} x="-20%" y="-15%" width="145%" height="145%">
             <feDropShadow
               dx="0"
               dy="4"
               stdDeviation="3.5"
-              floodColor="#16161a"
-              floodOpacity="0.11"
+              flood-color="#16161a"
+              flood-opacity="0.11"
             />
           </filter>
         </defs>
@@ -1302,7 +1320,7 @@ export function ActiveCalendarIllustration() {
             rx="12"
             fill={`url(#${gBody})`}
             stroke="#d6d1c6"
-            strokeWidth="1.2"
+            stroke-width="1.2"
           />
           <path
             d="M21.6 35 C21.6 28.5 26.8 23.6 33 23.6 H79 C85.2 23.6 90.4 28.5 90.4 35 V42.5 H21.6 Z"
@@ -1314,7 +1332,7 @@ export function ActiveCalendarIllustration() {
             x2="90"
             y2="42.5"
             stroke="#b4441a"
-            strokeWidth="0.8"
+            stroke-width="0.8"
             opacity="0.5"
           />
         </g>
@@ -1328,7 +1346,7 @@ export function ActiveCalendarIllustration() {
             rx="2.2"
             fill={`url(#${gRing})`}
             stroke="#8e8a82"
-            strokeWidth="0.6"
+            stroke-width="0.6"
           />
           <circle cx="56" cy="31.5" r="3" fill="#9a3410" />
           <rect
@@ -1339,7 +1357,7 @@ export function ActiveCalendarIllustration() {
             rx="2.2"
             fill={`url(#${gRing})`}
             stroke="#8e8a82"
-            strokeWidth="0.6"
+            stroke-width="0.6"
           />
           <circle cx="76" cy="31.5" r="3" fill="#9a3410" />
           <rect
@@ -1350,7 +1368,7 @@ export function ActiveCalendarIllustration() {
             rx="2.2"
             fill={`url(#${gRing})`}
             stroke="#8e8a82"
-            strokeWidth="0.6"
+            stroke-width="0.6"
           />
         </g>
         <g>
@@ -1384,9 +1402,9 @@ export function ActiveCalendarIllustration() {
           data-tactile-cal-circle=""
           d="M73.5 57.5 C66.5 53.6 56.2 58.2 55.6 66 C55.1 73.2 63.4 77.6 71.4 74.6 C78.6 71.9 81.2 63.4 76.2 58.1 C74.4 56.2 71.2 55.9 68.8 56.5"
           stroke="#c94e1f"
-          strokeWidth="2.15"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+          stroke-width="2.15"
+          stroke-linecap="round"
+          stroke-linejoin="round"
           fill="none"
         />
       </svg>

@@ -1,13 +1,13 @@
+import { createEffect, createMemo, type Accessor } from "solid-js";
 import type {
   AppConfig,
   ModelPriceOverrideView,
-  PricingOverridesResponse,
   PricingHistoryPhase,
+  PricingOverridesResponse,
+  ScanStatusEvent,
   UnmatchedModelStat,
   UpsertPricingOverrideRequest,
 } from "@codesesh/contract";
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
 import {
   acknowledgeOfficialPricing,
   deletePricingOverride,
@@ -17,6 +17,7 @@ import {
   savePricingOverride,
 } from "../lib/api";
 import { queryKeys } from "../lib/query-keys";
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "../lib/solid-query";
 import { useScanStatus } from "./useScanStatus";
 
 /** Unmatched counts are only known once the window has been counted; until then there is no number. */
@@ -65,118 +66,154 @@ function invalidateCatalog(queryClient: QueryClient) {
 }
 
 export function useModelPricing(
-  window: AppConfig["window"] | null,
-  enabled: boolean,
+  window: Accessor<AppConfig["window"] | null>,
+  enabled: Accessor<boolean>,
 ): ModelPricingState {
   const queryClient = useQueryClient();
   const scanStatus = useScanStatus();
-  const active = enabled && window !== null;
-  const from = window?.from;
-  const to = window?.to;
-  const days = window?.days;
+  const active = createMemo(() => enabled() && window() !== null);
 
-  const overridesQuery = useQuery<PricingOverridesResponse>({
+  const overridesQuery = useQuery<PricingOverridesResponse>(() => ({
     queryKey: queryKeys.pricingOverrides,
     queryFn: fetchPricingOverrides,
-    enabled,
+    enabled: enabled(),
     staleTime: 60_000,
+  }));
+
+  const unmatchedQuery = useQuery(() => {
+    const currentWindow = window();
+    const from = currentWindow?.from;
+    const to = currentWindow?.to;
+    const days = currentWindow?.days;
+    return {
+      queryKey: queryKeys.pricingUnmatched(from, to, days),
+      queryFn: () => fetchUnmatchedModels(from, to, days),
+      enabled: active(),
+      staleTime: 60_000,
+    };
   });
 
-  const unmatchedQuery = useQuery({
-    queryKey: queryKeys.pricingUnmatched(from, to, days),
-    queryFn: () => fetchUnmatchedModels(from, to, days),
-    enabled: active,
-    staleTime: 60_000,
+  const scanActive = createMemo(() => {
+    const status = scanStatus();
+    return Boolean(status?.active || status?.backfill.active);
   });
 
-  const scanActive = Boolean(scanStatus?.active || scanStatus?.backfill.active);
-  const wasScanActiveRef = useRef(scanActive);
+  let wasScanActive: boolean | undefined;
+  createEffect(
+    () => ({ active: active(), scanActive: scanActive() }),
+    (next) => {
+      const wasActive = wasScanActive ?? next.scanActive;
+      wasScanActive = next.scanActive;
+      if (next.active && wasActive && !next.scanActive) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.pricingUnmatcheds });
+      }
+    },
+  );
 
-  useEffect(() => {
-    const wasActive = wasScanActiveRef.current;
-    wasScanActiveRef.current = scanActive;
-    if (active && wasActive && !scanActive) {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.pricingUnmatcheds });
-    }
-  }, [active, queryClient, scanActive]);
+  const history = createMemo(() => scanStatus()?.pricingHistory);
+  let previousHistory: ScanStatusEvent["pricingHistory"] | undefined;
+  createEffect(
+    () => ({ enabled: enabled(), history: history() }),
+    (next, prev) => {
+      if (prev === undefined) {
+        previousHistory = next.history;
+        return;
+      }
+      if (!next.enabled || !next.history) return;
+      const previous = previousHistory;
+      previousHistory = next.history;
+      if (!previous) return;
+      const published = next.history.generation !== previous.generation;
+      if (published) invalidateCatalog(queryClient);
+      if (next.history.phase === "current" && (published || previous.phase !== "current")) {
+        void invalidateRepricedQueries(queryClient);
+      }
+    },
+  );
 
-  const history = scanStatus?.pricingHistory;
-  const previousHistory = useRef(history);
-  useEffect(() => {
-    if (!enabled || !history) return;
-    const previous = previousHistory.current;
-    previousHistory.current = history;
-    if (!previous) return;
-    const published = history.generation !== previous.generation;
-    if (published) invalidateCatalog(queryClient);
-    if (history.phase === "current" && (published || previous.phase !== "current")) {
-      void invalidateRepricedQueries(queryClient);
-    }
-  }, [enabled, history, queryClient]);
-
-  const refreshMutation = useMutation({
+  const refreshMutation = useMutation(() => ({
     mutationFn: refreshModelPricing,
     onSuccess: ({ changed }) => {
       if (changed) invalidateCatalog(queryClient);
     },
-  });
+  }));
 
   const reloadOverrides = () =>
     queryClient.invalidateQueries({ queryKey: queryKeys.pricingOverrides });
   const applyRepricedOverrides = () =>
     Promise.all([reloadOverrides(), invalidateRepricedQueries(queryClient)]);
 
-  const saveMutation = useMutation({
+  const saveMutation = useMutation(() => ({
     mutationFn: savePricingOverride,
     onSuccess: applyRepricedOverrides,
-  });
+  }));
 
-  const acknowledgeMutation = useMutation({
+  const acknowledgeMutation = useMutation(() => ({
     mutationFn: acknowledgeOfficialPricing,
     onSuccess: reloadOverrides,
-  });
+  }));
 
-  const deleteMutation = useMutation({
+  const deleteMutation = useMutation(() => ({
     mutationFn: deletePricingOverride,
     onSuccess: applyRepricedOverrides,
-  });
+  }));
 
-  const pendingModel = saveMutation.isPending
-    ? saveMutation.variables.model
-    : acknowledgeMutation.isPending
-      ? acknowledgeMutation.variables
-      : deleteMutation.isPending
-        ? deleteMutation.variables
-        : null;
-
-  const unmatched: UnmatchedPricing = unmatchedQuery.data
-    ? {
-        status: "ready",
-        models: unmatchedQuery.data.unmatchedModels,
-        updatedAt: unmatchedQuery.dataUpdatedAt,
-        refreshing: unmatchedQuery.isFetching,
-      }
-    : unmatchedQuery.isError
-      ? { status: "error" }
-      : { status: "pending" };
+  const unmatched = createMemo<UnmatchedPricing>(() =>
+    unmatchedQuery.data
+      ? {
+          status: "ready",
+          models: unmatchedQuery.data.unmatchedModels,
+          updatedAt: unmatchedQuery.dataUpdatedAt,
+          refreshing: unmatchedQuery.isFetching,
+        }
+      : unmatchedQuery.isError
+        ? { status: "error" }
+        : { status: "pending" },
+  );
 
   return {
-    overrides: overridesQuery.data?.overrides,
-    overridesError: overridesQuery.isError && !overridesQuery.data,
-    unmatched,
-    retryOverrides: () => void overridesQuery.refetch(),
-    retryUnmatched: () => void unmatchedQuery.refetch(),
-    saveOverride: saveMutation.mutateAsync,
-    acknowledgeOfficial: acknowledgeMutation.mutateAsync,
-    deleteOverride: deleteMutation.mutateAsync,
-    refreshModels: () => refreshMutation.mutate(),
-    refreshStatus: refreshMutation.isSuccess
-      ? refreshMutation.data.changed
-        ? "changed"
-        : "unchanged"
-      : refreshMutation.status,
-    historyPhase: history?.phase,
-    isMutating: saveMutation.isPending || acknowledgeMutation.isPending || deleteMutation.isPending,
-    pendingModel,
+    get overrides() {
+      return overridesQuery.data?.overrides;
+    },
+    get overridesError() {
+      return overridesQuery.isError && !overridesQuery.data;
+    },
+    get unmatched() {
+      return unmatched();
+    },
+    retryOverrides: () => {
+      void overridesQuery.refetch();
+    },
+    retryUnmatched: () => {
+      void unmatchedQuery.refetch();
+    },
+    saveOverride: (request) => saveMutation.mutate(request),
+    acknowledgeOfficial: (model) => acknowledgeMutation.mutate(model),
+    deleteOverride: (model) => deleteMutation.mutate(model),
+    refreshModels: () => {
+      void refreshMutation.mutate().catch(() => undefined);
+    },
+    get refreshStatus() {
+      return refreshMutation.isSuccess
+        ? refreshMutation.data.changed
+          ? "changed"
+          : "unchanged"
+        : refreshMutation.status;
+    },
+    get historyPhase() {
+      return history()?.phase;
+    },
+    get isMutating() {
+      return saveMutation.isPending || acknowledgeMutation.isPending || deleteMutation.isPending;
+    },
+    get pendingModel() {
+      return saveMutation.isPending
+        ? saveMutation.variables.model
+        : acknowledgeMutation.isPending
+          ? acknowledgeMutation.variables
+          : deleteMutation.isPending
+            ? deleteMutation.variables
+            : null;
+    },
   };
 }

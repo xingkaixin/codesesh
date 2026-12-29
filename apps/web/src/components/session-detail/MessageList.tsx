@@ -1,14 +1,5 @@
-import { useLocale } from "../../hooks/useLocale";
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { AgentInfo, SessionHead } from "@codesesh/contract";
 import { formatTokens } from "../../lib/format";
 import type { FilteredSessionMessage } from "./toc";
@@ -51,156 +42,127 @@ interface MessageListProps {
   followTail?: boolean;
 }
 
-export const MessageList = memo(function MessageList({
-  messages,
-  sessionAgentKey,
-  agent,
-  baseDirectory,
-  highlightQuery,
-  childSessionById,
-  apiRef,
-  anchorRegistry,
-  followTail = true,
-}: MessageListProps) {
-  useLocale();
-
-  const [measurementVersion, setMeasurementVersion] = useState(0);
+export function MessageList(props: MessageListProps): JSX.Element {
+  const [measurementVersion, setMeasurementVersion] = createSignal(0);
   const { containerRef: transcriptRef, captureAnchor } = useTranscriptScroll(
-    messages,
-    followTail,
-    measurementVersion,
+    () => props.messages,
+    () => props.followTail ?? true,
+    () => measurementVersion(),
   );
-  const commitMeasurements = useCallback(() => {
+  const commitMeasurements = () => {
     const anchor = captureAnchor();
     setMeasurementVersion((version) => version + 1);
     return anchor;
-  }, [captureAnchor]);
-  const shouldVirtualize = messages.length > VIRTUALIZED_MESSAGE_THRESHOLD;
+  };
+  const shouldVirtualize = createMemo(() => props.messages.length > VIRTUALIZED_MESSAGE_THRESHOLD);
 
-  useEffect(() => {
-    if (shouldVirtualize) return;
-    apiRef.current = { scrollToIndex: () => {}, captureAnchor };
-    return () => {
-      apiRef.current = null;
-    };
-  }, [apiRef, shouldVirtualize, captureAnchor]);
+  createEffect(
+    () => ({ virtualized: shouldVirtualize(), apiRef: props.apiRef }),
+    ({ virtualized, apiRef }) => {
+      if (virtualized) return;
+      const handle: MessageListHandle = { scrollToIndex: () => {}, captureAnchor };
+      apiRef.current = handle;
+      return () => {
+        if (apiRef.current === handle) apiRef.current = null;
+      };
+    },
+  );
 
   return (
-    <div ref={transcriptRef} className="[overflow-anchor:none]">
-      {shouldVirtualize ? (
+    <div ref={transcriptRef} class="[overflow-anchor:none]">
+      <Show
+        when={shouldVirtualize()}
+        fallback={
+          <TimelineAnchorRegistryProvider registry={props.anchorRegistry}>
+            <div class="flex min-w-0 flex-col gap-8">
+              <For each={props.messages} keyed={(item) => `${item.msg.id}:${item.index}`}>
+                {(item, position) => (
+                  <MessageItem
+                    messageIndex={item().index}
+                    previousMessageTime={props.messages[position() - 1]?.msg.time_created}
+                    msg={item().msg}
+                    blocks={item().blocks}
+                    formatTokens={formatTokens}
+                    sessionAgentKey={props.sessionAgentKey}
+                    agent={props.agent}
+                    baseDirectory={props.baseDirectory}
+                    highlightQuery={props.highlightQuery}
+                    childSessionById={props.childSessionById}
+                  />
+                )}
+              </For>
+            </div>
+          </TimelineAnchorRegistryProvider>
+        }
+      >
         <VirtualizedMessageList
-          messages={messages}
-          sessionAgentKey={sessionAgentKey}
-          agent={agent}
-          baseDirectory={baseDirectory}
-          highlightQuery={highlightQuery}
-          childSessionById={childSessionById}
-          apiRef={apiRef}
-          anchorRegistry={anchorRegistry}
-          measurementVersion={measurementVersion}
+          messages={props.messages}
+          sessionAgentKey={props.sessionAgentKey}
+          agent={props.agent}
+          baseDirectory={props.baseDirectory}
+          highlightQuery={props.highlightQuery}
+          childSessionById={props.childSessionById}
+          apiRef={props.apiRef}
+          anchorRegistry={props.anchorRegistry}
+          measurementVersion={measurementVersion()}
           onCommitMeasurements={commitMeasurements}
           captureAnchor={captureAnchor}
         />
-      ) : (
-        <TimelineAnchorRegistryProvider registry={anchorRegistry}>
-          <div className="flex min-w-0 flex-col gap-8">
-            {messages.map(({ msg, blocks, index }, position) => (
-              <MessageItem
-                key={`${msg.id}:${index}`}
-                messageIndex={index}
-                previousMessageTime={messages[position - 1]?.msg.time_created}
-                msg={msg}
-                blocks={blocks}
-                formatTokens={formatTokens}
-                sessionAgentKey={sessionAgentKey}
-                agent={agent}
-                baseDirectory={baseDirectory}
-                highlightQuery={highlightQuery}
-                childSessionById={childSessionById}
-              />
-            ))}
-          </div>
-        </TimelineAnchorRegistryProvider>
-      )}
+      </Show>
     </div>
   );
-});
+}
 
-function VirtualizedMessageList({
-  messages,
-  sessionAgentKey,
-  agent,
-  baseDirectory,
-  highlightQuery,
-  childSessionById,
-  apiRef,
-  anchorRegistry,
-  measurementVersion,
-  onCommitMeasurements,
-  captureAnchor,
-}: MessageListProps & {
-  measurementVersion: number;
-  onCommitMeasurements: () => number | undefined;
-  captureAnchor: () => void;
-}) {
-  const locale = useLocale();
-
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const scrollParentRef = useRef<ScrollParent | null>(null);
-  const pendingMeasureFrameRef = useRef(0);
-  const pendingHeightsRef = useRef<{
+function VirtualizedMessageList(
+  props: MessageListProps & {
+    measurementVersion: number;
+    onCommitMeasurements: () => number | undefined;
+    captureAnchor: () => void;
+  },
+): JSX.Element {
+  let containerEl: HTMLDivElement | null = null;
+  let scrollParentRef: ScrollParent | null = null;
+  let pendingMeasureFrame = 0;
+  let pendingHeights: {
     heightIndex: HeightIndex;
     updates: Map<number, number>;
-  } | null>(null);
-  const [localMeasurementVersion, setLocalMeasurementVersion] = useState(0);
-  const [forcedItem, setForcedItem] = useState<{
+  } | null = null;
+  const [localMeasurementVersion, setLocalMeasurementVersion] = createSignal(0);
+  const [forcedItem, setForcedItem] = createSignal<{
     heightIndex: HeightIndex;
     index: number;
   } | null>(null);
-  const [viewport, setViewport] = useState(() => ({
-    scrollTop: 0,
-    height: 900,
-    listTop: 0,
-  }));
-  const [measurementAnchor, setMeasurementAnchor] = useState<number | undefined>();
-  const viewportRef = useRef(viewport);
-  const [measuredHeights] = useState(() => new Map<string, number>());
-  const heightIndex = useMemo(() => {
+  let currentViewport = { scrollTop: 0, height: 900, listTop: 0 };
+  const [viewport, setViewport] = createSignal(currentViewport);
+  const [measurementAnchor, setMeasurementAnchor] = createSignal<number | undefined>(undefined);
+  const measuredHeights = new Map<string, number>();
+  const heightIndex = createMemo(() => {
     const index = new HeightIndex(
-      messages.length,
+      props.messages.length,
       VIRTUALIZED_MESSAGE_ESTIMATE_PX,
       MESSAGE_LIST_GAP_PX,
     );
-    messages.forEach(({ msg }, position) => {
+    props.messages.forEach(({ msg }, position) => {
       const height = measuredHeights.get(msg.id);
       if (height != null) index.setHeight(position, height);
     });
     return index;
-  }, [messages, measuredHeights]);
-  const heightIndexRef = useRef(heightIndex);
-  const renderedRangeRef = useRef({ start: -1, end: -1, count: -1 });
+  });
+  let renderedRange = { start: -1, end: -1, count: -1 };
 
-  useEffect(() => {
-    viewportRef.current = viewport;
-  }, [viewport]);
-
-  useEffect(() => {
-    heightIndexRef.current = heightIndex;
-  }, [heightIndex]);
-
-  const updateViewport = useCallback((resolveScrollParent = false) => {
+  const updateViewport = (resolveScrollParent = false) => {
     if (typeof window === "undefined") return null;
 
-    const node = containerRef.current;
-    const cached = scrollParentRef.current;
+    const node = containerEl;
+    const cached = scrollParentRef;
     const canReuseCached =
       !resolveScrollParent &&
       cached != null &&
       (isWindowScrollParent(cached) || cached.isConnected);
     const scrollParent = canReuseCached ? cached : node ? findScrollParent(node) : window;
     const parentChanged = scrollParent !== cached;
-    scrollParentRef.current = scrollParent;
-    const current = viewportRef.current;
+    scrollParentRef = scrollParent;
+    const current = currentViewport;
     // listTop only changes on layout/resize, never during plain vertical scroll.
     const listTop =
       resolveScrollParent || parentChanged
@@ -222,16 +184,16 @@ function VirtualizedMessageList({
       return scrollParent;
     }
 
-    viewportRef.current = next;
-    // Skip React re-renders during scroll when the visible + overscan item window is unchanged.
+    currentViewport = next;
+    // Skip reactive updates during scroll when the visible + overscan item window is unchanged.
     if (
       !resolveScrollParent &&
       !parentChanged &&
       Math.abs(current.height - next.height) < 1 &&
       Math.abs(current.listTop - next.listTop) < 1
     ) {
-      const index = heightIndexRef.current;
-      const count = renderedRangeRef.current.count;
+      const index = heightIndex();
+      const count = renderedRange.count;
       if (count > 0) {
         const localStart = Math.max(0, next.scrollTop - next.listTop);
         const localEnd = localStart + next.height;
@@ -243,19 +205,86 @@ function VirtualizedMessageList({
           count,
           index.firstStartAfter(localEnd) + VIRTUALIZED_MESSAGE_OVERSCAN,
         );
-        if (
-          nextStart === renderedRangeRef.current.start &&
-          nextEnd === renderedRangeRef.current.end
-        ) {
+        if (nextStart === renderedRange.start && nextEnd === renderedRange.end) {
           return scrollParent;
         }
       }
     }
     setViewport(next);
     return scrollParent;
-  }, []);
+  };
 
-  useEffect(() => {
+  const measureItem = (index: number, height: number) => {
+    if (!Number.isFinite(height) || height <= 0) return;
+    const activeHeightIndex = heightIndex();
+    let pending = pendingHeights;
+    if (!pending || pending.heightIndex !== activeHeightIndex) {
+      pending = { heightIndex: activeHeightIndex, updates: new Map() };
+      pendingHeights = pending;
+    }
+    pending.updates.set(index, height);
+    // Buffer row measurements until the rAF flush so heightIndex never mutates
+    // mid-scroll before useTranscriptScroll captures the reading anchor.
+    if (pendingMeasureFrame) return;
+    pendingMeasureFrame = requestAnimationFrame(() => {
+      pendingMeasureFrame = 0;
+      const batch = pendingHeights;
+      const currentIndex = heightIndex();
+      if (!batch || batch.heightIndex !== currentIndex || batch.updates.size === 0) return;
+      pendingHeights = null;
+
+      let minShiftedIndex = Infinity;
+      for (const [idx, nextHeight] of batch.updates) {
+        if (Math.abs(currentIndex.heightAt(idx) - Math.ceil(nextHeight)) > 1) {
+          if (idx < minShiftedIndex) minShiftedIndex = idx;
+        }
+      }
+
+      const scrollParent = scrollParentRef;
+      const liveScrollTop = scrollParent ? getScrollTop(scrollParent) : currentViewport.scrollTop;
+      const localStart = Math.max(0, liveScrollTop - currentViewport.listTop);
+      const firstVisibleIndex = currentIndex.firstEndAfter(localStart);
+      const affectsViewportOrAbove = minShiftedIndex <= firstVisibleIndex;
+
+      let anchor: number | undefined;
+      if (affectsViewportOrAbove) {
+        anchor = props.onCommitMeasurements();
+      }
+
+      let anyChanged = false;
+      const messages = props.messages;
+      for (const [idx, nextHeight] of batch.updates) {
+        if (currentIndex.setHeight(idx, nextHeight)) {
+          anyChanged = true;
+          const message = messages[idx];
+          if (message) measuredHeights.set(message.msg.id, nextHeight);
+        }
+      }
+      if (!anyChanged) return;
+
+      if (affectsViewportOrAbove) {
+        setMeasurementAnchor(anchor);
+      } else {
+        // Height changes strictly below the top visible row cannot shift the reading anchor.
+        setLocalMeasurementVersion((version) => version + 1);
+      }
+    });
+  };
+
+  const rowObserverState = createSharedRowObserver();
+  rowObserverState.setHandler(measureItem);
+
+  const observeRow = (node: HTMLElement, index: number) => {
+    const { elements, observer } = rowObserverState;
+    elements.set(node, index);
+    observer?.observe(node);
+    return () => {
+      observer?.unobserve(node);
+      elements.delete(node);
+    };
+  };
+
+  onSettled(() => {
     let frame = 0;
     let needsResolveParent = false;
     let scrollParent: ScrollParent | null = null;
@@ -301,10 +330,10 @@ function VirtualizedMessageList({
     window.addEventListener("resize", scheduleLayoutUpdate);
     if (typeof ResizeObserver !== "undefined") {
       resizeObserver = new ResizeObserver((entries) => {
-        // Ignore pure self-height changes on containerRef (driven by heightIndex.totalSize)
+        // Ignore pure self-height changes on containerEl (driven by heightIndex.totalSize)
         // so row measurements do not re-walk ancestors with getComputedStyle.
         let relevant = false;
-        const containerNode = containerRef.current;
+        const containerNode = containerEl;
         for (const entry of entries) {
           if (entry.target === containerNode) {
             const nextWidth = Math.round(entry.contentRect.width);
@@ -318,9 +347,9 @@ function VirtualizedMessageList({
         }
         if (relevant) scheduleLayoutUpdate();
       });
-      if (containerRef.current) {
-        lastContainerWidth = Math.round(containerRef.current.clientWidth);
-        resizeObserver.observe(containerRef.current);
+      if (containerEl) {
+        lastContainerWidth = Math.round(containerEl.clientWidth);
+        resizeObserver.observe(containerEl);
       }
       if (document.body) resizeObserver.observe(document.body);
     }
@@ -334,230 +363,165 @@ function VirtualizedMessageList({
       document.fonts?.removeEventListener("loadingdone", scheduleLayoutUpdate);
       scrollParent?.removeEventListener("scroll", scheduleScrollUpdate);
       window.removeEventListener("resize", scheduleLayoutUpdate);
-    };
-  }, [updateViewport]);
-
-  useEffect(() => {
-    updateViewport(true);
-  }, [messages, updateViewport]);
-
-  useEffect(() => {
-    return () => {
-      if (pendingMeasureFrameRef.current) cancelAnimationFrame(pendingMeasureFrameRef.current);
-      pendingMeasureFrameRef.current = 0;
-      pendingHeightsRef.current = null;
-    };
-  }, []);
-
-  const measureItem = useCallback(
-    (index: number, height: number) => {
-      if (!Number.isFinite(height) || height <= 0) return;
-      let pending = pendingHeightsRef.current;
-      if (!pending || pending.heightIndex !== heightIndex) {
-        pending = { heightIndex, updates: new Map() };
-        pendingHeightsRef.current = pending;
-      }
-      pending.updates.set(index, height);
-      // Buffer row measurements until the rAF flush so heightIndex never mutates
-      // mid-scroll before useTranscriptScroll captures the reading anchor.
-      if (pendingMeasureFrameRef.current) return;
-      pendingMeasureFrameRef.current = requestAnimationFrame(() => {
-        pendingMeasureFrameRef.current = 0;
-        const batch = pendingHeightsRef.current;
-        if (!batch || batch.heightIndex !== heightIndex || batch.updates.size === 0) return;
-        pendingHeightsRef.current = null;
-
-        let minShiftedIndex = Infinity;
-        for (const [idx, nextHeight] of batch.updates) {
-          if (Math.abs(heightIndex.heightAt(idx) - Math.ceil(nextHeight)) > 1) {
-            if (idx < minShiftedIndex) minShiftedIndex = idx;
-          }
-        }
-
-        const scrollParent = scrollParentRef.current;
-        const liveScrollTop = scrollParent
-          ? getScrollTop(scrollParent)
-          : viewportRef.current.scrollTop;
-        const localStart = Math.max(0, liveScrollTop - viewportRef.current.listTop);
-        const firstVisibleIndex = heightIndex.firstEndAfter(localStart);
-        const affectsViewportOrAbove = minShiftedIndex <= firstVisibleIndex;
-
-        let anchor: number | undefined;
-        if (affectsViewportOrAbove) {
-          anchor = onCommitMeasurements();
-        }
-
-        let anyChanged = false;
-        for (const [idx, nextHeight] of batch.updates) {
-          if (heightIndex.setHeight(idx, nextHeight)) {
-            anyChanged = true;
-            const message = messages[idx];
-            if (message) measuredHeights.set(message.msg.id, nextHeight);
-          }
-        }
-        if (!anyChanged) return;
-
-        if (affectsViewportOrAbove) {
-          setMeasurementAnchor(anchor);
-        } else {
-          // Height changes strictly below the top visible row cannot shift the reading anchor.
-          setLocalMeasurementVersion((version) => version + 1);
-        }
-      });
-    },
-    [heightIndex, messages, measuredHeights, onCommitMeasurements],
-  );
-
-  const [rowObserverState] = useState(createSharedRowObserver);
-
-  useEffect(() => {
-    rowObserverState.setHandler(measureItem);
-  }, [measureItem, rowObserverState]);
-
-  useEffect(() => {
-    return () => {
+      if (pendingMeasureFrame) cancelAnimationFrame(pendingMeasureFrame);
+      pendingMeasureFrame = 0;
+      pendingHeights = null;
       rowObserverState.observer?.disconnect();
     };
-  }, [rowObserverState]);
+  });
 
-  const observeRow = useCallback(
-    (node: HTMLElement, index: number) => {
-      const { elements, observer } = rowObserverState;
-      elements.set(node, index);
-      observer?.observe(node);
-      return () => {
-        observer?.unobserve(node);
-        elements.delete(node);
-      };
+  createEffect(
+    () => props.messages,
+    () => {
+      updateViewport(true);
     },
-    [rowObserverState],
+    { defer: true },
   );
 
-  const virtualWindow = useMemo(
-    () => {
-      if (messages.length === 0) return { items: [], startIndex: 0, endIndex: 0 };
-      void measurementVersion;
-      void localMeasurementVersion;
+  const totalHeightPx = createMemo(() => {
+    void props.measurementVersion;
+    void localMeasurementVersion();
+    return Math.max(1, heightIndex().totalSize);
+  });
 
-      const localStart = Math.max(0, viewport.scrollTop - viewport.listTop);
-      const localEnd = localStart + viewport.height;
-      const startIndex = Math.max(
-        0,
-        heightIndex.firstEndAfter(localStart) - VIRTUALIZED_MESSAGE_OVERSCAN,
-      );
-      const endIndex = Math.min(
-        messages.length,
-        heightIndex.firstStartAfter(localEnd) + VIRTUALIZED_MESSAGE_OVERSCAN,
-      );
+  const virtualWindow = createMemo(() => {
+    const messages = props.messages;
+    if (messages.length === 0) return { items: [], startIndex: 0, endIndex: 0 };
+    void props.measurementVersion;
+    void localMeasurementVersion();
 
-      const items: Array<{ index: number; start: number }> = [];
-      for (let index = startIndex; index < endIndex; index += 1) {
-        items.push({ index, start: heightIndex.startAt(index) });
-      }
+    const activeHeightIndex = heightIndex();
+    const currentVp = viewport();
+    const localStart = Math.max(0, currentVp.scrollTop - currentVp.listTop);
+    const localEnd = localStart + currentVp.height;
+    const startIndex = Math.max(
+      0,
+      activeHeightIndex.firstEndAfter(localStart) - VIRTUALIZED_MESSAGE_OVERSCAN,
+    );
+    const endIndex = Math.min(
+      messages.length,
+      activeHeightIndex.firstStartAfter(localEnd) + VIRTUALIZED_MESSAGE_OVERSCAN,
+    );
 
-      const forcedIndex = forcedItem?.heightIndex === heightIndex ? forcedItem.index : null;
-      for (const index of [measurementAnchor, forcedIndex]) {
-        if (index != null && index >= 0 && index < messages.length) {
-          if (!items.some((item) => item.index === index)) {
-            items.push({ index, start: heightIndex.startAt(index) });
-            items.sort((a, b) => a.start - b.start);
-          }
+    const rawItems: Array<{ index: number; start: number }> = [];
+    for (let index = startIndex; index < endIndex; index += 1) {
+      rawItems.push({ index, start: activeHeightIndex.startAt(index) });
+    }
+
+    const forced = forcedItem();
+    const forcedIndex = forced?.heightIndex === activeHeightIndex ? forced.index : null;
+    for (const index of [measurementAnchor(), forcedIndex]) {
+      if (index != null && index >= 0 && index < messages.length) {
+        if (!rawItems.some((item) => item.index === index)) {
+          rawItems.push({ index, start: activeHeightIndex.startAt(index) });
+          rawItems.sort((a, b) => a.start - b.start);
         }
       }
-      return { items, startIndex, endIndex };
+    }
+
+    const items: Array<{
+      key: string;
+      index: number;
+      start: number;
+      item: FilteredSessionMessage;
+    }> = [];
+    for (const { index, start } of rawItems) {
+      const item = messages[index];
+      if (!item) continue;
+      items.push({ key: `${item.msg.id}:${item.index}`, index, start, item });
+    }
+    return { items, startIndex, endIndex };
+  });
+
+  createEffect(
+    () => ({
+      start: virtualWindow().startIndex,
+      end: virtualWindow().endIndex,
+      count: props.messages.length,
+    }),
+    (range) => {
+      renderedRange = range;
     },
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Display formatters read the active locale.
-    [
-      locale,
-      forcedItem,
-      measurementAnchor,
-      heightIndex,
-      localMeasurementVersion,
-      measurementVersion,
-      messages.length,
-      viewport,
-    ],
   );
 
-  useEffect(() => {
-    renderedRangeRef.current = {
-      start: virtualWindow.startIndex,
-      end: virtualWindow.endIndex,
-      count: messages.length,
+  createEffect(
+    () => ({
+      version: props.measurementVersion,
+      anchor: measurementAnchor(),
+    }),
+    ({ anchor }) => {
+      if (anchor === undefined) return;
+      updateViewport();
+      const frame = requestAnimationFrame(() => setMeasurementAnchor(undefined));
+      return () => cancelAnimationFrame(frame);
+    },
+  );
+
+  const scrollToIndex = (index: number) => {
+    if (typeof window === "undefined") return;
+    if (index < 0 || index >= props.messages.length) return;
+
+    const activeHeightIndex = heightIndex();
+    setForcedItem({ heightIndex: activeHeightIndex, index });
+    const node = containerEl;
+    const scrollParent = node ? findScrollParent(node) : (scrollParentRef ?? window);
+    scrollParentRef = scrollParent;
+    const listTop = node ? getElementTop(scrollParent, node) : 0;
+    const nextTop = Math.max(0, listTop + activeHeightIndex.startAt(index) - 24);
+    scrollParentTo(scrollParent, nextTop);
+    const nextViewport = {
+      scrollTop: nextTop,
+      height: getViewportHeight(scrollParent),
+      listTop,
     };
-  }, [messages.length, virtualWindow.endIndex, virtualWindow.startIndex]);
+    currentViewport = nextViewport;
+    setViewport(nextViewport);
+  };
 
-  useEffect(() => {
-    if (measurementAnchor === undefined) return;
-    updateViewport();
-    const frame = requestAnimationFrame(() => setMeasurementAnchor(undefined));
-    return () => cancelAnimationFrame(frame);
-  }, [measurementVersion, measurementAnchor, updateViewport]);
-
-  const scrollToIndex = useCallback(
-    (index: number) => {
-      if (typeof window === "undefined") return;
-      if (index < 0 || index >= messages.length) return;
-
-      setForcedItem({ heightIndex, index });
-      const node = containerRef.current;
-      const scrollParent = node ? findScrollParent(node) : (scrollParentRef.current ?? window);
-      scrollParentRef.current = scrollParent;
-      const listTop = node ? getElementTop(scrollParent, node) : 0;
-      const nextTop = Math.max(0, listTop + heightIndex.startAt(index) - 24);
-      scrollParentTo(scrollParent, nextTop);
-      const nextViewport = {
-        scrollTop: nextTop,
-        height: getViewportHeight(scrollParent),
-        listTop,
+  createEffect(
+    () => props.apiRef,
+    (apiRef) => {
+      const handle: MessageListHandle = {
+        scrollToIndex,
+        captureAnchor: () => props.captureAnchor(),
       };
-      viewportRef.current = nextViewport;
-      setViewport(nextViewport);
+      apiRef.current = handle;
+      return () => {
+        if (apiRef.current === handle) apiRef.current = null;
+      };
     },
-    [heightIndex, messages.length],
   );
-
-  useEffect(() => {
-    apiRef.current = { scrollToIndex, captureAnchor };
-    return () => {
-      if (apiRef.current?.scrollToIndex === scrollToIndex) apiRef.current = null;
-    };
-  }, [apiRef, scrollToIndex, captureAnchor]);
 
   return (
-    <TimelineAnchorRegistryProvider registry={anchorRegistry}>
+    <TimelineAnchorRegistryProvider registry={props.anchorRegistry}>
       <div
-        ref={containerRef}
-        className="relative min-w-0"
-        style={{ height: Math.max(1, heightIndex.totalSize) }}
+        ref={(el) => (containerEl = el)}
+        class="relative min-w-0"
+        style={{ height: `${totalHeightPx()}px` }}
       >
-        {virtualWindow.items.map(({ index, start }) => {
-          const item = messages[index];
-          if (!item) return null;
-
-          return (
+        <For each={virtualWindow().items} keyed={(entry) => entry.key}>
+          {(entry) => (
             <VirtualizedMessageRow
-              key={`${item.msg.id}:${item.index}`}
-              index={index}
-              top={start}
+              index={entry().index}
+              top={entry().start}
               onMeasure={measureItem}
               observeRow={observeRow}
             >
               <MessageItem
-                messageIndex={item.index}
-                previousMessageTime={messages[index - 1]?.msg.time_created}
-                msg={item.msg}
-                blocks={item.blocks}
+                messageIndex={entry().item.index}
+                previousMessageTime={props.messages[entry().index - 1]?.msg.time_created}
+                msg={entry().item.msg}
+                blocks={entry().item.blocks}
                 formatTokens={formatTokens}
-                sessionAgentKey={sessionAgentKey}
-                agent={agent}
-                baseDirectory={baseDirectory}
-                highlightQuery={highlightQuery}
-                childSessionById={childSessionById}
+                sessionAgentKey={props.sessionAgentKey}
+                agent={props.agent}
+                baseDirectory={props.baseDirectory}
+                highlightQuery={props.highlightQuery}
+                childSessionById={props.childSessionById}
               />
             </VirtualizedMessageRow>
-          );
-        })}
+          )}
+        </For>
       </div>
     </TimelineAnchorRegistryProvider>
   );
@@ -592,44 +556,39 @@ function createSharedRowObserver() {
   };
 }
 
-const VirtualizedMessageRow = memo(function VirtualizedMessageRow({
-  index,
-  top,
-  onMeasure,
-  observeRow,
-  children,
-}: {
+function VirtualizedMessageRow(props: {
   index: number;
   top: number;
   onMeasure: (index: number, height: number) => void;
   observeRow: (node: HTMLElement, index: number) => () => void;
-  children: ReactNode;
-}) {
-  useLocale();
+  children: JSX.Element;
+}): JSX.Element {
+  let rowEl: HTMLDivElement | undefined;
 
-  const rowRef = useRef<HTMLDivElement | null>(null);
+  createEffect(
+    () => props.index,
+    (index) => {
+      const node = rowEl;
+      if (!node) return;
 
-  useLayoutEffect(() => {
-    const node = rowRef.current;
-    if (!node) return;
-
-    // Defer initial height measurement to the shared ResizeObserver after normal browser
-    // layout to avoid forcing synchronous reflow inside React commit.
-    if (typeof ResizeObserver === "undefined") {
-      onMeasure(index, node.getBoundingClientRect().height);
-      return;
-    }
-    return observeRow(node, index);
-  }, [index, observeRow, onMeasure]);
+      // Defer initial height measurement to the shared ResizeObserver after normal browser
+      // layout to avoid forcing synchronous reflow inside commit.
+      if (typeof ResizeObserver === "undefined") {
+        props.onMeasure(index, node.getBoundingClientRect().height);
+        return;
+      }
+      return props.observeRow(node, index);
+    },
+  );
 
   return (
     <div
-      ref={rowRef}
-      data-list-index={index}
-      className="absolute left-0 top-0 w-full"
-      style={{ transform: `translateY(${top}px)`, contain: "layout style" }}
+      ref={(el) => (rowEl = el)}
+      data-list-index={props.index}
+      class="absolute left-0 top-0 w-full"
+      style={{ transform: `translateY(${props.top}px)`, contain: "layout style" }}
     >
-      {children}
+      {props.children}
     </div>
   );
-});
+}

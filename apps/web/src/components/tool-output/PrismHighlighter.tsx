@@ -1,51 +1,56 @@
-import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-light";
-import bash from "react-syntax-highlighter/dist/esm/languages/prism/bash";
-import c from "react-syntax-highlighter/dist/esm/languages/prism/c";
-import cpp from "react-syntax-highlighter/dist/esm/languages/prism/cpp";
-import csharp from "react-syntax-highlighter/dist/esm/languages/prism/csharp";
-import css from "react-syntax-highlighter/dist/esm/languages/prism/css";
-import docker from "react-syntax-highlighter/dist/esm/languages/prism/docker";
-import go from "react-syntax-highlighter/dist/esm/languages/prism/go";
-import ini from "react-syntax-highlighter/dist/esm/languages/prism/ini";
-import java from "react-syntax-highlighter/dist/esm/languages/prism/java";
-import javascript from "react-syntax-highlighter/dist/esm/languages/prism/javascript";
-import jsx from "react-syntax-highlighter/dist/esm/languages/prism/jsx";
-import json from "react-syntax-highlighter/dist/esm/languages/prism/json";
-import markdown from "react-syntax-highlighter/dist/esm/languages/prism/markdown";
-import markup from "react-syntax-highlighter/dist/esm/languages/prism/markup";
-import python from "react-syntax-highlighter/dist/esm/languages/prism/python";
-import rust from "react-syntax-highlighter/dist/esm/languages/prism/rust";
-import sql from "react-syntax-highlighter/dist/esm/languages/prism/sql";
-import toml from "react-syntax-highlighter/dist/esm/languages/prism/toml";
-import tsx from "react-syntax-highlighter/dist/esm/languages/prism/tsx";
-import typescript from "react-syntax-highlighter/dist/esm/languages/prism/typescript";
-import yaml from "react-syntax-highlighter/dist/esm/languages/prism/yaml";
+import { refractor } from "refractor/core";
+import bash from "refractor/bash";
+import c from "refractor/c";
+import cpp from "refractor/cpp";
+import csharp from "refractor/csharp";
+import css from "refractor/css";
+import docker from "refractor/docker";
+import go from "refractor/go";
+import ini from "refractor/ini";
+import java from "refractor/java";
+import javascript from "refractor/javascript";
+import jsx from "refractor/jsx";
+import json from "refractor/json";
+import markdown from "refractor/markdown";
+import markup from "refractor/markup";
+import python from "refractor/python";
+import rust from "refractor/rust";
+import sql from "refractor/sql";
+import toml from "refractor/toml";
+import tsx from "refractor/tsx";
+import typescript from "refractor/typescript";
+import yaml from "refractor/yaml";
+import type { Element as HastElement, ElementContent, RootContent } from "hast";
+import type { JSX } from "@solidjs/web";
 import { codeseshPrismTheme } from "../../styles/prism-theme";
 import { CODE_METRICS } from "./code-metrics";
-
-SyntaxHighlighter.registerLanguage("bash", bash);
-SyntaxHighlighter.registerLanguage("c", c);
-SyntaxHighlighter.registerLanguage("cpp", cpp);
-SyntaxHighlighter.registerLanguage("csharp", csharp);
-SyntaxHighlighter.registerLanguage("css", css);
-SyntaxHighlighter.registerLanguage("docker", docker);
-SyntaxHighlighter.registerLanguage("go", go);
-SyntaxHighlighter.registerLanguage("ini", ini);
-SyntaxHighlighter.registerLanguage("java", java);
-SyntaxHighlighter.registerLanguage("javascript", javascript);
-SyntaxHighlighter.registerLanguage("jsx", jsx);
-SyntaxHighlighter.registerLanguage("json", json);
-SyntaxHighlighter.registerLanguage("markdown", markdown);
-SyntaxHighlighter.registerLanguage("markup", markup);
-SyntaxHighlighter.registerLanguage("python", python);
-SyntaxHighlighter.registerLanguage("rust", rust);
-SyntaxHighlighter.registerLanguage("sql", sql);
-SyntaxHighlighter.registerLanguage("toml", toml);
-SyntaxHighlighter.registerLanguage("tsx", tsx);
-SyntaxHighlighter.registerLanguage("typescript", typescript);
-SyntaxHighlighter.registerLanguage("yaml", yaml);
-
 import type { CodeHighlighterProps } from "./CodeHighlighter";
+
+for (const grammar of [
+  bash,
+  c,
+  cpp,
+  csharp,
+  css,
+  docker,
+  go,
+  ini,
+  java,
+  javascript,
+  jsx,
+  json,
+  markdown,
+  markup,
+  python,
+  rust,
+  sql,
+  toml,
+  tsx,
+  typescript,
+  yaml,
+]) {
+  refractor.register(grammar);
+}
 
 const LANGUAGE_ALIASES: Record<string, string> = {
   "c++": "cpp",
@@ -69,27 +74,72 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   zsh: "bash",
 };
 
-function normalizeLanguage(language: string) {
+function normalizeLanguage(language: string): string {
   const lower = language.trim().toLowerCase();
   return LANGUAGE_ALIASES[lower] ?? lower;
 }
 
-export function PrismHighlighter({ language, text }: CodeHighlighterProps) {
+function resolveTokenStyle(classes: readonly string[]): JSX.CSSProperties | undefined {
+  let merged: JSX.CSSProperties | undefined;
+  for (const cls of classes) {
+    if (cls === "token") continue;
+    const style = codeseshPrismTheme[cls];
+    if (!style) continue;
+    merged = merged ? { ...merged, ...style } : { ...style };
+  }
+  return merged;
+}
+
+function renderHastNode(node: RootContent | ElementContent): JSX.Element {
+  if (node.type === "text") return node.value;
+  if (node.type !== "element") return null;
+  const el: HastElement = node;
+  const rawClasses: unknown = el.properties?.className;
+  const classes = Array.isArray(rawClasses)
+    ? rawClasses.map(String)
+    : typeof rawClasses === "string"
+      ? rawClasses.split(/\s+/).filter(Boolean)
+      : [];
+  const style = resolveTokenStyle(classes);
   return (
-    <SyntaxHighlighter
-      language={normalizeLanguage(language)}
-      style={codeseshPrismTheme}
-      customStyle={{
+    <span class={classes.length > 0 ? classes.join(" ") : undefined} style={style}>
+      {el.children.map((child) => renderHastNode(child))}
+    </span>
+  );
+}
+
+export function PrismHighlighter(props: CodeHighlighterProps): JSX.Element {
+  const highlighted = (): JSX.Element => {
+    const lang = normalizeLanguage(props.language);
+    if (!refractor.registered(lang)) return props.text;
+    const root = refractor.highlight(props.text, lang);
+    return root.children.map((child) => renderHastNode(child));
+  };
+
+  return (
+    <pre
+      class="console-mono m-0 overflow-x-auto whitespace-pre-wrap break-words"
+      style={{
+        ...codeseshPrismTheme['pre[class*="language-"]'],
         margin: 0,
         padding: "0.75rem",
-        borderRadius: 0,
+        "border-radius": 0,
         background: "transparent",
+        "white-space": "pre-wrap",
+        "word-break": "break-word",
         ...CODE_METRICS,
       }}
-      codeTagProps={{ className: "console-mono" }}
-      wrapLongLines
     >
-      {text}
-    </SyntaxHighlighter>
+      <code
+        class={`console-mono language-${normalizeLanguage(props.language)}`}
+        style={{
+          ...codeseshPrismTheme['code[class*="language-"]'],
+          "white-space": "pre-wrap",
+          "word-break": "break-word",
+        }}
+      >
+        {highlighted()}
+      </code>
+    </pre>
   );
 }

@@ -1,54 +1,55 @@
-import { useFluidHover } from "../../hooks/useFluidHover";
-import { useLocale } from "../../hooks/useLocale";
-import { t } from "../../i18n/translate";
 import {
+  For,
+  Loading,
+  Match,
+  Repeat,
+  Show,
+  Switch,
+  createEffect,
+  createMemo,
+  createSignal,
   lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-import { sourceName } from "../nodes/SourceBadge";
+} from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { BookmarkView, ApiProjectGroup, SessionHead, SourceNode } from "@codesesh/contract";
+import { useFluidHover } from "../../hooks/useFluidHover";
 import { useScanStatus } from "../../hooks/useScanStatus";
 import { useSidebarKeyboardNavigation } from "../../hooks/useSidebarKeyboardNavigation";
+import type { Theme } from "../../hooks/useUiPreferences";
+import { t } from "../../i18n/translate";
 import { findAgent, type AgentCatalog } from "../../lib/agents";
-import { getSessionBookmarkKey } from "../../lib/bookmarks";
-import {
-  getSessionReferenceKey,
-  getSessionRoutePath,
-  type SidebarSessionLookup,
-} from "../../lib/session-indexes";
-import { getSessionDisplayTitle } from "../../lib/session-title";
 import {
   buildProjectDisplayNameMap,
   getProjectGroupIdentity,
   getProjectIdentityKey,
   getProjectPath,
 } from "../../lib/projects";
+import { Link } from "../../lib/router-link";
+import {
+  getSessionReferenceKey,
+  getSessionRoutePath,
+  type SidebarSessionLookup,
+} from "../../lib/session-indexes";
+import { getSessionDisplayTitle } from "../../lib/session-title";
+import { cn } from "../../lib/utils";
 import type { ViewState } from "../../lib/view-state";
 import { AgentIcon } from "../AgentIcon";
+import { sourceName } from "../nodes/SourceBadge";
 import { RenderProfiler } from "../RenderProfiler";
 import { ResourceLoadFailure } from "../ResourceLoadFailure";
 import { SessionActionsMenu } from "../SessionActionsMenu";
-import { Bookmark, Folder, LayoutDashboard, PanelLeftClose, Search } from "../ui/icons";
 import { EmptyState } from "../ui/empty-state";
+import { Bookmark, Folder, LayoutDashboard, PanelLeftClose, Search } from "../ui/icons";
 import { Kbd } from "../ui/kbd";
 import { OverflowTooltip, OverflowTooltipGroup } from "../ui/overflow-tooltip";
 import { ScrollArea } from "../ui/scroll-area";
-import { Link } from "react-router-dom";
-import type { Theme } from "../../hooks/useUiPreferences";
-import { cn } from "../../lib/utils";
 import { SidebarFooter } from "./SidebarFooter";
 
 declare const __APP_VERSION__: string;
 
-const SessionTreeSidebar = lazy(() =>
-  import("../SessionTreeSidebar").then((module) => ({ default: module.SessionTreeSidebar })),
-);
+const SessionTreeSidebar = lazy(() => import("../SessionTreeSidebar"), {
+  export: "SessionTreeSidebar",
+});
 
 const SIDEBAR_PROJECT_LIMIT = 8;
 
@@ -62,105 +63,111 @@ function navItemClass(isSelected: boolean, size: "md" | "sm" = "md"): string {
   );
 }
 
-function NavCount({ value }: { value: number }) {
+function NavCount(props: { value: number }): JSX.Element {
   return (
-    <span className="console-mono ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--console-sidebar-accent)] px-[5px] text-[10px] font-semibold text-[var(--console-muted)]">
-      {value}
+    <span class="console-mono ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--console-sidebar-accent)] px-[5px] text-[10px] font-semibold text-[var(--console-muted)]">
+      {props.value}
     </span>
   );
 }
 
-function BookmarkCount({ value }: { value: number }) {
-  const prevRef = useRef(value);
-  const [popSeq, setPopSeq] = useState(0);
+function BookmarkCount(props: { value: number }): JSX.Element {
+  const [popSeq, setPopSeq] = createSignal(0);
 
-  useEffect(() => {
-    const prev = prevRef.current;
-    prevRef.current = value;
-    if (value > prev) setPopSeq((seq) => seq + 1);
-  }, [value]);
+  createEffect(
+    () => props.value,
+    (value, prev) => {
+      if (prev !== undefined && value > prev) {
+        setPopSeq((seq) => seq + 1);
+      }
+    },
+  );
 
-  useEffect(() => {
-    if (popSeq === 0) return;
-    const timer = window.setTimeout(() => setPopSeq(0), 460);
-    return () => window.clearTimeout(timer);
-  }, [popSeq]);
+  createEffect(
+    () => popSeq(),
+    (seq) => {
+      if (seq === 0) return;
+      const timer = window.setTimeout(() => setPopSeq(0), 460);
+      return () => window.clearTimeout(timer);
+    },
+  );
 
   return (
-    <span
-      key={popSeq > 0 ? `pop-${popSeq}` : "rest"}
-      className={cn("console-mono", popSeq > 0 && "nt-pop-count")}
+    <Show
+      when={popSeq() > 0 ? popSeq() : false}
+      keyed
+      fallback={<span class="console-mono">{props.value}</span>}
     >
-      {value}
-    </span>
+      <span class="console-mono nt-pop-count">{props.value}</span>
+    </Show>
   );
 }
 
-function NavLabel({ children }: { children: ReactNode }) {
+function NavLabel(props: { children: JSX.Element }): JSX.Element {
   return (
-    <div className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-1 text-[11px] text-[var(--console-muted)]">
-      {children}
+    <div class="flex items-center justify-between gap-2 px-3 pt-2.5 pb-1 text-[11px] text-[var(--console-muted)]">
+      {props.children}
     </div>
   );
 }
 
-function ScanAwareEmptyState({ scanning, empty }: { scanning: string; empty: string }) {
-  useLocale();
-
+function ScanAwareEmptyState(props: { scanning: string; empty: string }): JSX.Element {
   const scanStatus = useScanStatus();
   return (
-    <span className="block px-3 py-1.5 text-xs text-[var(--console-muted)]">
-      {scanStatus?.active ? scanning : empty}
+    <span class="block px-3 py-1.5 text-xs text-[var(--console-muted)]">
+      {scanStatus()?.active ? props.scanning : props.empty}
     </span>
   );
 }
 
-function ProjectNavList({
-  projects,
-  selectedProjectNavigationId,
-}: {
+function ProjectNavList(props: {
   projects: ApiProjectGroup[];
   selectedProjectNavigationId: string | null;
-}) {
-  useLocale();
-
-  const visibleProjects = projects.slice(0, SIDEBAR_PROJECT_LIMIT);
-  const selectedProject = selectedProjectNavigationId
-    ? projects.find((project) => {
-        const identity = getProjectGroupIdentity(project);
-        return getProjectIdentityKey(identity) === selectedProjectNavigationId;
-      })
-    : undefined;
-  if (selectedProject && !visibleProjects.includes(selectedProject)) {
-    visibleProjects.push(selectedProject);
-  }
+}): JSX.Element {
+  const visibleProjects = createMemo(() => {
+    const list = props.projects.slice(0, SIDEBAR_PROJECT_LIMIT);
+    const selectedId = props.selectedProjectNavigationId;
+    const selectedProject = selectedId
+      ? props.projects.find((project) => {
+          const identity = getProjectGroupIdentity(project);
+          return getProjectIdentityKey(identity) === selectedId;
+        })
+      : undefined;
+    if (selectedProject && !list.includes(selectedProject)) {
+      list.push(selectedProject);
+    }
+    return list;
+  });
 
   return (
     <OverflowTooltipGroup>
-      {visibleProjects.map((project) => {
-        const projectIdentity = getProjectGroupIdentity(project);
-        const isSelected = selectedProjectNavigationId === getProjectIdentityKey(projectIdentity);
-        return (
-          <li key={`${project.identityKind}:${project.identityKey}`}>
-            <Link
-              data-fluid-item
-              to={getProjectPath(projectIdentity)}
-              data-active={isSelected ? "true" : undefined}
-              aria-current={isSelected ? "page" : undefined}
-              className={cn("min-w-0", navItemClass(isSelected, "sm"))}
-            >
-              <Folder
-                aria-hidden="true"
-                className="size-[18px] shrink-0 text-[var(--console-text-secondary)]"
-              />
-              <OverflowTooltip text={project.displayName} className="min-w-0 flex-1">
-                <span className="console-mono min-w-0 flex-1 truncate">{project.displayName}</span>
-              </OverflowTooltip>
-              <NavCount value={project.sessionCount} />
-            </Link>
-          </li>
-        );
-      })}
+      <For each={visibleProjects()}>
+        {(project) => {
+          const projectIdentity = getProjectGroupIdentity(project);
+          const identityKey = getProjectIdentityKey(projectIdentity);
+          const isSelected = () => props.selectedProjectNavigationId === identityKey;
+          return (
+            <li>
+              <Link
+                data-fluid-item=""
+                to={getProjectPath(projectIdentity)}
+                data-active={isSelected() ? "true" : undefined}
+                aria-current={isSelected() ? "page" : undefined}
+                class={cn("min-w-0", navItemClass(isSelected(), "sm"))}
+              >
+                <Folder
+                  aria-hidden="true"
+                  class="size-[18px] shrink-0 text-[var(--console-text-secondary)]"
+                />
+                <OverflowTooltip text={project.displayName} class="min-w-0 flex-1">
+                  <span class="console-mono min-w-0 flex-1 truncate">{project.displayName}</span>
+                </OverflowTooltip>
+                <NavCount value={project.sessionCount} />
+              </Link>
+            </li>
+          );
+        }}
+      </For>
     </OverflowTooltipGroup>
   );
 }
@@ -212,132 +219,96 @@ export interface AppSidebarActions {
   onShowShortcuts: () => void;
 }
 
-function SidebarFrame({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
-  useLocale();
-
+function SidebarFrame(props: { collapsed: boolean; children: JSX.Element }): JSX.Element {
   return (
     <aside
       aria-label={t("Primary navigation")}
-      className={`w-60 shrink-0 flex-col pb-2 pl-2 ${collapsed ? "hidden" : "hidden min-[1025px]:flex"}`}
+      class={`w-60 shrink-0 flex-col pb-2 pl-2 ${props.collapsed ? "hidden" : "hidden min-[1025px]:flex"}`}
     >
-      {children}
+      {props.children}
     </aside>
   );
 }
 
-export function AppSidebar({
-  model: {
-    sidebarCollapsed,
-    viewState,
-    agentCatalog,
-    projects,
-    projectCount,
-    projectsError,
-    projectsLoading,
-    selectedProjectNavigationId,
-    bookmarkedSessions,
-    bookmarksError,
-    bookmarksLoading,
-    sidebarSessions,
-    sidebarSessionLookup,
-    bookmarkedSidebarSessionReferences,
-    sourceNodes,
-    isSearchMode,
-    shortcutHelpOpen,
-    commandPaletteOpen = false,
-    hubEnabled,
-    sessionCount,
-    pricingAttentionCount,
-    pricingError,
-    theme,
-    soundEnabled,
-    singleKeyShortcutsEnabled = true,
-  },
-  actions: {
-    onCollapse,
-    onToggleBookmark,
-    onSelectFlatSidebarSession,
-    onCopySessionAsMarkdown,
-    onToggleSidebarSessionBookmark,
-    onRenameSession,
-    onRenameBookmarkedSession,
-    onRetryProjects,
-    onRetryBookmarks,
-    onOpenSearch,
-    onOpenPricing,
-    onManageNodes,
-    onChangeTheme,
-    onChangeSoundEnabled,
-    onShowShortcuts,
-  },
-}: {
+export function AppSidebar(props: {
   model: AppSidebarViewModel;
   actions: AppSidebarActions;
-}) {
-  useLocale();
+}): JSX.Element {
   const hoverRef = useFluidHover<HTMLUListElement>();
 
-  const activeSessionReference =
-    viewState.mode === "session"
+  const singleKeyShortcutsEnabled = () => props.model.singleKeyShortcutsEnabled ?? true;
+  const activeSessionReference = createMemo(() => {
+    const viewState = props.model.viewState;
+    return viewState.mode === "session"
       ? getSessionReferenceKey({
           agentName: viewState.activeAgentKey,
           sessionId: viewState.activeSessionId,
           sourceNodeId: viewState.sourceNodeId,
         })
       : null;
-  const isOverviewSelected = viewState.mode === "root";
-  const isProjectsSelected = viewState.mode === "projects";
-  const multipleSources = useMemo(() => {
-    const firstSession = sidebarSessions[0];
+  });
+  const isOverviewSelected = () => props.model.viewState.mode === "root";
+  const isProjectsSelected = () => props.model.viewState.mode === "projects";
+  const multipleSources = createMemo(() => {
+    const sessions = props.model.sidebarSessions;
+    const firstSession = sessions[0];
     if (!firstSession) return false;
     const firstSource = firstSession.reference.sourceNodeId ?? "local";
-    for (let index = 1; index < sidebarSessions.length; index += 1) {
-      const session = sidebarSessions[index];
+    for (let index = 1; index < sessions.length; index += 1) {
+      const session = sessions[index];
       if (session && (session.reference.sourceNodeId ?? "local") !== firstSource) {
         return true;
       }
     }
     return false;
-  }, [sidebarSessions]);
-  const sessionSourceLabel = useMemo(
-    () =>
-      multipleSources
-        ? (session: SessionHead) =>
-            sourceName(session.reference.sourceNodeId ?? "local", sourceNodes)
-        : undefined,
-    [multipleSources, sourceNodes],
-  );
-  const projectDisplayNames = useMemo(() => buildProjectDisplayNameMap(projects), [projects]);
-  const { selection, selectSession } = useSidebarKeyboardNavigation({
-    viewState,
-    sessions: sidebarSessions,
-    sessionLookup: sidebarSessionLookup,
-    isSearchMode,
-    shortcutHelpOpen: shortcutHelpOpen || commandPaletteOpen,
-    singleKeyShortcutsEnabled,
-    onOpenSession: onSelectFlatSidebarSession,
   });
-  const handleSelectSession = useCallback(
-    (session: SessionHead) => {
-      selectSession(session);
-      onSelectFlatSidebarSession(session);
+  const sourceNodes = createMemo(() => props.model.sourceNodes);
+  const projects = createMemo(() => props.model.projects);
+  const sessionSourceLabel = createMemo(() => {
+    if (!multipleSources()) return undefined;
+    const nodes = sourceNodes();
+    return (session: SessionHead) => sourceName(session.reference.sourceNodeId ?? "local", nodes);
+  });
+  const projectDisplayNames = createMemo(() => buildProjectDisplayNameMap(projects()));
+  const keyboardNav = useSidebarKeyboardNavigation({
+    get viewState() {
+      return props.model.viewState;
     },
-    [onSelectFlatSidebarSession, selectSession],
-  );
+    get sessions() {
+      return props.model.sidebarSessions;
+    },
+    get sessionLookup() {
+      return props.model.sidebarSessionLookup;
+    },
+    get isSearchMode() {
+      return props.model.isSearchMode;
+    },
+    get shortcutHelpOpen() {
+      return props.model.shortcutHelpOpen || Boolean(props.model.commandPaletteOpen);
+    },
+    get singleKeyShortcutsEnabled() {
+      return singleKeyShortcutsEnabled();
+    },
+    onOpenSession: (session) => props.actions.onSelectFlatSidebarSession(session),
+  });
+  const handleSelectSession = (session: SessionHead) => {
+    keyboardNav.selectSession(session);
+    props.actions.onSelectFlatSidebarSession(session);
+  };
 
   return (
-    <SidebarFrame collapsed={sidebarCollapsed}>
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 pr-3 pl-3">
-        <div className="inline-flex min-w-0 items-center gap-2">
+    <SidebarFrame collapsed={props.model.sidebarCollapsed}>
+      <div class="flex h-11 shrink-0 items-center justify-between gap-2 pr-3 pl-3">
+        <div class="inline-flex min-w-0 items-center gap-2">
           <Link
             to="/"
             aria-label={t("CodeSesh overview")}
-            className="inline-flex min-w-0 items-center gap-2 rounded-sm text-[15px] font-bold text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+            class="inline-flex min-w-0 items-center gap-2 rounded-sm text-[15px] font-bold text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
           >
-            <img src="/logo.svg?v=3" alt="" className="size-[22px] rounded-sm" />
-            <span className="console-display">CodeSesh</span>
+            <img src="/logo.svg?v=3" alt="" class="size-[22px] rounded-sm" />
+            <span class="console-display">CodeSesh</span>
           </Link>
-          <small className="console-mono text-[10px] font-medium text-[var(--console-muted)]">
+          <small class="console-mono text-[10px] font-medium text-[var(--console-muted)]">
             v{__APP_VERSION__}
           </small>
         </div>
@@ -346,281 +317,321 @@ export function AppSidebar({
           aria-expanded="true"
           aria-label={t("Collapse sidebar")}
           title={t("Collapse sidebar")}
-          onClick={onCollapse}
-          className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--console-muted)] motion-hover hover:bg-[var(--console-sidebar-accent)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+          onClick={() => props.actions.onCollapse()}
+          class="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--console-muted)] motion-hover hover:bg-[var(--console-sidebar-accent)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
         >
-          <PanelLeftClose className="size-4" />
+          <PanelLeftClose class="size-4" />
         </button>
       </div>
       <button
         type="button"
-        onClick={onOpenSearch}
-        className="mr-2 mb-1 flex h-[34px] shrink-0 items-center gap-2 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)]/60 pr-2 pl-2.5 text-xs text-[var(--console-muted)] motion-hover hover:bg-[var(--console-surface)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+        onClick={() => props.actions.onOpenSearch()}
+        class="mr-2 mb-1 flex h-[34px] shrink-0 items-center gap-2 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)]/60 pr-2 pl-2.5 text-xs text-[var(--console-muted)] motion-hover hover:bg-[var(--console-surface)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
       >
-        <Search aria-hidden="true" className="size-3.5" />
-        <span className="flex-1 text-left">{t("Search Sessions")}</span>
+        <Search aria-hidden="true" class="size-3.5" />
+        <span class="flex-1 text-left">{t("Search Sessions")}</span>
         <Kbd>⌘K</Kbd>
       </button>
 
-      <ScrollArea className="min-h-0 flex-1" viewportClassName="space-y-1.5 overflow-y-auto pr-3.5">
-        <nav aria-label={t("Navigation")} className="flex flex-col gap-0.5">
+      <ScrollArea class="min-h-0 flex-1" viewportClassName="space-y-1.5 overflow-y-auto pr-3.5">
+        <nav aria-label={t("Navigation")} class="flex flex-col gap-0.5">
           <Link
             to="/"
-            aria-current={isOverviewSelected ? "page" : undefined}
-            className={navItemClass(isOverviewSelected)}
+            aria-current={isOverviewSelected() ? "page" : undefined}
+            class={navItemClass(isOverviewSelected())}
           >
             <LayoutDashboard
               aria-hidden="true"
-              className="size-[18px] shrink-0 text-[var(--console-text-secondary)]"
+              class="size-[18px] shrink-0 text-[var(--console-text-secondary)]"
             />
-            <span className="min-w-0 flex-1 truncate">{t("Dashboard")}</span>
+            <span class="min-w-0 flex-1 truncate">{t("Dashboard")}</span>
           </Link>
           <Link
             to="/projects"
-            aria-current={isProjectsSelected ? "page" : undefined}
-            className={navItemClass(isProjectsSelected)}
+            aria-current={isProjectsSelected() ? "page" : undefined}
+            class={navItemClass(isProjectsSelected())}
           >
             <Folder
               aria-hidden="true"
-              className="size-[18px] shrink-0 text-[var(--console-text-secondary)]"
+              class="size-[18px] shrink-0 text-[var(--console-text-secondary)]"
             />
-            <span className="min-w-0 flex-1 truncate">{t("All projects")}</span>
-            <NavCount value={projectCount} />
+            <span class="min-w-0 flex-1 truncate">{t("All projects")}</span>
+            <NavCount value={props.model.projectCount} />
           </Link>
         </nav>
 
         <section aria-labelledby="sidebar-recent-projects">
           <NavLabel>
-            <h3 id="sidebar-recent-projects" className="font-normal">
+            <h3 id="sidebar-recent-projects" class="font-normal">
               {t("Recent projects")}
             </h3>
-            <span className="console-mono">{t("Sessions")}</span>
+            <span class="console-mono">{t("Sessions")}</span>
           </NavLabel>
-          <ul ref={hoverRef} data-fluid-hover="y" className="flex flex-col gap-0.5">
+          <ul ref={hoverRef} data-fluid-hover="y" class="flex flex-col gap-0.5">
             <ProjectNavList
-              projects={projects}
-              selectedProjectNavigationId={selectedProjectNavigationId}
+              projects={props.model.projects}
+              selectedProjectNavigationId={props.model.selectedProjectNavigationId}
             />
-            {projectsError ? (
-              <li>
-                <ResourceLoadFailure
-                  title={t("Couldn't load projects.")}
-                  message={projectsError}
-                  onRetry={onRetryProjects}
-                  className="px-3 py-2"
-                />
-              </li>
-            ) : projects.length === 0 && projectsLoading ? (
-              Array.from({ length: 5 }, (_, index) => (
-                <li key={index} aria-hidden="true" className="flex h-8 items-center gap-2.5 px-2">
-                  <span className="skeleton-shimmer size-4 shrink-0 rounded-sm" />
-                  <span className="skeleton-shimmer h-3 flex-1 rounded-sm" />
-                  <span className="skeleton-shimmer h-4 w-6 shrink-0 rounded-full" />
+            <Switch>
+              <Match when={props.model.projectsError}>
+                {(projectsError) => (
+                  <li>
+                    <ResourceLoadFailure
+                      title={t("Couldn't load projects.")}
+                      message={projectsError()}
+                      onRetry={props.actions.onRetryProjects}
+                      class="px-3 py-2"
+                    />
+                  </li>
+                )}
+              </Match>
+              <Match when={props.model.projects.length === 0 && props.model.projectsLoading}>
+                <Repeat count={5}>
+                  {() => (
+                    <li aria-hidden="true" class="flex h-8 items-center gap-2.5 px-2">
+                      <span class="skeleton-shimmer size-4 shrink-0 rounded-sm" />
+                      <span class="skeleton-shimmer h-3 flex-1 rounded-sm" />
+                      <span class="skeleton-shimmer h-4 w-6 shrink-0 rounded-full" />
+                    </li>
+                  )}
+                </Repeat>
+              </Match>
+              <Match when={props.model.projects.length === 0 && !props.model.projectsLoading}>
+                <li>
+                  <ScanAwareEmptyState
+                    scanning={t("Scanning projects...")}
+                    empty={t("No projects found")}
+                  />
                 </li>
-              ))
-            ) : projects.length === 0 && !projectsLoading ? (
-              <li>
-                <ScanAwareEmptyState
-                  scanning={t("Scanning projects...")}
-                  empty={t("No projects found")}
-                />
-              </li>
-            ) : null}
+              </Match>
+            </Switch>
           </ul>
         </section>
 
         <section aria-labelledby="sidebar-bookmarks">
           <NavLabel>
-            <h3 id="sidebar-bookmarks" className="font-normal">
+            <h3 id="sidebar-bookmarks" class="font-normal">
               {t("Bookmarks")}
             </h3>
-            {bookmarkedSessions.length > 0 ? (
-              <BookmarkCount value={bookmarkedSessions.length} />
-            ) : null}
+            <Show when={props.model.bookmarkedSessions.length > 0}>
+              <BookmarkCount value={props.model.bookmarkedSessions.length} />
+            </Show>
           </NavLabel>
-          {bookmarksError ? (
-            <ResourceLoadFailure
-              title={t("Couldn't load bookmarks.")}
-              message={bookmarksError}
-              onRetry={onRetryBookmarks}
-              className="mb-2 px-3 py-2"
-            />
-          ) : null}
-          {bookmarkedSessions.length === 0 && bookmarksLoading ? (
-            <span className="block px-3 py-1.5 text-xs text-[var(--console-muted)]">
-              {t("Loading bookmarks...")}
-            </span>
-          ) : bookmarkedSessions.length === 0 && !bookmarksError ? (
-            <EmptyState
-              variant="mini"
-              icon={<Bookmark aria-hidden="true" className="size-3.5" />}
-              title={t("No bookmarks yet")}
-              className="mx-2 my-1"
-            />
-          ) : (
-            <OverflowTooltipGroup>
-              <ul className="flex flex-col gap-0.5">
-                {bookmarkedSessions.map((bookmark) => {
-                  const { reference } = bookmark;
-                  const isActive =
-                    viewState.mode === "session" &&
-                    viewState.activeAgentKey === reference.agentName &&
-                    viewState.activeSessionId === reference.sessionId &&
-                    (viewState.sourceNodeId ?? "local") === (reference.sourceNodeId ?? "local");
-                  const agent = findAgent(agentCatalog, reference.agentName);
-                  const available = bookmark.availability === "available";
-                  const unavailableTitle = available ? undefined : bookmark.display_title;
-                  const availabilityLabel =
-                    bookmark.availability === "agent-unavailable"
-                      ? t("Agent unavailable")
-                      : t("Session unavailable");
-                  const title = available
-                    ? getSessionDisplayTitle(bookmark.session)
-                    : (unavailableTitle ?? reference.sessionId);
-                  const unavailableDetail = unavailableTitle
-                    ? `${agent?.displayName ?? reference.agentName} · ${reference.sessionId} · ${availabilityLabel}`
-                    : `${agent?.displayName ?? reference.agentName} · ${availabilityLabel}`;
-                  const detailText = available
-                    ? (agent?.displayName ?? reference.agentName)
-                    : unavailableDetail;
-                  const label = (
-                    <>
-                      {agent?.icon ? (
-                        <AgentIcon
-                          icon={agent.icon}
-                          iconColored={agent.iconColored}
-                          alt=""
-                          className="size-4 shrink-0 object-contain"
-                        />
-                      ) : (
-                        <span aria-hidden="true" className="size-4 shrink-0" />
-                      )}
-                      <span className="flex min-w-0 flex-1 flex-col">
-                        <OverflowTooltip text={title} className="block w-full">
-                          <span className="block truncate text-xs">{title}</span>
-                        </OverflowTooltip>
-                        <OverflowTooltip
-                          text={detailText}
-                          bindFocusOwner={false}
-                          className="block w-full"
-                        >
-                          <span className="block truncate text-[10px] leading-tight text-[var(--console-muted)]">
-                            {detailText}
+          <Show when={props.model.bookmarksError}>
+            {(bookmarksError) => (
+              <ResourceLoadFailure
+                title={t("Couldn't load bookmarks.")}
+                message={bookmarksError()}
+                onRetry={props.actions.onRetryBookmarks}
+                class="mb-2 px-3 py-2"
+              />
+            )}
+          </Show>
+          <Switch
+            fallback={
+              <OverflowTooltipGroup>
+                <ul class="flex flex-col gap-0.5">
+                  <For each={props.model.bookmarkedSessions}>
+                    {(bookmark) => {
+                      const { reference } = bookmark;
+                      const isActive = () => {
+                        const viewState = props.model.viewState;
+                        return (
+                          viewState.mode === "session" &&
+                          viewState.activeAgentKey === reference.agentName &&
+                          viewState.activeSessionId === reference.sessionId &&
+                          (viewState.sourceNodeId ?? "local") ===
+                            (reference.sourceNodeId ?? "local")
+                        );
+                      };
+                      const agent = createMemo(() =>
+                        findAgent(props.model.agentCatalog, reference.agentName),
+                      );
+                      const available = bookmark.availability === "available";
+                      const unavailableTitle = available ? undefined : bookmark.display_title;
+                      const availabilityLabel = () =>
+                        bookmark.availability === "agent-unavailable"
+                          ? t("Agent unavailable")
+                          : t("Session unavailable");
+                      const title = () =>
+                        available
+                          ? getSessionDisplayTitle(bookmark.session)
+                          : (unavailableTitle ?? reference.sessionId);
+                      const detailText = () => {
+                        const agentName = agent()?.displayName ?? reference.agentName;
+                        if (available) return agentName;
+                        return unavailableTitle
+                          ? `${agentName} · ${reference.sessionId} · ${availabilityLabel()}`
+                          : `${agentName} · ${availabilityLabel()}`;
+                      };
+                      const renderLabel = () => (
+                        <>
+                          <Show
+                            when={agent()?.icon}
+                            fallback={<span aria-hidden="true" class="size-4 shrink-0" />}
+                          >
+                            {(icon) => (
+                              <AgentIcon
+                                icon={icon()}
+                                iconColored={agent()?.iconColored}
+                                alt=""
+                                class="size-4 shrink-0 object-contain"
+                              />
+                            )}
+                          </Show>
+                          <span class="flex min-w-0 flex-1 flex-col">
+                            <OverflowTooltip text={title()} class="block w-full">
+                              <span class="block truncate text-xs">{title()}</span>
+                            </OverflowTooltip>
+                            <OverflowTooltip
+                              text={detailText()}
+                              bindFocusOwner={false}
+                              class="block w-full"
+                            >
+                              <span class="block truncate text-[10px] leading-tight text-[var(--console-muted)]">
+                                {detailText()}
+                              </span>
+                            </OverflowTooltip>
                           </span>
-                        </OverflowTooltip>
-                      </span>
-                    </>
-                  );
-                  return (
-                    <li key={getSessionBookmarkKey(reference)}>
-                      <div
-                        data-active={isActive ? "true" : undefined}
-                        className={cn(
-                          "flex min-h-10 items-center gap-1 rounded-lg pr-1 pl-2 motion-hover",
-                          isActive
-                            ? "bg-[var(--console-sidebar-accent)] font-medium text-[var(--console-text)]"
-                            : "text-[var(--console-text)] hover:bg-[var(--console-sidebar-accent)]/60",
-                          available ? undefined : "text-[var(--console-muted)]",
-                        )}
-                      >
-                        {available ? (
-                          <Link
-                            to={getSessionRoutePath(bookmark.session)}
-                            aria-current={isActive ? "page" : undefined}
-                            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-sm py-1.5 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-                          >
-                            {label}
-                          </Link>
-                        ) : (
+                        </>
+                      );
+                      return (
+                        <li>
                           <div
-                            className="flex min-w-0 flex-1 items-center gap-2.5 py-1.5"
-                            aria-disabled="true"
+                            data-active={isActive() ? "true" : undefined}
+                            class={cn(
+                              "flex min-h-10 items-center gap-1 rounded-lg pr-1 pl-2 motion-hover",
+                              isActive()
+                                ? "bg-[var(--console-sidebar-accent)] font-medium text-[var(--console-text)]"
+                                : "text-[var(--console-text)] hover:bg-[var(--console-sidebar-accent)]/60",
+                              available ? undefined : "text-[var(--console-muted)]",
+                            )}
                           >
-                            {label}
+                            {available ? (
+                              <Link
+                                to={getSessionRoutePath(bookmark.session)}
+                                aria-current={isActive() ? "page" : undefined}
+                                class="flex min-w-0 flex-1 items-center gap-2.5 rounded-sm py-1.5 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+                              >
+                                {renderLabel()}
+                              </Link>
+                            ) : (
+                              <div
+                                class="flex min-w-0 flex-1 items-center gap-2.5 py-1.5"
+                                aria-disabled="true"
+                              >
+                                {renderLabel()}
+                              </div>
+                            )}
+                            <SessionActionsMenu
+                              bookmarked
+                              onCopyAsMarkdown={
+                                available
+                                  ? () => props.actions.onCopySessionAsMarkdown(bookmark.session)
+                                  : undefined
+                              }
+                              onRename={() => props.actions.onRenameBookmarkedSession(bookmark)}
+                              onToggleBookmark={() => props.actions.onToggleBookmark(bookmark)}
+                            />
                           </div>
-                        )}
-                        <SessionActionsMenu
-                          bookmarked
-                          onCopyAsMarkdown={
-                            available ? () => onCopySessionAsMarkdown(bookmark.session) : undefined
-                          }
-                          onRename={() => onRenameBookmarkedSession(bookmark)}
-                          onToggleBookmark={() => onToggleBookmark(bookmark)}
-                        />
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </OverflowTooltipGroup>
-          )}
+                        </li>
+                      );
+                    }}
+                  </For>
+                </ul>
+              </OverflowTooltipGroup>
+            }
+          >
+            <Match
+              when={props.model.bookmarkedSessions.length === 0 && props.model.bookmarksLoading}
+            >
+              <span class="block px-3 py-1.5 text-xs text-[var(--console-muted)]">
+                {t("Loading bookmarks...")}
+              </span>
+            </Match>
+            <Match
+              when={props.model.bookmarkedSessions.length === 0 && !props.model.bookmarksError}
+            >
+              <EmptyState
+                variant="mini"
+                icon={<Bookmark aria-hidden="true" class="size-3.5" />}
+                title={t("No bookmarks yet")}
+                class="mx-2 my-1"
+              />
+            </Match>
+          </Switch>
         </section>
 
         {/* Show sessions for the active project or agent route. */}
-        {selectedProjectNavigationId || viewState.mode === "agent" ? (
+        <Show
+          when={props.model.selectedProjectNavigationId || props.model.viewState.mode === "agent"}
+        >
           <section aria-labelledby="sidebar-sessions">
             <NavLabel>
-              <h3 id="sidebar-sessions" className="font-normal">
+              <h3 id="sidebar-sessions" class="font-normal">
                 {t("Sessions")}
               </h3>
-              {sidebarSessions.length > 0 && singleKeyShortcutsEnabled ? (
-                <span
-                  className="inline-flex items-center gap-1"
-                  title={t("Navigate j k · Open Enter")}
-                >
+              <Show when={props.model.sidebarSessions.length > 0 && singleKeyShortcutsEnabled()}>
+                <span class="inline-flex items-center gap-1" title={t("Navigate j k · Open Enter")}>
                   <Kbd>J</Kbd>
                   <Kbd>K</Kbd>
                 </span>
-              ) : null}
+              </Show>
             </NavLabel>
-            {sidebarSessions.length === 0 ? (
-              <ScanAwareEmptyState
-                scanning={t("Scanning sessions...")}
-                empty={t("No sessions yet")}
-              />
-            ) : (
-              <RenderProfiler id="SessionTreeSidebar" detail={{ sessions: sidebarSessions.length }}>
-                <Suspense
+            <Show
+              when={props.model.sidebarSessions.length > 0}
+              fallback={
+                <ScanAwareEmptyState
+                  scanning={t("Scanning sessions...")}
+                  empty={t("No sessions yet")}
+                />
+              }
+            >
+              <RenderProfiler
+                id="SessionTreeSidebar"
+                detail={{ sessions: props.model.sidebarSessions.length }}
+              >
+                <Loading
                   fallback={
-                    <div aria-hidden="true" className="h-56 space-y-1.5 px-2 py-1">
-                      {Array.from({ length: 6 }, (_, index) => (
-                        <div key={index} className="skeleton-shimmer h-7 w-full rounded-md" />
-                      ))}
+                    <div aria-hidden="true" class="h-56 space-y-1.5 px-2 py-1">
+                      <Repeat count={6}>
+                        {() => <div class="skeleton-shimmer h-7 w-full rounded-md" />}
+                      </Repeat>
                     </div>
                   }
                 >
                   <SessionTreeSidebar
-                    sessions={sidebarSessions}
-                    activeSessionReference={activeSessionReference}
-                    selection={selection}
+                    sessions={props.model.sidebarSessions}
+                    activeSessionReference={activeSessionReference()}
+                    selection={keyboardNav.selection}
                     onSelectSession={handleSelectSession}
-                    bookmarkedSessionReferences={bookmarkedSidebarSessionReferences}
-                    onCopySessionAsMarkdown={onCopySessionAsMarkdown}
-                    onToggleBookmark={onToggleSidebarSessionBookmark}
-                    onRenameSession={onRenameSession}
-                    groupByProject={viewState.mode === "agent"}
-                    projectDisplayNames={projectDisplayNames}
-                    sourceLabel={sessionSourceLabel}
+                    bookmarkedSessionReferences={props.model.bookmarkedSidebarSessionReferences}
+                    onCopySessionAsMarkdown={props.actions.onCopySessionAsMarkdown}
+                    onToggleBookmark={props.actions.onToggleSidebarSessionBookmark}
+                    onRenameSession={props.actions.onRenameSession}
+                    groupByProject={props.model.viewState.mode === "agent"}
+                    projectDisplayNames={projectDisplayNames()}
+                    sourceLabel={sessionSourceLabel()}
                   />
-                </Suspense>
+                </Loading>
               </RenderProfiler>
-            )}
+            </Show>
           </section>
-        ) : null}
+        </Show>
       </ScrollArea>
       <SidebarFooter
-        hubEnabled={hubEnabled}
-        sessionCount={sessionCount}
-        pricingAttentionCount={pricingAttentionCount}
-        pricingError={pricingError}
-        onOpenPricing={onOpenPricing}
-        onManageNodes={onManageNodes}
-        theme={theme}
-        onChangeTheme={onChangeTheme}
-        soundEnabled={soundEnabled}
-        onChangeSoundEnabled={onChangeSoundEnabled}
-        singleKeyShortcutsEnabled={singleKeyShortcutsEnabled}
-        onShowShortcuts={onShowShortcuts}
+        hubEnabled={props.model.hubEnabled}
+        sessionCount={props.model.sessionCount}
+        pricingAttentionCount={props.model.pricingAttentionCount}
+        pricingError={props.model.pricingError}
+        onOpenPricing={props.actions.onOpenPricing}
+        onManageNodes={props.actions.onManageNodes}
+        theme={props.model.theme}
+        onChangeTheme={props.actions.onChangeTheme}
+        soundEnabled={props.model.soundEnabled}
+        onChangeSoundEnabled={props.actions.onChangeSoundEnabled}
+        singleKeyShortcutsEnabled={singleKeyShortcutsEnabled()}
+        onShowShortcuts={props.actions.onShowShortcuts}
       />
     </SidebarFrame>
   );

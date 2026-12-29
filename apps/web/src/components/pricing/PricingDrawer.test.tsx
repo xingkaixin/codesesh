@@ -1,3 +1,4 @@
+import { createSignal, flush } from "solid-js";
 import type {
   AgentInfo,
   OfficialModelListResponse,
@@ -6,14 +7,13 @@ import type {
   UpsertPricingOverrideRequest,
 } from "@codesesh/contract";
 import { SAMPLE_SCAN_STATUS_EVENT } from "@codesesh/contract/test-fixtures";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useState } from "react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ScanStatusProvider } from "../../hooks/useScanStatus";
 import { useModelPricing } from "../../hooks/useModelPricing";
 import { createAgentCatalog } from "../../lib/agents";
 import { createQueryClient } from "../../lib/query-client";
+import { QueryClientProvider } from "../../lib/solid-query";
 import { PricingDrawer, type PricingDrawerTab } from "./PricingDrawer";
 
 const catalog = createAgentCatalog([
@@ -104,15 +104,18 @@ function readPricing(fixture: PricingFixture, parsed: URL, init?: RequestInit): 
   return null;
 }
 
-function DrawerHarness({ initialTab }: { initialTab: PricingDrawerTab }) {
-  const [open, setOpen] = useState(true);
-  const pricing = useModelPricing({ days: 30 }, true);
+function DrawerHarness(props: { initialTab: PricingDrawerTab }) {
+  const [open, setOpen] = createSignal(true);
+  const pricing = useModelPricing(
+    () => ({ days: 30 }),
+    () => true,
+  );
 
   return (
     <PricingDrawer
-      open={open}
+      open={open()}
       onOpenChange={setOpen}
-      initialTab={initialTab}
+      initialTab={props.initialTab}
       agentCatalog={catalog}
       pricing={pricing}
       scopeLabel="Last 30d"
@@ -123,13 +126,13 @@ function DrawerHarness({ initialTab }: { initialTab: PricingDrawerTab }) {
 
 function renderDrawer(initialTab: PricingDrawerTab) {
   const client = createQueryClient();
-  return render(
+  return render(() => (
     <QueryClientProvider client={client}>
       <ScanStatusProvider initialStatus={SAMPLE_SCAN_STATUS_EVENT}>
         <DrawerHarness initialTab={initialTab} />
       </ScanStatusProvider>
-    </QueryClientProvider>,
-  );
+    </QueryClientProvider>
+  ));
 }
 
 afterEach(() => {
@@ -153,6 +156,7 @@ describe("PricingDrawer", () => {
     expect(screen.queryByText("All models in range are priced")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "View rules" }));
+    flush();
     expect(await screen.findByText("custom/old")).toBeTruthy();
   });
 
@@ -211,17 +215,21 @@ describe("PricingDrawer", () => {
     expect(screen.getByText("3 sessions")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Set price" }));
+    flush();
 
     const searchInput = await screen.findByPlaceholderText("Search official models");
     expect(await screen.findByRole("button", { name: /gpt-5-mini/i })).toBeTruthy();
-    fireEvent.change(searchInput, { target: { value: "claude" } });
+    fireEvent.input(searchInput, { target: { value: "claude" } });
+    flush();
 
     expect(await screen.findByText("No official models match this search.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Update models and prices" }));
+    flush();
 
     const candidate = await screen.findByRole("button", { name: /claude-sonnet-4-5/i });
     expect(candidate.textContent).toContain("Long context");
     fireEvent.click(candidate);
+    flush();
 
     fireEvent.click(screen.getByRole("button", { name: "Save override" }));
 
@@ -256,14 +264,18 @@ describe("PricingDrawer", () => {
 
     renderDrawer("unmatched");
     fireEvent.click(await screen.findByRole("button", { name: "Set price" }));
+    flush();
 
     fireEvent.click(screen.getByRole("radio", { name: "Manual USD / 1M" }));
+    flush();
 
     fireEvent.click(screen.getByRole("button", { name: "Save override" }));
+    flush();
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Enter valid non-negative USD/1M rates.");
 
     fireEvent.click(screen.getByRole("button", { name: "$0 (Free / Local)" }));
+    flush();
     fireEvent.click(screen.getByRole("button", { name: "Save override" }));
 
     await waitFor(() => {
@@ -336,15 +348,18 @@ describe("PricingDrawer", () => {
 
     const editButtons = screen.getAllByRole("button", { name: "Edit" });
     fireEvent.click(editButtons[1]!);
+    flush();
     const inputField = await screen.findByLabelText("Input (USD / 1M)");
     expect(inputField).toBeInstanceOf(HTMLInputElement);
     if (inputField instanceof HTMLInputElement) {
       expect(inputField.value).toBe("1");
     }
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    flush();
 
     const removeButtons = screen.getAllByRole("button", { name: "Remove" });
     fireEvent.click(removeButtons[0]!);
+    flush();
     expect(calls).not.toContain("del:custom/broken");
     fireEvent.click(screen.getByRole("button", { name: "Remove rule" }));
     await waitFor(() => {
@@ -375,6 +390,7 @@ describe("PricingDrawer", () => {
 
     renderDrawer("overrides");
     fireEvent.click(await screen.findByRole("button", { name: "Use official price" }));
+    flush();
     expect(deletedModels).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: "Remove rule" }));
 

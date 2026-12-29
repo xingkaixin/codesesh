@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { createPortal } from "react-dom";
-import { useLocale } from "../../hooks/useLocale";
+import { For, Show, createEffect, createMemo, createSignal, createUniqueId } from "solid-js";
+import { Portal, type JSX } from "@solidjs/web";
 import { useNodeClock, useNodes } from "../../hooks/useNodes";
 import { usePopoverDialog } from "../../hooks/usePopoverDialog";
 import { useScanStatus } from "../../hooks/useScanStatus";
@@ -8,7 +7,6 @@ import type { Theme } from "../../hooks/useUiPreferences";
 import {
   getLanguageSnapshot,
   setLanguagePreference,
-  subscribeLanguage,
   type LanguagePreference,
 } from "../../i18n/language";
 import { t } from "../../i18n/translate";
@@ -41,18 +39,7 @@ const TRIGGER_DOT_CLASS: Record<HubNodesHealth, string> = {
  * bottom dock). Houses Hub node status / local scan status, Pricing, Theme, and
  * Language so no sidebar footer functionality is lost on mobile.
  */
-export function MobileUtilityMenu({
-  hubEnabled,
-  sessionCount,
-  pricingAttentionCount,
-  pricingError,
-  onOpenPricing,
-  onManageNodes,
-  theme,
-  onChangeTheme,
-  soundEnabled = true,
-  onChangeSoundEnabled,
-}: {
+export function MobileUtilityMenu(props: {
   hubEnabled: boolean;
   sessionCount: number;
   pricingAttentionCount?: number | null;
@@ -63,185 +50,195 @@ export function MobileUtilityMenu({
   onChangeTheme: (theme: Theme) => void;
   soundEnabled?: boolean;
   onChangeSoundEnabled?: (enabled: boolean) => void;
-}) {
-  useLocale();
-  const [open, setOpen] = useState(false);
-  const [anchor, setAnchor] = useState<{ top: number; right: number }>({ top: 52, right: 12 });
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const popupRef = useRef<HTMLDivElement>(null);
-  const popupId = useId();
+}): JSX.Element {
+  const [open, setOpen] = createSignal(false);
+  const [anchor, setAnchor] = createSignal<{ top: number; right: number }>({ top: 52, right: 12 });
+  let triggerEl: HTMLButtonElement | undefined;
+  let popupEl: HTMLDivElement | undefined;
+  const popupId = createUniqueId();
 
-  const closeMenu = useCallback((restoreFocus = false) => {
-    setOpen((previous) => {
-      if (previous) playSound("overlay.close");
-      return false;
-    });
+  const closeMenu = (restoreFocus = false) => {
+    if (open()) playSound("overlay.close");
+    setOpen(false);
     if (restoreFocus) {
-      queueMicrotask(() => triggerRef.current?.focus());
+      queueMicrotask(() => triggerEl?.focus());
     }
-  }, []);
+  };
 
-  const toggleMenu = useCallback(() => {
-    setOpen((previous) => {
-      const next = !previous;
-      if (next && triggerRef.current) {
-        const rect = triggerRef.current.getBoundingClientRect();
-        setAnchor({
-          top: Math.round(rect.bottom + 8),
-          right: Math.max(12, Math.round(window.innerWidth - rect.right)),
-        });
-      }
-      playSound(next ? "overlay.open" : "overlay.close");
-      return next;
-    });
-  }, []);
+  const toggleMenu = () => {
+    const next = !open();
+    if (next && triggerEl) {
+      const rect = triggerEl.getBoundingClientRect();
+      setAnchor({
+        top: Math.round(rect.bottom + 8),
+        right: Math.max(12, Math.round(window.innerWidth - rect.right)),
+      });
+    }
+    setOpen(next);
+    playSound(next ? "overlay.open" : "overlay.close");
+  };
 
-  usePopoverDialog(open, triggerRef, popupRef, closeMenu);
-
-  useEffect(() => {
-    if (!open || typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(min-width: 1025px)");
-    const onChange = (event: MediaQueryListEvent) => {
-      if (event.matches) setOpen(false);
-    };
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, [open]);
-
-  const { preference } = useSyncExternalStore(
-    subscribeLanguage,
-    getLanguageSnapshot,
-    getLanguageSnapshot,
+  usePopoverDialog(
+    open,
+    () => triggerEl,
+    () => popupEl,
+    closeMenu,
   );
+
+  createEffect(
+    () => open(),
+    (isOpen) => {
+      if (!isOpen || typeof window === "undefined" || typeof window.matchMedia !== "function") {
+        return;
+      }
+      const mq = window.matchMedia("(min-width: 1025px)");
+      const onChange = (event: MediaQueryListEvent) => {
+        if (event.matches) setOpen(false);
+      };
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    },
+  );
+
+  const preference = createMemo(() => getLanguageSnapshot().preference);
   const nodes = useNodes();
   const now = useNodeClock();
   const scanStatus = useScanStatus();
-  const health: HubNodesHealth = hubEnabled
-    ? summarizeHubNodes(nodes.data?.nodes, now, nodes.isError).health
-    : hasScanStatusIssue(scanStatus)
-      ? "degraded"
-      : "healthy";
-
-  const hasBadgeAlert =
-    health === "degraded" ||
-    health === "offline" ||
-    health === "error" ||
-    Boolean(pricingError) ||
-    (pricingAttentionCount ?? 0) > 0;
+  const health = createMemo<HubNodesHealth>(() =>
+    props.hubEnabled
+      ? summarizeHubNodes(nodes.data?.nodes, now(), nodes.isError).health
+      : hasScanStatusIssue(scanStatus())
+        ? "degraded"
+        : "healthy",
+  );
+  const hasBadgeAlert = createMemo(
+    () =>
+      health() === "degraded" ||
+      health() === "offline" ||
+      health() === "error" ||
+      Boolean(props.pricingError) ||
+      (props.pricingAttentionCount ?? 0) > 0,
+  );
+  const soundEnabled = () => props.soundEnabled ?? true;
 
   return (
     <>
       <button
-        ref={triggerRef}
+        ref={(el) => {
+          triggerEl = el;
+        }}
         type="button"
         aria-label={t("Status & preferences")}
         title={t("Status & preferences")}
-        aria-expanded={open}
+        aria-expanded={open() ? "true" : "false"}
         aria-haspopup="dialog"
-        aria-controls={open ? popupId : undefined}
+        aria-controls={open() ? popupId : undefined}
         onClick={toggleMenu}
-        className={cn(
+        class={cn(
           "relative inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] text-[var(--console-text-secondary)] motion-hover motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none min-[1025px]:hidden",
-          open && "border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]",
+          open() && "border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]",
         )}
       >
-        {open ? (
-          <X aria-hidden="true" className="size-4" />
-        ) : (
-          <Globe aria-hidden="true" className="size-4" />
-        )}
+        <Show when={open()} fallback={<Globe aria-hidden="true" class="size-4" />}>
+          <X aria-hidden="true" class="size-4" />
+        </Show>
         <span
           aria-hidden="true"
-          className={cn(
+          class={cn(
             "absolute top-1 right-1 size-1.5 rounded-full ring-2 ring-[var(--console-surface)]",
-            hasBadgeAlert ? "bg-[var(--brand)]" : TRIGGER_DOT_CLASS[health],
+            hasBadgeAlert() ? "bg-[var(--brand)]" : TRIGGER_DOT_CLASS[health()],
           )}
         />
       </button>
-      {open && typeof document !== "undefined"
-        ? createPortal(
+      <Show when={open() && typeof document !== "undefined"}>
+        <Portal mount={document.body}>
+          <div
+            class="fixed z-50 min-[1025px]:hidden"
+            style={{ top: `${anchor().top}px`, right: `${anchor().right}px` }}
+          >
             <div
-              className="fixed z-50 min-[1025px]:hidden"
-              style={{ top: anchor.top, right: anchor.right }}
+              ref={(el) => {
+                popupEl = el;
+              }}
+              id={popupId}
+              role="dialog"
+              tabindex={-1}
+              aria-label={t("Status & preferences")}
+              class="motion-menu w-[min(340px,calc(100vw-24px))] rounded-2xl border border-[var(--console-border)] bg-[var(--console-surface)] p-3.5 shadow-[var(--shadow-overlay)] focus-visible:outline-none"
             >
-              <div
-                ref={popupRef}
-                id={popupId}
-                role="dialog"
-                tabIndex={-1}
-                aria-label={t("Status & preferences")}
-                className="motion-menu w-[min(340px,calc(100vw-24px))] rounded-2xl border border-[var(--console-border)] bg-[var(--console-surface)] p-3.5 shadow-[var(--shadow-overlay)] focus-visible:outline-none"
-              >
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <div className="inline-flex items-center gap-2">
-                    <img src="/logo.svg?v=3" alt="" className="size-5 rounded-sm" />
-                    <span className="console-display text-sm font-bold text-[var(--console-text)]">
-                      CodeSesh
-                    </span>
-                    <span className="console-mono rounded-[6px] bg-[var(--console-surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--console-muted)]">
-                      v{__APP_VERSION__}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label={t("Close")}
-                    onClick={() => closeMenu(true)}
-                    className="inline-flex size-7 items-center justify-center rounded-md text-[var(--console-muted)] motion-press hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)]"
+              <div class="mb-3 flex items-center justify-between gap-2">
+                <div class="inline-flex items-center gap-2">
+                  <img src="/logo.svg?v=3" alt="" class="size-5 rounded-sm" />
+                  <span class="console-display text-sm font-bold text-[var(--console-text)]">
+                    CodeSesh
+                  </span>
+                  <span class="console-mono rounded-[6px] bg-[var(--console-surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--console-muted)]">
+                    v{__APP_VERSION__}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  aria-label={t("Close")}
+                  onClick={() => closeMenu(true)}
+                  class="inline-flex size-7 items-center justify-center rounded-md text-[var(--console-muted)] motion-press hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)]"
+                >
+                  <X aria-hidden="true" class="size-4" />
+                </button>
+              </div>
+
+              <div class="overflow-hidden rounded-xl bg-[linear-gradient(90deg,var(--ember-from),var(--ember-to))] px-3 py-2.5 text-[var(--ember-fg)] shadow-[var(--shadow-raised)]">
+                <div class="flex flex-col gap-1.5">
+                  <Show
+                    when={props.hubEnabled}
+                    fallback={<LocalSummary sessionCount={props.sessionCount} />}
                   >
-                    <X aria-hidden="true" className="size-4" />
-                  </button>
+                    <NodeSummary
+                      onManage={() => {
+                        closeMenu(false);
+                        props.onManageNodes?.();
+                      }}
+                      sessionCount={props.sessionCount}
+                    />
+                  </Show>
                 </div>
+              </div>
 
-                <div className="overflow-hidden rounded-xl bg-[linear-gradient(90deg,var(--ember-from),var(--ember-to))] px-3 py-2.5 text-[var(--ember-fg)] shadow-[var(--shadow-raised)]">
-                  <div className="flex flex-col gap-1.5">
-                    {hubEnabled ? (
-                      <NodeSummary
-                        onManage={() => {
-                          closeMenu(false);
-                          onManageNodes?.();
-                        }}
-                        sessionCount={sessionCount}
-                      />
-                    ) : (
-                      <LocalSummary sessionCount={sessionCount} />
-                    )}
-                  </div>
-                </div>
-
-                {onOpenPricing ? (
-                  <div className="mt-2">
+              <Show when={props.onOpenPricing}>
+                {(openPricing) => (
+                  <div class="mt-2">
                     <PricingTriggerButton
-                      pricingAttentionCount={pricingAttentionCount}
-                      pricingError={pricingError}
+                      pricingAttentionCount={props.pricingAttentionCount}
+                      pricingError={props.pricingError}
                       onOpenPricing={() => {
                         closeMenu(false);
-                        onOpenPricing();
+                        openPricing()();
                       }}
-                      className="w-full justify-between"
+                      class="w-full justify-between"
                     />
                   </div>
-                ) : null}
+                )}
+              </Show>
 
-                <div className="mt-3 flex flex-col gap-2.5">
-                  <div className="flex flex-col gap-1">
-                    <span className="text-[11px] font-medium text-[var(--console-muted)]">
-                      {t("Theme")}
-                    </span>
-                    <div
-                      role="radiogroup"
-                      aria-label={t("Theme")}
-                      className="grid grid-cols-3 gap-1 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]"
-                    >
-                      {THEME_OPTIONS.map((option) => {
-                        const selected = theme === option.value;
+              <div class="mt-3 flex flex-col gap-2.5">
+                <div class="flex flex-col gap-1">
+                  <span class="text-[11px] font-medium text-[var(--console-muted)]">
+                    {t("Theme")}
+                  </span>
+                  <div
+                    role="radiogroup"
+                    aria-label={t("Theme")}
+                    class="grid grid-cols-3 gap-1 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]"
+                  >
+                    <For each={THEME_OPTIONS}>
+                      {(option) => {
+                        const selected = () => props.theme === option.value;
                         return (
                           <button
-                            key={option.value}
                             type="button"
                             role="radio"
-                            aria-checked={selected}
+                            aria-checked={selected() ? "true" : "false"}
                             onClick={() => {
-                              onChangeTheme(option.value);
+                              props.onChangeTheme(option.value);
                               const prefersDark =
                                 typeof window !== "undefined" &&
                                 typeof window.matchMedia === "function" &&
@@ -251,9 +248,9 @@ export function MobileUtilityMenu({
                                 (option.value === "system" && prefersDark);
                               playSound(resolvedDark ? "theme.dark" : "theme.light");
                             }}
-                            className={cn(
+                            class={cn(
                               "h-7 rounded-md text-xs font-medium motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
-                              selected
+                              selected()
                                 ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
                                 : "text-[var(--console-muted)]",
                             )}
@@ -261,71 +258,71 @@ export function MobileUtilityMenu({
                             {t(option.label)}
                           </button>
                         );
-                      })}
-                    </div>
+                      }}
+                    </For>
                   </div>
+                </div>
 
-                  {onChangeSoundEnabled ? (
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11px] font-medium text-[var(--console-muted)]">
+                <Show when={props.onChangeSoundEnabled}>
+                  {(onChangeSound) => (
+                    <div class="flex flex-col gap-1">
+                      <span class="text-[11px] font-medium text-[var(--console-muted)]">
                         {t("Sound")}
                       </span>
                       <div
                         role="radiogroup"
                         aria-label={t("Sound")}
-                        className="grid grid-cols-2 gap-1 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]"
+                        class="grid grid-cols-2 gap-1 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]"
                       >
-                        {ON_OFF_OPTIONS.map((option) => {
-                          const selected = option.value === (soundEnabled ? "on" : "off");
-                          return (
-                            <button
-                              key={option.value}
-                              type="button"
-                              role="radio"
-                              aria-checked={selected}
-                              onClick={() => {
-                                const next = option.value === "on";
-                                onChangeSoundEnabled(next);
-                                if (next) playSound("toggle.on", { force: true });
-                              }}
-                              className={cn(
-                                "h-7 rounded-md text-xs font-medium motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
-                                selected
-                                  ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
-                                  : "text-[var(--console-muted)]",
-                              )}
-                            >
-                              {t(option.label)}
-                            </button>
-                          );
-                        })}
+                        <For each={ON_OFF_OPTIONS}>
+                          {(option) => {
+                            const selected = () => option.value === (soundEnabled() ? "on" : "off");
+                            return (
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={selected() ? "true" : "false"}
+                                onClick={() => {
+                                  const next = option.value === "on";
+                                  onChangeSound()(next);
+                                  if (next) playSound("toggle.on", { force: true });
+                                }}
+                                class={cn(
+                                  "h-7 rounded-md text-xs font-medium motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
+                                  selected()
+                                    ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
+                                    : "text-[var(--console-muted)]",
+                                )}
+                              >
+                                {t(option.label)}
+                              </button>
+                            );
+                          }}
+                        </For>
                       </div>
                     </div>
-                  ) : null}
+                  )}
+                </Show>
 
-                  <div className="flex flex-col gap-1">
-                    <span className="text-[11px] font-medium text-[var(--console-muted)]">
-                      {t("Language")}
-                    </span>
-                    <div
-                      role="radiogroup"
-                      aria-label={t("Language")}
-                      className="grid grid-cols-2 gap-1"
-                    >
-                      {LANGUAGE_OPTIONS.map((option) => {
-                        const selected = preference === option.value;
+                <div class="flex flex-col gap-1">
+                  <span class="text-[11px] font-medium text-[var(--console-muted)]">
+                    {t("Language")}
+                  </span>
+                  <div role="radiogroup" aria-label={t("Language")} class="grid grid-cols-2 gap-1">
+                    <For each={LANGUAGE_OPTIONS}>
+                      {(option) => {
+                        const selected = () => preference() === option.value;
                         return (
                           <button
-                            key={option.value}
                             type="button"
                             role="radio"
-                            aria-checked={selected}
+                            aria-checked={selected() ? "true" : "false"}
                             onClick={() =>
                               setLanguagePreference(option.value as LanguagePreference)
                             }
-                            className={cn(
+                            class={cn(
                               "h-8 rounded-lg border px-2.5 text-left text-xs font-medium motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
-                              selected
+                              selected()
                                 ? "border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                                 : "border-[var(--console-border)] bg-[var(--console-surface-muted)] text-[var(--console-text-secondary)]",
                             )}
@@ -333,15 +330,15 @@ export function MobileUtilityMenu({
                             {option.value === "system" ? t(option.label) : option.label}
                           </button>
                         );
-                      })}
-                    </div>
+                      }}
+                    </For>
                   </div>
                 </div>
               </div>
-            </div>,
-            document.body,
-          )
-        : null}
+            </div>
+          </div>
+        </Portal>
+      </Show>
     </>
   );
 }

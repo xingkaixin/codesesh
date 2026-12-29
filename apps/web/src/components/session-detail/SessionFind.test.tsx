@@ -1,6 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createSignal, flush } from "solid-js";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Message, SessionDetail as Detail } from "@codesesh/contract";
+import type { SessionMessagePaging } from "../../hooks/useSessionDetail";
 import { createAgentCatalog } from "../../lib/agents";
 import { SessionDetail } from "../SessionDetail";
 
@@ -73,15 +75,19 @@ describe("Find in Session", () => {
       },
     ]);
 
-    const view = render(<SessionDetail session={session} agentCatalog={createAgentCatalog([])} />);
+    const view = render(() => (
+      <SessionDetail session={session} agentCatalog={createAgentCatalog([])} />
+    ));
 
     // Collapsed cards stay hidden before search.
     expect(view.container.textContent).not.toContain("matched needleToken in output");
     expect(view.container.textContent).not.toContain("Plan step to fix needleToken");
 
     fireEvent.keyDown(window, { key: "f" });
+    flush();
     const input = screen.getByRole("searchbox", { name: "Find in session" });
-    fireEvent.change(input, { target: { value: "needleToken" } });
+    fireEvent.input(input, { target: { value: "needleToken" } });
+    flush();
 
     expect(screen.getByText("1 / 3")).toBeTruthy();
     expect(view.container.textContent).toContain("matched needleToken in output");
@@ -93,23 +99,28 @@ describe("Find in Session", () => {
 
     // Enter advances to match 2 / 3 and 3 / 3, then wraps back to 1 / 3.
     fireEvent.keyDown(input, { key: "Enter" });
+    flush();
     expect(screen.getByText("2 / 3")).toBeTruthy();
     expect(scrolled.at(-1)).toBe("tool-1-0");
 
     fireEvent.keyDown(input, { key: "Enter" });
+    flush();
     expect(screen.getByText("3 / 3")).toBeTruthy();
     expect(scrolled.at(-1)).toBe("session-message-2-block-0");
 
     fireEvent.keyDown(input, { key: "Enter" });
+    flush();
     expect(screen.getByText("1 / 3")).toBeTruthy();
 
     // Shift+Enter steps backward to 3 / 3.
     fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    flush();
     expect(screen.getByText("3 / 3")).toBeTruthy();
 
     // Escape closes the bar, clears highlights, and prevents default so global Esc doesn't navigate away.
     const escEvent = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
     window.dispatchEvent(escEvent);
+    flush();
     expect(escEvent.defaultPrevented).toBe(true);
     await waitFor(() =>
       expect(screen.queryByRole("searchbox", { name: "Find in session" })).toBeNull(),
@@ -178,18 +189,22 @@ describe("Find in Session", () => {
       reference: { sourceNodeId: "worker-a", agentName: "claudecode", sessionId: "paged-1" },
       message_total: 4,
     });
+    const [session, setSession] = createSignal(initialSession);
+    const [messagePaging, setMessagePaging] = createSignal<SessionMessagePaging | undefined>({
+      loading: false,
+      failed: false,
+      loadMore,
+    });
 
-    const view = render(
-      <SessionDetail
-        session={initialSession}
-        agentCatalog={catalog}
-        messagePaging={{ loading: false, failed: false, loadMore }}
-      />,
-    );
+    const view = render(() => (
+      <SessionDetail session={session()} agentCatalog={catalog} messagePaging={messagePaging()} />
+    ));
 
     fireEvent.click(screen.getByRole("button", { name: /Find in session/i }));
+    flush();
     const input = screen.getByRole("searchbox", { name: "Find in session" });
-    fireEvent.change(input, { target: { value: "needleToken" } });
+    fireEvent.input(input, { target: { value: "needleToken" } });
+    flush();
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -201,19 +216,19 @@ describe("Find in Session", () => {
 
     // Jumping to the second match (index 3, unpaged) triggers loadMore automatically.
     fireEvent.click(screen.getByRole("button", { name: "Next match" }));
+    flush();
     await waitFor(() => expect(loadMore).toHaveBeenCalledTimes(1));
     expect(screen.getByText("2 / 2")).toBeTruthy();
 
     // Once page 2 arrives, the unpaged tool card expands and scrolls into view.
-    view.rerender(
-      <SessionDetail
-        session={buildSession(page2Messages, {
-          reference: { sourceNodeId: "worker-a", agentName: "claudecode", sessionId: "paged-1" },
-          message_total: 4,
-        })}
-        agentCatalog={catalog}
-      />,
+    setSession(
+      buildSession(page2Messages, {
+        reference: { sourceNodeId: "worker-a", agentName: "claudecode", sessionId: "paged-1" },
+        message_total: 4,
+      }),
     );
+    setMessagePaging(undefined);
+    flush();
 
     await waitFor(() => expect(scrolled).toContain("tool-3-0"));
     expect(view.container.textContent).toContain("Deep page needleToken hit");
@@ -230,25 +245,28 @@ describe("Find in Session", () => {
       },
     ]);
 
-    render(
+    render(() => (
       <SessionDetail
         session={session}
         agentCatalog={createAgentCatalog([])}
         singleKeyShortcutsEnabled={false}
-      />,
-    );
+      />
+    ));
 
     const fEvent = new KeyboardEvent("keydown", { key: "f", cancelable: true });
     window.dispatchEvent(fEvent);
+    flush();
     expect(fEvent.defaultPrevented).toBe(false);
     expect(screen.queryByRole("searchbox", { name: "Find in session" })).toBeNull();
 
     // Opening via button still works and Escape still closes the bar.
     fireEvent.click(screen.getByRole("button", { name: /Find in session/i }));
+    flush();
     expect(screen.getByRole("searchbox", { name: "Find in session" })).toBeTruthy();
 
     const escEvent = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
     window.dispatchEvent(escEvent);
+    flush();
     expect(escEvent.defaultPrevented).toBe(true);
     await waitFor(() =>
       expect(screen.queryByRole("searchbox", { name: "Find in session" })).toBeNull(),

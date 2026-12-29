@@ -1,6 +1,6 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { RouterProvider, createMemoryRouter } from "react-router-dom";
+import { flush } from "solid-js";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { useLocation, useNavigate, type Navigator } from "@solidjs/router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SAMPLE_SESSION_HEAD } from "@codesesh/contract/test-fixtures";
 import {
@@ -9,9 +9,10 @@ import {
   type DashboardData,
 } from "@codesesh/contract";
 import App from "./App";
-import { appRouteChildren } from "./lib/app-routes";
 import { createQueryClient } from "./lib/query-client";
+import { QueryClientProvider } from "./lib/solid-query";
 import { ScanStatusProvider } from "./hooks/useScanStatus";
+import { createTestRouter } from "./test/router-helper";
 
 const LAZY_SURFACE_TIMEOUT_MS = 5_000;
 
@@ -140,18 +141,36 @@ afterEach(() => {
 });
 
 function renderAppAt(path: string) {
-  const router = createMemoryRouter(
-    [{ id: "app-shell", path: "/", Component: App, children: appRouteChildren }],
-    { initialEntries: [path] },
-  );
-  const view = render(
+  const { Router } = createTestRouter(path);
+  let navigateRef!: Navigator;
+  let locationRef!: ReturnType<typeof useLocation>;
+
+  function Shell() {
+    navigateRef = useNavigate();
+    locationRef = useLocation();
+    return <App />;
+  }
+
+  const view = render(() => (
     <QueryClientProvider client={createQueryClient()}>
       <ScanStatusProvider>
-        <RouterProvider router={router} />
+        <Router>{() => <Shell />}</Router>
       </ScanStatusProvider>
-    </QueryClientProvider>,
-  );
-  return { ...view, router };
+    </QueryClientProvider>
+  ));
+
+  return {
+    ...view,
+    navigate: (to: string) => {
+      navigateRef(to);
+      flush();
+    },
+    getLocation: () => ({
+      pathname: locationRef.pathname,
+      search: locationRef.search,
+      hash: locationRef.hash,
+    }),
+  };
 }
 
 describe("App session loading", () => {
@@ -172,7 +191,7 @@ describe("App session loading", () => {
       }
       return defaultFetch(input);
     });
-    const { router } = renderAppAt("/claudecode/session-1");
+    const app = renderAppAt("/claudecode/session-1");
 
     await screen.findByTestId("session-detail", {}, { timeout: LAZY_SURFACE_TIMEOUT_MS });
     expect(dashboardAttempts).toBe(0);
@@ -180,7 +199,7 @@ describe("App session loading", () => {
       screen.queryByText("Failed to load session data for the selected time window."),
     ).toBeNull();
 
-    await act(() => router.navigate("/"));
+    app.navigate("/");
     await screen.findByText(
       "Couldn't load the dashboard.",
       {},
@@ -188,6 +207,7 @@ describe("App session loading", () => {
     );
     dashboardAvailable = true;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    flush();
 
     await waitFor(() => expect(screen.queryByText("Couldn't load the dashboard.")).toBeNull());
     expect(screen.getByTestId("dashboard")).toBeTruthy();
@@ -218,9 +238,7 @@ describe("App session loading", () => {
     renderAppAt("/claudecode");
 
     await screen.findByText("Loading sessions… Results are not yet complete.");
-    await act(async () => {
-      failPage(new Response("second page unavailable", { status: 503 }));
-    });
+    failPage(new Response("second page unavailable", { status: 503 }));
     await screen.findByText(/Displayed sessions may be incomplete/);
     expect(
       (
@@ -234,6 +252,7 @@ describe("App session loading", () => {
 
     retry = true;
     fireEvent.click(screen.getByRole("button", { name: "Retry session load" }));
+    flush();
 
     await screen.findByText(finalSession.title);
     expect(screen.queryByText(/Displayed sessions may be incomplete/)).toBeNull();
@@ -358,10 +377,12 @@ describe("App model pricing entries", () => {
     ).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Dismiss pricing notice" }));
+    flush();
     expect(screen.queryByText("1 unmatched · 1 official updates")).toBeNull();
     expect(screen.getByRole("button", { name: /Pricing/i })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "1 unmatched" }));
+    flush();
 
     expect(
       await screen.findByRole(
@@ -438,10 +459,12 @@ describe("App model pricing entries", () => {
     expect(screen.getByText("API value")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Dismiss pricing notice" }));
+    flush();
     expect(screen.queryByText("1 unmatched models missing pricing")).toBeNull();
     expect(within(sidebar).getByRole("button", { name: /^Pricing/i })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "1 unmatched" }));
+    flush();
 
     expect(
       await screen.findByRole(
@@ -541,6 +564,7 @@ describe("App degraded status surfacing", () => {
 
     const collapseButton = await screen.findByRole("button", { name: "Collapse sidebar" });
     fireEvent.click(collapseButton);
+    flush();
 
     const main = screen.getByRole("main");
     const alert = await within(main).findByRole("alert");
@@ -555,6 +579,7 @@ describe("App mobile navigation", () => {
 
     const mobileNav = (await screen.findAllByRole("navigation", { name: "Navigation" })).at(-1)!;
     fireEvent.click(within(mobileNav).getByRole("button", { name: "Search" }));
+    flush();
 
     expect(
       await screen.findByRole(
@@ -600,22 +625,25 @@ describe("App mobile navigation", () => {
 describe("App command palette", () => {
   it("opens over the active route on Cmd+K without replacing it and escalates to full search on Shift+Enter", async () => {
     responses["/api/search"] = { results: [] };
-    const { router } = renderAppAt("/projects");
+    const app = renderAppAt("/projects");
 
     await screen.findByRole("heading", { level: 1, name: /^All projects/ });
 
     fireEvent.keyDown(window, { key: "k", metaKey: true });
+    flush();
 
     const paletteInput = await screen.findByRole(
       "combobox",
       { name: "Search Sessions" },
       { timeout: LAZY_SURFACE_TIMEOUT_MS },
     );
-    expect(router.state.location.pathname).toBe("/projects");
-    expect(router.state.location.search).toBe("");
+    expect(app.getLocation().pathname).toBe("/projects");
+    expect(app.getLocation().search).toBe("");
 
-    fireEvent.change(paletteInput, { target: { value: "needle" } });
+    fireEvent.input(paletteInput, { target: { value: "needle" } });
+    flush();
     fireEvent.keyDown(paletteInput, { key: "Enter", shiftKey: true });
+    flush();
 
     expect(
       await screen.findByRole(
@@ -624,7 +652,7 @@ describe("App command palette", () => {
         { timeout: LAZY_SURFACE_TIMEOUT_MS },
       ),
     ).toBeTruthy();
-    expect(router.state.location.pathname).toBe("/projects");
-    expect(router.state.location.search).toBe("?q=needle");
+    expect(app.getLocation().pathname).toBe("/projects");
+    expect(app.getLocation().search).toBe("?q=needle");
   });
 });

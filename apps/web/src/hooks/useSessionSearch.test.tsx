@@ -1,7 +1,6 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { useRef } from "react";
-import { RouterProvider, createMemoryRouter, useLocation } from "react-router-dom";
+import { flush } from "solid-js";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { useLocation } from "@solidjs/router";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createSessionIdentity,
@@ -12,6 +11,8 @@ import {
 import { createAgentCatalog } from "../lib/agents";
 import { createQueryClient } from "../lib/query-client";
 import { buildSessionIndexes } from "../lib/session-indexes";
+import { QueryClientProvider } from "../lib/solid-query";
+import { createTestRouter } from "../test/router-helper";
 import { AppRouteContent } from "../components/app/AppRouteContent";
 import type { SearchControlsHandle } from "../components/app/SearchControls";
 import { useSessionSearch } from "./useSessionSearch";
@@ -68,8 +69,11 @@ const AGENT_CATALOG = createAgentCatalog(AGENTS);
 
 function SearchHarness() {
   const location = useLocation();
-  const controlsRef = useRef<SearchControlsHandle>(null);
-  const search = useSessionSearch(SESSION_INDEXES, null);
+  const controlsRef: { current: SearchControlsHandle | null } = { current: null };
+  const search = useSessionSearch(
+    () => SESSION_INDEXES,
+    () => null,
+  );
 
   return (
     <div>
@@ -93,18 +97,32 @@ function SearchHarness() {
           overview: { window: null, rangePreset: "30d" },
         }}
         search={{
-          active: search.searchMode,
-          query: search.activeSearchQuery,
-          state: search.searchState,
+          get active() {
+            return search.searchMode;
+          },
+          get query() {
+            return search.activeSearchQuery;
+          },
+          get state() {
+            return search.searchState;
+          },
           agentNameMap: AGENT_CATALOG.displayNameByKey,
           agents: AGENTS,
-          projectOptions: search.projectOptions,
-          projectDisplayNames: search.projectDisplayNames,
-          filters: search.searchFilters,
+          get projectOptions() {
+            return search.projectOptions;
+          },
+          get projectDisplayNames() {
+            return search.projectDisplayNames;
+          },
+          get filters() {
+            return search.searchFilters;
+          },
           onChangeFilters: search.setSearchFilters,
           onClose: search.closeSearch,
           onRetry: search.retrySearch,
-          selectedIndex: search.selectedSearchIndex,
+          get selectedIndex() {
+            return search.selectedSearchIndex;
+          },
           onSelectIndex: search.selectSearchIndex,
           registerResultRef: search.registerResultRef,
           controls: controlsRef,
@@ -153,26 +171,29 @@ describe("useSessionSearch URL persistence and filter UX", () => {
       return Response.json({});
     });
 
-    const router = createMemoryRouter([{ path: "*", Component: SearchHarness }], {
-      initialEntries: ["/"],
-    });
-    render(
-      <QueryClientProvider client={createQueryClient()}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    const { Router, history } = createTestRouter("/");
+    const client = createQueryClient();
+    render(() => (
+      <QueryClientProvider client={client}>
+        <Router>{() => <SearchHarness />}</Router>
+      </QueryClientProvider>
+    ));
 
     fireEvent.click(screen.getByRole("button", { name: "Open Search" }));
+    flush();
     const input = await screen.findByRole("searchbox");
-    fireEvent.change(input, { target: { value: "stale" } });
+    fireEvent.input(input, { target: { value: "stale" } });
     fireEvent.submit(input.closest("form")!);
+    flush();
 
     await screen.findByRole("heading", { level: 2, name: "Session s-alpha" });
 
     fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    flush();
     // Type a new draft query without pressing Enter, then click an Agent filter chip.
-    fireEvent.change(input, { target: { value: "panic" } });
+    fireEvent.input(input, { target: { value: "panic" } });
     fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+    flush();
 
     await waitFor(() => {
       expect(screen.getByTestId("location-url").textContent).toBe("/?q=panic&agent=codex");
@@ -186,11 +207,13 @@ describe("useSessionSearch URL persistence and filter UX", () => {
 
     // Select project alpha (or beta) and verify the other project chip remains available.
     fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+    flush();
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "alpha" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "beta" })).toBeTruthy();
     });
     fireEvent.click(screen.getByRole("button", { name: "beta" }));
+    flush();
     await waitFor(() => {
       expect(screen.getByTestId("location-url").textContent).toContain(
         "projectKey=github.com%2Facme%2Fbeta",
@@ -200,10 +223,11 @@ describe("useSessionSearch URL persistence and filter UX", () => {
     expect(screen.getByRole("button", { name: "beta" })).toBeTruthy();
 
     // Open the matched result, then press browser Back and verify search state is restored.
-    const resultLink = screen
-      .getByRole("heading", { level: 2, name: "Session s-beta" })
-      .closest("a")!;
+    const resultLink = (
+      await screen.findByRole("heading", { level: 2, name: "Session s-beta" })
+    ).closest("a")!;
     fireEvent.click(resultLink);
+    flush();
 
     await waitFor(() => {
       expect(screen.getByTestId("location-url").textContent).toBe("/codex/s-beta#message-7");
@@ -213,9 +237,8 @@ describe("useSessionSearch URL persistence and filter UX", () => {
     });
     expect(screen.queryByRole("searchbox")).toBeNull();
 
-    await act(async () => {
-      await router.navigate(-1);
-    });
+    history.back();
+    flush();
 
     const restoredInput = await screen.findByRole<HTMLInputElement>("searchbox");
     expect(restoredInput.value).toBe("panic");

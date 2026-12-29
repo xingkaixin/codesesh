@@ -1,6 +1,6 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
-import { RouterProvider, createMemoryRouter, useLocation } from "react-router-dom";
+import { createSignal, flush } from "solid-js";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { useLocation } from "@solidjs/router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createSessionIdentity,
@@ -10,6 +10,7 @@ import {
   type SessionHead,
 } from "@codesesh/contract";
 import { createAgentCatalog } from "../../lib/agents";
+import { MemoryRouter } from "../../test/router-helper";
 import { CommandPalette, type CommandPaletteProps } from "./CommandPalette";
 
 afterEach(() => {
@@ -89,7 +90,7 @@ function renderPalette(options: HarnessOptions = {}) {
 
   function Harness() {
     const location = useLocation();
-    const [open, setOpen] = useState(options.initialOpen ?? true);
+    const [open, setOpen] = createSignal(options.initialOpen ?? true);
 
     return (
       <div>
@@ -103,7 +104,7 @@ function renderPalette(options: HarnessOptions = {}) {
           Trigger Palette
         </button>
         <CommandPalette
-          open={open}
+          open={open()}
           onClose={() => {
             onCloseSpy();
             setOpen(false);
@@ -119,12 +120,12 @@ function renderPalette(options: HarnessOptions = {}) {
     );
   }
 
-  const router = createMemoryRouter([{ path: "*", Component: Harness }], {
-    initialEntries: ["/"],
-  });
-
   return {
-    ...render(<RouterProvider router={router} />),
+    ...render(() => (
+      <MemoryRouter initialPath="/">
+        <Harness />
+      </MemoryRouter>
+    )),
     onOpenFullSearch,
     onClose: onCloseSpy,
   };
@@ -159,24 +160,24 @@ describe("CommandPalette", () => {
     renderPalette({ recentSessions: recent });
 
     const input = screen.getByRole("combobox", { name: "Search Sessions" });
-    fireEvent.change(input, { target: { value: "nee" } });
+    fireEvent.input(input, { target: { value: "nee" } });
+    flush();
 
     // Before the 150ms debounce fires, no search request should be issued.
-    await act(async () => {
-      vi.advanceTimersByTime(100);
-    });
+    vi.advanceTimersByTime(100);
+    flush();
     expect(signals).toHaveLength(0);
 
     // At 150ms, the first request starts in-flight.
-    await act(async () => {
-      vi.advanceTimersByTime(60);
-    });
+    vi.advanceTimersByTime(60);
+    flush();
     expect(signals).toHaveLength(1);
     expect(signals[0]!.query).toBe("nee");
     expect(signals[0]!.signal?.aborted).toBe(false);
 
     // New input cancels the in-flight request via AbortController.
-    fireEvent.change(input, { target: { value: "needle" } });
+    fireEvent.input(input, { target: { value: "needle" } });
+    flush();
     expect(signals[0]!.signal?.aborted).toBe(true);
 
     // Resolve the aborted first response late; it must not overwrite results.
@@ -187,9 +188,8 @@ describe("CommandPalette", () => {
     );
 
     // After 150ms, the second request completes and renders live without pressing Enter.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(160);
-    });
+    await vi.advanceTimersByTimeAsync(160);
+    flush();
 
     expect(signals).toHaveLength(2);
     expect(signals[1]!.query).toBe("needle");
@@ -197,7 +197,8 @@ describe("CommandPalette", () => {
     expect(screen.getAllByText("Session s2").length).toBeGreaterThan(0);
 
     // Switching queries immediately clears stale results & preview while waiting.
-    fireEvent.change(input, { target: { value: "other" } });
+    fireEvent.input(input, { target: { value: "other" } });
+    flush();
     expect(screen.queryByRole("option", { name: /Session s2/ })).toBeNull();
     expect(screen.getAllByTestId("palette-skeleton").length).toBeGreaterThan(0);
     const previewWhileLoading = screen.getByRole("complementary", { name: "Result preview" });
@@ -257,7 +258,8 @@ describe("CommandPalette", () => {
     });
 
     const input = screen.getByRole("combobox", { name: "Search Sessions" });
-    fireEvent.change(input, { target: { value: "match" } });
+    fireEvent.input(input, { target: { value: "match" } });
+    flush();
 
     await screen.findByRole("option", { name: /Session s2/ });
 
@@ -266,23 +268,29 @@ describe("CommandPalette", () => {
 
     // ArrowDown moves to second result and updates the live preview pane.
     fireEvent.keyDown(input, { key: "ArrowDown" });
+    flush();
     expect(options[1]?.getAttribute("aria-selected")).toBe("true");
     const preview = screen.getByRole("complementary", { name: "Result preview" });
     expect(within(preview).getByRole("heading", { level: 3, name: "Session s2" })).toBeTruthy();
 
     // Ctrl+P moves back up, Ctrl+N moves down again.
     fireEvent.keyDown(input, { key: "p", ctrlKey: true });
+    flush();
     expect(options[0]?.getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(input, { key: "n", ctrlKey: true });
+    flush();
     expect(options[1]?.getAttribute("aria-selected")).toBe("true");
 
     // Enter opens the selected session at its matched message anchor and closes the palette.
     fireEvent.keyDown(input, { key: "Enter" });
+    flush();
     expect(onClose).toHaveBeenCalledOnce();
-    expect(screen.getByTestId("location-url").textContent).toBe("/codex/s2#message-9");
-    expect(screen.getByTestId("location-state").textContent).toBe(
-      JSON.stringify({ searchQuery: "match" }),
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId("location-url").textContent).toBe("/codex/s2#message-9");
+      expect(screen.getByTestId("location-state").textContent).toBe(
+        JSON.stringify({ searchQuery: "match" }),
+      );
+    });
   });
 
   it("escalates to full-page search on Shift+Enter and via the Open full search button", async () => {
@@ -290,17 +298,22 @@ describe("CommandPalette", () => {
     const { onOpenFullSearch, onClose } = renderPalette({ recentSessions: recent });
 
     const input = screen.getByRole("combobox", { name: "Search Sessions" });
-    fireEvent.change(input, { target: { value: "migration error" } });
+    fireEvent.input(input, { target: { value: "migration error" } });
+    flush();
     fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    flush();
 
     expect(onClose).toHaveBeenCalledOnce();
     expect(onOpenFullSearch).toHaveBeenCalledWith("migration error");
 
     // Reopen via trigger and test 1-click button escalation.
     fireEvent.click(screen.getByRole("button", { name: "Trigger Palette" }));
+    flush();
     const reopenedInput = await screen.findByRole("combobox", { name: "Search Sessions" });
-    fireEvent.change(reopenedInput, { target: { value: "cost filter" } });
+    fireEvent.input(reopenedInput, { target: { value: "cost filter" } });
+    flush();
     fireEvent.click(screen.getByRole("button", { name: /Open full search/ }));
+    flush();
 
     expect(onOpenFullSearch).toHaveBeenLastCalledWith("cost filter");
   });
@@ -312,6 +325,7 @@ describe("CommandPalette", () => {
     const trigger = screen.getByRole("button", { name: "Trigger Palette" });
     trigger.focus();
     fireEvent.click(trigger);
+    flush();
 
     const input = await screen.findByRole("combobox", { name: "Search Sessions" });
     await waitFor(() => {
@@ -319,6 +333,7 @@ describe("CommandPalette", () => {
     });
 
     fireEvent.keyDown(input, { key: "Escape" });
+    flush();
 
     await waitFor(() => {
       expect(onClose).toHaveBeenCalledOnce();

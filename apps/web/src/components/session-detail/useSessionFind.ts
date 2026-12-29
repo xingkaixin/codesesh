@@ -1,12 +1,11 @@
 import {
-  useCallback,
-  useDeferredValue,
-  useEffect,
-  useEffectEvent,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+  createDeferred,
+  createEffect,
+  createMemo,
+  createSignal,
+  onSettled,
+  type Accessor,
+} from "solid-js";
 import type { SessionDetail as SessionDetailData } from "@codesesh/contract";
 import { fetchSessionMatches } from "../../lib/api";
 import { isEditableTarget } from "../../lib/keyboard";
@@ -23,7 +22,7 @@ const REMOTE_MATCH_DEBOUNCE_MS = 120;
 const EMPTY_LOADED_MATCHES: LoadedSessionFindMatch[] = [];
 const EMPTY_COLLAPSIBLE_KEYS_MAP: ReadonlyMap<number, string[]> = new Map();
 
-interface SessionFindState {
+export interface SessionFindState {
   sessionReference: string;
   open: boolean;
   query: string;
@@ -31,15 +30,20 @@ interface SessionFindState {
   pendingSourceMessageIndex: number | null;
 }
 
-interface UseSessionFindParams {
-  findState: ReturnType<typeof useSessionFindState>;
-  session: SessionDetailData;
-  messageOffset?: number;
-  sessionReference: string;
-  displayModel: SessionDetailDisplayModel;
-  filteredMessages: FilteredSessionMessage[];
-  effectiveHighlightQuery: string;
-  singleKeyShortcutsEnabled?: boolean;
+export interface SessionFindStateHandle {
+  readonly state: SessionFindState;
+  setState: (next: SessionFindState | ((previous: SessionFindState) => SessionFindState)) => void;
+}
+
+export interface UseSessionFindParams {
+  findState: SessionFindStateHandle;
+  session: Accessor<SessionDetailData>;
+  messageOffset?: Accessor<number>;
+  sessionReference: Accessor<string>;
+  displayModel: Accessor<SessionDetailDisplayModel>;
+  filteredMessages: Accessor<FilteredSessionMessage[]>;
+  effectiveHighlightQuery: Accessor<string>;
+  singleKeyShortcutsEnabled?: Accessor<boolean>;
   onJumpToLoadedMatch: (
     match: LoadedSessionFindMatch,
     behavior: SessionAnchorScrollBehavior,
@@ -57,120 +61,138 @@ function emptyFindState(sessionReference: string): SessionFindState {
   };
 }
 
-export function useSessionFindState(sessionReference: string) {
-  const [rawState, setRawState] = useState<SessionFindState>(() =>
-    emptyFindState(sessionReference),
+export function useSessionFindState(sessionReference: Accessor<string>): SessionFindStateHandle {
+  const [state, setState] = createSignal<SessionFindState>(() =>
+    emptyFindState(sessionReference()),
   );
-  const state =
-    rawState.sessionReference === sessionReference ? rawState : emptyFindState(sessionReference);
-  return { state, setRawState };
+  return {
+    get state() {
+      return state();
+    },
+    setState,
+  };
 }
 
-export function useSessionFind({
-  findState,
-  session,
-  messageOffset = 0,
-  sessionReference,
-  displayModel,
-  filteredMessages,
-  effectiveHighlightQuery,
-  singleKeyShortcutsEnabled = true,
-  onJumpToLoadedMatch,
-}: UseSessionFindParams) {
-  const { state, setRawState } = findState;
-  const [remoteState, setRemoteState] = useState<{ scope: string; indices: number[] | null }>({
+export function useSessionFind(params: UseSessionFindParams) {
+  const [remoteState, setRemoteState] = createSignal<{ scope: string; indices: number[] | null }>({
     scope: "",
     indices: [],
   });
-  const [attempt, setAttempt] = useState(0);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const lastAutoScrolledScopeRef = useRef("");
-  const lastScrolledPendingRef = useRef("");
+  const [attempt, setAttempt] = createSignal(0);
+  let inputEl: HTMLInputElement | null = null;
+  let lastAutoScrolledScope = "";
+  let lastScrolledPending = "";
 
-  const rawTrimmedQuery = state.open ? state.query.trim() : "";
-  const deferredTrimmedQuery = useDeferredValue(rawTrimmedQuery);
-  const trimmedQuery = rawTrimmedQuery ? deferredTrimmedQuery : "";
-  const loadedStart = messageOffset;
-  const loadedEnd = messageOffset + session.messages.length;
-  const messageTotal = session.message_total ?? loadedEnd;
-  const isPaged = loadedStart > 0 || loadedEnd < messageTotal;
-  const queryScope = trimmedQuery ? `${sessionReference}\0${trimmedQuery}` : "";
+  const inputRef = (el: HTMLInputElement) => {
+    inputEl = el;
+  };
 
-  const loadedFindResult = useMemo(
-    () => (trimmedQuery ? collectLoadedSessionFindResult(filteredMessages, trimmedQuery) : null),
-    [filteredMessages, trimmedQuery],
-  );
-  const loadedMatches = loadedFindResult?.matches ?? EMPTY_LOADED_MATCHES;
-  const matchedCollapsibleKeysByMessage =
-    loadedFindResult?.matchedCollapsibleKeysByMessage ?? EMPTY_COLLAPSIBLE_KEYS_MAP;
+  const rawTrimmedQuery = createMemo(() => {
+    const current = params.findState.state;
+    return current.open ? current.query.trim() : "";
+  });
+  const deferredTrimmedQuery = createDeferred(() => rawTrimmedQuery());
+  const trimmedQuery = createMemo(() => (rawTrimmedQuery() ? deferredTrimmedQuery() : ""));
+  const loadedStart = () => params.messageOffset?.() ?? 0;
+  const loadedEnd = () => loadedStart() + params.session().messages.length;
+  const messageTotal = () => params.session().message_total ?? loadedEnd();
+  const isPaged = createMemo(() => loadedStart() > 0 || loadedEnd() < messageTotal());
+  const queryScope = createMemo(() => {
+    const query = trimmedQuery();
+    return query ? `${params.sessionReference()}\0${query}` : "";
+  });
 
-  const agentName = session.reference.agentName;
-  const sessionId = session.reference.sessionId;
-  const sourceNodeId = session.reference.sourceNodeId;
+  const loadedFindResult = createMemo(() => {
+    const query = trimmedQuery();
+    return query ? collectLoadedSessionFindResult(params.filteredMessages(), query) : null;
+  });
+  const loadedMatches = () => loadedFindResult()?.matches ?? EMPTY_LOADED_MATCHES;
+  const matchedCollapsibleKeysByMessage = () =>
+    loadedFindResult()?.matchedCollapsibleKeysByMessage ?? EMPTY_COLLAPSIBLE_KEYS_MAP;
 
-  useEffect(() => {
-    if (!queryScope || !isPaged) return;
+  createEffect(
+    () => {
+      const session = params.session();
+      return {
+        attempt: attempt(),
+        isPaged: isPaged(),
+        queryScope: queryScope(),
+        trimmedQuery: trimmedQuery(),
+        agentName: session.reference.agentName,
+        sessionId: session.reference.sessionId,
+        sourceNodeId: session.reference.sourceNodeId,
+      };
+    },
+    ({
+      isPaged: paged,
+      queryScope: scope,
+      trimmedQuery: query,
+      agentName,
+      sessionId,
+      sourceNodeId,
+    }) => {
+      if (!scope || !paged) return;
 
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      void fetchSessionMatches(agentName, sessionId, trimmedQuery, {
-        sourceNodeId,
-        signal: controller.signal,
-      })
-        .then((response) => {
-          if (controller.signal.aborted) return;
-          setRemoteState({ scope: queryScope, indices: response.messageIndices });
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => {
+        void fetchSessionMatches(agentName, sessionId, query, {
+          sourceNodeId,
+          signal: controller.signal,
         })
-        .catch(() => {
-          if (controller.signal.aborted) return;
-          setRemoteState({ scope: queryScope, indices: null });
-        });
-    }, REMOTE_MATCH_DEBOUNCE_MS);
+          .then((response) => {
+            if (controller.signal.aborted) return;
+            setRemoteState({ scope, indices: response.messageIndices });
+          })
+          .catch(() => {
+            if (controller.signal.aborted) return;
+            setRemoteState({ scope, indices: null });
+          });
+      }, REMOTE_MATCH_DEBOUNCE_MS);
 
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [attempt, agentName, isPaged, queryScope, sessionId, sourceNodeId, trimmedQuery]);
+      return () => {
+        window.clearTimeout(timer);
+        controller.abort();
+      };
+    },
+  );
 
-  const unpagedMatches = useMemo<SessionFindMatch[]>(() => {
-    if (!queryScope || !isPaged || remoteState.scope !== queryScope) return [];
+  const unpagedMatches = createMemo<SessionFindMatch[]>(() => {
+    const scope = queryScope();
+    const remote = remoteState();
+    if (!scope || !isPaged() || remote.scope !== scope) return [];
+    const start = loadedStart();
+    const end = loadedEnd();
     const result: SessionFindMatch[] = [];
-    for (const index of remoteState.indices ?? []) {
-      if (index < loadedStart || index >= loadedEnd) {
+    for (const index of remote.indices ?? []) {
+      if (index < start || index >= end) {
         result.push({ kind: "unpaged", sourceMessageIndex: index });
       }
     }
     return result;
-  }, [isPaged, loadedEnd, loadedStart, queryScope, remoteState.indices, remoteState.scope]);
+  });
 
-  const matches = useMemo<SessionFindMatch[]>(
-    () => [...loadedMatches, ...unpagedMatches],
-    [loadedMatches, unpagedMatches],
-  );
+  const matches = createMemo<SessionFindMatch[]>(() => [...loadedMatches(), ...unpagedMatches()]);
 
-  const pendingSourceMessageIndex =
-    state.pendingSourceMessageIndex != null &&
-    (state.pendingSourceMessageIndex < loadedStart || state.pendingSourceMessageIndex >= loadedEnd)
-      ? state.pendingSourceMessageIndex
-      : null;
+  const pendingSourceMessageIndex = createMemo(() => {
+    const pending = params.findState.state.pendingSourceMessageIndex;
+    if (pending == null) return null;
+    return pending < loadedStart() || pending >= loadedEnd() ? pending : null;
+  });
 
-  const arrivedPendingTarget = useMemo(() => {
-    if (
-      state.pendingSourceMessageIndex == null ||
-      state.pendingSourceMessageIndex < loadedStart ||
-      state.pendingSourceMessageIndex >= loadedEnd
-    ) {
+  const arrivedPendingTarget = createMemo(() => {
+    const pending = params.findState.state.pendingSourceMessageIndex;
+    if (pending == null || pending < loadedStart() || pending >= loadedEnd()) {
       return null;
     }
-    const anchor = displayModel.resolveSourceMessageAnchor(state.pendingSourceMessageIndex);
+    const anchor = params.displayModel().resolveSourceMessageAnchor(pending);
     if (!anchor) return null;
-    const matchIndex = loadedMatches.findIndex(
+    const loaded = loadedMatches();
+    const matchIndex = loaded.findIndex(
       (match) => match.displayMessageIndex === anchor.messageIndex,
     );
     const match: LoadedSessionFindMatch =
       matchIndex >= 0
-        ? loadedMatches[matchIndex]!
+        ? loaded[matchIndex]!
         : {
             kind: "loaded",
             displayMessageIndex: anchor.messageIndex,
@@ -179,51 +201,64 @@ export function useSessionFind({
             snippet: "",
           };
     return {
-      key: `${queryScope}\0${state.pendingSourceMessageIndex}`,
+      key: `${queryScope()}\0${pending}`,
       matchIndex,
       match,
     };
-  }, [
-    displayModel,
-    loadedEnd,
-    loadedMatches,
-    loadedStart,
-    queryScope,
-    state.pendingSourceMessageIndex,
-  ]);
+  });
 
-  const resolvedActiveIndex =
-    arrivedPendingTarget && arrivedPendingTarget.matchIndex >= 0
-      ? arrivedPendingTarget.matchIndex
-      : matches.length === 0
-        ? -1
-        : Math.min(state.activeIndex, matches.length - 1);
-  const activeMatch = resolvedActiveIndex >= 0 ? matches[resolvedActiveIndex] : undefined;
-  const activeDisplayMessageIndex =
-    arrivedPendingTarget?.match.displayMessageIndex ??
-    (activeMatch?.kind === "loaded" ? activeMatch.displayMessageIndex : undefined);
-  const remoteLoading = Boolean(queryScope && isPaged) && remoteState.scope !== queryScope;
+  const resolvedActiveIndex = createMemo(() => {
+    const arrived = arrivedPendingTarget();
+    if (arrived && arrived.matchIndex >= 0) return arrived.matchIndex;
+    const allMatches = matches();
+    if (allMatches.length === 0) return -1;
+    return Math.min(params.findState.state.activeIndex, allMatches.length - 1);
+  });
 
-  const focusInput = useCallback(() => {
+  const activeMatch = createMemo(() => {
+    const index = resolvedActiveIndex();
+    return index >= 0 ? matches()[index] : undefined;
+  });
+
+  const activeDisplayMessageIndex = createMemo(() => {
+    const arrived = arrivedPendingTarget();
+    if (arrived) return arrived.match.displayMessageIndex;
+    const match = activeMatch();
+    return match?.kind === "loaded" ? match.displayMessageIndex : undefined;
+  });
+
+  const remoteLoading = createMemo(() => {
+    const scope = queryScope();
+    return Boolean(scope && isPaged()) && remoteState().scope !== scope;
+  });
+
+  const failed = createMemo(() => {
+    const scope = queryScope();
+    const remote = remoteState();
+    return Boolean(scope && isPaged() && remote.scope === scope && remote.indices === null);
+  });
+
+  const focusInput = () => {
     requestAnimationFrame(() => {
-      const node = inputRef.current;
-      if (!node) return;
-      node.focus();
-      node.select();
+      if (!inputEl || !inputEl.isConnected) return;
+      inputEl.focus();
+      inputEl.select();
     });
-  }, []);
+  };
 
-  const openFind = useCallback(() => {
-    setRawState((previous) => {
+  const openFind = () => {
+    const sessionReference = params.sessionReference();
+    const highlightQuery = params.effectiveHighlightQuery();
+    params.findState.setState((previous) => {
       const current =
         previous.sessionReference === sessionReference
           ? previous
           : emptyFindState(sessionReference);
-      if (!current.open && !current.query && effectiveHighlightQuery) {
+      if (!current.open && !current.query && highlightQuery) {
         return {
           ...current,
           open: true,
-          query: effectiveHighlightQuery,
+          query: highlightQuery,
           activeIndex: 0,
           pendingSourceMessageIndex: null,
         };
@@ -231,155 +266,170 @@ export function useSessionFind({
       return { ...current, open: true };
     });
     focusInput();
-  }, [effectiveHighlightQuery, focusInput, sessionReference, setRawState]);
+  };
 
-  const closeFind = useCallback(() => {
-    setRawState(emptyFindState(sessionReference));
-    lastAutoScrolledScopeRef.current = "";
-    lastScrolledPendingRef.current = "";
-  }, [sessionReference, setRawState]);
+  const closeFind = () => {
+    params.findState.setState(emptyFindState(params.sessionReference()));
+    lastAutoScrolledScope = "";
+    lastScrolledPending = "";
+  };
 
-  const updateQuery = useCallback(
-    (nextQuery: string) => {
-      setRawState({
-        sessionReference,
+  const updateQuery = (nextQuery: string) => {
+    params.findState.setState({
+      sessionReference: params.sessionReference(),
+      open: true,
+      query: nextQuery,
+      activeIndex: 0,
+      pendingSourceMessageIndex: null,
+    });
+    lastScrolledPending = "";
+  };
+
+  const jumpToMatch = (
+    nextIndex: number,
+    behavior: SessionAnchorScrollBehavior,
+    options?: { skipScroll?: boolean },
+  ) => {
+    const target = matches()[nextIndex];
+    if (!target) return;
+    const sessionReference = params.sessionReference();
+    if (target.kind === "loaded") {
+      params.findState.setState((previous) => ({
+        ...(previous.sessionReference === sessionReference
+          ? previous
+          : emptyFindState(sessionReference)),
         open: true,
-        query: nextQuery,
-        activeIndex: 0,
+        activeIndex: nextIndex,
         pendingSourceMessageIndex: null,
-      });
-      lastScrolledPendingRef.current = "";
-    },
-    [sessionReference, setRawState],
-  );
+      }));
+      params.onJumpToLoadedMatch(target, behavior, options);
+    } else {
+      lastScrolledPending = "";
+      params.findState.setState((previous) => ({
+        ...(previous.sessionReference === sessionReference
+          ? previous
+          : emptyFindState(sessionReference)),
+        open: true,
+        activeIndex: nextIndex,
+        pendingSourceMessageIndex: target.sourceMessageIndex,
+      }));
+    }
+  };
 
-  const jumpToMatch = useCallback(
-    (
-      nextIndex: number,
-      behavior: SessionAnchorScrollBehavior,
-      options?: { skipScroll?: boolean },
-    ) => {
-      const target = matches[nextIndex];
-      if (!target) return;
-      if (target.kind === "loaded") {
-        setRawState((previous) => ({
-          ...(previous.sessionReference === sessionReference
-            ? previous
-            : emptyFindState(sessionReference)),
-          open: true,
-          activeIndex: nextIndex,
-          pendingSourceMessageIndex: null,
-        }));
-        onJumpToLoadedMatch(target, behavior, options);
-      } else {
-        lastScrolledPendingRef.current = "";
-        setRawState((previous) => ({
-          ...(previous.sessionReference === sessionReference
-            ? previous
-            : emptyFindState(sessionReference)),
-          open: true,
-          activeIndex: nextIndex,
-          pendingSourceMessageIndex: target.sourceMessageIndex,
-        }));
+  const goNext = () => {
+    const allMatches = matches();
+    if (allMatches.length === 0) return;
+    const activeIndex = resolvedActiveIndex();
+    if (activeMatch()?.kind === "unpaged" && pendingSourceMessageIndex() == null) {
+      jumpToMatch(activeIndex, "smooth");
+      return;
+    }
+    jumpToMatch((activeIndex + 1) % allMatches.length, "smooth");
+  };
+
+  const goPrev = () => {
+    const allMatches = matches();
+    if (allMatches.length === 0) return;
+    const activeIndex = resolvedActiveIndex();
+    if (activeMatch()?.kind === "unpaged" && pendingSourceMessageIndex() == null) {
+      jumpToMatch(activeIndex, "smooth");
+      return;
+    }
+    jumpToMatch((activeIndex - 1 + allMatches.length) % allMatches.length, "smooth");
+  };
+
+  createEffect(
+    () => ({ scope: queryScope(), firstMatch: loadedMatches()[0] }),
+    ({ scope, firstMatch }) => {
+      if (!scope) {
+        lastAutoScrolledScope = "";
+        return;
       }
+      if (!firstMatch || lastAutoScrolledScope === scope) return;
+      lastAutoScrolledScope = scope;
+      params.onJumpToLoadedMatch(firstMatch, "auto");
     },
-    [matches, onJumpToLoadedMatch, sessionReference, setRawState],
   );
 
-  const goNext = useCallback(() => {
-    if (matches.length === 0) return;
-    if (activeMatch?.kind === "unpaged" && pendingSourceMessageIndex == null) {
-      jumpToMatch(resolvedActiveIndex, "smooth");
-      return;
-    }
-    jumpToMatch((resolvedActiveIndex + 1) % matches.length, "smooth");
-  }, [activeMatch, jumpToMatch, matches.length, pendingSourceMessageIndex, resolvedActiveIndex]);
-
-  const goPrev = useCallback(() => {
-    if (matches.length === 0) return;
-    if (activeMatch?.kind === "unpaged" && pendingSourceMessageIndex == null) {
-      jumpToMatch(resolvedActiveIndex, "smooth");
-      return;
-    }
-    jumpToMatch((resolvedActiveIndex - 1 + matches.length) % matches.length, "smooth");
-  }, [activeMatch, jumpToMatch, matches.length, pendingSourceMessageIndex, resolvedActiveIndex]);
-
-  const autoScrollFirstMatch = useEffectEvent(() => {
-    if (!queryScope || loadedMatches.length === 0) return;
-    if (lastAutoScrolledScopeRef.current === queryScope) return;
-    lastAutoScrolledScopeRef.current = queryScope;
-    onJumpToLoadedMatch(loadedMatches[0]!, "auto");
+  createEffect(arrivedPendingTarget, (target) => {
+    if (!target || lastScrolledPending === target.key) return;
+    lastScrolledPending = target.key;
+    params.onJumpToLoadedMatch(target.match, "auto");
   });
 
-  useEffect(() => {
-    if (!queryScope) {
-      lastAutoScrolledScopeRef.current = "";
-      return;
-    }
-    autoScrollFirstMatch();
-  }, [queryScope, loadedMatches.length]);
+  onSettled(() => {
+    const handleWindowKeydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.isComposing) return;
+      if (typeof document !== "undefined" && document.querySelector('[role="dialog"]')) return;
 
-  const scrollArrivedPendingMatch = useEffectEvent(() => {
-    if (!arrivedPendingTarget) return;
-    if (lastScrolledPendingRef.current === arrivedPendingTarget.key) return;
-    lastScrolledPendingRef.current = arrivedPendingTarget.key;
-    onJumpToLoadedMatch(arrivedPendingTarget.match, "auto");
-  });
+      if (params.findState.state.open && event.key === "Escape") {
+        event.preventDefault();
+        closeFind();
+        return;
+      }
+      if (
+        (params.singleKeyShortcutsEnabled?.() ?? true) &&
+        !isEditableTarget(event.target) &&
+        event.key === "f"
+      ) {
+        event.preventDefault();
+        openFind();
+      }
+    };
 
-  useEffect(() => {
-    scrollArrivedPendingMatch();
-  }, [arrivedPendingTarget]);
-
-  const handleWindowKeydown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (event.isComposing) return;
-    if (typeof document !== "undefined" && document.querySelector('[role="dialog"]')) return;
-
-    if (state.open && event.key === "Escape") {
-      event.preventDefault();
-      closeFind();
-      return;
-    }
-    if (singleKeyShortcutsEnabled && !isEditableTarget(event.target) && event.key === "f") {
-      event.preventDefault();
-      openFind();
-    }
-  });
-
-  useEffect(() => {
     window.addEventListener("keydown", handleWindowKeydown, { capture: true });
     return () => window.removeEventListener("keydown", handleWindowKeydown, { capture: true });
-  }, []);
+  });
 
-  const retry = useCallback(() => {
+  const retry = () => {
     setRemoteState({ scope: "", indices: [] });
     setAttempt((previous) => previous + 1);
-  }, []);
+  };
 
-  const goToMatch = useCallback(
-    (index: number, options?: { skipScroll?: boolean }) => {
-      jumpToMatch(index, "smooth", options);
-    },
-    [jumpToMatch],
-  );
+  const goToMatch = (index: number, options?: { skipScroll?: boolean }) => {
+    jumpToMatch(index, "smooth", options);
+  };
 
   return {
-    failed: Boolean(
-      queryScope && isPaged && remoteState.scope === queryScope && remoteState.indices === null,
-    ),
+    get failed() {
+      return failed();
+    },
     retry,
-    open: state.open,
-    query: state.query,
-    trimmedQuery,
+    get open() {
+      return params.findState.state.open;
+    },
+    get query() {
+      return params.findState.state.query;
+    },
+    get trimmedQuery() {
+      return trimmedQuery();
+    },
     inputRef,
-    matchCount: matches.length,
-    loadedMatches,
-    matchedCollapsibleKeysByMessage,
-    unpagedMatchCount: unpagedMatches.length,
-    activeIndex: resolvedActiveIndex,
-    activeDisplayMessageIndex,
-    pendingSourceMessageIndex,
-    searching: remoteLoading || pendingSourceMessageIndex != null,
+    get matchCount() {
+      return matches().length;
+    },
+    get loadedMatches() {
+      return loadedMatches();
+    },
+    get matchedCollapsibleKeysByMessage() {
+      return matchedCollapsibleKeysByMessage();
+    },
+    get unpagedMatchCount() {
+      return unpagedMatches().length;
+    },
+    get activeIndex() {
+      return resolvedActiveIndex();
+    },
+    get activeDisplayMessageIndex() {
+      return activeDisplayMessageIndex();
+    },
+    get pendingSourceMessageIndex() {
+      return pendingSourceMessageIndex();
+    },
+    get searching() {
+      return remoteLoading() || pendingSourceMessageIndex() != null;
+    },
     openFind,
     closeFind,
     updateQuery,

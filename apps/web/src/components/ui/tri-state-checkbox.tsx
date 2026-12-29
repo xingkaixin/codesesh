@@ -3,7 +3,8 @@
  * `<input type="checkbox">` carries the semantics (including `.indeterminate`
  * so assistive tech reports `mixed`); the visible box is an inert sibling.
  */
-import { useLayoutEffect, useRef } from "react";
+import { Match, Switch, createEffect } from "solid-js";
+import type { JSX } from "@solidjs/web";
 
 import { Check, Minus } from "./icons";
 import { playSound } from "../../lib/sound";
@@ -11,52 +12,64 @@ import { cn } from "../../lib/utils";
 
 export type CheckState = "checked" | "unchecked" | "indeterminate";
 
-export function TriStateCheckbox({
-  state,
-  onToggle,
-  size = 14,
-  label,
-}: {
+export function TriStateCheckbox(props: {
   state: CheckState;
   onToggle: () => void;
   size?: 14 | 15;
   label: string;
-}) {
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const indeterminate = state === "indeterminate";
+}): JSX.Element {
+  let inputEl: HTMLInputElement | undefined;
+  const size = () => props.size ?? 14;
+  const indeterminate = () => props.state === "indeterminate";
 
-  useLayoutEffect(() => {
-    if (inputRef.current) inputRef.current.indeterminate = indeterminate;
-  }, [indeterminate]);
+  createEffect(
+    () => props.state,
+    (state) => {
+      if (!inputEl) return;
+      inputEl.checked = state === "checked";
+      inputEl.indeterminate = state === "indeterminate";
+    },
+  );
 
   return (
-    <span className="relative inline-flex shrink-0" style={{ width: size, height: size }}>
+    <span
+      class="relative inline-flex shrink-0"
+      style={{ width: `${size()}px`, height: `${size()}px` }}
+    >
       <input
-        ref={inputRef}
-        type="checkbox"
-        checked={state === "checked"}
-        aria-checked={indeterminate ? "mixed" : state === "checked"}
-        aria-label={label}
-        onChange={() => {
-          playSound(state === "unchecked" ? "toggle.on" : "toggle.off");
-          onToggle();
+        ref={(el) => {
+          inputEl = el;
         }}
-        className="peer absolute inset-0 z-10 size-full cursor-pointer opacity-0"
+        type="checkbox"
+        checked={props.state === "checked"}
+        aria-checked={indeterminate() ? "mixed" : props.state === "checked" ? "true" : "false"}
+        aria-label={props.label}
+        onChange={(event) => {
+          playSound(props.state === "unchecked" ? "toggle.on" : "toggle.off");
+          props.onToggle();
+          // Keep native checkbox DOM state aligned with controlled props when checked boolean does not flip.
+          event.currentTarget.checked = props.state === "checked";
+          event.currentTarget.indeterminate = props.state === "indeterminate";
+        }}
+        class="peer absolute inset-0 z-10 size-full cursor-pointer opacity-0"
       />
       <span
         aria-hidden="true"
-        className={cn(
+        class={cn(
           "flex size-full items-center justify-center rounded-[4px] border peer-focus-visible:shadow-[0_0_0_2px_var(--console-surface)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--focus-ring)]",
-          state === "unchecked"
+          props.state === "unchecked"
             ? "border-[var(--console-border-strong)] bg-transparent text-transparent"
             : "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-fg)]",
         )}
       >
-        {indeterminate ? (
-          <Minus className="size-2.5 stroke-[3]" />
-        ) : state === "checked" ? (
-          <Check className="size-2.5 stroke-[3]" />
-        ) : null}
+        <Switch>
+          <Match when={indeterminate()}>
+            <Minus class="size-2.5 stroke-[3]" />
+          </Match>
+          <Match when={props.state === "checked"}>
+            <Check class="size-2.5 stroke-[3]" />
+          </Match>
+        </Switch>
       </span>
     </span>
   );

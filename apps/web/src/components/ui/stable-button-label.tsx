@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { cn } from "../../lib/utils";
 import { LoaderCircle } from "./icons";
 
@@ -6,36 +7,31 @@ import { LoaderCircle } from "./icons";
  * Stacks two label variants in the same grid cell so toggling between them
  * keeps a constant width across locales without pushing neighboring controls.
  */
-export function StableSwapLabel({
-  active,
-  activeLabel,
-  inactiveLabel,
-  className,
-}: {
+export function StableSwapLabel(props: {
   active: boolean;
   activeLabel: string;
   inactiveLabel: string;
-  className?: string;
-}) {
+  class?: string;
+}): JSX.Element {
   return (
-    <span className={cn("inline-grid place-items-center", className)}>
+    <span class={cn("inline-grid place-items-center", props.class)}>
       <span
-        aria-hidden={!active || undefined}
-        className={cn(
+        aria-hidden={!props.active ? "true" : undefined}
+        class={cn(
           "col-start-1 row-start-1 whitespace-nowrap",
-          !active && "pointer-events-none invisible select-none",
+          !props.active && "pointer-events-none invisible select-none",
         )}
       >
-        {activeLabel}
+        {props.activeLabel}
       </span>
       <span
-        aria-hidden={active || undefined}
-        className={cn(
+        aria-hidden={props.active ? "true" : undefined}
+        class={cn(
           "col-start-1 row-start-1 whitespace-nowrap",
-          active && "pointer-events-none invisible select-none",
+          props.active && "pointer-events-none invisible select-none",
         )}
       >
-        {inactiveLabel}
+        {props.inactiveLabel}
       </span>
     </span>
   );
@@ -46,34 +42,29 @@ export function StableSwapLabel({
  * place and overlaying a centered spinner, preventing adjacent controls from
  * shifting during async actions.
  */
-export function BusyButtonLabel({
-  busy,
-  busyLabel,
-  children,
-  className,
-}: {
+export function BusyButtonLabel(props: {
   busy: boolean;
   busyLabel: string;
-  children: ReactNode;
-  className?: string;
-}) {
+  children: JSX.Element;
+  class?: string;
+}): JSX.Element {
   return (
-    <span className={cn("relative inline-flex items-center justify-center", className)}>
+    <span class={cn("relative inline-flex items-center justify-center", props.class)}>
       <span
-        aria-hidden={busy || undefined}
-        className={cn(
+        aria-hidden={props.busy ? "true" : undefined}
+        class={cn(
           "inline-flex items-center gap-1.5 whitespace-nowrap",
-          busy && "invisible select-none",
+          props.busy && "invisible select-none",
         )}
       >
-        {children}
+        {props.children}
       </span>
-      {busy ? (
-        <span className="absolute inset-0 flex items-center justify-center">
-          <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
-          <span className="sr-only">{busyLabel}</span>
+      <Show when={props.busy}>
+        <span class="absolute inset-0 flex items-center justify-center">
+          <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+          <span class="sr-only">{props.busyLabel}</span>
         </span>
-      ) : null}
+      </Show>
     </span>
   );
 }

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { useLocale } from "../hooks/useLocale";
+import { Show, createEffect, createMemo, createSignal } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { t } from "../i18n/translate";
 import { buildResumeCommand } from "../lib/build-resume-command";
 import { writeToClipboard } from "../lib/clipboard";
@@ -20,64 +20,69 @@ interface CopyResumeButtonProps {
    * the same context.
    */
   directory?: string | null;
-  className?: string;
+  class?: string;
   descriptionId?: string;
 }
 
-export function CopyResumeButton({
-  resumeCommandPrefix,
-  sessionId,
-  directory,
-  className = "",
-  descriptionId,
-}: CopyResumeButtonProps) {
-  useLocale();
+export function CopyResumeButton(props: CopyResumeButtonProps): JSX.Element {
+  const [copied, setCopied] = createSignal(false);
+  const command = createMemo(() =>
+    buildResumeCommand({
+      resumeCommandPrefix: props.resumeCommandPrefix,
+      sessionId: props.sessionId,
+      directory: props.directory,
+    }),
+  );
 
-  const [copied, setCopied] = useState(false);
-  const command = buildResumeCommand({ resumeCommandPrefix, sessionId, directory });
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1500);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
-
-  if (!command) return null;
+  createEffect(
+    () => copied(),
+    (isCopied) => {
+      if (!isCopied) return;
+      const timer = window.setTimeout(() => setCopied(false), 1500);
+      return () => window.clearTimeout(timer);
+    },
+  );
 
   return (
-    <button
-      type="button"
-      aria-describedby={descriptionId}
-      onClick={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        void writeToClipboard(command).then((ok) => {
-          if (ok) setCopied(true);
-        });
-      }}
-      aria-label={
-        copied
-          ? t("Resume command copied: {0}", [command])
-          : t("Copy resume command: {0}", [command])
-      }
-      title={copied ? t("Copied: {0}", [command]) : t("Copy: {0}", [command])}
-      className={cn(
-        "motion-hover motion-press inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--console-bg)] focus-visible:outline-none",
-        copied
-          ? "border-[var(--positive)] bg-[var(--positive-soft)] text-[var(--positive)]"
-          : "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-fg)] hover:border-[var(--brand-hover)] hover:bg-[var(--brand-hover)]",
-        className,
+    <Show when={command()}>
+      {(cmd) => (
+        <button
+          type="button"
+          aria-describedby={props.descriptionId}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void writeToClipboard(cmd()).then((ok) => {
+              if (ok) setCopied(true);
+            });
+          }}
+          aria-label={
+            copied()
+              ? t("Resume command copied: {0}", [cmd()])
+              : t("Copy resume command: {0}", [cmd()])
+          }
+          title={copied() ? t("Copied: {0}", [cmd()]) : t("Copy: {0}", [cmd()])}
+          class={cn(
+            "motion-hover motion-press inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--console-bg)] focus-visible:outline-none",
+            copied()
+              ? "border-[var(--positive)] bg-[var(--positive-soft)] text-[var(--positive)]"
+              : "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-fg)] hover:border-[var(--brand-hover)] hover:bg-[var(--brand-hover)]",
+            props.class,
+          )}
+        >
+          <Show when={copied()} fallback={<Copy class="size-3.5 shrink-0" strokeWidth={1.8} />}>
+            <Check class="size-3.5 shrink-0" strokeWidth={1.8} />
+          </Show>
+          <StableSwapLabel
+            active={copied()}
+            activeLabel={t("Copied")}
+            inactiveLabel={t("Copy resume")}
+          />
+          <span class="sr-only" aria-live="polite">
+            {copied() ? t("Resume command copied") : ""}
+          </span>
+        </button>
       )}
-    >
-      {copied ? (
-        <Check className="size-3.5 shrink-0" strokeWidth={1.8} />
-      ) : (
-        <Copy className="size-3.5 shrink-0" strokeWidth={1.8} />
-      )}
-      <StableSwapLabel active={copied} activeLabel={t("Copied")} inactiveLabel={t("Copy resume")} />
-      <span className="sr-only" aria-live="polite">
-        {copied ? t("Resume command copied") : ""}
-      </span>
-    </button>
+    </Show>
   );
 }

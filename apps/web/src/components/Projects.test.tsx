@@ -1,11 +1,19 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { flush } from "solid-js";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import {
+  createRouter,
+  useLocation,
+  useNavigate,
+  type LocationChange,
+  type RouterHistory,
+} from "@solidjs/router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApiProjectGroup, ApiProjectPage, HubNodes } from "@codesesh/contract";
 import { SAMPLE_DASHBOARD_DATA, SAMPLE_SESSION_HEAD } from "@codesesh/contract/test-fixtures";
 import { createAgentCatalog } from "../lib/agents";
 import type { IndexedSession } from "../lib/session-indexes";
 import { createQueryWrapper } from "../test/query-wrapper";
+import { MemoryRouter } from "../test/router-helper";
 import { ProjectDashboardView, ProjectsOverview } from "./Projects";
 
 const projectA: ApiProjectGroup = {
@@ -71,13 +79,49 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+// @solidjs/router's built-in memoryHistory drops location.state across back/forward entries;
+// browserHistory preserves state, so this mirrors browser behavior for pagination cursor tests.
+function createStatefulMemoryHistory(initialPath: string): RouterHistory {
+  const entries: LocationChange[] = [{ value: initialPath }];
+  let index = 0;
+  const listeners: Array<(value?: string | LocationChange) => void> = [];
+  const go = (delta: number) => {
+    index = Math.max(0, Math.min(index + delta, entries.length - 1));
+    const entry = entries[index]!;
+    for (const listener of listeners) listener(entry);
+  };
+  return {
+    get: () => entries[index]!,
+    set: ({ value, replace, state }) => {
+      const entry: LocationChange = { value, state };
+      if (replace) {
+        entries[index] = entry;
+      } else {
+        entries.splice(index + 1, entries.length - index, entry);
+        index += 1;
+      }
+      for (const listener of listeners) listener(entry);
+    },
+    init: (listener) => {
+      listeners.push(listener);
+      return () => {
+        const idx = listeners.indexOf(listener);
+        if (idx >= 0) listeners.splice(idx, 1);
+      };
+    },
+    utils: { go },
+  };
+}
+
 function LocationSearch() {
   const location = useLocation();
   const navigate = useNavigate();
   return (
     <>
       <span data-testid="location-search">{location.search}</span>
-      <button onClick={() => navigate(-1)}>Browser back</button>
+      <button type="button" onClick={() => navigate(-1)}>
+        Browser back
+      </button>
     </>
   );
 }
@@ -135,28 +179,40 @@ describe("ProjectsOverview", () => {
     client.setQueryData(["config"], { hubEnabled: true, window: { days: 7 } });
     client.setQueryData(["source-nodes"], multiNodeHub);
 
-    render(
-      <Wrapper>
-        <MemoryRouter initialEntries={["/projects?range=7d"]}>
-          <LocationSearch />
-          <Routes>
-            <Route
-              path="/projects"
-              element={
-                <ProjectsOverview
-                  window={{ from: 1, to: 2, days: 7 }}
-                  agentCatalog={createAgentCatalog([])}
-                  loading={false}
-                  error={null}
-                  onRetry={vi.fn()}
-                />
-              }
+    const Router = createRouter({
+      history: createStatefulMemoryHistory("/projects?range=7d"),
+      routes: [
+        {
+          path: "/projects",
+          component: () => (
+            <ProjectsOverview
+              window={{ from: 1, to: 2, days: 7 }}
+              agentCatalog={createAgentCatalog([])}
+              loading={false}
+              error={null}
+              onRetry={vi.fn()}
             />
-            <Route path="*" element={<div>Project detail</div>} />
-          </Routes>
-        </MemoryRouter>
-      </Wrapper>,
-    );
+          ),
+        },
+        {
+          path: "*notFound",
+          component: () => <div>Project detail</div>,
+        },
+      ],
+    });
+
+    render(() => (
+      <Wrapper>
+        <Router>
+          {(routeProps) => (
+            <>
+              <LocationSearch />
+              {routeProps.children}
+            </>
+          )}
+        </Router>
+      </Wrapper>
+    ));
 
     fireEvent.click(await screen.findByRole("button", { name: "Next" }));
     await waitFor(() => expect(screen.getByText("beta")).toBeTruthy());
@@ -165,6 +221,11 @@ describe("ProjectsOverview", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("location-search").textContent).toBe(
+        "?range=7d&page=3&cursor=cursor-page-3",
+      ),
+    );
     await screen.findByRole("link", { name: "beta" });
 
     // Changing sort sends sort=cost to the server and resets pagination in the URL.
@@ -181,16 +242,26 @@ describe("ProjectsOverview", () => {
     ]);
 
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("location-search").textContent).toBe(
+        "?range=7d&sort=cost&page=2&cursor=cost-page-2",
+      ),
+    );
     await screen.findByRole("link", { name: "beta" });
     fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+    flush();
     fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+    flush();
     expect(screen.getByTestId("location-search").textContent).toContain("cursor=cursor-page-3");
     fireEvent.click(await screen.findByRole("link", { name: "beta" }));
     await screen.findByText("Project detail");
     fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+    flush();
     fireEvent.click(await screen.findByRole("button", { name: "Previous" }));
+    flush();
     expect(screen.getByTestId("location-search").textContent).toContain("cursor=cursor-page-2");
     fireEvent.click(await screen.findByRole("radio", { name: "Cost" }));
+    flush();
 
     // Selecting a source node persists sourceNodeId in URL and propagates to project links.
     fireEvent.change(screen.getByRole("combobox", { name: "Source node" }), {
@@ -221,9 +292,9 @@ describe("ProjectsOverview", () => {
     );
 
     const { Wrapper } = createQueryWrapper();
-    render(
+    render(() => (
       <Wrapper>
-        <MemoryRouter initialEntries={["/projects?sort=cost&page=2&cursor=bad-cursor"]}>
+        <MemoryRouter initialPath="/projects?sort=cost&page=2&cursor=bad-cursor">
           <LocationSearch />
           <ProjectsOverview
             window={{ from: 1, to: 2, days: 7 }}
@@ -233,8 +304,8 @@ describe("ProjectsOverview", () => {
             onRetry={vi.fn()}
           />
         </MemoryRouter>
-      </Wrapper>,
-    );
+      </Wrapper>
+    ));
 
     await waitFor(() =>
       expect(screen.getByTestId("location-search").textContent).toBe("?sort=cost"),
@@ -279,9 +350,9 @@ describe("ProjectDashboardView", () => {
     client.setQueryData(["config"], { hubEnabled: true, window: { days: 7 } });
     client.setQueryData(["source-nodes"], multiNodeHub);
 
-    render(
+    render(() => (
       <Wrapper>
-        <MemoryRouter initialEntries={["/projects/path/%2Fworkspace%2Falpha"]}>
+        <MemoryRouter initialPath="/projects/path/%2Fworkspace%2Falpha">
           <LocationSearch />
           <ProjectDashboardView
             project={projectA}
@@ -296,8 +367,8 @@ describe("ProjectDashboardView", () => {
             rangePreset="7d"
           />
         </MemoryRouter>
-      </Wrapper>,
-    );
+      </Wrapper>
+    ));
 
     expect(screen.getByText("Local work session")).toBeTruthy();
     expect(screen.getByText("Office work session")).toBeTruthy();
@@ -349,9 +420,9 @@ describe("ProjectDashboardView", () => {
     );
 
     const { Wrapper } = createQueryWrapper();
-    render(
+    render(() => (
       <Wrapper>
-        <MemoryRouter initialEntries={["/projects"]}>
+        <MemoryRouter initialPath="/projects">
           <ProjectsOverview
             window={{ from: 1, to: 2, days: 7 }}
             agentCatalog={createAgentCatalog([])}
@@ -360,12 +431,13 @@ describe("ProjectDashboardView", () => {
             onRetry={vi.fn()}
           />
         </MemoryRouter>
-      </Wrapper>,
-    );
+      </Wrapper>
+    ));
 
     const moreTrigger = await screen.findByRole("button", { name: "More agents" });
     expect(moreTrigger.textContent).toBe("+1");
     fireEvent.click(moreTrigger);
+    flush();
     expect(screen.getByText("antigravity")).toBeTruthy();
   });
 });

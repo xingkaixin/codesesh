@@ -1,6 +1,6 @@
-import { t } from "../i18n/translate";
-import type { ReactNode } from "react";
+import type { JSX } from "@solidjs/web";
 import type { AgentInfo, ApiProjectGroup, SessionDetail, SessionHead } from "@codesesh/contract";
+import { t } from "../i18n/translate";
 import { sessionRoutePath } from "../lib/session-indexes";
 import {
   formatInt,
@@ -38,8 +38,8 @@ interface RouteHeaderInput {
 export interface RouteHero {
   eyebrow: string;
   title: string;
-  subtitle?: ReactNode;
-  tags?: ReactNode;
+  subtitle?: JSX.Element;
+  tags?: JSX.Element;
 }
 
 /**
@@ -173,7 +173,7 @@ function sessionHeader(input: RouteHeaderInput, dashboard: BreadcrumbItem): Rout
             {updatedAt ? (
               <>
                 {" ("}
-                <time dateTime={formatMessageIsoTime(updated)}>{updatedAt}</time>
+                <time datetime={formatMessageIsoTime(updated)}>{updatedAt}</time>
                 {")"}
               </>
             ) : null}
@@ -181,7 +181,7 @@ function sessionHeader(input: RouteHeaderInput, dashboard: BreadcrumbItem): Rout
           {session.directory ? (
             <>
               <span>·</span>
-              <span className="min-w-0 break-all">{session.directory}</span>
+              <span class="min-w-0 break-all">{session.directory}</span>
             </>
           ) : null}
         </>

@@ -1,5 +1,5 @@
-import { useLocale } from "../../hooks/useLocale";
-import { lazy, Suspense, useMemo } from "react";
+import { Loading, createMemo, lazy } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { CODE_METRICS } from "./code-metrics";
 import { ProgressiveText } from "../ProgressiveContent";
@@ -20,39 +20,36 @@ const PrismHighlighter = lazy(() =>
   import("./PrismHighlighter").then((m) => ({ default: m.PrismHighlighter })),
 );
 
-function PlainCode({ text, highlightQuery }: { text: string; highlightQuery?: string }) {
-  useLocale();
-
+function PlainCode(props: { text: string; highlightQuery?: string }): JSX.Element {
   return (
     <pre
-      className="console-mono m-0 overflow-x-auto whitespace-pre-wrap break-words p-3 text-[var(--code-fg)]"
+      class="console-mono m-0 overflow-x-auto whitespace-pre-wrap break-words p-3 text-[var(--code-fg)]"
       style={{ background: "transparent", ...CODE_METRICS }}
     >
-      <code className="console-mono">{renderHighlightedText(text, highlightQuery)}</code>
+      <code class="console-mono">{renderHighlightedText(props.text, props.highlightQuery)}</code>
     </pre>
   );
 }
 
-export function CodeHighlighter({ language, text, highlightQuery }: CodeHighlighterProps) {
-  useLocale();
-  const highlightPattern = useMemo(() => buildHighlightPattern(highlightQuery), [highlightQuery]);
+export function CodeHighlighter(props: CodeHighlighterProps): JSX.Element {
+  const highlightPattern = createMemo(() => buildHighlightPattern(props.highlightQuery));
 
   return (
     <ProgressiveText
-      text={text}
+      text={props.text}
       initialBudget={INITIAL_CONTENT_RENDER_BUDGETS.code}
-      highlightQuery={highlightQuery}
+      highlightQuery={props.highlightQuery}
     >
       {(visibleText) =>
-        matchesHighlightPattern(visibleText, highlightPattern) ? (
+        matchesHighlightPattern(visibleText, highlightPattern()) ? (
           // Use plain highlighted text when matches exist so multi-token queries
           // are not broken across Prism span boundaries.
-          <PlainCode text={visibleText} highlightQuery={highlightQuery} />
+          <PlainCode text={visibleText} highlightQuery={props.highlightQuery} />
         ) : (
           <ErrorBoundary fallback={<PlainCode text={visibleText} />}>
-            <Suspense fallback={<PlainCode text={visibleText} />}>
-              <PrismHighlighter language={language} text={visibleText} />
-            </Suspense>
+            <Loading fallback={<PlainCode text={visibleText} />}>
+              <PrismHighlighter language={props.language} text={visibleText} />
+            </Loading>
           </ErrorBoundary>
         )
       }

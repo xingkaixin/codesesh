@@ -1,11 +1,5 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { createContext, createSignal, useContext, type Accessor } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { buildCodexPlanDisplay } from "./codex-plan";
 import { isCodexTurnAbortedMessage } from "./codex-abort";
 import { getToolDisplayStrategy, normalizeToolState } from "./tool-strategy";
@@ -36,23 +30,27 @@ export interface ExpandedItemsRegistry {
   subscribe: (listener: () => void) => () => void;
 }
 
-const noopSubscribe = () => () => {};
-
 export function createExpandedItemsRegistry(sessionKey: string): ExpandedItemsRegistry {
   let snapshot: ExpandedItemsSnapshot = {
     defaultExpanded: false,
     overrides: new Set<string>(),
   };
   const listeners = new Set<() => void>();
+  // Keep a synchronous snapshot alongside a Solid version signal so imperative callers
+  // and existing tests observe updates immediately while reactive scopes re-run on change.
+  const [version, setVersion] = createSignal(0, { ownedWrite: true });
 
   const notify = () => {
+    setVersion((v) => v + 1);
     listeners.forEach((listener) => listener());
   };
 
   return {
     sessionKey,
-    isExpanded: (key) =>
-      snapshot.defaultExpanded ? !snapshot.overrides.has(key) : snapshot.overrides.has(key),
+    isExpanded: (key) => {
+      version();
+      return snapshot.defaultExpanded ? !snapshot.overrides.has(key) : snapshot.overrides.has(key);
+    },
     toggle: (key) => {
       const nextOverrides = new Set(snapshot.overrides);
       if (nextOverrides.has(key)) nextOverrides.delete(key);
@@ -85,7 +83,10 @@ export function createExpandedItemsRegistry(sessionKey: string): ExpandedItemsRe
       snapshot = { defaultExpanded: false, overrides: new Set<string>() };
       notify();
     },
-    getSnapshot: () => snapshot,
+    getSnapshot: () => {
+      version();
+      return snapshot;
+    },
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -212,43 +213,52 @@ export function deriveExpandedSummary(
   return { hasCollapsible, allExpanded: hasCollapsible };
 }
 
-const ExpandedItemsContext = createContext<ExpandedItemsRegistry | null>(null);
+const ExpandedItemsContext = createContext<Accessor<ExpandedItemsRegistry> | null>(null);
 
-export function ExpandedItemsProvider({
-  registry,
-  children,
-}: {
+export function ExpandedItemsProvider(props: {
   registry: ExpandedItemsRegistry;
-  children: ReactNode;
-}) {
-  return <ExpandedItemsContext.Provider value={registry}>{children}</ExpandedItemsContext.Provider>;
+  children: JSX.Element;
+}): JSX.Element {
+  return <ExpandedItemsContext value={() => props.registry}>{props.children}</ExpandedItemsContext>;
 }
 
-export function useExpandedItem(itemKey: string): [boolean, () => void] {
-  const registry = useContext(ExpandedItemsContext);
-  const [localExpanded, setLocalExpanded] = useState(false);
+export function useExpandedItemState(
+  itemKey: Accessor<string> | string,
+): [Accessor<boolean>, () => void] {
+  const registryAccessor = useContext(ExpandedItemsContext);
+  const [localExpanded, setLocalExpanded] = createSignal(false);
+  const readKey = () => (typeof itemKey === "function" ? itemKey() : itemKey);
 
-  const subscribe = registry ? registry.subscribe : noopSubscribe;
-  const getSnapshot = () => (registry ? registry.isExpanded(itemKey) : false);
-  const storeExpanded = useSyncExternalStore(subscribe, getSnapshot, () => false);
+  const expanded: Accessor<boolean> = () => {
+    const registry = registryAccessor?.();
+    if (registry) return registry.isExpanded(readKey());
+    return localExpanded();
+  };
 
-  const toggle = useCallback(() => {
+  const toggle = () => {
+    const registry = registryAccessor?.();
     if (registry) {
-      const next = !registry.isExpanded(itemKey);
-      registry.toggle(itemKey);
+      const key = readKey();
+      const next = !registry.isExpanded(key);
+      registry.toggle(key);
       playSound(next ? "fold.open" : "fold.close");
     } else {
-      setLocalExpanded((expanded) => {
-        const next = !expanded;
+      setLocalExpanded((current) => {
+        const next = !current;
         playSound(next ? "fold.open" : "fold.close");
         return next;
       });
     }
-  }, [itemKey, registry]);
+  };
 
-  return [registry ? storeExpanded : localExpanded, toggle];
+  return [expanded, toggle];
 }
 
-export function useExpandedItemsSnapshot(registry: ExpandedItemsRegistry): ExpandedItemsSnapshot {
-  return useSyncExternalStore(registry.subscribe, registry.getSnapshot, registry.getSnapshot);
+export const useExpandedItem = useExpandedItemState;
+
+export function useExpandedItemsSnapshot(
+  registry: Accessor<ExpandedItemsRegistry> | ExpandedItemsRegistry,
+): Accessor<ExpandedItemsSnapshot> {
+  const readRegistry = () => (typeof registry === "function" ? registry() : registry);
+  return () => readRegistry().getSnapshot();
 }

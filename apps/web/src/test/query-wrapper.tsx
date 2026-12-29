@@ -1,16 +1,14 @@
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import type { PropsWithChildren } from "react";
+import type { JSX } from "@solidjs/web";
+import { QueryClientProvider, type QueryClient } from "../lib/solid-query";
 import { createQueryClient } from "../lib/query-client";
 
 export function createQueryWrapper(): {
   client: QueryClient;
-  Wrapper: ({ children }: PropsWithChildren) => React.JSX.Element;
+  Wrapper: (props: { children: JSX.Element }) => JSX.Element;
 } {
   const client = createQueryClient();
   return {
     client,
-    Wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
+    Wrapper: (props) => <QueryClientProvider client={client}>{props.children}</QueryClientProvider>,
   };
 }

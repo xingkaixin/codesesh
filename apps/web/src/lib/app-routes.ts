@@ -1,4 +1,4 @@
-import type { LoaderFunctionArgs, RouteObject } from "react-router-dom";
+import type { RouteDefinition } from "@solidjs/router";
 
 export const APP_ROUTE_IDS = {
   agent: "agent",
@@ -10,33 +10,47 @@ export const APP_ROUTE_IDS = {
   sourceSession: "source-session",
 } as const;
 
-export const appRouteChildren: RouteObject[] = [
-  { index: true, id: APP_ROUTE_IDS.root },
+export const appRouteChildren: RouteDefinition[] = [
+  { path: "/", info: { id: APP_ROUTE_IDS.root } },
   {
-    path: "projects",
+    path: "/projects",
     children: [
-      { index: true, id: APP_ROUTE_IDS.projects },
-      { path: ":projectKind/:projectKey", id: APP_ROUTE_IDS.project },
+      { path: "/", info: { id: APP_ROUTE_IDS.projects } },
+      { path: "/:projectKind/:projectKey", info: { id: APP_ROUTE_IDS.project } },
     ],
   },
+  { path: "/:agentKey", info: { id: APP_ROUTE_IDS.agent } },
+  { path: "/:agentKey/:sessionId", info: { id: APP_ROUTE_IDS.session } },
   {
-    path: ":agentKey",
-    id: APP_ROUTE_IDS.agent,
-    children: [{ path: ":sessionId", id: APP_ROUTE_IDS.session }],
+    path: "/nodes/:sourceNodeId/:agentKey/:sessionId",
+    info: { id: APP_ROUTE_IDS.sourceSession },
   },
-  { path: "nodes/:sourceNodeId/:agentKey/:sessionId", id: APP_ROUTE_IDS.sourceSession },
-  { path: "*", id: APP_ROUTE_IDS.notFound },
+  { path: "*notFound", info: { id: APP_ROUTE_IDS.notFound } },
 ];
 
-export function assertValidRouteEncoding(request: Request) {
-  try {
-    decodeURI(new URL(request.url).pathname);
-  } catch {
-    throw new Response("Malformed URL", { status: 400, statusText: "Bad Request" });
+export class RouteHttpError extends Error {
+  readonly status: number;
+  readonly statusText: string;
+
+  constructor(status: number, statusText: string, message?: string) {
+    super(message ?? `${status} ${statusText}`);
+    this.status = status;
+    this.statusText = statusText;
   }
 }
 
-export function validateRouteEncoding({ request }: LoaderFunctionArgs) {
-  assertValidRouteEncoding(request);
-  return null;
+export function isRouteErrorResponse(error: unknown): error is RouteHttpError {
+  return error instanceof RouteHttpError;
+}
+
+export function assertValidPathnameEncoding(pathname: string): void {
+  try {
+    decodeURI(pathname);
+  } catch {
+    throw new RouteHttpError(400, "Bad Request", "Malformed URL");
+  }
+}
+
+export function assertValidRouteEncoding(request: Request): void {
+  assertValidPathnameEncoding(new URL(request.url).pathname);
 }

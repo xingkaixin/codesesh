@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import type { JSX } from "@solidjs/web";
 
 export const TIMELINE_SEGMENT_MIN_WIDTH = 10;
 export const VIRTUALIZED_TIMELINE_THRESHOLD = 80;
@@ -47,12 +47,12 @@ export function getVirtualizedSegmentStyle(
   index: number,
   entryCount: number,
   gapWidth: number,
-): CSSProperties {
+): JSX.CSSProperties {
   const segmentWidth = 100 / entryCount;
   return {
     position: "absolute",
-    top: 0,
-    bottom: 0,
+    top: "0px",
+    bottom: "0px",
     left: `calc(${index * segmentWidth}% + ${(index * gapWidth) / entryCount}px)`,
     width: `calc(${segmentWidth}% - ${((entryCount - 1) * gapWidth) / entryCount}px)`,
   };

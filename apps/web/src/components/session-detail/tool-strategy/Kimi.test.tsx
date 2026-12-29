@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { flush } from "solid-js";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ToolPart } from "@codesesh/contract";
 import { MessageItem } from "../MessageRendering";
@@ -131,7 +132,7 @@ describe("Kimi tool semantics", () => {
           output: [{ type: "text", text: "Inspection complete." }],
         },
       };
-      render(
+      render(() => (
         <MessageItem
           messageIndex={0}
           msg={{ id: "assistant", role: "assistant", time_created: 0, parts: [tool] }}
@@ -139,11 +140,12 @@ describe("Kimi tool semantics", () => {
           formatTokens={String}
           sessionAgentKey={agent}
           baseDirectory="/repo"
-        />,
-      );
+        />
+      ));
 
       expect(screen.queryByText(prompt, { exact: false })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: /explore.*Inspect parser/ }));
+      flush();
       expect(screen.getByText(prompt, { exact: false })).toBeTruthy();
       expect(screen.getByText("Inspection complete.")).toBeTruthy();
     },

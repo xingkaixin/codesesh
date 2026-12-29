@@ -1,3 +1,5 @@
+import { createSignal } from "solid-js";
+
 export type Locale = "en" | "zh-CN" | "ja";
 
 export type LanguagePreference = Locale | "system";
@@ -34,19 +36,30 @@ function resolvePreference(preference: LanguagePreference): Locale {
     : preference;
 }
 
-const preference = readPreference();
-let snapshot = { preference, locale: resolvePreference(preference), catalogVersion: 0 };
+const initialPreference = readPreference();
+let snapshot = {
+  preference: initialPreference,
+  locale: resolvePreference(initialPreference),
+  catalogVersion: 0,
+};
+
+// Keep a synchronous module snapshot alongside a Solid signal version so
+// imperative callers see updates immediately while reactive scopes re-run on change.
+const [languageVersion, setLanguageVersion] = createSignal(0);
 
 export function getLanguageSnapshot() {
+  languageVersion();
   return snapshot;
 }
 
 export function getLocale(): Locale {
+  languageVersion();
   return snapshot.locale;
 }
 
 export function notifyLanguageListeners() {
   snapshot = { ...snapshot, catalogVersion: snapshot.catalogVersion + 1 };
+  setLanguageVersion((v) => v + 1);
   for (const listener of listeners) listener();
 }
 
@@ -55,6 +68,7 @@ function update(preference: LanguagePreference) {
   if (typeof document !== "undefined") document.documentElement.lang = locale;
   if (snapshot.preference === preference && snapshot.locale === locale) return;
   snapshot = { ...snapshot, preference, locale };
+  setLanguageVersion((v) => v + 1);
   for (const listener of listeners) listener();
 }
 
@@ -77,20 +91,27 @@ function onLanguageChange() {
   update(snapshot.preference);
 }
 
+let windowListenersBound = false;
+
+function ensureWindowListeners() {
+  if (windowListenersBound || typeof window === "undefined") return;
+  windowListenersBound = true;
+  window.addEventListener("storage", onStorage);
+  window.addEventListener("languagechange", onLanguageChange);
+}
+
 export function subscribeLanguage(listener: () => void) {
   if (listeners.size === 0 && typeof window !== "undefined") {
-    window.addEventListener("storage", onStorage);
-    window.addEventListener("languagechange", onLanguageChange);
+    ensureWindowListeners();
     update(snapshot.preference);
   }
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0 && typeof window !== "undefined") {
-      window.removeEventListener("storage", onStorage);
-      window.removeEventListener("languagechange", onLanguageChange);
-    }
   };
 }
 
-if (typeof document !== "undefined") document.documentElement.lang = snapshot.locale;
+if (typeof document !== "undefined") {
+  document.documentElement.lang = snapshot.locale;
+  ensureWindowListeners();
+}

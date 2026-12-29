@@ -1,9 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import { useLocation, useNavigationType } from "react-router-dom";
+import { createEffect, createMemo, onSettled, untrack, type Accessor } from "solid-js";
+import { useBeforeLeave, useLocation } from "@solidjs/router";
 
 const MAX_SAVED_ENTRIES = 64;
 const DESKTOP_MEDIA_QUERY = "(min-width: 1025px)";
 const RESTORE_SETTLE_TIMEOUT_MS = 1500;
+
+type NavigationKind = "POP" | "PUSH" | "REPLACE";
+
+interface PendingNavigation {
+  type: NavigationKind;
+  targetUrl?: string;
+  delta?: number;
+}
 
 function isDesktopViewport(): boolean {
   return (
@@ -18,7 +26,25 @@ function scrollWindowTo(top: number) {
   try {
     window.scrollTo({ top, left: 0, behavior: "auto" });
   } catch {
-    // jsdom does not implement window.scrollTo.
+    // happy-dom / jsdom environments may not implement window.scrollTo.
+  }
+}
+
+function readBrowserDepth(): number | null {
+  if (typeof window === "undefined") return null;
+  const state: unknown = window.history.state;
+  if (typeof state === "object" && state !== null && "_depth" in state) {
+    return typeof state._depth === "number" ? state._depth : null;
+  }
+  return null;
+}
+
+function normalizeTargetUrl(to: string): string {
+  try {
+    const parsed = new URL(to.startsWith("/") ? `http://localhost${to}` : to, "http://localhost");
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return to;
   }
 }
 
@@ -30,161 +56,274 @@ function scrollWindowTo(top: number) {
  * whether the active entry is restoring a saved POP reading position so route
  * hash anchors do not override it.
  */
-export function useMobileScrollRestoration(ready: boolean): () => boolean {
+export function useMobileScrollRestoration(ready: Accessor<boolean>): () => boolean {
   const location = useLocation();
-  const navigationType = useNavigationType();
-  const savedPositionsRef = useRef<Map<string, number>>(new Map());
-  const prevRef = useRef<{ key: string; pathname: string } | null>(null);
-  const pendingRestoreRef = useRef<{ key: string; top: number } | null>(null);
-  const restoredKeyRef = useRef<string | null>(null);
-  const readyRef = useRef(ready);
-  const locationKeyRef = useRef(location.key);
+  const savedPositions = new Map<string, number>();
 
-  useLayoutEffect(() => {
-    readyRef.current = ready;
-    locationKeyRef.current = location.key;
-  }, [ready, location.key]);
+  // @solidjs/router@2 returns "" for location.key and has no useNavigationType(),
+  // so track per-entry keys via a local history mirror plus beforeLeave / popstate.
+  let nextEntryId = 1;
+  const createEntryKey = () => `entry-${nextEntryId++}`;
 
-  useEffect(() => {
+  let currentKey = createEntryKey();
+  const entryStack: Array<{ key: string; url: string }> = [];
+  let entryIndex = 0;
+  let lastBrowserDepth = readBrowserDepth();
+  let pendingNav: PendingNavigation | null = null;
+  let prev: { key: string; pathname: string; url: string; state: unknown } | null = null;
+  let pendingRestore: { key: string; top: number } | null = null;
+  let restoredKey: string | null = null;
+
+  useBeforeLeave((event) => {
+    if (event.defaultPrevented) return;
+    if (typeof event.to === "number") {
+      pendingNav = { type: "POP", delta: event.to };
+      return;
+    }
+    pendingNav = {
+      type: event.options?.replace ? "REPLACE" : "PUSH",
+      targetUrl: normalizeTargetUrl(event.to),
+    };
+  });
+
+  onSettled(() => {
     if (typeof window === "undefined" || !("scrollRestoration" in window.history)) return;
     const previous = window.history.scrollRestoration;
     window.history.scrollRestoration = "manual";
     return () => {
       window.history.scrollRestoration = previous;
     };
-  }, []);
+  });
 
-  const rememberPosition = useCallback((key: string, top: number) => {
-    const map = savedPositionsRef.current;
-    map.delete(key);
-    map.set(key, top);
-    while (map.size > MAX_SAVED_ENTRIES) {
-      const oldest = map.keys().next().value;
+  const rememberPosition = (key: string, top: number) => {
+    savedPositions.delete(key);
+    savedPositions.set(key, top);
+    while (savedPositions.size > MAX_SAVED_ENTRIES) {
+      const oldest = savedPositions.keys().next().value;
       if (oldest === undefined) break;
-      map.delete(oldest);
+      savedPositions.delete(oldest);
     }
-  }, []);
+  };
 
-  const tryApplyPendingRestore = useCallback(() => {
-    const pending = pendingRestoreRef.current;
-    if (!pending || pending.key !== locationKeyRef.current || !readyRef.current) return;
+  const tryApplyPendingRestore = () => {
+    if (!pendingRestore || pendingRestore.key !== currentKey || !untrack(ready)) return;
     if (isDesktopViewport()) {
-      pendingRestoreRef.current = null;
+      pendingRestore = null;
       return;
     }
-    if (pending.top <= 0) {
+    if (pendingRestore.top <= 0) {
       scrollWindowTo(0);
-      pendingRestoreRef.current = null;
+      pendingRestore = null;
       return;
     }
     const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-    if (maxScroll >= pending.top) {
-      scrollWindowTo(pending.top);
-      pendingRestoreRef.current = null;
+    if (maxScroll >= pendingRestore.top) {
+      scrollWindowTo(pendingRestore.top);
+      pendingRestore = null;
     } else if (maxScroll > 0) {
       scrollWindowTo(maxScroll);
     }
-  }, []);
+  };
 
-  useEffect(() => {
+  onSettled(() => {
     if (typeof window === "undefined") return;
+
     const onScroll = () => {
-      if (isDesktopViewport() || !readyRef.current || pendingRestoreRef.current) return;
+      if (isDesktopViewport() || !ready() || pendingRestore) return;
       const top = window.scrollY;
-      if (top === 0 && !savedPositionsRef.current.has(locationKeyRef.current)) return;
-      rememberPosition(locationKeyRef.current, top);
+      if (top === 0 && !savedPositions.has(currentKey)) return;
+      rememberPosition(currentKey, top);
     };
+
     const cancelPending = () => {
-      pendingRestoreRef.current = null;
+      pendingRestore = null;
     };
+
+    const onPopState = () => {
+      pendingNav =
+        pendingNav?.type === "POP" && pendingNav.delta !== undefined ? pendingNav : { type: "POP" };
+    };
+
     window.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("wheel", cancelPending, { passive: true });
     window.addEventListener("touchstart", cancelPending, { passive: true });
+    window.addEventListener("popstate", onPopState);
     return () => {
       window.removeEventListener("scroll", onScroll);
       window.removeEventListener("wheel", cancelPending);
       window.removeEventListener("touchstart", cancelPending);
+      window.removeEventListener("popstate", onPopState);
     };
-  }, [rememberPosition]);
+  });
 
-  useLayoutEffect(() => {
-    const prev = prevRef.current;
-    prevRef.current = { key: location.key, pathname: location.pathname };
-    if (!prev || prev.key === location.key) return;
+  const locationSnapshot = createMemo(() => ({
+    pathname: location.pathname,
+    search: location.search,
+    hash: location.hash,
+    state: location.state,
+  }));
+
+  const resolvePopEntry = (url: string, delta: number | null): string => {
+    if (delta !== null && delta !== 0) {
+      const candidateIndex = entryIndex + delta;
+      const candidate = entryStack[candidateIndex];
+      if (candidate && candidate.url === url) {
+        entryIndex = candidateIndex;
+        return candidate.key;
+      }
+    }
+
+    for (let offset = 1; offset < entryStack.length; offset += 1) {
+      const backward = entryStack[entryIndex - offset];
+      if (backward && backward.url === url) {
+        entryIndex -= offset;
+        return backward.key;
+      }
+      const forward = entryStack[entryIndex + offset];
+      if (forward && forward.url === url) {
+        entryIndex += offset;
+        return forward.key;
+      }
+    }
+
+    const nextKey = createEntryKey();
+    if (delta !== null && delta < 0) {
+      entryStack.unshift({ key: nextKey, url });
+      entryIndex = 0;
+    } else {
+      entryStack.push({ key: nextKey, url });
+      entryIndex = entryStack.length - 1;
+    }
+    return nextKey;
+  };
+
+  createEffect(locationSnapshot, (snapshot) => {
+    const url = `${snapshot.pathname}${snapshot.search}${snapshot.hash}`;
+    const currentBrowserDepth = readBrowserDepth();
+    const depthDelta =
+      currentBrowserDepth !== null && lastBrowserDepth !== null
+        ? currentBrowserDepth - lastBrowserDepth
+        : null;
+    lastBrowserDepth = currentBrowserDepth;
+
+    if (!prev) {
+      entryStack.push({ key: currentKey, url });
+      entryIndex = 0;
+      prev = { key: currentKey, pathname: snapshot.pathname, url, state: snapshot.state };
+      pendingNav = null;
+      return;
+    }
+
+    if (prev.url === url && Object.is(prev.state, snapshot.state)) {
+      pendingNav = null;
+      return;
+    }
+
+    const nav = pendingNav;
+    pendingNav = null;
+
+    let navigationType: NavigationKind;
+    if (nav?.type === "POP") {
+      navigationType = "POP";
+    } else if (nav?.type === "REPLACE" && (nav.targetUrl === undefined || nav.targetUrl === url)) {
+      navigationType = "REPLACE";
+    } else if (nav?.type === "PUSH" && (nav.targetUrl === undefined || nav.targetUrl === url)) {
+      navigationType = "PUSH";
+    } else {
+      navigationType = "POP";
+    }
+
+    const prevEntry = prev;
+    let nextKey: string;
+    if (navigationType === "PUSH") {
+      entryStack.splice(entryIndex + 1);
+      nextKey = createEntryKey();
+      entryStack.push({ key: nextKey, url });
+      entryIndex = entryStack.length - 1;
+    } else if (navigationType === "REPLACE") {
+      nextKey = createEntryKey();
+      entryStack[entryIndex] = { key: nextKey, url };
+    } else {
+      nextKey = resolvePopEntry(url, nav?.delta ?? depthDelta);
+    }
+
+    currentKey = nextKey;
+    prev = { key: nextKey, pathname: snapshot.pathname, url, state: snapshot.state };
 
     if (isDesktopViewport()) {
-      pendingRestoreRef.current = null;
-      restoredKeyRef.current = null;
+      pendingRestore = null;
+      restoredKey = null;
       return;
     }
 
     if (navigationType === "POP") {
-      if (savedPositionsRef.current.has(location.key)) {
-        const saved = savedPositionsRef.current.get(location.key)!;
-        pendingRestoreRef.current = { key: location.key, top: saved };
-        restoredKeyRef.current = location.key;
+      if (savedPositions.has(nextKey)) {
+        const saved = savedPositions.get(nextKey)!;
+        pendingRestore = { key: nextKey, top: saved };
+        restoredKey = nextKey;
         tryApplyPendingRestore();
       } else {
-        pendingRestoreRef.current = null;
-        restoredKeyRef.current = null;
+        pendingRestore = null;
+        restoredKey = null;
         scrollWindowTo(0);
       }
       return;
     }
 
-    if (navigationType === "REPLACE" && prev.pathname === location.pathname) {
-      if (restoredKeyRef.current === prev.key) {
-        restoredKeyRef.current = location.key;
+    if (navigationType === "REPLACE" && prevEntry.pathname === snapshot.pathname) {
+      if (restoredKey === prevEntry.key) {
+        restoredKey = nextKey;
       }
-      if (pendingRestoreRef.current && pendingRestoreRef.current.key === prev.key) {
-        const migratedTop = pendingRestoreRef.current.top;
-        pendingRestoreRef.current = { key: location.key, top: migratedTop };
-        rememberPosition(location.key, migratedTop);
+      if (pendingRestore && pendingRestore.key === prevEntry.key) {
+        const migratedTop = pendingRestore.top;
+        pendingRestore = { key: nextKey, top: migratedTop };
+        rememberPosition(nextKey, migratedTop);
         tryApplyPendingRestore();
       } else {
-        pendingRestoreRef.current = null;
-        if (readyRef.current && (savedPositionsRef.current.has(prev.key) || window.scrollY > 0)) {
-          rememberPosition(location.key, window.scrollY);
+        pendingRestore = null;
+        if (untrack(ready) && (savedPositions.has(prevEntry.key) || window.scrollY > 0)) {
+          rememberPosition(nextKey, window.scrollY);
         }
       }
       return;
     }
 
-    pendingRestoreRef.current = null;
-    restoredKeyRef.current = null;
-    if (prev.pathname !== location.pathname) {
+    pendingRestore = null;
+    restoredKey = null;
+    if (prevEntry.pathname !== snapshot.pathname) {
       scrollWindowTo(0);
     }
-  }, [location.key, location.pathname, navigationType, rememberPosition, tryApplyPendingRestore]);
+  });
 
-  useEffect(() => {
-    if (!ready || !pendingRestoreRef.current) return;
-    tryApplyPendingRestore();
-    if (!pendingRestoreRef.current) return;
-
-    const timer = window.setTimeout(() => {
-      pendingRestoreRef.current = null;
-    }, RESTORE_SETTLE_TIMEOUT_MS);
-
-    if (typeof ResizeObserver === "undefined") {
-      return () => window.clearTimeout(timer);
-    }
-    const observer = new ResizeObserver(() => {
+  createEffect(
+    () => ({ ready: ready(), location: locationSnapshot() }),
+    ({ ready: isReady }) => {
+      if (!isReady || !pendingRestore) return;
       tryApplyPendingRestore();
-      if (!pendingRestoreRef.current) {
+      if (!pendingRestore) return;
+
+      const timer = window.setTimeout(() => {
+        pendingRestore = null;
+      }, RESTORE_SETTLE_TIMEOUT_MS);
+
+      if (typeof ResizeObserver === "undefined") {
+        return () => window.clearTimeout(timer);
+      }
+
+      const observer = new ResizeObserver(() => {
+        tryApplyPendingRestore();
+        if (!pendingRestore) {
+          window.clearTimeout(timer);
+          observer.disconnect();
+        }
+      });
+      observer.observe(document.body);
+      return () => {
         window.clearTimeout(timer);
         observer.disconnect();
-      }
-    });
-    observer.observe(document.body);
-    return () => {
-      window.clearTimeout(timer);
-      observer.disconnect();
-    };
-  }, [ready, location.key, tryApplyPendingRestore]);
-
-  return useCallback(
-    () => !isDesktopViewport() && restoredKeyRef.current === locationKeyRef.current,
-    [],
+      };
+    },
   );
+
+  return () => !isDesktopViewport() && restoredKey === currentKey;
 }

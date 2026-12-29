@@ -5,12 +5,13 @@ import type {
   UpsertPricingOverrideRequest,
 } from "@codesesh/contract";
 import { SAMPLE_SCAN_STATUS_EVENT } from "@codesesh/contract/test-fixtures";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import type { PropsWithChildren } from "react";
+import { cleanup, renderHook, waitFor } from "@solidjs/testing-library";
+import type { JSX } from "@solidjs/web";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../lib/query-client";
 import { queryKeys } from "../lib/query-keys";
+import { QueryClientProvider } from "../lib/solid-query";
 import { ScanStatusProvider, useScanStatusPublisher } from "./useScanStatus";
 import { useModelPricing } from "./useModelPricing";
 
@@ -68,9 +69,9 @@ const overridesAfterAcknowledge: PricingOverridesResponse = {
 
 function createTestHarness(initialScanStatus: ScanStatusEvent | null = null) {
   const client = createQueryClient();
-  const wrapper = ({ children }: PropsWithChildren) => (
+  const wrapper = (props: { children: JSX.Element }) => (
     <QueryClientProvider client={client}>
-      <ScanStatusProvider initialStatus={initialScanStatus}>{children}</ScanStatusProvider>
+      <ScanStatusProvider initialStatus={initialScanStatus}>{props.children}</ScanStatusProvider>
     </QueryClientProvider>
   );
   return { client, wrapper };
@@ -94,14 +95,20 @@ describe("useModelPricing", () => {
     });
 
     const { wrapper } = createTestHarness(SAMPLE_SCAN_STATUS_EVENT);
-    const { result } = renderHook(() => useModelPricing({ days: 30 }, false), { wrapper });
+    const { result } = renderHook(
+      () =>
+        useModelPricing(
+          () => ({ days: 30 }),
+          () => false,
+        ),
+      { wrapper },
+    );
 
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await Promise.resolve();
+    flush();
 
-    expect(result.current.overrides).toBeUndefined();
-    expect(result.current.unmatched.status).toBe("pending");
+    expect(result.overrides).toBeUndefined();
+    expect(result.unmatched.status).toBe("pending");
     expect(requestedUrls).toHaveLength(0);
   });
 
@@ -115,12 +122,19 @@ describe("useModelPricing", () => {
     });
 
     const { wrapper } = createTestHarness(SAMPLE_SCAN_STATUS_EVENT);
-    const { result } = renderHook(() => useModelPricing({ days: 30 }, true), { wrapper });
+    const { result } = renderHook(
+      () =>
+        useModelPricing(
+          () => ({ days: 30 }),
+          () => true,
+        ),
+      { wrapper },
+    );
 
     await waitFor(() => {
-      expect(result.current.overrides).toEqual(overridesAfterSave.overrides);
+      expect(result.overrides).toEqual(overridesAfterSave.overrides);
     });
-    expect(result.current.unmatched.status).toBe("pending");
+    expect(result.unmatched.status).toBe("pending");
   });
 
   it("requests unmatched models for the selected window", async () => {
@@ -132,21 +146,19 @@ describe("useModelPricing", () => {
     });
 
     const { wrapper } = createTestHarness(SAMPLE_SCAN_STATUS_EVENT);
-    const initialWindow: { days?: number; from?: number; to?: number } = { from: 0, days: 0 };
-    const { rerender } = renderHook(
-      ({ window }: { window: { days?: number; from?: number; to?: number } }) =>
-        useModelPricing(window, true),
-      {
-        wrapper,
-        initialProps: { window: initialWindow },
-      },
-    );
+    const [windowRange, setWindowRange] = createSignal<{
+      days?: number;
+      from?: number;
+      to?: number;
+    }>({ from: 0, days: 0 });
+    renderHook(() => useModelPricing(windowRange, () => true), { wrapper });
 
     await waitFor(() => {
       expect(requestedUrls).toContain("/api/pricing/unmatched?days=0");
     });
 
-    rerender({ window: { from: 1_700_000_000_000, to: 1_700_086_400_000, days: 1 } });
+    setWindowRange({ from: 1_700_000_000_000, to: 1_700_086_400_000, days: 1 });
+    flush();
 
     await waitFor(() => {
       expect(requestedUrls).toContain(
@@ -194,10 +206,17 @@ describe("useModelPricing", () => {
     client.setQueryData(dashboardKey, { staleCheck: true });
     client.setQueryData(projectionKey, { sessions: [], complete: true });
 
-    const { result } = renderHook(() => useModelPricing({ days: 30 }, true), { wrapper });
+    const { result } = renderHook(
+      () =>
+        useModelPricing(
+          () => ({ days: 30 }),
+          () => true,
+        ),
+      { wrapper },
+    );
 
     await waitFor(() => {
-      expect(unmatchedCount(result.current)).toBe(1);
+      expect(unmatchedCount(result)).toBe(1);
     });
 
     const request: UpsertPricingOverrideRequest = {
@@ -205,13 +224,12 @@ describe("useModelPricing", () => {
       kind: "manual",
       rates: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     };
-    await act(async () => {
-      await result.current.saveOverride(request);
-    });
+    await result.saveOverride(request);
+    flush();
 
     await waitFor(() => {
-      expect(result.current.overrides).toEqual(updatedCatalogView.overrides);
-      expect(unmatchedCount(result.current)).toBe(0);
+      expect(result.overrides).toEqual(updatedCatalogView.overrides);
+      expect(unmatchedCount(result)).toBe(0);
     });
     expect(client.getQueryState(dashboardKey)?.isInvalidated).toBe(true);
     expect(client.getQueryState(projectionKey)?.isInvalidated).toBe(true);
@@ -219,23 +237,21 @@ describe("useModelPricing", () => {
     client.setQueryData(dashboardKey, { staleCheck: "reset" });
     client.setQueryData(projectionKey, { sessions: [], complete: true });
 
-    await act(async () => {
-      await result.current.acknowledgeOfficial("custom/model");
-    });
+    await result.acknowledgeOfficial("custom/model");
+    flush();
 
     await waitFor(() => {
-      expect(result.current.overrides).toEqual(overridesAfterAcknowledge.overrides);
+      expect(result.overrides).toEqual(overridesAfterAcknowledge.overrides);
     });
     expect(client.getQueryState(dashboardKey)?.isInvalidated).toBe(false);
     expect(client.getQueryState(projectionKey)?.isInvalidated).toBe(false);
 
-    await act(async () => {
-      await result.current.deleteOverride("ollama/qwen3");
-    });
+    await result.deleteOverride("ollama/qwen3");
+    flush();
 
     await waitFor(() => {
-      expect(result.current.overrides).toEqual([]);
-      expect(unmatchedCount(result.current)).toBe(1);
+      expect(result.overrides).toEqual([]);
+      expect(unmatchedCount(result)).toBe(1);
     });
     expect(client.getQueryState(dashboardKey)?.isInvalidated).toBe(true);
     expect(client.getQueryState(projectionKey)?.isInvalidated).toBe(true);
@@ -260,27 +276,29 @@ describe("useModelPricing", () => {
 
     const { result } = renderHook(
       () => ({
-        pricing: useModelPricing({ days: 30 }, true),
+        pricing: useModelPricing(
+          () => ({ days: 30 }),
+          () => true,
+        ),
         publishScanStatus: useScanStatusPublisher(),
       }),
       { wrapper },
     );
 
     await waitFor(() => {
-      expect(unmatchedCount(result.current.pricing)).toBe(1);
+      expect(unmatchedCount(result.pricing)).toBe(1);
     });
 
-    act(() => {
-      result.current.publishScanStatus({
-        ...activeScan,
-        active: false,
-        pricingHistory: { generation: 1, phase: "current" },
-        updatedAt: 200,
-      });
+    result.publishScanStatus({
+      ...activeScan,
+      active: false,
+      pricingHistory: { generation: 1, phase: "current" },
+      updatedAt: 200,
     });
+    flush();
 
     await waitFor(() => {
-      expect(unmatchedCount(result.current.pricing)).toBe(0);
+      expect(unmatchedCount(result.pricing)).toBe(0);
       expect(unmatchedFetches).toBe(2);
     });
   });

@@ -1,4 +1,5 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { flush } from "solid-js";
+import { cleanup, renderHook } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useTheme } from "./useTheme";
 
@@ -33,13 +34,13 @@ afterEach(() => {
 describe("useTheme", () => {
   it("reacts to matchMedia change events while on the system theme", () => {
     const media = mockMatchMedia(false);
-    const { result, rerender } = renderHook(() => useTheme("system"));
-    expect(result.current).toBe("light");
+    const { result } = renderHook(() => useTheme(() => "system"));
+    expect(result()).toBe("light");
 
-    act(() => media.emitChange(true));
-    rerender();
+    media.emitChange(true);
+    flush();
 
-    expect(result.current).toBe("dark");
+    expect(result()).toBe("dark");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
   });
 });

@@ -1,8 +1,8 @@
+import { Show, createEffect, createMemo, createSignal, type Accessor } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { buildHighlightPattern } from "../lib/search-highlight";
 import { formatNumber } from "../lib/format";
-import { useLocale } from "../hooks/useLocale";
 import { t } from "../i18n/translate";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "./ui/icons";
 import { StableSwapLabel } from "./ui/stable-button-label";
 import { writeToClipboard } from "../lib/clipboard";
@@ -22,52 +22,55 @@ interface ContentRenderControlsProps {
   unit: "characters" | "lines";
 }
 
-export function ContentRenderControls({
-  copySource,
-  onRenderMore,
-  rendered,
-  total,
-  unit,
-}: ContentRenderControlsProps) {
-  useLocale();
+export function ContentRenderControls(props: ContentRenderControlsProps): JSX.Element {
+  const [copied, setCopied] = createSignal(false);
 
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1_500);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
+  createEffect(
+    () => copied(),
+    (isCopied) => {
+      if (!isCopied) return;
+      const timer = window.setTimeout(() => setCopied(false), 1_500);
+      return () => window.clearTimeout(timer);
+    },
+  );
 
   return (
-    <div className="console-mono mt-2 flex flex-wrap items-center gap-2 rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-muted)] px-2.5 py-2 text-[11px] text-[var(--console-muted)]">
-      <span className="mr-auto tabular-nums">
-        {t("Showing {0} of {1}", [formatNumber(rendered), formatNumber(total)])} {t(unit)}
+    <div class="console-mono mt-2 flex flex-wrap items-center gap-2 rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-muted)] px-2.5 py-2 text-[11px] text-[var(--console-muted)]">
+      <span class="mr-auto tabular-nums">
+        {t("Showing {0} of {1}", [formatNumber(props.rendered), formatNumber(props.total)])}{" "}
+        {t(props.unit)}
       </span>
       <button
         type="button"
-        onClick={onRenderMore}
+        onClick={() => props.onRenderMore()}
         aria-label={t("Render more content")}
-        className="motion-hover motion-press rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] px-2 py-1 font-semibold text-[var(--console-text)] hover:border-[var(--console-border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
+        class="motion-hover motion-press rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] px-2 py-1 font-semibold text-[var(--console-text)] hover:border-[var(--console-border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
       >
         {t("Render more")}
       </button>
       <button
         type="button"
         onClick={() => {
-          const text = typeof copySource === "function" ? copySource() : copySource;
+          const text =
+            typeof props.copySource === "function" ? props.copySource() : props.copySource;
           void writeToClipboard(text).then((ok) => {
             if (ok) setCopied(true);
           });
         }}
-        aria-label={copied ? t("Full content copied") : t("Copy full content")}
-        className="motion-hover motion-press inline-flex items-center gap-1 rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] px-2 py-1 font-semibold text-[var(--console-text)] hover:border-[var(--console-border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
+        aria-label={copied() ? t("Full content copied") : t("Copy full content")}
+        class="motion-hover motion-press inline-flex items-center gap-1 rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] px-2 py-1 font-semibold text-[var(--console-text)] hover:border-[var(--console-border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
       >
-        {copied ? <Check className="size-3 shrink-0" /> : <Copy className="size-3 shrink-0" />}
-        <StableSwapLabel active={copied} activeLabel={t("Copied")} inactiveLabel={t("Copy full")} />
+        <Show when={copied()} fallback={<Copy class="size-3 shrink-0" />}>
+          <Check class="size-3 shrink-0" />
+        </Show>
+        <StableSwapLabel
+          active={copied()}
+          activeLabel={t("Copied")}
+          inactiveLabel={t("Copy full")}
+        />
       </button>
-      <span className="sr-only" aria-live="polite">
-        {copied ? t("Full content copied") : ""}
+      <span class="sr-only" aria-live="polite">
+        {copied() ? t("Full content copied") : ""}
       </span>
     </div>
   );
@@ -77,7 +80,7 @@ interface ProgressiveTextProps {
   text: string;
   initialBudget: ContentRenderBudget;
   highlightQuery?: string;
-  children: (visibleText: string) => ReactNode;
+  children: (visibleText: string) => JSX.Element;
 }
 
 interface ProgressiveRenderTotals {
@@ -86,31 +89,42 @@ interface ProgressiveRenderTotals {
 }
 
 export function useProgressiveRenderBudget(
-  source: unknown,
-  initialBudget: ContentRenderBudget,
-  totals: ProgressiveRenderTotals,
+  source: Accessor<unknown>,
+  initialBudget: ContentRenderBudget | Accessor<ContentRenderBudget>,
+  totals: Accessor<ProgressiveRenderTotals>,
 ) {
-  const [expanded, setExpanded] = useState<{
+  const [expanded, setExpanded] = createSignal<{
     source: unknown;
     budget: ContentRenderBudget;
   } | null>(null);
-  const budget = expanded && Object.is(expanded.source, source) ? expanded.budget : initialBudget;
+
+  const resolvedInitial = () =>
+    typeof initialBudget === "function" ? initialBudget() : initialBudget;
+
+  const budget = createMemo(() => {
+    const current = expanded();
+    return current && Object.is(current.source, source()) ? current.budget : resolvedInitial();
+  });
 
   return {
-    budget,
-    renderMore: () =>
+    get budget() {
+      return budget();
+    },
+    renderMore: () => {
+      const currentTotals = totals();
       setExpanded({
-        source,
+        source: source(),
         budget: growContentRenderBudget(
-          budget,
-          totals.characters ?? Number.MAX_SAFE_INTEGER,
-          totals.lines ?? Number.MAX_SAFE_INTEGER,
+          budget(),
+          currentTotals.characters ?? Number.MAX_SAFE_INTEGER,
+          currentTotals.lines ?? Number.MAX_SAFE_INTEGER,
         ),
-      }),
+      });
+    },
   };
 }
 
-function previewMatchPosition(root: HTMLDivElement | null) {
+function previewMatchPosition(root: HTMLDivElement | undefined) {
   const mark = root?.querySelector("mark");
   if (!root || !mark) return;
   // The transcript owns its own search jump. Scroll only the bounded output pane.
@@ -129,82 +143,84 @@ function previewMatchPosition(root: HTMLDivElement | null) {
   }
 }
 
-export function ProgressiveText({
-  text,
-  initialBudget,
-  highlightQuery,
-  children,
-}: ProgressiveTextProps) {
-  useLocale();
-
-  const { budget, renderMore } = useProgressiveRenderBudget(text, initialBudget, {
-    characters: text.length,
-    lines: text.length + 1,
-  });
-  const match = useMemo(
-    () => buildHighlightPattern(highlightQuery)?.exec(text),
-    [text, highlightQuery],
+export function ProgressiveText(props: ProgressiveTextProps): JSX.Element {
+  const budgetState = useProgressiveRenderBudget(
+    () => props.text,
+    () => props.initialBudget,
+    () => ({
+      characters: props.text.length,
+      lines: props.text.length + 1,
+    }),
   );
-  const preview = useMemo(() => {
-    const prefix = buildTextRenderPreview(text, budget);
-    if (!match || !prefix.truncated || match.index + match[0].length <= prefix.renderedCharacters)
+
+  const match = createMemo(() => buildHighlightPattern(props.highlightQuery)?.exec(props.text));
+  const preview = createMemo(() => {
+    const currentBudget = budgetState.budget;
+    const text = props.text;
+    const m = match();
+    const prefix = buildTextRenderPreview(text, currentBudget);
+    if (!m || !prefix.truncated || m.index + m[0].length <= prefix.renderedCharacters) {
       return prefix;
-    const earliest = Math.max(0, match.index - Math.floor(budget.maxCharacters / 2));
-    let start = match.index;
+    }
+    const earliest = Math.max(0, m.index - Math.floor(currentBudget.maxCharacters / 2));
+    let start = m.index;
     let lines = 0;
     while (start > earliest) {
-      if (text.charAt(start - 1) === "\n" && ++lines >= Math.ceil(budget.maxLines / 2)) break;
+      if (text.charAt(start - 1) === "\n" && ++lines >= Math.ceil(currentBudget.maxLines / 2)) {
+        break;
+      }
       start--;
     }
     if (start > 0 && text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start++;
-    const excerpt = buildTextRenderPreview(text.slice(start), budget);
+    const excerpt = buildTextRenderPreview(text.slice(start), currentBudget);
     return {
       ...excerpt,
       text: (start > 0 ? "…" : "") + excerpt.text,
       truncated: start > 0 || excerpt.truncated,
     };
-  }, [budget, text, match]);
+  });
 
-  const previewRef = useRef<HTMLDivElement>(null);
-  const readingOffset = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    if (!match) return;
-    const previous = readingOffset.current;
-    readingOffset.current = null;
-    if (previous !== null) {
-      const position = previewMatchPosition(previewRef.current);
-      if (position) position.pane.scrollBy({ top: position.offset - previous });
-      return;
-    }
-    // Defer initial scroll-to-match out of React commit to avoid forced layout while scrolling.
-    const frame = requestAnimationFrame(() => {
-      const position = previewMatchPosition(previewRef.current);
-      if (!position) return;
-      const { pane, offset, height } = position;
-      if (offset < 0 || offset + height > pane.clientHeight) {
-        pane.scrollBy({ top: offset - pane.clientHeight / 2 });
+  let previewEl: HTMLDivElement | undefined;
+  let readingOffset: number | null = null;
+
+  createEffect(
+    () => [match(), budgetState.budget] as const,
+    ([m]) => {
+      if (!m) return;
+      const previous = readingOffset;
+      readingOffset = null;
+      if (previous !== null) {
+        const position = previewMatchPosition(previewEl);
+        if (position) position.pane.scrollBy({ top: position.offset - previous });
+        return;
       }
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [match, budget]);
+      const frame = requestAnimationFrame(() => {
+        const position = previewMatchPosition(previewEl);
+        if (!position) return;
+        const { pane, offset, height } = position;
+        if (offset < 0 || offset + height > pane.clientHeight) {
+          pane.scrollBy({ top: offset - pane.clientHeight / 2 });
+        }
+      });
+      return () => cancelAnimationFrame(frame);
+    },
+  );
 
   return (
-    <div ref={previewRef} className="contents">
-      {children(preview.text)}
-      {preview.truncated ? (
+    <div ref={(el) => (previewEl = el)} class="contents">
+      {props.children(preview().text)}
+      <Show when={preview().truncated}>
         <ContentRenderControls
-          copySource={text}
+          copySource={props.text}
           onRenderMore={() => {
-            readingOffset.current = match
-              ? (previewMatchPosition(previewRef.current)?.offset ?? null)
-              : null;
-            renderMore();
+            readingOffset = match() ? (previewMatchPosition(previewEl)?.offset ?? null) : null;
+            budgetState.renderMore();
           }}
-          rendered={preview.renderedCharacters}
-          total={text.length}
+          rendered={preview().renderedCharacters}
+          total={props.text.length}
           unit="characters"
         />
-      ) : null}
+      </Show>
     </div>
   );
 }

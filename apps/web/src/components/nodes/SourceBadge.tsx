@@ -1,27 +1,20 @@
+import type { JSX } from "@solidjs/web";
 import type { SourceNode } from "@codesesh/contract";
-import { useLocale } from "../../hooks/useLocale";
 import { t } from "../../i18n/translate";
 
-export function sourceName(sourceNodeId: string, nodes?: SourceNode[]) {
+export function sourceName(sourceNodeId: string, nodes?: SourceNode[]): string {
   return sourceNodeId === "local"
     ? t("Local source")
     : (nodes?.find((node) => node.id === sourceNodeId)?.name ?? sourceNodeId);
 }
 
-export function SourceBadge({
-  sourceNodeId,
-  nodes,
-}: {
-  sourceNodeId: string;
-  nodes?: SourceNode[];
-}) {
-  useLocale();
+export function SourceBadge(props: { sourceNodeId: string; nodes?: SourceNode[] }): JSX.Element {
   return (
     <span
-      className="break-all text-xs text-[var(--console-muted)]"
-      title={sourceNodeId === "local" ? undefined : sourceNodeId}
+      class="break-all text-xs text-[var(--console-muted)]"
+      title={props.sourceNodeId === "local" ? undefined : props.sourceNodeId}
     >
-      {t("Source: {0}", [sourceName(sourceNodeId, nodes)])}
+      {t("Source: {0}", [sourceName(props.sourceNodeId, props.nodes)])}
     </span>
   );
 }

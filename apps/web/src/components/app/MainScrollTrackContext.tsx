@@ -1,4 +1,5 @@
-import { createContext, useContext, useLayoutEffect, type ReactNode } from "react";
+import { createContext, createEffect, useContext, type Accessor } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { ScrollAreaProps } from "../ui/scroll-area";
 
 export interface MainScrollTrackConfig {
@@ -10,23 +11,27 @@ type RegisterMainScrollTrack = (config: MainScrollTrackConfig) => void;
 
 const MainScrollTrackContext = createContext<RegisterMainScrollTrack | null>(null);
 
-export function MainScrollTrackProvider({
-  onChange,
-  children,
-}: {
+export function MainScrollTrackProvider(props: {
   onChange: RegisterMainScrollTrack;
-  children: ReactNode;
-}) {
+  children: JSX.Element;
+}): JSX.Element {
   return (
-    <MainScrollTrackContext.Provider value={onChange}>{children}</MainScrollTrackContext.Provider>
+    <MainScrollTrackContext value={(config) => props.onChange(config)}>
+      {props.children}
+    </MainScrollTrackContext>
   );
 }
 
-export function useRegisterMainScrollTrack(config: MainScrollTrackConfig) {
+export function useRegisterMainScrollTrack(
+  config: MainScrollTrackConfig | Accessor<MainScrollTrackConfig>,
+): void {
   const register = useContext(MainScrollTrackContext);
-  useLayoutEffect(() => {
-    if (!register) return;
-    register(config);
-    return () => register({});
-  }, [register, config]);
+  createEffect(
+    () => (typeof config === "function" ? config() : config),
+    (nextConfig) => {
+      if (!register) return;
+      register(nextConfig);
+      return () => register({});
+    },
+  );
 }

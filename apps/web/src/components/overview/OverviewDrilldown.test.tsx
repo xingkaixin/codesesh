@@ -1,10 +1,13 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { createSignal, flush } from "solid-js";
+import { useLocation } from "@solidjs/router";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DashboardData } from "@codesesh/contract";
 import { SAMPLE_DASHBOARD_DATA } from "@codesesh/contract/test-fixtures";
 import { createAgentCatalog } from "../../lib/agents";
+import type { DashboardFilters } from "../../lib/api";
 import { createQueryWrapper } from "../../test/query-wrapper";
+import { MemoryRouter } from "../../test/router-helper";
 import { OverviewScreen } from "./OverviewScreen";
 
 const richDashboard: DashboardData = {
@@ -115,9 +118,9 @@ describe("OverviewScreen chart drill-down", () => {
     const onSelectModel = vi.fn();
     const { Wrapper } = createQueryWrapper();
 
-    render(
+    render(() => (
       <Wrapper>
-        <MemoryRouter initialEntries={["/?range=7d"]}>
+        <MemoryRouter initialPath="/?range=7d">
           <LocationSearch />
           <OverviewScreen
             window={{ from: 1, to: 2, days: 7 }}
@@ -139,11 +142,12 @@ describe("OverviewScreen chart drill-down", () => {
             onSelectModel={onSelectModel}
           />
         </MemoryRouter>
-      </Wrapper>,
-    );
+      </Wrapper>
+    ));
 
     const columns = await screen.findAllByTestId("overview-daily-column");
     fireEvent.click(columns[1]!);
+    flush();
     expect(screen.getByTestId("location-search").textContent).toBe(
       "?range=custom&from=2026-09-02&to=2026-09-02",
     );
@@ -152,12 +156,14 @@ describe("OverviewScreen chart drill-down", () => {
     const chartListbox = screen.getByRole("listbox", { name: "Daily tokens chart" });
     const dayOptions = within(chartListbox).getAllByRole("option");
     fireEvent.keyDown(dayOptions[0]!, { key: "Enter" });
+    flush();
     expect(screen.getByTestId("location-search").textContent).toBe(
       "?range=custom&from=2026-09-01&to=2026-09-01",
     );
 
     // Clicking an agent row filters the dashboard request by that agent; clicking again clears it.
     fireEvent.click(screen.getByRole("button", { name: "Filter by Codex" }));
+    flush();
     const activeCodexButton = await screen.findByRole("button", { name: "Filter by Codex" });
     await waitFor(() =>
       expect(requestedUrls.some((url) => url.includes("agent=codex"))).toBe(true),
@@ -179,6 +185,7 @@ describe("OverviewScreen chart drill-down", () => {
 
     // Toggling the active agent row clears the agent filter.
     fireEvent.click(activeCodexButton);
+    flush();
     const clearedCodexButton = await screen.findByRole("button", { name: "Filter by Codex" });
     expect(clearedCodexButton.getAttribute("aria-pressed")).toBe("false");
   });
@@ -207,19 +214,21 @@ describe("OverviewScreen chart drill-down", () => {
       },
     ]);
     const { Wrapper } = createQueryWrapper();
+    const [project, setProject] = createSignal<DashboardFilters["project"]>(undefined);
 
-    const { rerender } = render(
+    render(() => (
       <Wrapper>
-        <MemoryRouter initialEntries={["/?range=7d"]}>
+        <MemoryRouter initialPath="/?range=7d">
           <OverviewScreen
+            project={project()}
             window={{ from: 1, to: 2, days: 7 }}
             agentCatalog={agentCatalog}
             rangePreset="7d"
             onSelectTag={onSelectTag}
           />
         </MemoryRouter>
-      </Wrapper>,
-    );
+      </Wrapper>
+    ));
 
     const recentPanel = await screen.findByTestId("overview-recent-sessions");
     const recentRows = within(recentPanel).getAllByTestId("overview-recent-session-row");
@@ -238,19 +247,8 @@ describe("OverviewScreen chart drill-down", () => {
       sourceNodeId: undefined,
     });
 
-    rerender(
-      <Wrapper>
-        <MemoryRouter initialEntries={["/?range=7d"]}>
-          <OverviewScreen
-            project={{ kind: "git_remote", key: "github.com/example/project" }}
-            window={{ from: 1, to: 2, days: 7 }}
-            agentCatalog={agentCatalog}
-            rangePreset="7d"
-            onSelectTag={onSelectTag}
-          />
-        </MemoryRouter>
-      </Wrapper>,
-    );
+    setProject({ kind: "git_remote", key: "github.com/example/project" });
+    flush();
 
     await waitFor(() => {
       expect(screen.queryByTestId("overview-recent-sessions")).toBeNull();

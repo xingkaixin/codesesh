@@ -1,6 +1,7 @@
 import { SAMPLE_SESSION_HEAD } from "@codesesh/contract/test-fixtures";
 import type { SessionDetail } from "@codesesh/contract";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { flush } from "solid-js";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeferredInteractiveReceipt } from "./SessionDetailAux";
 
@@ -34,16 +35,16 @@ describe("DeferredInteractiveReceipt", () => {
         }) as MediaQueryList,
     );
 
-    render(<DeferredInteractiveReceipt session={session} />);
+    render(() => <DeferredInteractiveReceipt session={session} />);
 
     const trigger = screen.getByRole("button", { name: "Open session receipt" });
     fireEvent.click(trigger);
+    flush();
 
     expect(screen.getByRole("dialog", { name: "Session Receipt" })).toBeTruthy();
 
-    act(() => {
-      for (const listener of changeListeners) listener();
-    });
+    for (const listener of changeListeners) listener();
+    flush();
 
     expect(screen.getByRole("dialog", { name: "Session Receipt" })).toBeTruthy();
   });

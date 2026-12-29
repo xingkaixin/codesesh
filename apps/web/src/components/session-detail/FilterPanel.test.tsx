@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { createMemo, createSignal, flush } from "solid-js";
+import { cleanup, fireEvent, render, renderHook, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Message } from "@codesesh/contract";
 import { buildSessionDetailDisplayModel } from "./display-model";
@@ -34,9 +35,19 @@ const toc: SessionDetailToc = {
   totalUnitCount: 33,
 };
 
-function Harness({ sessionId = "s1" }: { sessionId?: string }) {
-  const { state, actions } = useSessionFilters(toc, sessionId);
-  return <SessionFilterPanel toc={toc} state={state} actions={actions} visibleUnitCount={20} />;
+function Harness(props: { sessionId?: string }) {
+  const filters = useSessionFilters(
+    () => toc,
+    () => props.sessionId ?? "s1",
+  );
+  return (
+    <SessionFilterPanel
+      toc={toc}
+      state={filters.state}
+      actions={filters.actions}
+      visibleUnitCount={20}
+    />
+  );
 }
 
 function checkbox(name: string) {
@@ -47,8 +58,9 @@ afterEach(cleanup);
 
 describe("SessionFilterPanel", () => {
   it("keeps only the write tools behind Writes only", () => {
-    render(<Harness />);
+    render(() => <Harness />);
     fireEvent.click(screen.getByRole("button", { name: "Writes only" }));
+    flush();
 
     expect(checkbox("Edit").getAttribute("aria-checked")).toBe("true");
     expect(checkbox("Write").getAttribute("aria-checked")).toBe("true");
@@ -57,11 +69,14 @@ describe("SessionFilterPanel", () => {
   });
 
   it("rebuilds the filter set when the session changes", () => {
-    const { rerender } = render(<Harness sessionId="s1" />);
+    const [sessionId, setSessionId] = createSignal("s1");
+    render(() => <Harness sessionId={sessionId()} />);
     fireEvent.click(checkbox("Grep"));
+    flush();
     expect(checkbox("Grep").getAttribute("aria-checked")).toBe("false");
 
-    rerender(<Harness sessionId="s2" />);
+    setSessionId("s2");
+    flush();
     expect(checkbox("Grep").getAttribute("aria-checked")).toBe("true");
   });
 
@@ -88,19 +103,24 @@ describe("SessionFilterPanel", () => {
       agentName: "claudecode",
     }).messages;
     const nextToc = buildSessionDetailToc(models);
-    const { result, rerender } = renderHook(
-      ({ messages }) => {
-        const display = buildSessionDetailDisplayModel({ messages, agentName: "claudecode" });
-        return useSessionFilters(buildSessionDetailToc(display.messages), "same-session");
-      },
-      { initialProps: { messages: initial } },
-    );
+    const [messages, setMessages] = createSignal<Message[]>(initial);
+    const { result } = renderHook(() => {
+      const currentToc = createMemo(() => {
+        const display = buildSessionDetailDisplayModel({
+          messages: messages(),
+          agentName: "claudecode",
+        });
+        return buildSessionDetailToc(display.messages);
+      });
+      return useSessionFilters(currentToc, () => "same-session");
+    });
 
-    rerender({ messages: next });
+    setMessages(next);
+    flush();
 
     const visible = filterSessionMessages(
       models,
-      deriveSelectedFilters(nextToc, result.current.state.excluded),
+      deriveSelectedFilters(nextToc, result.state.excluded),
     );
     expect(visible.messages.map(({ msg }) => msg.id)).toEqual(["question", "reply"]);
     expect(visible.visibleUnitCount).toBe(nextToc.totalUnitCount);
@@ -115,26 +135,24 @@ describe("SessionFilterPanel", () => {
       tools: TOOLS.filter(({ toolKey }) => toolKey === "read"),
       totalUnitCount: 2,
     };
-    const { result, rerender } = renderHook(
-      ({ currentToc }) => useSessionFilters(currentToc, "same-session"),
-      {
-        initialProps: { currentToc: initialToc },
-      },
-    );
-    act(() => {
-      result.current.actions.toggleContentKind("user");
-      result.current.actions.toggleTool("tool:read");
-    });
+    const [currentToc, setCurrentToc] = createSignal<SessionDetailToc>(initialToc);
+    const { result } = renderHook(() => useSessionFilters(currentToc, () => "same-session"));
+    result.actions.toggleContentKind("user");
+    result.actions.toggleTool("tool:read");
+    flush();
 
-    rerender({ currentToc: buildSessionDetailToc([]) });
-    rerender({ currentToc: toc });
+    setCurrentToc(buildSessionDetailToc([]));
+    flush();
+    setCurrentToc(toc);
+    flush();
 
-    const selected = deriveSelectedFilters(toc, result.current.state.excluded);
+    const selected = deriveSelectedFilters(toc, result.state.excluded);
     expect(selected.has("user")).toBe(false);
     expect(selected.has("tool:read")).toBe(false);
     expect(selected.has("agent_message")).toBe(true);
     expect(selected.has("tool:write")).toBe(true);
-    act(() => result.current.actions.resetAll());
-    expect(deriveSelectedFilters(toc, result.current.state.excluded)).toEqual(toc.filterIds);
+    result.actions.resetAll();
+    flush();
+    expect(deriveSelectedFilters(toc, result.state.excluded)).toEqual(toc.filterIds);
   });
 });

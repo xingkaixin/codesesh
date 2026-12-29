@@ -1,21 +1,16 @@
-import { useLocale } from "../../hooks/useLocale";
-import { t } from "../../i18n/translate";
 import {
+  Loading,
+  Match,
+  Show,
+  Switch,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
   lazy,
-  Suspense,
-  useCallback,
-  useId,
-  useMemo,
-  useState,
-  type ReactNode,
-  type RefObject,
-  type SetStateAction,
-} from "react";
-import { Link, useLocation } from "react-router-dom";
-import type { SessionDetailPhase } from "../../hooks/useSessionDetail";
-import type { SearchSelectionStore } from "../../hooks/useSessionSearch";
-import type { AgentCatalog } from "../../lib/agents";
-import type { DashboardFilters } from "../../lib/api";
+} from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { useLocation } from "@solidjs/router";
 import type {
   AgentInfo,
   AppConfig,
@@ -24,6 +19,12 @@ import type {
   SessionHead,
   SmartTag,
 } from "@codesesh/contract";
+import type { SessionDetailPhase } from "../../hooks/useSessionDetail";
+import type { SearchSelectionStore, SearchStateUpdater } from "../../hooks/useSessionSearch";
+import { t } from "../../i18n/translate";
+import type { AgentCatalog } from "../../lib/agents";
+import type { DashboardFilters } from "../../lib/api";
+import { Link } from "../../lib/router-link";
 import { getSessionReferenceKey, type IndexedSession } from "../../lib/session-indexes";
 import type { TimeWindowPreset } from "../../lib/time-window";
 import type { ViewState } from "../../lib/view-state";
@@ -44,53 +45,34 @@ const loadProjects = () => import("../Projects");
 const loadSessionDetail = () => import("../SessionDetail");
 const loadSearchResultsPanel = () => import("./SearchResultsPanel");
 
+const DetailLanding = lazy(loadDetailLanding, { export: "DetailLanding" });
+const OverviewScreen = lazy(loadOverviewScreen, { export: "OverviewScreen" });
+const ProjectsOverview = lazy(loadProjects, { export: "ProjectsOverview" });
+const ProjectDashboardView = lazy(loadProjects, { export: "ProjectDashboardView" });
+const SessionDetailView = lazy(loadSessionDetail, { export: "SessionDetailRoute" });
+const SearchResultsPanel = lazy(loadSearchResultsPanel, { export: "SearchResultsPanel" });
+
 export function preloadRouteChunk(pathname: string): void {
   if (pathname === "/" || pathname === "") {
-    void loadOverviewScreen();
+    void OverviewScreen.preload();
   } else if (pathname.startsWith("/projects")) {
-    void loadProjects();
+    void ProjectsOverview.preload();
+    void ProjectDashboardView.preload();
   } else {
     const segments = pathname.split("/").filter(Boolean);
     if (segments.length >= 2) {
-      void loadSessionDetail();
+      void SessionDetailView.preload();
     } else if (segments.length === 1) {
-      void loadDetailLanding();
+      void DetailLanding.preload();
     }
   }
 }
 
-const DetailLanding = lazy(() =>
-  loadDetailLanding().then((module) => ({ default: module.DetailLanding })),
-);
-const OverviewScreen = lazy(() =>
-  loadOverviewScreen().then((module) => ({ default: module.OverviewScreen })),
-);
-const ProjectsOverview = lazy(() =>
-  loadProjects().then((module) => ({ default: module.ProjectsOverview })),
-);
-const ProjectDashboardView = lazy(() =>
-  loadProjects().then((module) => ({ default: module.ProjectDashboardView })),
-);
-const SessionDetailView = lazy(() =>
-  loadSessionDetail().then((module) => ({ default: module.SessionDetailRoute })),
-);
-const SearchResultsPanel = lazy(() =>
-  loadSearchResultsPanel().then((module) => ({ default: module.SearchResultsPanel })),
-);
-
-function LazySurface({
-  fallback = <OverviewSkeleton />,
-  children,
-}: {
-  fallback?: ReactNode;
-  children: ReactNode;
-}) {
-  useLocale();
-
+function LazySurface(props: { fallback?: JSX.Element; children: JSX.Element }): JSX.Element {
   const location = useLocation();
   return (
-    <ErrorBoundary key={location.pathname}>
-      <Suspense fallback={fallback}>{children}</Suspense>
+    <ErrorBoundary resetKey={location.pathname}>
+      <Loading fallback={props.fallback ?? <OverviewSkeleton />}>{props.children}</Loading>
     </ErrorBoundary>
   );
 }
@@ -127,7 +109,7 @@ interface SearchContentModel {
   projectOptions: SearchProjectOption[];
   projectDisplayNames?: ReadonlyMap<string, string>;
   filters: SearchFilterState;
-  onChangeFilters: (next: SetStateAction<SearchFilterState>, draftQuery?: string) => void;
+  onChangeFilters: (next: SearchStateUpdater<SearchFilterState>, draftQuery?: string) => void;
   onClose: () => void;
   onRetry: () => void;
   selectedIndex: number;
@@ -135,7 +117,7 @@ interface SearchContentModel {
   onSelectIndex?: (index: number) => void;
   scrollResultIntoView?: (result: SearchResult | undefined) => void;
   registerResultRef: (key: string, node: HTMLAnchorElement | null) => void;
-  controls: RefObject<SearchControlsHandle | null>;
+  controls: { current: SearchControlsHandle | null };
   onSubmit: (query: string) => void;
   singleKeyShortcutsEnabled?: boolean;
 }
@@ -211,335 +193,325 @@ function landingAgentItems(agents: AgentInfo[]): LandingAgentItem[] {
   }));
 }
 
-function SearchRouteContent({
-  search,
-  controlsRef,
-}: {
+function SearchRouteContent(props: {
   search: SearchContentModel;
-  controlsRef: RefObject<SearchControlsHandle | null>;
-}) {
-  useLocale();
-
-  const filtersId = useId();
-  const activeFilters = Object.values(search.filters).filter(Boolean).length;
-  const [filtersOpen, setFiltersOpen] = useState(activeFilters > 0);
-  const [hadActiveFilters, setHadActiveFilters] = useState(activeFilters > 0);
-  if (activeFilters > 0 && !hadActiveFilters) {
-    setHadActiveFilters(true);
-    setFiltersOpen(true);
-  } else if (activeFilters === 0 && hadActiveFilters) {
-    setHadActiveFilters(false);
-  }
-  const onChangeFilters = search.onChangeFilters;
-  const handleChangeFilters = useCallback(
-    (next: SetStateAction<SearchFilterState>) => {
-      const draftQuery = controlsRef.current?.getValue();
-      onChangeFilters(next, draftQuery);
-    },
-    [controlsRef, onChangeFilters],
+  controlsRef: { current: SearchControlsHandle | null };
+}): JSX.Element {
+  const filtersId = createUniqueId();
+  const activeFilters = createMemo(
+    () => Object.values(props.search.filters).filter(Boolean).length,
   );
-  const resultCount = search.state.status === "loaded" ? search.state.results.length : 0;
+  const hasActiveFilters = createMemo(() => activeFilters() > 0);
+  const [filtersOpen, setFiltersOpen] = createSignal<boolean | null>(null);
+
+  createEffect(
+    () => hasActiveFilters(),
+    (hasActive, prev) => {
+      if (hasActive) {
+        if (!prev) setFiltersOpen(true);
+      } else if (prev === true) {
+        // Keep the filter bar open after clearing filters unless the user explicitly collapsed it.
+        setFiltersOpen((current) => current ?? true);
+      }
+    },
+  );
+
+  const isFiltersOpen = () => filtersOpen() ?? hasActiveFilters();
+  const handleChangeFilters = (next: SearchStateUpdater<SearchFilterState>) => {
+    const draftQuery = props.controlsRef.current?.getValue();
+    props.search.onChangeFilters(next, draftQuery);
+  };
+  const resultCount = () =>
+    props.search.state.status === "loaded" ? props.search.state.results.length : 0;
+
   return (
     <RenderProfiler
       id="SearchResultsPanel"
-      detail={{ results: resultCount, loading: search.state.status === "loading" }}
+      detail={{ results: resultCount(), loading: props.search.state.status === "loading" }}
     >
-      <div className="mb-2 flex flex-wrap items-center gap-2">
+      <div class="mb-2 flex flex-wrap items-center gap-2">
         <SearchControls
-          ref={controlsRef}
-          onSubmit={search.onSubmit}
-          initialQuery={search.query}
+          handleRef={props.controlsRef}
+          onSubmit={(query) => props.search.onSubmit(query)}
+          initialQuery={props.search.query}
           autoFocus
         />
         <button
           type="button"
-          aria-expanded={filtersOpen}
-          aria-controls={filtersOpen ? filtersId : undefined}
-          onClick={() => setFiltersOpen((open) => !open)}
-          className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--console-border-strong)] bg-[var(--console-surface)] px-3 text-xs font-medium text-[var(--console-text)] shadow-[var(--shadow-raised)] motion-hover hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+          aria-expanded={isFiltersOpen() ? "true" : "false"}
+          aria-controls={isFiltersOpen() ? filtersId : undefined}
+          onClick={() => setFiltersOpen(!isFiltersOpen())}
+          class="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--console-border-strong)] bg-[var(--console-surface)] px-3 text-xs font-medium text-[var(--console-text)] shadow-[var(--shadow-raised)] motion-hover hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
         >
-          <Funnel aria-hidden="true" className="size-3.5 text-[var(--console-muted)]" />
+          <Funnel aria-hidden="true" class="size-3.5 text-[var(--console-muted)]" />
           {t("Filters")}
           <span
-            aria-hidden={activeFilters === 0 || undefined}
-            className={
-              activeFilters > 0
+            aria-hidden={activeFilters() === 0 ? "true" : undefined}
+            class={
+              activeFilters() > 0
                 ? "console-mono inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--brand-soft)] px-1 text-[10px] text-[var(--brand)]"
                 : "console-mono pointer-events-none invisible inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] select-none"
             }
           >
-            {activeFilters > 0 ? activeFilters : 0}
+            {activeFilters() > 0 ? activeFilters() : 0}
           </span>
         </button>
       </div>
       <LazySurface>
         <SearchResultsPanel
-          query={search.query}
-          state={search.state}
-          filtersOpen={filtersOpen}
+          query={props.search.query}
+          state={props.search.state}
+          filtersOpen={isFiltersOpen()}
           filtersId={filtersId}
-          agentNameMap={search.agentNameMap}
-          agents={search.agents}
-          projects={search.projectOptions}
-          projectDisplayNames={search.projectDisplayNames}
-          filters={search.filters}
+          agentNameMap={props.search.agentNameMap}
+          agents={props.search.agents}
+          projects={props.search.projectOptions}
+          projectDisplayNames={props.search.projectDisplayNames}
+          filters={props.search.filters}
           onChangeFilters={handleChangeFilters}
-          onRetry={search.onRetry}
-          selectedIndex={search.selectedIndex}
-          selectionStore={search.selectionStore}
-          onSelectIndex={search.onSelectIndex}
-          scrollResultIntoView={search.scrollResultIntoView}
-          registerResultRef={search.registerResultRef}
-          singleKeyShortcutsEnabled={search.singleKeyShortcutsEnabled}
+          onRetry={props.search.onRetry}
+          selectedIndex={props.search.selectedIndex}
+          selectionStore={props.search.selectionStore}
+          onSelectIndex={props.search.onSelectIndex}
+          scrollResultIntoView={props.search.scrollResultIntoView}
+          registerResultRef={props.search.registerResultRef}
+          singleKeyShortcutsEnabled={props.search.singleKeyShortcutsEnabled}
         />
       </LazySurface>
     </RenderProfiler>
   );
 }
 
-function LoadError({ load }: { load: LoadModel }) {
-  useLocale();
-
+function LoadError(props: { load: LoadModel }): JSX.Element {
   return (
     <EmptyState
       role="alert"
       tone="error"
-      icon={<XCircle className="size-4" />}
-      title={load.error}
-      className="mx-auto max-w-4xl"
+      icon={<XCircle class="size-4" />}
+      title={props.load.error}
+      class="mx-auto max-w-4xl"
     >
-      <button type="button" onClick={load.retry} className={`${BUTTON_PRIMARY_CLASS} mt-1.5`}>
-        <RefreshCw aria-hidden="true" className="size-3.5" />
+      <button
+        type="button"
+        onClick={() => props.load.retry()}
+        class={`${BUTTON_PRIMARY_CLASS} mt-1.5`}
+      >
+        <RefreshCw aria-hidden="true" class="size-3.5" />
         {t("Retry")}
       </button>
     </EmptyState>
   );
 }
 
-function RootRouteContent({
-  route,
-  onSelectModel,
-  onSelectTag,
-}: {
+function RootRouteContent(props: {
   route: RootRouteModel;
   onSelectModel: (model: string, scope: DashboardFilters) => void;
   onSelectTag: (tag: SmartTag, scope: DashboardFilters) => void;
-}) {
-  useLocale();
-
+}): JSX.Element {
   return (
-    <RenderProfiler id="OverviewScreen" detail={{ projects: route.projectCount }}>
+    <RenderProfiler id="OverviewScreen" detail={{ projects: props.route.projectCount }}>
       <LazySurface>
         <OverviewScreen
-          window={route.overview.window}
-          agentCatalog={route.agentCatalog}
-          rangePreset={route.overview.rangePreset}
-          unmatchedModelCount={route.overview.unmatchedModelCount}
-          onOpenPricing={route.overview.onOpenPricing}
-          onSelectModel={onSelectModel}
-          onSelectTag={onSelectTag}
+          window={props.route.overview.window}
+          agentCatalog={props.route.agentCatalog}
+          rangePreset={props.route.overview.rangePreset}
+          unmatchedModelCount={props.route.overview.unmatchedModelCount}
+          onOpenPricing={props.route.overview.onOpenPricing}
+          onSelectModel={props.onSelectModel}
+          onSelectTag={props.onSelectTag}
         />
       </LazySurface>
     </RenderProfiler>
   );
 }
 
-function ProjectsRouteContent({ route }: { route: ProjectsRouteModel }) {
-  useLocale();
-
+function ProjectsRouteContent(props: { route: ProjectsRouteModel }): JSX.Element {
   return (
     <LazySurface>
       <ProjectsOverview
-        window={route.window}
-        agentCatalog={route.agentCatalog}
-        loading={route.projectsLoad.loading}
-        error={route.projectsLoad.error}
-        onRetry={route.projectsLoad.retry}
+        window={props.route.window}
+        agentCatalog={props.route.agentCatalog}
+        loading={props.route.projectsLoad.loading}
+        error={props.route.projectsLoad.error}
+        onRetry={props.route.projectsLoad.retry}
       />
     </LazySurface>
   );
 }
 
-function ProjectRouteContent({
-  route,
-  onSelectModel,
-}: {
+function ProjectRouteContent(props: {
   route: ProjectRouteModel;
   onSelectModel: (model: string, scope: DashboardFilters) => void;
-}) {
-  useLocale();
-
+}): JSX.Element {
   return (
     <LazySurface>
       <ProjectDashboardView
-        project={route.project}
-        loading={route.projectLoad.loading}
-        error={route.projectLoad.error}
-        onRetry={route.projectLoad.retry}
-        agentCatalog={route.agentCatalog}
-        projectKey={route.activeProjectKey}
-        sessions={route.sessions}
-        activeAgent={route.agentFilter.selectedAgent}
-        onChangeAgent={route.agentFilter.onChangeAgent}
-        onSelectModel={onSelectModel}
-        timeWindow={route.overview.window}
-        rangePreset={route.overview.rangePreset}
+        project={props.route.project}
+        loading={props.route.projectLoad.loading}
+        error={props.route.projectLoad.error}
+        onRetry={props.route.projectLoad.retry}
+        agentCatalog={props.route.agentCatalog}
+        projectKey={props.route.activeProjectKey}
+        sessions={props.route.sessions}
+        activeAgent={props.route.agentFilter.selectedAgent}
+        onChangeAgent={props.route.agentFilter.onChangeAgent}
+        onSelectModel={props.onSelectModel}
+        timeWindow={props.route.overview.window}
+        rangePreset={props.route.overview.rangePreset}
       />
     </LazySurface>
   );
 }
 
-function AgentRouteContent({ route }: { route: AgentRouteModel }) {
-  useLocale();
+function AgentRouteContent(props: { route: AgentRouteModel }): JSX.Element {
+  const agentItems = createMemo(() => landingAgentItems(props.route.agents));
+  const toggleBookmark = (session: IndexedSession) =>
+    props.route.bookmarks.toggleSessionBookmark(session, session.reference.agentName);
 
-  const agentItems = useMemo(() => landingAgentItems(route.agents), [route.agents]);
-  const toggleSessionBookmark = route.bookmarks.toggleSessionBookmark;
-  const toggleBookmark = useCallback(
-    (session: IndexedSession) => toggleSessionBookmark(session, session.reference.agentName),
-    [toggleSessionBookmark],
-  );
   return (
     <LazySurface>
       <DetailLanding
         type="agent"
-        agentCatalog={route.agentCatalog}
-        sessions={route.sessions}
-        agentItems={agentItems}
-        activeAgentKey={route.activeAgentKey}
-        isBookmarked={route.bookmarks.isBookmarked}
+        agentCatalog={props.route.agentCatalog}
+        sessions={props.route.sessions}
+        agentItems={agentItems()}
+        activeAgentKey={props.route.activeAgentKey}
+        isBookmarked={props.route.bookmarks.isBookmarked}
         onToggleBookmark={toggleBookmark}
       />
     </LazySurface>
   );
 }
 
-function SessionRouteContent({ route }: { route: SessionRouteModel }) {
-  useLocale();
-
-  const agentItems = useMemo(() => landingAgentItems(route.agents), [route.agents]);
-  const { phase } = route.detail;
-  const currentSession = phase.kind === "ready" ? phase.session : null;
-  const currentSessionAgentName = currentSession?.reference.agentName;
-  const currentSessionId = currentSession?.reference.sessionId;
-  const currentSessionSourceNodeId = currentSession?.reference.sourceNodeId;
-  const childSessions = useMemo(() => {
-    if (!currentSessionAgentName || !currentSessionId) return [];
+function SessionRouteContent(props: { route: SessionRouteModel }): JSX.Element {
+  const agentItems = createMemo(() => landingAgentItems(props.route.agents));
+  const readyPhase = createMemo(() => {
+    const phase = props.route.detail.phase;
+    return phase.kind === "ready" ? phase : null;
+  });
+  const loadFailedPhase = createMemo(() => {
+    const phase = props.route.detail.phase;
+    return phase.kind === "load-failed" ? phase : null;
+  });
+  const readySession = createMemo(() => readyPhase()?.session ?? null);
+  const readySessionKey = createMemo(() => {
+    const session = readySession();
+    return session ? getSessionReferenceKey(session.reference) : null;
+  });
+  const childSessions = createMemo(() => {
+    const session = readySession();
+    if (!session) return [];
     return (
-      route.childSessionsByParentRouteKey.get(
+      props.route.childSessionsByParentRouteKey.get(
         getSessionReferenceKey({
-          agentName: currentSessionAgentName,
-          sessionId: currentSessionId,
-          sourceNodeId: currentSessionSourceNodeId,
+          agentName: session.reference.agentName,
+          sessionId: session.reference.sessionId,
+          sourceNodeId: session.reference.sourceNodeId,
         }),
       ) ?? []
     );
-  }, [
-    route.childSessionsByParentRouteKey,
-    currentSessionAgentName,
-    currentSessionId,
-    currentSessionSourceNodeId,
-  ]);
-  const toggleSessionBookmark = route.bookmarks.toggleSessionBookmark;
-  const toggleBookmark = useCallback(
-    (session: IndexedSession) => toggleSessionBookmark(session, session.reference.agentName),
-    [toggleSessionBookmark],
-  );
+  });
+  const toggleBookmark = (session: IndexedSession) =>
+    props.route.bookmarks.toggleSessionBookmark(session, session.reference.agentName);
 
-  if (phase.kind === "loading") return <SessionDetailSkeleton />;
-  if (phase.kind === "missing") {
-    return (
-      <LazySurface>
-        <DetailLanding
-          type="missing-session"
-          agentCatalog={route.agentCatalog}
-          sessions={route.sessions}
-          agentItems={agentItems}
-          activeAgentKey={route.activeAgentKey}
-          attemptedSessionId={route.activeSessionId}
-          isBookmarked={route.bookmarks.isBookmarked}
-          onToggleBookmark={toggleBookmark}
-        />
-      </LazySurface>
-    );
-  }
-  if (phase.kind === "load-failed") {
-    return (
-      <LazySurface>
-        <DetailLanding
-          type="load-failed"
-          agentCatalog={route.agentCatalog}
-          sessions={route.sessions}
-          agentItems={agentItems}
-          loadFailureMessage={phase.message}
-          isBookmarked={route.bookmarks.isBookmarked}
-          onToggleBookmark={toggleBookmark}
-          onRetry={route.detail.retry}
-        />
-      </LazySurface>
-    );
-  }
   return (
-    <RenderProfiler
-      id="SessionDetail"
-      detail={{
-        messages: phase.session.messages.length,
-        session: phase.session.reference.sessionId,
-      }}
-    >
-      <LazySurface fallback={<SessionDetailSkeleton />}>
-        <SessionDetailView
-          key={getSessionReferenceKey(phase.session.reference)}
-          session={phase.session}
-          messagePaging={phase.messagePaging}
-          agentCatalog={route.agentCatalog}
-          highlightQuery={route.detailHighlightQuery}
-          onClearHighlight={route.onClearDetailHighlight}
-          childSessions={childSessions}
-          singleKeyShortcutsEnabled={route.singleKeyShortcutsEnabled}
-        />
-      </LazySurface>
-    </RenderProfiler>
+    <Switch>
+      <Match when={props.route.detail.phase.kind === "loading"}>
+        <SessionDetailSkeleton />
+      </Match>
+      <Match when={props.route.detail.phase.kind === "missing"}>
+        <LazySurface>
+          <DetailLanding
+            type="missing-session"
+            agentCatalog={props.route.agentCatalog}
+            sessions={props.route.sessions}
+            agentItems={agentItems()}
+            activeAgentKey={props.route.activeAgentKey}
+            attemptedSessionId={props.route.activeSessionId}
+            isBookmarked={props.route.bookmarks.isBookmarked}
+            onToggleBookmark={toggleBookmark}
+          />
+        </LazySurface>
+      </Match>
+      <Match when={loadFailedPhase()}>
+        {(failed) => (
+          <LazySurface>
+            <DetailLanding
+              type="load-failed"
+              agentCatalog={props.route.agentCatalog}
+              sessions={props.route.sessions}
+              agentItems={agentItems()}
+              loadFailureMessage={failed().message}
+              isBookmarked={props.route.bookmarks.isBookmarked}
+              onToggleBookmark={toggleBookmark}
+              onRetry={props.route.detail.retry}
+            />
+          </LazySurface>
+        )}
+      </Match>
+      <Match when={readyPhase()}>
+        {(ready) => (
+          <Show when={readySessionKey()} keyed>
+            <RenderProfiler
+              id="SessionDetail"
+              detail={{
+                messages: readySession()!.messages.length,
+                session: readySession()!.reference.sessionId,
+              }}
+            >
+              <LazySurface fallback={<SessionDetailSkeleton />}>
+                <SessionDetailView
+                  session={readySession()!}
+                  messagePaging={ready().messagePaging}
+                  agentCatalog={props.route.agentCatalog}
+                  highlightQuery={props.route.detailHighlightQuery}
+                  onClearHighlight={props.route.onClearDetailHighlight}
+                  childSessions={childSessions()}
+                  singleKeyShortcutsEnabled={props.route.singleKeyShortcutsEnabled}
+                />
+              </LazySurface>
+            </RenderProfiler>
+          </Show>
+        )}
+      </Match>
+    </Switch>
   );
 }
 
-function MissingAgentRouteContent({ route }: { route: MissingAgentRouteModel }) {
-  useLocale();
-
-  const agentItems = useMemo(() => landingAgentItems(route.agents), [route.agents]);
+function MissingAgentRouteContent(props: { route: MissingAgentRouteModel }): JSX.Element {
+  const agentItems = createMemo(() => landingAgentItems(props.route.agents));
   return (
     <LazySurface>
       <DetailLanding
         type="missing-agent"
-        agentCatalog={route.agentCatalog}
-        sessions={route.sessions}
-        agentItems={agentItems}
-        attemptedAgentKey={route.attemptedKey}
-        isBookmarked={route.bookmarks.isBookmarked}
+        agentCatalog={props.route.agentCatalog}
+        sessions={props.route.sessions}
+        agentItems={agentItems()}
+        attemptedAgentKey={props.route.attemptedKey}
+        isBookmarked={props.route.bookmarks.isBookmarked}
         onToggleBookmark={(session) =>
-          route.bookmarks.toggleSessionBookmark(session, session.reference.agentName)
+          props.route.bookmarks.toggleSessionBookmark(session, session.reference.agentName)
         }
       />
     </LazySurface>
   );
 }
 
-function InvalidRouteContent() {
-  useLocale();
-
+function InvalidRouteContent(): JSX.Element {
   return (
     <div
       role="alert"
-      className="rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] p-6"
+      class="rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] p-6"
     >
-      <h3 className="console-mono mb-2 text-sm font-semibold text-[var(--console-text)]">
+      <h3 class="console-mono mb-2 text-sm font-semibold text-[var(--console-text)]">
         {t("Page not found")}
       </h3>
-      <p className="console-mono mb-3 text-xs text-[var(--console-text-secondary)]">
+      <p class="console-mono mb-3 text-xs text-[var(--console-text-secondary)]">
         {t("This address does not match any dashboard, agent, or session route.")}
       </p>
       <Link
         to="/"
-        className="console-mono text-xs text-[var(--console-accent)] underline underline-offset-2"
+        class="console-mono text-xs text-[var(--console-accent)] underline underline-offset-2"
       >
         {t("Back to dashboard")}
       </Link>
@@ -547,75 +519,88 @@ function InvalidRouteContent() {
   );
 }
 
-function RouteContent({
-  route,
-  onSelectModel,
-  onSelectTag,
-}: {
+function RouteContent(props: {
   route: AppRouteModel;
   onSelectModel: (model: string, scope: DashboardFilters) => void;
   onSelectTag: (tag: SmartTag, scope: DashboardFilters) => void;
-}) {
-  useLocale();
-
-  switch (route.mode) {
-    case "root":
-      return (
-        <RootRouteContent route={route} onSelectModel={onSelectModel} onSelectTag={onSelectTag} />
-      );
-    case "projects":
-      return <ProjectsRouteContent route={route} />;
-    case "project":
-      return <ProjectRouteContent route={route} onSelectModel={onSelectModel} />;
-    case "agent":
-      return <AgentRouteContent route={route} />;
-    case "session":
-      return <SessionRouteContent route={route} />;
-    case "missingAgent":
-      return <MissingAgentRouteContent route={route} />;
-    case "invalidRoute":
-      return <InvalidRouteContent />;
-  }
+}): JSX.Element {
+  return (
+    <Switch>
+      <Match when={props.route.mode === "root" ? props.route : false}>
+        {(route) => (
+          <RootRouteContent
+            route={route()}
+            onSelectModel={props.onSelectModel}
+            onSelectTag={props.onSelectTag}
+          />
+        )}
+      </Match>
+      <Match when={props.route.mode === "projects" ? props.route : false}>
+        {(route) => <ProjectsRouteContent route={route()} />}
+      </Match>
+      <Match when={props.route.mode === "project" ? props.route : false}>
+        {(route) => <ProjectRouteContent route={route()} onSelectModel={props.onSelectModel} />}
+      </Match>
+      <Match when={props.route.mode === "agent" ? props.route : false}>
+        {(route) => <AgentRouteContent route={route()} />}
+      </Match>
+      <Match when={props.route.mode === "session" ? props.route : false}>
+        {(route) => <SessionRouteContent route={route()} />}
+      </Match>
+      <Match when={props.route.mode === "missingAgent" ? props.route : false}>
+        {(route) => <MissingAgentRouteContent route={route()} />}
+      </Match>
+      <Match when={props.route.mode === "invalidRoute"}>
+        <InvalidRouteContent />
+      </Match>
+    </Switch>
+  );
 }
 
-export function AppRouteContent({ load, search, route }: AppRouteContentProps) {
-  useLocale();
+export function AppRouteContent(props: AppRouteContentProps): JSX.Element {
+  const handleSelectModel = (model: string, scope: DashboardFilters) => {
+    props.search.onChangeFilters(
+      {
+        ...(scope.project ? { project: scope.project } : {}),
+        ...(scope.agent ? { agent: scope.agent } : {}),
+        ...(scope.sourceNodeId ? { sourceNodeId: scope.sourceNodeId } : {}),
+      },
+      `model:"${model}"`,
+    );
+  };
 
-  const { onChangeFilters } = search;
-  const handleSelectModel = useCallback(
-    (model: string, scope: DashboardFilters) => {
-      onChangeFilters(
-        {
-          ...(scope.project ? { project: scope.project } : {}),
-          ...(scope.agent ? { agent: scope.agent } : {}),
-          ...(scope.sourceNodeId ? { sourceNodeId: scope.sourceNodeId } : {}),
-        },
-        `model:"${model}"`,
-      );
-    },
-    [onChangeFilters],
-  );
+  const handleSelectTag = (tag: SmartTag, scope: DashboardFilters) => {
+    props.search.onChangeFilters(
+      {
+        ...(scope.agent ? { agent: scope.agent } : {}),
+        ...(scope.sourceNodeId ? { sourceNodeId: scope.sourceNodeId } : {}),
+        tag,
+      },
+      "",
+    );
+  };
 
-  const handleSelectTag = useCallback(
-    (tag: SmartTag, scope: DashboardFilters) => {
-      onChangeFilters(
-        {
-          ...(scope.agent ? { agent: scope.agent } : {}),
-          ...(scope.sourceNodeId ? { sourceNodeId: scope.sourceNodeId } : {}),
-          tag,
-        },
-        "",
-      );
-    },
-    [onChangeFilters],
-  );
-
-  if (load.loading) {
-    return route.mode === "session" ? <SessionDetailSkeleton /> : <OverviewSkeleton />;
-  }
-  if (search.active) return <SearchRouteContent search={search} controlsRef={search.controls} />;
-  if (load.error) return <LoadError load={load} />;
   return (
-    <RouteContent route={route} onSelectModel={handleSelectModel} onSelectTag={handleSelectTag} />
+    <Switch
+      fallback={
+        <RouteContent
+          route={props.route}
+          onSelectModel={handleSelectModel}
+          onSelectTag={handleSelectTag}
+        />
+      }
+    >
+      <Match when={props.load.loading}>
+        <Show when={props.route.mode === "session"} fallback={<OverviewSkeleton />}>
+          <SessionDetailSkeleton />
+        </Show>
+      </Match>
+      <Match when={props.search.active}>
+        <SearchRouteContent search={props.search} controlsRef={props.search.controls} />
+      </Match>
+      <Match when={props.load.error}>
+        <LoadError load={props.load} />
+      </Match>
+    </Switch>
   );
 }

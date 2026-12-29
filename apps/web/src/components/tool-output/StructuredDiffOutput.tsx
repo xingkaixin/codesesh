@@ -1,5 +1,5 @@
-import { useLocale } from "../../hooks/useLocale";
-import { useMemo } from "react";
+import { For, Show, createMemo } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { diffToneClass } from "./diff-tone";
 import type { DiffBlock } from "./types";
 import { ContentRenderControls, useProgressiveRenderBudget } from "../ProgressiveContent";
@@ -92,33 +92,24 @@ function serializeStructuredDiff(blocks: DiffBlock[]) {
   return lines.join("\n");
 }
 
-export function StructuredDiffOutput({ blocks, highlightQuery }: StructuredDiffOutputProps) {
-  const locale = useLocale();
-
-  const totalLines = useMemo(
-    () => getStructuredDiffLineCount(blocks),
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Display formatters read the active locale.
-    [locale, blocks],
-  );
-  const { budget, renderMore } = useProgressiveRenderBudget(
-    blocks,
+export function StructuredDiffOutput(props: StructuredDiffOutputProps): JSX.Element {
+  const totalLines = createMemo(() => getStructuredDiffLineCount(props.blocks));
+  const budgetState = useProgressiveRenderBudget(
+    () => props.blocks,
     INITIAL_CONTENT_RENDER_BUDGETS.diff,
-    { lines: totalLines },
+    () => ({ lines: totalLines() }),
   );
-  const preview = useMemo(() => buildStructuredDiffPreview(blocks, budget), [blocks, budget]);
+  const preview = createMemo(() => buildStructuredDiffPreview(props.blocks, budgetState.budget));
 
   return (
     <>
-      <div className="space-y-3">
-        {preview.blocks.map((block, blockIndex) => {
-          return (
-            <div
-              key={`${block.label.slice(0, 80)}:${blockIndex}`}
-              className="overflow-hidden rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-sunken)]"
-            >
-              <div className="border-b border-[var(--console-border)] bg-[var(--console-surface-muted)] px-3 py-1.5">
-                <span className="console-mono text-[11px] font-semibold text-[var(--console-muted)]">
-                  {renderHighlightedText(block.label, highlightQuery)}
+      <div class="space-y-3">
+        <For each={preview().blocks}>
+          {(block) => (
+            <div class="overflow-hidden rounded-sm border border-[var(--console-border)] bg-[var(--console-surface-sunken)]">
+              <div class="border-b border-[var(--console-border)] bg-[var(--console-surface-muted)] px-3 py-1.5">
+                <span class="console-mono text-[11px] font-semibold text-[var(--console-muted)]">
+                  {renderHighlightedText(block.label, props.highlightQuery)}
                 </span>
               </div>
               <ScrollArea
@@ -127,31 +118,28 @@ export function StructuredDiffOutput({ blocks, highlightQuery }: StructuredDiffO
                 horizontal
                 viewportClassName="console-mono max-h-[280px] overflow-auto whitespace-pre p-3 text-xs leading-relaxed"
               >
-                {block.lines.map((line, lineIndex) => {
-                  return (
-                    <span
-                      key={`${line.type}:${lineIndex}`}
-                      className={`block rounded-[2px] px-1 ${diffToneClass(line.type)}`}
-                    >
+                <For each={block.lines}>
+                  {(line) => (
+                    <span class={`block rounded-[2px] px-1 ${diffToneClass(line.type)}`}>
                       {line.type === "add" ? "+" : line.type === "remove" ? "-" : " "}
-                      {line.text ? renderHighlightedText(line.text, highlightQuery) : " "}
+                      {line.text ? renderHighlightedText(line.text, props.highlightQuery) : " "}
                     </span>
-                  );
-                })}
+                  )}
+                </For>
               </ScrollArea>
             </div>
-          );
-        })}
+          )}
+        </For>
       </div>
-      {preview.truncated ? (
+      <Show when={preview().truncated}>
         <ContentRenderControls
-          copySource={() => serializeStructuredDiff(blocks)}
-          onRenderMore={renderMore}
-          rendered={preview.renderedLines}
-          total={totalLines}
+          copySource={() => serializeStructuredDiff(props.blocks)}
+          onRenderMore={budgetState.renderMore}
+          rendered={preview().renderedLines}
+          total={totalLines()}
           unit="lines"
         />
-      ) : null}
+      </Show>
     </>
   );
 }

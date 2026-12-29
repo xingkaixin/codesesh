@@ -1,14 +1,7 @@
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { Menu } from "./ui/popup-menu";
 import { buildSessionTree, type SessionHead, type SessionTreeNode } from "@codesesh/contract";
-import {
-  memo,
-  useCallback,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from "react";
 import { useLocale } from "../hooks/useLocale";
 import { t } from "../i18n/translate";
 import {
@@ -391,93 +384,115 @@ function measureSessionTreeWork<T>(id: string, compute: () => T): T {
 const TREE_ROW_STRIDE = 30;
 const TREE_OVERSCAN = 4;
 const TREE_MAX_HEIGHT = 560;
+const EMPTY_ANCESTORS: readonly string[] = [];
 
-export const SessionTreeSidebar = memo(function SessionTreeSidebar({
-  sessions,
-  activeSessionReference,
-  selection,
-  onSelectSession,
-  bookmarkedSessionReferences,
-  onCopySessionAsMarkdown,
-  onToggleBookmark,
-  onRenameSession,
-  groupByProject = true,
-  projectDisplayNames,
-  sourceLabel,
-}: SessionTreeSidebarProps) {
+export function SessionTreeSidebar(props: SessionTreeSidebarProps): JSX.Element {
   const locale = useLocale();
 
-  const modelData = useMemo(
-    () =>
-      measureSessionTreeWork("SessionTreeSidebar:buildTreeModel", () =>
-        buildSessionTreeModel(sessions, { groupByProject, projectDisplayNames, sourceLabel }),
-      ),
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Display formatters read the active locale.
-    [locale, sessions, groupByProject, projectDisplayNames, sourceLabel],
-  );
-
-  const selectedSessionReference = selection?.reference ?? activeSessionReference;
-  const targetReference = selectedSessionReference;
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => {
-    const initialAncestors = targetReference
-      ? modelData.ancestorIdsBySessionReference.get(targetReference)
-      : undefined;
-    return initialAncestors && initialAncestors.length > 0 ? new Set(initialAncestors) : new Set();
+  const modelData = createMemo(() => {
+    locale();
+    return measureSessionTreeWork("SessionTreeSidebar:buildTreeModel", () =>
+      buildSessionTreeModel(props.sessions, {
+        groupByProject: props.groupByProject ?? true,
+        projectDisplayNames: props.projectDisplayNames,
+        sourceLabel: props.sourceLabel,
+      }),
+    );
   });
-  const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
-  const [menuState, setMenuState] = useState<{ open: boolean; session: SessionHead | null }>({
+
+  const selectedSessionReference = createMemo(
+    () => props.selection?.reference ?? props.activeSessionReference,
+  );
+  const targetReference = selectedSessionReference;
+
+  const [focusedItemId, setFocusedItemId] = createSignal<string | null>(null);
+  const [menuState, setMenuState] = createSignal<{ open: boolean; session: SessionHead | null }>({
     open: false,
     session: null,
   });
-  const menuAnchorRef = useRef<HTMLElement | null>(null);
-  const menuTriggerRef = useRef<HTMLElement | null>(null);
-  const rowElementsRef = useRef(new Map<string, HTMLDivElement>());
-  const treeRef = useRef<HTMLDivElement | null>(null);
-  const pendingFocus = useRef<string | null>(null);
-  const menuKeyboardOpen = useRef(false);
-  const [scrollRow, setScrollRow] = useState(0);
-  const ancestors = targetReference
-    ? modelData.ancestorIdsBySessionReference.get(targetReference)
-    : undefined;
-  const targetPath = ancestors ? JSON.stringify([targetReference, ...ancestors]) : null;
-  const targetSelection = targetPath ? selection : null;
-  const focusedAncestors = focusedItemId?.startsWith("session:")
-    ? modelData.ancestorIdsBySessionReference.get(focusedItemId.slice("session:".length))
-    : undefined;
-  const focusPath = focusedAncestors ? JSON.stringify([focusedItemId, ...focusedAncestors]) : null;
-  const [expandedPaths, setExpandedPaths] = useState({
-    targetPath,
-    targetSelection,
-    focusPath,
-  });
-  const targetChanged =
-    expandedPaths.targetPath !== targetPath || expandedPaths.targetSelection !== targetSelection;
-  const focusChanged = expandedPaths.focusPath !== focusPath;
-  if (targetChanged || focusChanged) {
+  const [menuAnchorEl, setMenuAnchorEl] = createSignal<HTMLElement | null>(null);
+  const [menuTriggerEl, setMenuTriggerEl] = createSignal<HTMLElement | null>(null);
+  const rowElements = new Map<string, HTMLDivElement>();
+  let treeEl: HTMLElement | null = null;
+  let pendingFocusId: string | null = null;
+  let menuKeyboardOpen = false;
+  const [scrollRow, setScrollRow] = createSignal(0);
+
+  const targetReveal = createMemo(
+    () => {
+      const ref = targetReference();
+      const ancestors = ref ? modelData().ancestorIdsBySessionReference.get(ref) : undefined;
+      const path = ancestors ? JSON.stringify([ref, ...ancestors]) : null;
+      return {
+        path,
+        selection: path ? props.selection : null,
+        ancestors: ancestors ?? EMPTY_ANCESTORS,
+      };
+    },
+    {
+      equals: (prev, next) => prev.path === next.path && prev.selection === next.selection,
+    },
+  );
+
+  const focusReveal = createMemo(
+    () => {
+      const id = focusedItemId();
+      const ancestors = id?.startsWith("session:")
+        ? modelData().ancestorIdsBySessionReference.get(id.slice("session:".length))
+        : undefined;
+      const path = ancestors ? JSON.stringify([id, ...ancestors]) : null;
+      return {
+        path,
+        ancestors: ancestors ?? EMPTY_ANCESTORS,
+      };
+    },
+    {
+      equals: (prev, next) => prev.path === next.path,
+    },
+  );
+
+  let lastTargetReveal:
+    | { path: string | null; selection: { reference: string } | null }
+    | undefined;
+  let lastFocusPath: string | null | undefined;
+  const [expandedIds, setExpandedIds] = createSignal<Set<string>>((prev) => {
+    const target = targetReveal();
+    const focus = focusReveal();
+    const current = prev ?? new Set<string>();
+
+    const targetChanged =
+      !lastTargetReveal ||
+      lastTargetReveal.path !== target.path ||
+      lastTargetReveal.selection !== target.selection;
+    const focusChanged = lastFocusPath !== focus.path;
+
+    lastTargetReveal = { path: target.path, selection: target.selection };
+    lastFocusPath = focus.path;
+
     const reveal = [
-      ...(targetChanged ? (ancestors ?? []) : []),
-      ...(focusChanged ? (focusedAncestors ?? []) : []),
+      ...(targetChanged ? target.ancestors : EMPTY_ANCESTORS),
+      ...(focusChanged ? focus.ancestors : EMPTY_ANCESTORS),
     ];
-    setExpandedPaths({ targetPath, targetSelection, focusPath });
-    if (reveal.some((id) => !expandedIds.has(id)))
-      setExpandedIds(new Set([...expandedIds, ...reveal]));
-  }
+
+    if (reveal.every((id) => current.has(id))) {
+      return current;
+    }
+    return new Set([...current, ...reveal]);
+  });
+
   // Each explicit selection is a new object; without one, the active reference
   // is the request. Rebuilds that only move the target's path reuse the same
   // request, so they scroll to it once but never take focus from another row.
-  const targetRequest = selection ?? targetReference;
-  const lastFocusedRequestRef = useRef<typeof targetRequest>(null);
-  const lastRevealedTargetRef = useRef<{
+  const targetRequest = createMemo(() => props.selection ?? targetReference());
+  let lastFocusedRequest: { reference: string } | string | null = null;
+  let lastRevealedTarget: {
     path: string;
-    selection: typeof selection;
-  } | null>(null);
+    selection: { reference: string } | null;
+  } | null = null;
 
-  const visibleRows = useMemo(
-    () => collectVisibleRows(modelData.roots, expandedIds),
-    [modelData.roots, expandedIds],
-  );
+  const visibleRows = createMemo(() => collectVisibleRows(modelData().roots, expandedIds()));
 
-  const toggleExpanded = useCallback((id: string) => {
+  const toggleExpanded = (id: string) => {
     setExpandedIds((prev) => {
       const next = new Set(prev);
       const willExpand = !next.has(id);
@@ -486,9 +501,9 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
       playSound(willExpand ? "fold.open" : "fold.close");
       return next;
     });
-  }, []);
+  };
 
-  const setExpanded = useCallback((id: string, expanded: boolean) => {
+  const setExpanded = (id: string, expanded: boolean) => {
     setExpandedIds((prev) => {
       if (prev.has(id) === expanded) return prev;
       const next = new Set(prev);
@@ -497,422 +512,490 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
       playSound(expanded ? "fold.open" : "fold.close");
       return next;
     });
-  }, []);
+  };
 
-  const openSessionMenu = useCallback(
-    (session: SessionHead, anchor: HTMLElement, trigger: HTMLElement, keyboard = false) => {
-      const reference = getSessionHeadReferenceKey(session);
-      if (
-        menuState.open &&
-        menuState.session &&
-        getSessionHeadReferenceKey(menuState.session) === reference
-      ) {
-        setMenuState((prev) => ({ ...prev, open: false }));
-        return;
-      }
-      menuKeyboardOpen.current = keyboard;
-      menuAnchorRef.current = anchor;
-      menuTriggerRef.current = trigger;
-      setMenuState({ open: true, session });
-    },
-    [menuState.open, menuState.session],
-  );
+  const openSessionMenu = (
+    session: SessionHead,
+    anchor: HTMLElement,
+    trigger: HTMLElement,
+    keyboard = false,
+  ) => {
+    const reference = getSessionHeadReferenceKey(session);
+    const current = menuState();
+    if (
+      current.open &&
+      current.session &&
+      getSessionHeadReferenceKey(current.session) === reference
+    ) {
+      setMenuState((prev) => ({ ...prev, open: false }));
+      return;
+    }
+    menuKeyboardOpen = keyboard;
+    setMenuAnchorEl(anchor);
+    setMenuTriggerEl(trigger);
+    setMenuState({ open: true, session });
+  };
 
-  const visibleRowIndexById = useMemo(() => {
+  const visibleRowIndexById = createMemo(() => {
+    const rows = visibleRows();
     const map = new Map<string, number>();
-    for (let index = 0; index < visibleRows.length; index += 1) {
-      map.set(visibleRows[index]!.item.id, index);
+    for (let index = 0; index < rows.length; index += 1) {
+      map.set(rows[index]!.item.id, index);
     }
     return map;
-  }, [visibleRows]);
+  });
 
-  const scrollAnchorRef = useRef<{ id: string; index: number } | null>(null);
-  const syncScrollAnchor = useCallback((rows: VisibleTreeRow[]) => {
-    const treeEl = treeRef.current;
+  let scrollAnchor: { id: string; index: number } | null = null;
+  const syncScrollAnchor = (rows: VisibleTreeRow[]) => {
     if (!treeEl) return;
     const syncedRow = Math.floor(treeEl.scrollTop / TREE_ROW_STRIDE);
     setScrollRow(syncedRow);
     const topIndex = Math.min(Math.max(0, syncedRow), rows.length - 1);
     const topRow = rows[topIndex];
-    scrollAnchorRef.current = topRow ? { id: topRow.item.id, index: topIndex } : null;
-  }, []);
+    scrollAnchor = topRow ? { id: topRow.item.id, index: topIndex } : null;
+  };
 
   // Anchor viewport before target/focus effects so explicit scrollIntoView always wins.
-  useLayoutEffect(() => {
-    const treeEl = treeRef.current;
-    if (!treeEl) return;
-    const prev = scrollAnchorRef.current;
-    if (prev && treeEl.scrollTop > 0) {
-      const nextIndex = visibleRowIndexById.get(prev.id);
-      if (nextIndex !== undefined && nextIndex !== prev.index) {
-        const nextTop = Math.max(0, treeEl.scrollTop + (nextIndex - prev.index) * TREE_ROW_STRIDE);
-        treeEl.scrollTop = nextTop;
-        setScrollRow(Math.floor(treeEl.scrollTop / TREE_ROW_STRIDE));
+  createEffect(
+    () => ({ rows: visibleRows(), indexById: visibleRowIndexById() }),
+    ({ rows, indexById }) => {
+      if (!treeEl) return;
+      const prev = scrollAnchor;
+      if (prev && treeEl.scrollTop > 0) {
+        const nextIndex = indexById.get(prev.id);
+        if (nextIndex !== undefined && nextIndex !== prev.index) {
+          const nextTop = Math.max(
+            0,
+            treeEl.scrollTop + (nextIndex - prev.index) * TREE_ROW_STRIDE,
+          );
+          treeEl.scrollTop = nextTop;
+          setScrollRow(Math.floor(treeEl.scrollTop / TREE_ROW_STRIDE));
+        }
       }
-    }
-    const topIndex = Math.min(
-      Math.max(0, Math.floor(treeEl.scrollTop / TREE_ROW_STRIDE)),
-      visibleRows.length - 1,
-    );
-    const topRow = visibleRows[topIndex];
-    scrollAnchorRef.current = topRow ? { id: topRow.item.id, index: topIndex } : null;
-  }, [visibleRows, visibleRowIndexById]);
+      const topIndex = Math.min(
+        Math.max(0, Math.floor(treeEl.scrollTop / TREE_ROW_STRIDE)),
+        rows.length - 1,
+      );
+      const topRow = rows[topIndex];
+      scrollAnchor = topRow ? { id: topRow.item.id, index: topIndex } : null;
+    },
+  );
 
-  useLayoutEffect(() => {
-    if (!targetPath || !targetReference) {
-      lastFocusedRequestRef.current = null;
-      lastRevealedTargetRef.current = null;
-      return;
-    }
-    if (
-      lastRevealedTargetRef.current?.path === targetPath &&
-      lastRevealedTargetRef.current.selection === selection
-    ) {
-      return;
-    }
-    const id = `session:${targetReference}`;
-    const row = rowElementsRef.current.get(id);
-    if (!row) return;
-    lastRevealedTargetRef.current = { path: targetPath, selection };
-    if (lastFocusedRequestRef.current === targetRequest) {
-      // Only a reader on another session row keeps its place; group rows,
-      // the target row and focus outside the tree still follow the target.
-      const focusedRow = document.activeElement?.closest<HTMLElement>('[role="treeitem"]');
-      const readingOtherSession =
-        focusedRow !== row &&
-        focusedRow?.dataset.sessionReference !== undefined &&
-        treeRef.current?.contains(focusedRow);
-      if (!readingOtherSession) {
-        row.scrollIntoView?.({ block: "nearest" });
-        syncScrollAnchor(visibleRows);
+  createEffect(
+    () => ({
+      selection: props.selection,
+      targetPath: targetReveal().path,
+      targetReference: targetReference(),
+      targetRequest: targetRequest(),
+      rows: visibleRows(),
+    }),
+    ({
+      selection,
+      targetPath,
+      targetReference: currentTargetRef,
+      targetRequest: request,
+      rows,
+    }) => {
+      if (!targetPath || !currentTargetRef) {
+        lastFocusedRequest = null;
+        lastRevealedTarget = null;
+        return;
       }
-      return;
-    }
-    lastFocusedRequestRef.current = targetRequest;
-    if (treeRef.current?.contains(document.activeElement)) row.focus({ preventScroll: true });
-    setFocusedItemId(id);
-    row.scrollIntoView?.({ block: "nearest" });
-    syncScrollAnchor(visibleRows);
-  }, [selection, syncScrollAnchor, targetPath, targetReference, targetRequest, visibleRows]);
-
-  const registerRowRef = useCallback((id: string, element: HTMLDivElement | null) => {
-    if (element) rowElementsRef.current.set(id, element);
-    else rowElementsRef.current.delete(id);
-  }, []);
-
-  const focusItem = useCallback(
-    (id: string) => {
-      const element = rowElementsRef.current.get(id);
-      pendingFocus.current = element ? null : id;
+      if (lastRevealedTarget?.path === targetPath && lastRevealedTarget.selection === selection) {
+        return;
+      }
+      const id = `session:${currentTargetRef}`;
+      const row = rowElements.get(id);
+      if (!row) return;
+      lastRevealedTarget = { path: targetPath, selection };
+      if (lastFocusedRequest === request) {
+        // Only a reader on another session row keeps its place; group rows,
+        // the target row and focus outside the tree still follow the target.
+        const focusedRow = document.activeElement?.closest<HTMLElement>('[role="treeitem"]');
+        const readingOtherSession =
+          focusedRow !== row &&
+          focusedRow?.dataset.sessionReference !== undefined &&
+          treeEl?.contains(focusedRow);
+        if (!readingOtherSession) {
+          row.scrollIntoView?.({ block: "nearest" });
+          syncScrollAnchor(rows);
+        }
+        return;
+      }
+      lastFocusedRequest = request;
+      if (treeEl?.contains(document.activeElement)) row.focus({ preventScroll: true });
       setFocusedItemId(id);
-      element?.focus({ preventScroll: true });
-      if (element) {
-        element.scrollIntoView?.({ block: "nearest" });
-        syncScrollAnchor(visibleRows);
-      }
+      row.scrollIntoView?.({ block: "nearest" });
+      syncScrollAnchor(rows);
     },
-    [syncScrollAnchor, visibleRows],
   );
-  useLayoutEffect(() => {
-    const id = pendingFocus.current;
-    if (!id) return;
-    const element = rowElementsRef.current.get(id);
+
+  const focusItem = (id: string) => {
+    const element = rowElements.get(id);
+    pendingFocusId = element ? null : id;
+    setFocusedItemId(id);
+    element?.focus({ preventScroll: true });
     if (element) {
-      pendingFocus.current = null;
-      element.focus({ preventScroll: true });
       element.scrollIntoView?.({ block: "nearest" });
-      syncScrollAnchor(visibleRows);
+      syncScrollAnchor(visibleRows());
     }
-  }, [focusedItemId, syncScrollAnchor, visibleRows]);
+  };
 
-  const targetItemId = targetReference ? `session:${targetReference}` : null;
-  const tabbableItemId =
-    (focusedItemId && visibleRowIndexById.has(focusedItemId) ? focusedItemId : null) ??
-    (targetItemId && visibleRowIndexById.has(targetItemId) ? targetItemId : null) ??
-    visibleRows[0]?.item.id ??
-    null;
-
-  const first = Math.max(0, Math.min(scrollRow, visibleRows.length - 1) - TREE_OVERSCAN);
-  const end = Math.min(
-    visibleRows.length,
-    first + Math.ceil(TREE_MAX_HEIGHT / TREE_ROW_STRIDE) + 2 * TREE_OVERSCAN,
-  );
-  const mounted = new Set<number>();
-  for (let index = first; index < end; index++) mounted.add(index);
-  for (const id of [tabbableItemId, targetItemId]) {
-    const index = id == null ? undefined : visibleRowIndexById.get(id);
-    if (index !== undefined) mounted.add(index);
-  }
-
-  const hasPendingSessionSelection =
-    selectedSessionReference !== null && selectedSessionReference !== activeSessionReference;
-  const openMenuSessionReference =
-    menuState.open && menuState.session ? getSessionHeadReferenceKey(menuState.session) : null;
-
-  const handleRowKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLDivElement>, row: VisibleTreeRow) => {
-      if (
-        (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) &&
-        row.item.session
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        openSessionMenu(
-          row.item.session,
-          event.currentTarget,
-          event.target instanceof HTMLElement ? event.target : event.currentTarget,
-          true,
-        );
-        return;
-      }
-
-      if (event.target !== event.currentTarget) return;
-      const index = visibleRowIndexById.get(row.item.id);
-      if (index === undefined) return;
-
-      if (event.key === "ArrowDown") {
-        const next = visibleRows[index + 1];
-        if (!next) return;
-        event.preventDefault();
-        focusItem(next.item.id);
-        return;
-      }
-
-      if (event.key === "ArrowUp") {
-        const previous = visibleRows[index - 1];
-        if (!previous) return;
-        event.preventDefault();
-        focusItem(previous.item.id);
-        return;
-      }
-
-      if (event.key === "Home") {
-        const first = visibleRows[0];
-        if (!first) return;
-        event.preventDefault();
-        focusItem(first.item.id);
-        return;
-      }
-
-      if (event.key === "End") {
-        const last = visibleRows.at(-1);
-        if (!last) return;
-        event.preventDefault();
-        focusItem(last.item.id);
-        return;
-      }
-
-      if (event.key === "ArrowRight") {
-        if (!row.hasChildren) return;
-        event.preventDefault();
-        if (!row.expanded) {
-          setExpanded(row.item.id, true);
-        } else if (row.item.children[0]) {
-          focusItem(row.item.children[0].id);
-        }
-        return;
-      }
-
-      if (event.key === "ArrowLeft") {
-        if (row.hasChildren && row.expanded) {
-          event.preventDefault();
-          setExpanded(row.item.id, false);
-        } else if (row.parentId) {
-          event.preventDefault();
-          focusItem(row.parentId);
-        }
-        return;
-      }
-
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        if (row.item.session) {
-          onSelectSession(row.item.session);
-        } else if (row.hasChildren) {
-          toggleExpanded(row.item.id);
-        }
-        return;
+  createEffect(
+    () => ({ focusedId: focusedItemId(), rows: visibleRows() }),
+    ({ rows }) => {
+      const id = pendingFocusId;
+      if (!id) return;
+      const element = rowElements.get(id);
+      if (element) {
+        pendingFocusId = null;
+        element.focus({ preventScroll: true });
+        element.scrollIntoView?.({ block: "nearest" });
+        syncScrollAnchor(rows);
       }
     },
-    [
-      focusItem,
-      onSelectSession,
-      openSessionMenu,
-      setExpanded,
-      toggleExpanded,
-      visibleRowIndexById,
-      visibleRows,
-    ],
   );
 
-  const resolveGroupLabel = useMemo(() => {
-    if (!groupByProject) return undefined;
+  const targetItemId = createMemo(() => {
+    const ref = targetReference();
+    return ref ? `session:${ref}` : null;
+  });
+
+  const tabbableItemId = createMemo(() => {
+    const indexById = visibleRowIndexById();
+    const focused = focusedItemId();
+    const target = targetItemId();
+    return (
+      (focused && indexById.has(focused) ? focused : null) ??
+      (target && indexById.has(target) ? target : null) ??
+      visibleRows()[0]?.item.id ??
+      null
+    );
+  });
+
+  const mountedIds = createMemo(
+    () => {
+      const rows = visibleRows();
+      const indexById = visibleRowIndexById();
+      const first = Math.max(0, Math.min(scrollRow(), rows.length - 1) - TREE_OVERSCAN);
+      const end = Math.min(
+        rows.length,
+        first + Math.ceil(TREE_MAX_HEIGHT / TREE_ROW_STRIDE) + 2 * TREE_OVERSCAN,
+      );
+      const mounted = new Set<number>();
+      for (let index = first; index < end; index += 1) mounted.add(index);
+      for (const id of [tabbableItemId(), targetItemId()]) {
+        const index = id == null ? undefined : indexById.get(id);
+        if (index !== undefined) mounted.add(index);
+      }
+      return [...mounted].sort((a, b) => a - b).map((index) => rows[index]!.item.id);
+    },
+    {
+      equals: (prev, next) =>
+        prev.length === next.length && prev.every((id, index) => id === next[index]),
+    },
+  );
+
+  const hasPendingSessionSelection = createMemo(() => {
+    const selected = selectedSessionReference();
+    return selected !== null && selected !== props.activeSessionReference;
+  });
+
+  const openMenuSessionReference = createMemo(() => {
+    const state = menuState();
+    return state.open && state.session ? getSessionHeadReferenceKey(state.session) : null;
+  });
+
+  const handleRowKeyDown = (
+    event: KeyboardEvent & { currentTarget: HTMLDivElement; target: Element },
+    row: VisibleTreeRow,
+  ) => {
+    if (
+      (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) &&
+      row.item.session
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      openSessionMenu(
+        row.item.session,
+        event.currentTarget,
+        event.target instanceof HTMLElement ? event.target : event.currentTarget,
+        true,
+      );
+      return;
+    }
+
+    if (event.target !== event.currentTarget) return;
+    const rows = visibleRows();
+    const index = visibleRowIndexById().get(row.item.id);
+    if (index === undefined) return;
+
+    if (event.key === "ArrowDown") {
+      const next = rows[index + 1];
+      if (!next) return;
+      event.preventDefault();
+      focusItem(next.item.id);
+      return;
+    }
+
+    if (event.key === "ArrowUp") {
+      const previous = rows[index - 1];
+      if (!previous) return;
+      event.preventDefault();
+      focusItem(previous.item.id);
+      return;
+    }
+
+    if (event.key === "Home") {
+      const first = rows[0];
+      if (!first) return;
+      event.preventDefault();
+      focusItem(first.item.id);
+      return;
+    }
+
+    if (event.key === "End") {
+      const last = rows.at(-1);
+      if (!last) return;
+      event.preventDefault();
+      focusItem(last.item.id);
+      return;
+    }
+
+    if (event.key === "ArrowRight") {
+      if (!row.hasChildren) return;
+      event.preventDefault();
+      if (!row.expanded) {
+        setExpanded(row.item.id, true);
+      } else if (row.item.children[0]) {
+        focusItem(row.item.children[0].id);
+      }
+      return;
+    }
+
+    if (event.key === "ArrowLeft") {
+      if (row.hasChildren && row.expanded) {
+        event.preventDefault();
+        setExpanded(row.item.id, false);
+      } else if (row.parentId) {
+        event.preventDefault();
+        focusItem(row.parentId);
+      }
+      return;
+    }
+
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      if (row.item.session) {
+        props.onSelectSession(row.item.session);
+      } else if (row.hasChildren) {
+        toggleExpanded(row.item.id);
+      }
+      return;
+    }
+  };
+
+  const resolveGroupLabel = createMemo(() => {
+    if (!(props.groupByProject ?? true)) return undefined;
     return (scrollTop: number, thumbCenterRatio: number, viewport: HTMLElement) => {
-      if (visibleRows.length === 0) return null;
+      const rows = visibleRows();
+      if (rows.length === 0) return null;
       const targetRow = Math.min(
-        visibleRows.length - 1,
+        rows.length - 1,
         Math.max(
           0,
           Math.floor((scrollTop + thumbCenterRatio * viewport.clientHeight) / TREE_ROW_STRIDE),
         ),
       );
       for (let i = targetRow; i >= 0; i -= 1) {
-        const row = visibleRows[i]!;
+        const row = rows[i]!;
         if (row.item.kind === "group") return row.item.label;
       }
-      return visibleRows[0]?.item.kind === "group" ? visibleRows[0].item.label : null;
+      return rows[0]?.item.kind === "group" ? rows[0].item.label : null;
     };
-  }, [groupByProject, visibleRows]);
+  });
 
   return (
     <OverflowTooltipGroup>
       <ScrollArea
         capThumb
-        resolveGroupLabel={resolveGroupLabel}
-        className="h-[min(560px,calc(100vh-410px))] min-h-56"
-        viewportRef={treeRef}
+        resolveGroupLabel={resolveGroupLabel()}
+        class="h-[min(560px,calc(100vh-410px))] min-h-56"
+        viewportRef={(el) => {
+          treeEl = el;
+        }}
         viewportClassName="session-tree overflow-y-auto pr-2.5"
         viewportProps={{ role: "tree", "aria-label": t("Sessions") }}
-        onScroll={() => syncScrollAnchor(visibleRows)}
+        onScroll={() => syncScrollAnchor(visibleRows())}
       >
         <div
           role="presentation"
-          className="relative"
-          style={{ height: visibleRows.length * TREE_ROW_STRIDE }}
+          class="relative"
+          style={{ height: `${visibleRows().length * TREE_ROW_STRIDE}px` }}
         >
-          {[...mounted]
-            .sort((a, b) => a - b)
-            .map((index) => {
-              const row = visibleRows[index]!;
-              const { item, level, hasChildren, expanded } = row;
-              const isSession = item.kind === "session" && item.session !== undefined;
-              const reference = item.sessionReference;
-              const isActive = isSession && reference === activeSessionReference;
-              const isSelected = isSession && reference === selectedSessionReference;
-              const isHighlighted =
-                (isActive && !hasPendingSessionSelection) ||
-                (isSelected && (hasPendingSessionSelection || activeSessionReference === null));
-              const isMenuOpen = isSession && reference === openMenuSessionReference;
+          <For each={mountedIds()}>
+            {(id) => {
+              let rowEl: HTMLDivElement | undefined;
+              onCleanup(() => {
+                if (rowEl && rowElements.get(id) === rowEl) {
+                  rowElements.delete(id);
+                }
+              });
+
+              const rowIndex = createMemo(() => visibleRowIndexById().get(id));
+              const row = createMemo(() => {
+                const index = rowIndex();
+                return index === undefined ? undefined : visibleRows()[index];
+              });
+              const item = () => row()?.item;
+              const level = () => row()?.level ?? 1;
+              const hasChildren = () => row()?.hasChildren ?? false;
+              const expanded = () => row()?.expanded ?? false;
+              const isSession = () => {
+                const current = item();
+                return current?.kind === "session" && current.session !== undefined;
+              };
+              const reference = () => item()?.sessionReference;
+              const isActive = () => isSession() && reference() === props.activeSessionReference;
+              const isSelected = () => isSession() && reference() === selectedSessionReference();
+              const isHighlighted = () =>
+                (isActive() && !hasPendingSessionSelection()) ||
+                (isSelected() &&
+                  (hasPendingSessionSelection() || props.activeSessionReference === null));
+              const isMenuOpen = () => isSession() && reference() === openMenuSessionReference();
 
               return (
                 <div
-                  key={item.id}
-                  ref={(element) => registerRowRef(item.id, element)}
+                  ref={(element) => {
+                    rowEl = element;
+                    rowElements.set(id, element);
+                  }}
                   role="treeitem"
-                  tabIndex={item.id === tabbableItemId ? 0 : -1}
-                  aria-level={level}
-                  aria-posinset={row.position}
-                  aria-setsize={row.siblingCount}
-                  aria-expanded={hasChildren ? expanded : undefined}
-                  aria-selected={isSession ? isHighlighted : undefined}
-                  aria-label={item.label}
-                  data-active={isActive ? "true" : undefined}
-                  data-selected={isSelected ? "true" : undefined}
-                  data-session-reference={reference}
+                  tabindex={id === tabbableItemId() ? 0 : -1}
+                  aria-level={level()}
+                  aria-posinset={row()?.position}
+                  aria-setsize={row()?.siblingCount}
+                  aria-expanded={hasChildren() ? (expanded() ? "true" : "false") : undefined}
+                  aria-selected={isSession() ? (isHighlighted() ? "true" : "false") : undefined}
+                  aria-label={item()?.label}
+                  data-active={isActive() ? "true" : undefined}
+                  data-selected={isSelected() ? "true" : undefined}
+                  data-session-reference={reference()}
                   style={{
-                    top: index * TREE_ROW_STRIDE,
-                    height: TREE_ROW_STRIDE - 2,
-                    paddingLeft: level > 1 ? (level - 1) * 12 + 4 : undefined,
+                    top: `${(rowIndex() ?? 0) * TREE_ROW_STRIDE}px`,
+                    height: `${TREE_ROW_STRIDE - 2}px`,
+                    "padding-left": level() > 1 ? `${(level() - 1) * 12 + 4}px` : undefined,
                   }}
-                  onFocus={() => setFocusedItemId(item.id)}
-                  onKeyDown={(event) => handleRowKeyDown(event, row)}
+                  onFocus={() => setFocusedItemId(id)}
+                  onKeyDown={(event) => {
+                    const current = row();
+                    if (current) handleRowKeyDown(event, current);
+                  }}
                   onClick={() => {
-                    if (item.session) onSelectSession(item.session);
-                    else if (hasChildren) toggleExpanded(item.id);
+                    const current = row();
+                    if (!current) return;
+                    if (current.item.session) props.onSelectSession(current.item.session);
+                    else if (current.hasChildren) toggleExpanded(id);
                   }}
-                  className={cn(
+                  class={cn(
                     "group/tree-row motion-hover absolute inset-x-0 flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs select-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
-                    isHighlighted
+                    isHighlighted()
                       ? "bg-[var(--console-sidebar-accent)] font-medium text-[var(--console-text)]"
                       : "text-[var(--console-text-secondary)] hover:bg-[var(--console-sidebar-accent)]/60 hover:text-[var(--console-text)]",
-                    isSelected &&
-                      hasPendingSessionSelection &&
+                    isSelected() &&
+                      hasPendingSessionSelection() &&
                       "ring-1 ring-[var(--brand)]/50 ring-inset",
                   )}
                 >
-                  {level > 1 ? (
+                  <Show when={level() > 1}>
                     <span
                       aria-hidden="true"
-                      style={{ left: `${(level - 1) * 12 - 2}px` }}
-                      className="pointer-events-none absolute top-0 bottom-0 w-px bg-[var(--console-border-strong)]"
+                      style={{ left: `${(level() - 1) * 12 - 2}px` }}
+                      class="pointer-events-none absolute top-0 bottom-0 w-px bg-[var(--console-border-strong)]"
                     />
-                  ) : null}
+                  </Show>
 
-                  {hasChildren ? (
-                    isSession ? (
+                  <Show when={hasChildren()}>
+                    <Show
+                      when={isSession()}
+                      fallback={
+                        <ChevronRight
+                          aria-hidden="true"
+                          class={cn(
+                            "size-3 shrink-0 text-[var(--console-muted)] transition-transform duration-150",
+                            expanded() && "rotate-90",
+                          )}
+                        />
+                      }
+                    >
                       <button
                         type="button"
-                        tabIndex={-1}
+                        tabindex={-1}
                         aria-label={t("Sub-sessions")}
-                        aria-expanded={expanded}
+                        aria-expanded={expanded() ? "true" : "false"}
                         onClick={(event) => {
                           event.stopPropagation();
-                          toggleExpanded(item.id);
+                          toggleExpanded(id);
                         }}
-                        className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-[var(--console-muted)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)]"
+                        class="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-[var(--console-muted)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)]"
                       >
                         <ChevronRight
                           aria-hidden="true"
-                          className={cn(
+                          class={cn(
                             "size-3 transition-transform duration-150",
-                            expanded && "rotate-90",
+                            expanded() && "rotate-90",
                           )}
                         />
                       </button>
-                    ) : (
-                      <ChevronRight
-                        aria-hidden="true"
-                        className={cn(
-                          "size-3 shrink-0 text-[var(--console-muted)] transition-transform duration-150",
-                          expanded && "rotate-90",
-                        )}
-                      />
-                    )
-                  ) : null}
+                    </Show>
+                  </Show>
 
-                  <OverflowTooltip text={item.label} className="min-w-0 flex-1">
-                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  <OverflowTooltip text={item()?.label} class="min-w-0 flex-1">
+                    <span class="min-w-0 flex-1 truncate">{item()?.label}</span>
                   </OverflowTooltip>
 
-                  {item.count !== undefined ? (
-                    <span className="console-mono shrink-0 text-[10.5px] text-[var(--console-muted)]">
-                      {item.count}
+                  <Show when={item()?.count !== undefined}>
+                    <span class="console-mono shrink-0 text-[10.5px] text-[var(--console-muted)]">
+                      {item()?.count}
                     </span>
-                  ) : null}
+                  </Show>
 
-                  {isSession && item.session ? (
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label={t("Session options")}
-                      aria-haspopup="menu"
-                      aria-expanded={isMenuOpen}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        openSessionMenu(
-                          item.session!,
-                          event.currentTarget,
-                          event.currentTarget,
-                          event.detail === 0,
-                        );
-                      }}
-                      className={cn(
-                        "motion-hover motion-press inline-flex size-5 shrink-0 items-center justify-center rounded-sm border border-transparent text-[var(--console-muted)] hover:border-[var(--console-border)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
-                        isMenuOpen || isActive || isSelected
-                          ? "opacity-100"
-                          : "opacity-0 group-focus-within/tree-row:opacity-100 group-hover/tree-row:opacity-100",
-                      )}
-                    >
-                      <MoreHorizontal className="size-3.5" aria-hidden="true" />
-                    </button>
-                  ) : null}
+                  <Show when={isSession() ? item()?.session : undefined}>
+                    {(session) => (
+                      <button
+                        type="button"
+                        tabindex={-1}
+                        aria-label={t("Session options")}
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen() ? "true" : "false"}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          openSessionMenu(
+                            session(),
+                            event.currentTarget,
+                            event.currentTarget,
+                            event.detail === 0,
+                          );
+                        }}
+                        class={cn(
+                          "motion-hover motion-press inline-flex size-5 shrink-0 items-center justify-center rounded-sm border border-transparent text-[var(--console-muted)] hover:border-[var(--console-border)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
+                          isMenuOpen() || isActive() || isSelected()
+                            ? "opacity-100"
+                            : "opacity-0 group-focus-within/tree-row:opacity-100 group-hover/tree-row:opacity-100",
+                        )}
+                      >
+                        <MoreHorizontal class="size-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </Show>
                 </div>
               );
-            })}
+            }}
+          </For>
         </div>
 
         <Menu.Root
-          open={menuState.open}
+          open={menuState().open}
           onOpenChange={(open) => {
             if (!open) setMenuState((prev) => ({ ...prev, open: false }));
           }}
@@ -920,31 +1003,33 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
         >
           <Menu.Portal>
             <Menu.Positioner
-              anchor={menuAnchorRef}
+              anchor={menuAnchorEl()}
               side="bottom"
               align="end"
               sideOffset={4}
-              className="z-40"
+              class="z-40"
             >
               <Menu.Popup
                 onFocus={(event) => {
-                  if (menuKeyboardOpen.current && event.target === event.currentTarget) {
+                  if (menuKeyboardOpen && event.target === event.currentTarget) {
                     event.currentTarget.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
                   }
                 }}
-                finalFocus={menuTriggerRef}
-                className="motion-menu w-40 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] p-1 shadow-[var(--shadow-overlay)] focus-visible:outline-none"
+                finalFocus={menuTriggerEl()}
+                class="motion-menu w-40 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] p-1 shadow-[var(--shadow-overlay)] focus-visible:outline-none"
               >
-                {menuState.session ? (
-                  <SessionActionMenuItems
-                    bookmarked={bookmarkedSessionReferences.has(
-                      getSessionHeadReferenceKey(menuState.session),
-                    )}
-                    onCopyAsMarkdown={() => onCopySessionAsMarkdown(menuState.session!)}
-                    onRename={() => onRenameSession(menuState.session!)}
-                    onToggleBookmark={() => onToggleBookmark(menuState.session!)}
-                  />
-                ) : null}
+                <Show when={menuState().session}>
+                  {(session) => (
+                    <SessionActionMenuItems
+                      bookmarked={props.bookmarkedSessionReferences.has(
+                        getSessionHeadReferenceKey(session()),
+                      )}
+                      onCopyAsMarkdown={() => props.onCopySessionAsMarkdown(session())}
+                      onRename={() => props.onRenameSession(session())}
+                      onToggleBookmark={() => props.onToggleBookmark(session())}
+                    />
+                  )}
+                </Show>
               </Menu.Popup>
             </Menu.Positioner>
           </Menu.Portal>
@@ -952,4 +1037,4 @@ export const SessionTreeSidebar = memo(function SessionTreeSidebar({
       </ScrollArea>
     </OverflowTooltipGroup>
   );
-});
+}

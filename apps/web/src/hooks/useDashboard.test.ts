@@ -1,4 +1,5 @@
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { cleanup, renderHook, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig, DashboardData } from "@codesesh/contract";
 import * as api from "../lib/api";
@@ -27,17 +28,24 @@ describe("useDashboard", () => {
     const latest = { totals: { sessions: 9 }, perAgent: [] } as unknown as DashboardData;
     vi.mocked(api.fetchDashboard).mockReturnValueOnce(first).mockResolvedValueOnce(latest);
     const { Wrapper } = createQueryWrapper();
-    const { result, rerender } = renderHook(
-      ({ projectKey }) => useDashboard(window, { project: { kind: "path", key: projectKey } }),
-      { initialProps: { projectKey: "first" }, wrapper: Wrapper },
+    const [projectKey, setProjectKey] = createSignal("first");
+    const { result } = renderHook(
+      () =>
+        useDashboard(
+          () => window,
+          () => ({ project: { kind: "path", key: projectKey() } }),
+        ),
+      { wrapper: Wrapper },
     );
 
-    rerender({ projectKey: "second" });
-    await waitFor(() => expect(result.current.dashboard).toBe(latest));
+    setProjectKey("second");
+    flush();
+    await waitFor(() => expect(result.dashboard).toBe(latest));
     resolveFirst(data);
     await first;
+    flush();
 
-    expect(result.current.dashboard).toBe(latest);
-    expect(result.current.loading).toBe(false);
+    expect(result.dashboard).toBe(latest);
+    expect(result.loading).toBe(false);
   });
 });

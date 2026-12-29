@@ -1,6 +1,7 @@
 import { createQueryWrapper } from "../test/query-wrapper";
 import { queryKeys } from "../lib/query-keys";
-import { act, renderHook } from "@testing-library/react";
+import { cleanup, renderHook } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { SAMPLE_SESSION_HEAD } from "@codesesh/contract/test-fixtures";
 import { afterEach, expect, it, vi } from "vitest";
 import { useCopySessionAsMarkdown } from "./useCopySessionAsMarkdown";
@@ -24,6 +25,7 @@ const originalClipboardItem = globalThis.ClipboardItem;
 const originalClipboard = navigator.clipboard;
 
 afterEach(() => {
+  cleanup();
   vi.clearAllMocks();
   vi.restoreAllMocks();
   Object.defineProperty(globalThis, "ClipboardItem", {
@@ -71,7 +73,8 @@ it("copies the complete transcript via writeToClipboard when ClipboardItem is un
   apiMocks.fetchSessionData.mockResolvedValue({ ...head, messages: [first, last] });
   clipboardMocks.writeToClipboard.mockResolvedValue(true);
   const { result } = renderHook(() => useCopySessionAsMarkdown(), { wrapper: Wrapper });
-  await act(() => result.current.copySessionAsMarkdown(head));
+  await result.copySessionAsMarkdown(head);
+  flush();
   expect(apiMocks.fetchSessionData).toHaveBeenCalledWith(
     head.reference.agentName,
     head.reference.sessionId,
@@ -111,14 +114,12 @@ it("passes a Promise<Blob> to ClipboardItem synchronously and tracks isCopying w
 
   const { result } = renderHook(() => useCopySessionAsMarkdown(), { wrapper: Wrapper });
 
-  let copyPromise!: Promise<void>;
-  act(() => {
-    copyPromise = result.current.copySessionAsMarkdown(SAMPLE_SESSION_HEAD);
-  });
+  const copyPromise = result.copySessionAsMarkdown(SAMPLE_SESSION_HEAD);
+  flush();
 
   // Safari and Firefox require clipboard.write() before the first async yield.
   expect(writeMock).toHaveBeenCalledTimes(1);
-  expect(result.current.isCopying).toBe(true);
+  expect(result.isCopying).toBe(true);
 
   pendingFetch.resolve({
     ...SAMPLE_SESSION_HEAD,
@@ -132,16 +133,15 @@ it("passes a Promise<Blob> to ClipboardItem synchronously and tracks isCopying w
     ],
   });
 
-  await act(async () => {
-    await copyPromise;
-  });
+  await copyPromise;
+  flush();
 
   const writtenBlob = await capturedBlobPromise;
   expect(writtenBlob).toBeInstanceOf(Blob);
   expect(await writtenBlob?.text()).toContain("Fetched asynchronously");
   expect(clipboardMocks.writeToClipboard).not.toHaveBeenCalled();
-  expect(result.current.isCopying).toBe(false);
-  expect(result.current.sessionCopyNotice).toBe("Session copied as Markdown.");
+  expect(result.isCopying).toBe(false);
+  expect(result.sessionCopyNotice).toBe("Session copied as Markdown.");
 });
 
 it("falls back to writeToClipboard without re-fetching when ClipboardItem write rejects", async () => {
@@ -173,14 +173,15 @@ it("falls back to writeToClipboard without re-fetching when ClipboardItem write 
   });
 
   const { result } = renderHook(() => useCopySessionAsMarkdown(), { wrapper: Wrapper });
-  await act(() => result.current.copySessionAsMarkdown(SAMPLE_SESSION_HEAD));
+  await result.copySessionAsMarkdown(SAMPLE_SESSION_HEAD);
+  flush();
 
   expect(apiMocks.fetchSessionData).toHaveBeenCalledTimes(1);
   expect(clipboardMocks.writeToClipboard).toHaveBeenCalledWith(
     expect.stringContaining("Fallback content"),
   );
-  expect(result.current.isCopying).toBe(false);
-  expect(result.current.sessionCopyNotice).toBe("Session copied as Markdown.");
+  expect(result.isCopying).toBe(false);
+  expect(result.sessionCopyNotice).toBe("Session copied as Markdown.");
 });
 
 it("downloads the complete session as a sanitized .md file", async () => {
@@ -213,12 +214,13 @@ it("downloads the complete session as a sanitized .md file", async () => {
   });
 
   const { result } = renderHook(() => useCopySessionAsMarkdown(), { wrapper: Wrapper });
-  await act(() => result.current.downloadSessionAsMarkdown(head));
+  await result.downloadSessionAsMarkdown(head);
+  flush();
 
   expect(createObjectURL).toHaveBeenCalledTimes(1);
   expect(clickSpy).toHaveBeenCalledTimes(1);
   expect(downloadedName).toBe("Debug-API-Crash.md");
   expect(await createdBlobs[0]?.text()).toContain("Download body");
-  expect(result.current.isDownloading).toBe(false);
-  expect(result.current.sessionCopyNotice).toBe("Session downloaded as Markdown.");
+  expect(result.isDownloading).toBe(false);
+  expect(result.sessionCopyNotice).toBe("Session downloaded as Markdown.");
 });

@@ -3,17 +3,16 @@
  * A `radiogroup` with roving focus: only the selected segment is tabbable and the
  * arrow keys both move focus and change the selection, per WAI-ARIA radio groups.
  */
-import { useRef } from "react";
-import type * as React from "react";
+import { For, onSettled } from "solid-js";
+import type { JSX } from "@solidjs/web";
 
-import { useFluidHover } from "../../hooks/useFluidHover";
+import { attachFluidHover } from "../../lib/fluid-hover";
 import { playSound } from "../../lib/sound";
-
 import { cn } from "../../lib/utils";
 
 export interface SegmentedOption<T extends string> {
   value: T;
-  label: React.ReactNode;
+  label: JSX.Element;
 }
 
 const SIZE_CLASS = {
@@ -21,80 +20,79 @@ const SIZE_CLASS = {
   md: "px-3 py-1 text-xs",
 } as const;
 
-export function SegmentedControl<T extends string>({
-  options,
-  value,
-  onChange,
-  size = "md",
-  ariaLabel,
-}: {
+export function SegmentedControl<T extends string>(props: {
   options: readonly SegmentedOption<T>[];
   value: T;
   onChange: (value: T) => void;
   size?: "sm" | "md";
   ariaLabel: string;
-}) {
-  const hoverRef = useFluidHover<HTMLDivElement>();
-  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
-  const selectedIndex = options.findIndex((option) => option.value === value);
-  const focusIndex = selectedIndex < 0 ? 0 : selectedIndex;
+}): JSX.Element {
+  let groupEl: HTMLDivElement | undefined;
+
+  onSettled(() => (groupEl ? attachFluidHover(groupEl) : undefined));
+
+  const size = () => props.size ?? "md";
+  const selectedIndex = () => props.options.findIndex((option) => option.value === props.value);
+  const focusIndex = () => (selectedIndex() < 0 ? 0 : selectedIndex());
 
   const selectOption = (index: number) => {
-    const nextOption = options[index];
-    if (!nextOption || nextOption.value === value) return;
+    const nextOption = props.options[index];
+    if (!nextOption || nextOption.value === props.value) return;
     playSound("segment.tick", { index });
-    onChange(nextOption.value);
+    props.onChange(nextOption.value);
   };
 
   const move = (from: number, step: number) => {
-    const next = (from + step + options.length) % options.length;
+    const length = props.options.length;
+    if (length === 0) return;
+    const next = (from + step + length) % length;
     selectOption(next);
-    buttons.current[next]?.focus();
+    groupEl?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
   };
 
   return (
     <div
-      ref={hoverRef}
+      ref={(el) => {
+        groupEl = el;
+      }}
       data-fluid-hover="x"
       role="radiogroup"
-      aria-label={ariaLabel}
-      className="inline-flex gap-0.5 rounded-[10px] border border-[var(--console-border)] bg-[var(--console-surface-muted)] p-[3px]"
+      aria-label={props.ariaLabel}
+      class="inline-flex gap-0.5 rounded-[10px] border border-[var(--console-border)] bg-[var(--console-surface-muted)] p-[3px]"
     >
-      {options.map((option, index) => {
-        const selected = index === selectedIndex;
-        return (
-          <button
-            data-fluid-item
-            key={option.value}
-            ref={(node) => {
-              buttons.current[index] = node;
-            }}
-            type="button"
-            role="radio"
-            aria-checked={selected}
-            tabIndex={index === focusIndex ? 0 : -1}
-            onClick={() => selectOption(index)}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-                event.preventDefault();
-                move(index, 1);
-              } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-                event.preventDefault();
-                move(index, -1);
-              }
-            }}
-            className={cn(
-              "motion-hover rounded-[7px] font-medium whitespace-nowrap focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
-              SIZE_CLASS[size],
-              selected
-                ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
-                : "text-[var(--console-muted)] hover:text-[var(--console-text)]",
-            )}
-          >
-            {option.label}
-          </button>
-        );
-      })}
+      <For each={props.options}>
+        {(option, index) => {
+          const selected = () => index() === selectedIndex();
+          return (
+            <button
+              data-fluid-item=""
+              type="button"
+              role="radio"
+              aria-checked={selected() ? "true" : "false"}
+              tabindex={index() === focusIndex() ? 0 : -1}
+              onClick={() => selectOption(index())}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+                  event.preventDefault();
+                  move(index(), 1);
+                } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+                  event.preventDefault();
+                  move(index(), -1);
+                }
+              }}
+              class={cn(
+                "motion-hover rounded-[7px] font-medium whitespace-nowrap focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
+                SIZE_CLASS[size()],
+                selected()
+                  ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
+                  : "text-[var(--console-muted)] hover:text-[var(--console-text)]",
+              )}
+            >
+              {option.label}
+            </button>
+          );
+        }}
+      </For>
     </div>
   );
 }

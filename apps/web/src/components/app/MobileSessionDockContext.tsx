@@ -1,24 +1,25 @@
-import { createContext, useContext, type ReactNode, type RefObject } from "react";
+import { createContext, useContext } from "solid-js";
+import type { JSX } from "@solidjs/web";
 
 export interface SessionDockOverride {
-  disableFold: boolean;
-  tray: ReactNode;
-  trayOpen: boolean;
-  onCloseTray: () => void;
-  quickNavTriggerRef?: RefObject<HTMLButtonElement | null>;
-  foldedIcon: ReactNode;
-  foldedLabel: string;
-  bar: ReactNode;
+  readonly disableFold: boolean;
+  readonly tray: () => JSX.Element;
+  readonly trayOpen: boolean;
+  readonly onCloseTray: () => void;
+  readonly quickNavTriggerRef?: { current: HTMLButtonElement | null };
+  readonly foldedIcon: () => JSX.Element;
+  readonly foldedLabel: string;
+  readonly bar: () => JSX.Element;
 }
 
 export interface MobileSessionDockContextValue {
   setSessionDock: (dock: SessionDockOverride | null) => void;
   setOpenReceipt: (opener: (() => void) | null) => void;
   toggleQuickNav: () => void;
-  quickNavOpen: boolean;
+  readonly quickNavOpen: boolean;
   closeQuickNav: () => void;
   isRestoringSavedScroll: () => boolean;
-  isMobileViewport?: boolean;
+  readonly isMobileViewport?: boolean;
 }
 
 const NOOP = () => {};

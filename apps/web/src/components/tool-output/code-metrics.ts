@@ -5,4 +5,4 @@
  * It lives apart from `styles/prism-theme.ts` on purpose: the eager fallback
  * must not pull the theme into the session-detail chunk.
  */
-export const CODE_METRICS = { fontSize: "0.75rem", lineHeight: 1.55 } as const;
+export const CODE_METRICS = { "font-size": "0.75rem", "line-height": 1.55 } as const;

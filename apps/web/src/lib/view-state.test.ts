@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { matchRoutes } from "react-router-dom";
-import type { RouteObject } from "react-router-dom";
+import { createRouter, memoryHistory } from "@solidjs/router";
 import { appRouteChildren } from "./app-routes";
 import { getProjectPath } from "./projects";
 import { sessionRoutePath } from "./session-indexes";
 import { viewStateFromRouteMatches } from "./view-state";
 
 const agents = new Set(["claudecode", "codex"]);
-const routes: RouteObject[] = [{ path: "/", children: appRouteChildren }];
+const router = createRouter({
+  history: memoryHistory("/"),
+  routes: [{ path: "/", children: appRouteChildren }],
+});
 
 it("keeps the source node when opening a remote session", () => {
   const reference = { sourceNodeId: "worker-a", agentName: "codex", sessionId: "same/id" };
@@ -20,8 +22,8 @@ it("keeps the source node when opening a remote session", () => {
 });
 
 function viewState(path: string) {
-  const matches = (matchRoutes(routes, path) ?? []).map(({ params, route }) => ({
-    id: route.id ?? "",
+  const matches = router.match(path).map(({ params, info }) => ({
+    id: typeof info?.id === "string" ? info.id : "",
     params,
   }));
   return viewStateFromRouteMatches(matches, agents);

@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { flush } from "solid-js";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Message } from "@codesesh/contract";
 import * as diffHelpers from "./diff";
@@ -32,7 +33,7 @@ it.each(["claudecode", "zcode"])(
         },
       ],
     };
-    const view = render(
+    const view = render(() => (
       <MessageItem
         messageIndex={0}
         msg={message}
@@ -40,10 +41,11 @@ it.each(["claudecode", "zcode"])(
         formatTokens={String}
         sessionAgentKey={agentName}
         baseDirectory="/repo"
-      />,
-    );
+      />
+    ));
 
     fireEvent.click(view.getByRole("button", { expanded: false }));
+    flush();
 
     expect(view.container.textContent).toContain(prompt);
     expect(view.container.textContent).toContain(result);
@@ -73,7 +75,7 @@ it("defers edit diff computation until the tool card is expanded", () => {
     ],
   };
 
-  const view = render(
+  const view = render(() => (
     <MessageItem
       messageIndex={0}
       msg={message}
@@ -81,8 +83,8 @@ it("defers edit diff computation until the tool card is expanded", () => {
       formatTokens={String}
       sessionAgentKey="claudecode"
       baseDirectory="/repo"
-    />,
-  );
+    />
+  ));
 
   // Collapsed header renders title, relative path, and status without computing diffs.
   expect(view.container.textContent).toContain("edit");
@@ -91,6 +93,7 @@ it("defers edit diff computation until the tool card is expanded", () => {
   expect(diffSpy).not.toHaveBeenCalled();
 
   fireEvent.click(view.getByRole("button", { expanded: false }));
+  flush();
 
   expect(diffSpy).toHaveBeenCalledTimes(1);
   expect(view.container.textContent).toContain("const before = 1;");
@@ -156,7 +159,7 @@ it("highlights search queries in tool output and raw output", () => {
     ],
   };
 
-  const view = render(
+  const view = render(() => (
     <MessageItem
       messageIndex={0}
       msg={message}
@@ -165,10 +168,11 @@ it("highlights search queries in tool output and raw output", () => {
       sessionAgentKey="deepchat"
       baseDirectory="/repo"
       highlightQuery="needleHit"
-    />,
-  );
+    />
+  ));
 
   fireEvent.click(view.getByRole("button", { expanded: false }));
+  flush();
   expect(Array.from(view.container.querySelectorAll("mark"), (node) => node.textContent)).toEqual([
     "needleHit",
   ]);
@@ -176,6 +180,7 @@ it("highlights search queries in tool output and raw output", () => {
   const rawDetails = view.getByText("Raw output").closest("details")!;
   rawDetails.open = true;
   fireEvent(rawDetails, new Event("toggle"));
+  flush();
 
   const rawMarks = Array.from(rawDetails.querySelectorAll("mark"), (node) => node.textContent);
   expect(rawMarks).toEqual(["needleHit"]);
@@ -195,7 +200,7 @@ it("copies a single message as Markdown from the message header", async () => {
     parts: [{ type: "text", text: "Explain the retry logic." }],
   };
 
-  const view = render(
+  const view = render(() => (
     <MessageItem
       messageIndex={0}
       msg={message}
@@ -203,8 +208,8 @@ it("copies a single message as Markdown from the message header", async () => {
       formatTokens={String}
       sessionAgentKey="codex"
       baseDirectory="/repo"
-    />,
-  );
+    />
+  ));
 
   fireEvent.click(view.getByRole("button", { name: "Copy message" }));
 

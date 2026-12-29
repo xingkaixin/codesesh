@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { createSignal, flush } from "solid-js";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AgentInfo, SessionDetail, SessionHead } from "@codesesh/contract";
 import { createAgentCatalog } from "../../lib/agents";
 import { getSessionReferenceKey, type IndexedSession } from "../../lib/session-indexes";
 import { createQueryWrapper } from "../../test/query-wrapper";
+import { MemoryRouter } from "../../test/router-helper";
 import { AppRouteContent } from "./AppRouteContent";
 
 const LAZY_SURFACE_TIMEOUT_MS = 5_000;
@@ -94,15 +95,23 @@ beforeAll(async () => {
 
 afterEach(cleanup);
 
-function renderContent(props: Parameters<typeof AppRouteContent>[0]) {
+function renderContent(initialProps: Parameters<typeof AppRouteContent>[0]) {
   const { Wrapper } = createQueryWrapper();
-  return render(
+  const [props, setProps] = createSignal(initialProps);
+  const view = render(() => (
     <Wrapper>
       <MemoryRouter>
-        <AppRouteContent {...props} />
+        <AppRouteContent load={props().load} search={props().search} route={props().route} />
       </MemoryRouter>
-    </Wrapper>,
-  );
+    </Wrapper>
+  ));
+  return {
+    ...view,
+    update(nextProps: Parameters<typeof AppRouteContent>[0]) {
+      setProps(nextProps);
+      flush();
+    },
+  };
 }
 
 describe("AppRouteContent", () => {
@@ -136,6 +145,7 @@ describe("AppRouteContent", () => {
     expect(bookmarks.isBookmarked).toHaveBeenCalledWith("claudecode", sessionId, undefined);
 
     fireEvent.click(screen.getByRole("button", { name: "Add bookmark" }));
+    flush();
     expect(bookmarks.toggleSessionBookmark).toHaveBeenCalledWith(claudeSession, "claudecode");
   });
 
@@ -166,6 +176,7 @@ describe("AppRouteContent", () => {
     expect(screen.queryByText("Session #26")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Show more (5 remaining)" }));
+    flush();
 
     expect(screen.getByText("Session #26")).toBeTruthy();
     expect(screen.getByText("Session #30")).toBeTruthy();
@@ -175,7 +186,7 @@ describe("AppRouteContent", () => {
   it("renders route-matched loading skeletons for overview and session routes", () => {
     const overviewProps = makeProps();
     overviewProps.load.loading = true;
-    const { rerender } = renderContent(overviewProps);
+    const { update } = renderContent(overviewProps);
     expect(screen.getByTestId("overview-skeleton")).toBeTruthy();
 
     const sessionProps = makeProps();
@@ -192,14 +203,7 @@ describe("AppRouteContent", () => {
       detailHighlightQuery: "",
       childSessionsByParentRouteKey: new Map(),
     };
-    const { Wrapper } = createQueryWrapper();
-    rerender(
-      <Wrapper>
-        <MemoryRouter>
-          <AppRouteContent {...sessionProps} />
-        </MemoryRouter>
-      </Wrapper>,
-    );
+    update(sessionProps);
     expect(screen.queryByTestId("overview-skeleton")).toBeNull();
   });
 
@@ -279,14 +283,7 @@ describe("AppRouteContent", () => {
       },
     });
 
-    const { Wrapper } = createQueryWrapper();
-    const view = render(
-      <Wrapper>
-        <MemoryRouter>
-          <AppRouteContent {...buildSessionProps(undefined)} />
-        </MemoryRouter>
-      </Wrapper>,
-    );
+    const view = renderContent(buildSessionProps(undefined));
 
     const localLink = await screen.findByRole(
       "link",
@@ -296,13 +293,7 @@ describe("AppRouteContent", () => {
     expect(localLink.getAttribute("href")).toBe("/codex/child-local");
     expect(screen.queryByRole("link", { name: /Remote background sub-session/ })).toBeNull();
 
-    view.rerender(
-      <Wrapper>
-        <MemoryRouter>
-          <AppRouteContent {...buildSessionProps("worker-a")} />
-        </MemoryRouter>
-      </Wrapper>,
-    );
+    view.update(buildSessionProps("worker-a"));
 
     const remoteLink = await screen.findByRole(
       "link",

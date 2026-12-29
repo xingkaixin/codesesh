@@ -1,4 +1,5 @@
-import { render, screen, cleanup, act, fireEvent, within, waitFor } from "@testing-library/react";
+import { flush } from "solid-js";
+import { render, screen, cleanup, fireEvent, within, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../lib/api";
 import { createQueryWrapper } from "../../test/query-wrapper";
@@ -53,15 +54,18 @@ describe("NodePanel", () => {
     });
     const { client, Wrapper } = createQueryWrapper();
     client.setQueryData(["config"], { window: {}, hubEnabled: true });
-    const { container } = render(<NodeSummary onManage={vi.fn()} />, { wrapper: Wrapper });
-    await act(() => vi.advanceTimersByTimeAsync(10));
+    const { container } = render(() => <NodeSummary onManage={vi.fn()} />, { wrapper: Wrapper });
+    await vi.advanceTimersByTimeAsync(10);
+    flush();
     expect(screen.getByText("Source nodes 1/2 online")).toBeTruthy();
     expect(container.querySelector("[data-status]")?.getAttribute("data-status")).toBe("degraded");
-    await act(() => vi.advanceTimersByTimeAsync(65000));
+    await vi.advanceTimersByTimeAsync(65000);
+    flush();
     expect(screen.getByText("Source nodes 0/2 online")).toBeTruthy();
     expect(container.querySelector("[data-status]")?.getAttribute("data-status")).toBe("offline");
     vi.mocked(api.fetchNodes).mockRejectedValue(new Error("unreachable"));
-    await act(() => vi.advanceTimersByTimeAsync(5000));
+    await vi.advanceTimersByTimeAsync(5000);
+    flush();
     expect(screen.getByText("Node status unavailable")).toBeTruthy();
     expect(container.querySelector("[data-status]")?.getAttribute("data-status")).toBe("error");
   });
@@ -78,8 +82,9 @@ describe("NodePanel", () => {
     });
     const { client, Wrapper } = createQueryWrapper();
     client.setQueryData(["config"], { window: {}, hubEnabled: true });
-    const { container } = render(<NodeSummary onManage={vi.fn()} />, { wrapper: Wrapper });
-    await act(() => vi.advanceTimersByTimeAsync(10));
+    const { container } = render(() => <NodeSummary onManage={vi.fn()} />, { wrapper: Wrapper });
+    await vi.advanceTimersByTimeAsync(10);
+    flush();
 
     expect(screen.getByText("Source nodes 1/1 online")).toBeTruthy();
     expect(screen.getByText("1 need attention")).toBeTruthy();
@@ -92,9 +97,16 @@ describe("NodePanel", () => {
     const standalone = createQueryWrapper();
     standalone.client.setQueryData(["config"], { window: {}, hubEnabled: false });
     render(
-      <SessionSourceDetails sourceNodeId="worker-one" canResume={false} resumeDescriptionId="r1" />,
+      () => (
+        <SessionSourceDetails
+          sourceNodeId="worker-one"
+          canResume={false}
+          resumeDescriptionId="r1"
+        />
+      ),
       { wrapper: standalone.Wrapper },
     );
+    flush();
     expect(intervalSpy).not.toHaveBeenCalled();
 
     cleanup();
@@ -103,18 +115,28 @@ describe("NodePanel", () => {
     const hub = createQueryWrapper();
     hub.client.setQueryData(["config"], { window: {}, hubEnabled: true });
     render(
-      <SessionSourceDetails sourceNodeId="local" canResume={false} resumeDescriptionId="r2" />,
+      () => (
+        <SessionSourceDetails sourceNodeId="local" canResume={false} resumeDescriptionId="r2" />
+      ),
       { wrapper: hub.Wrapper },
     );
+    flush();
     expect(intervalSpy).not.toHaveBeenCalled();
 
     cleanup();
     intervalSpy.mockClear();
 
     render(
-      <SessionSourceDetails sourceNodeId="worker-one" canResume={false} resumeDescriptionId="r3" />,
+      () => (
+        <SessionSourceDetails
+          sourceNodeId="worker-one"
+          canResume={false}
+          resumeDescriptionId="r3"
+        />
+      ),
       { wrapper: hub.Wrapper },
     );
+    flush();
     expect(intervalSpy).toHaveBeenCalledWith(expect.any(Function), 5000);
     intervalSpy.mockRestore();
   });
@@ -139,7 +161,7 @@ describe("NodePanel", () => {
     });
     const { client, Wrapper } = createQueryWrapper();
     client.setQueryData(["config"], { window: {}, hubEnabled: true });
-    render(<SourceFilter onChange={vi.fn()} />, { wrapper: Wrapper });
+    render(() => <SourceFilter onChange={vi.fn()} />, { wrapper: Wrapper });
 
     const select = await screen.findByRole("combobox", { name: "Source node" });
     const labels = within(select)
@@ -169,7 +191,7 @@ describe("NodePanel", () => {
 
     const { client, Wrapper } = createQueryWrapper();
     client.setQueryData(["config"], { window: {}, hubEnabled: true });
-    render(<NodePanel onClose={vi.fn()} />, { wrapper: Wrapper });
+    render(() => <NodePanel onClose={vi.fn()} />, { wrapper: Wrapper });
 
     // Defaults to selecting the active node rather than the first revoked entry.
     const activeList = await screen.findByRole("list", { name: "Source nodes" });
@@ -180,13 +202,18 @@ describe("NodePanel", () => {
 
     // Revoked node with history cannot be removed.
     fireEvent.click(within(revokedList).getByRole("button", { name: /Old laptop/ }));
+    flush();
     fireEvent.click(screen.getByRole("button", { name: "Node options" }));
+    flush();
     expect(screen.queryByRole("menuitem", { name: "Remove node" })).toBeNull();
 
     // Revoked empty node can be removed with confirmation.
     fireEvent.click(within(revokedList).getByRole("button", { name: /Ghost/ }));
+    flush();
     fireEvent.click(screen.getByRole("button", { name: "Node options" }));
+    flush();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Remove node" }));
+    flush();
     fireEvent.click(await screen.findByRole("button", { name: "Confirm remove" }));
 
     await waitFor(() => {

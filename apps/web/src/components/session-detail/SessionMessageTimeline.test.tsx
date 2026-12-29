@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionMessageTimeline } from "./SessionMessageTimeline";
 import type { SessionTimelineEntry } from "./timeline";
@@ -32,13 +32,13 @@ afterEach(cleanup);
 
 function renderTimeline(timelineEntries = entries) {
   const onNavigate = vi.fn();
-  const view = render(
+  const view = render(() => (
     <SessionMessageTimeline
       entries={timelineEntries}
       anchorRegistry={createTimelineAnchorRegistry()}
       onNavigate={onNavigate}
-    />,
-  );
+    />
+  ));
   const track = view.getByTestId("session-timeline-track");
   Object.defineProperties(track, {
     getBoundingClientRect: {

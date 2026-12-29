@@ -1,10 +1,9 @@
-import { useLocale } from "../../hooks/useLocale";
+import { For, Show, createEffect } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { t } from "../../i18n/translate";
 import { playSound } from "../../lib/sound";
 import { cn } from "../../lib/utils";
-import { Dialog } from "@base-ui/react/dialog";
-import { Fragment, useEffect, useRef } from "react";
-import { Kbd } from "../ui/kbd";
+import { Dialog } from "../ui/dialog";
 import {
   BUTTON_GHOST_CLASS,
   DIALOG_BODY_CLASS,
@@ -12,6 +11,7 @@ import {
   DIALOG_POPUP_CLASS,
   DIALOG_TITLE_CLASS,
 } from "../ui/dialog-styles";
+import { Kbd } from "../ui/kbd";
 import { ON_OFF_OPTIONS } from "./SidebarFooter";
 
 const SHORTCUT_GROUPS = [
@@ -39,120 +39,125 @@ const SHORTCUT_GROUPS = [
   },
 ] as const;
 
-export function ShortcutHelpDialog({
-  open,
-  onClose,
-  singleKeyShortcutsEnabled = true,
-  onChangeSingleKeyShortcutsEnabled,
-}: {
+export function ShortcutHelpDialog(props: {
   open: boolean;
   onClose: () => void;
   singleKeyShortcutsEnabled?: boolean;
   onChangeSingleKeyShortcutsEnabled?: (enabled: boolean) => void;
-}) {
-  useLocale();
-  const prevOpenRef = useRef(false);
+}): JSX.Element {
+  let prevOpen = false;
+  const singleKeyShortcutsEnabled = () => props.singleKeyShortcutsEnabled ?? true;
 
-  useEffect(() => {
-    if (open === prevOpenRef.current) return;
-    prevOpenRef.current = open;
-    playSound(open ? "overlay.open" : "overlay.close");
-  }, [open]);
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (open === prevOpen) return;
+      prevOpen = open;
+      playSound(open ? "overlay.open" : "overlay.close");
+    },
+  );
 
   const handleToggleSingleKey = (next: boolean) => {
-    onChangeSingleKeyShortcutsEnabled?.(next);
+    props.onChangeSingleKeyShortcutsEnabled?.(next);
     playSound(next ? "toggle.on" : "toggle.off");
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
+    <Dialog.Root open={props.open} onOpenChange={(next) => (!next ? props.onClose() : undefined)}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="motion-backdrop fixed inset-0 z-50 bg-[var(--scrim)]" />
-        <Dialog.Popup className={`${DIALOG_POPUP_CLASS} max-w-[720px]`}>
-          <div className={DIALOG_HEADER_CLASS}>
-            <Dialog.Title className={DIALOG_TITLE_CLASS}>{t("Keyboard Shortcuts")}</Dialog.Title>
-            <Dialog.Close aria-label={t("Close")} className={BUTTON_GHOST_CLASS}>
+        <Dialog.Backdrop class="motion-backdrop fixed inset-0 z-50 bg-[var(--scrim)]" />
+        <Dialog.Popup class={`${DIALOG_POPUP_CLASS} max-w-[720px]`}>
+          <div class={DIALOG_HEADER_CLASS}>
+            <Dialog.Title class={DIALOG_TITLE_CLASS}>{t("Keyboard Shortcuts")}</Dialog.Title>
+            <Dialog.Close aria-label={t("Close")} class={BUTTON_GHOST_CLASS}>
               <Kbd>Esc</Kbd>
               {t("Close")}
             </Dialog.Close>
           </div>
-          <div className={`${DIALOG_BODY_CLASS} pb-6`}>
-            {onChangeSingleKeyShortcutsEnabled ? (
-              <div className="mb-4 flex items-center justify-between gap-3 border-b border-[var(--console-border)] pb-3">
-                <span className="text-xs font-medium text-[var(--console-text)]">
+          <div class={`${DIALOG_BODY_CLASS} pb-6`}>
+            <Show when={props.onChangeSingleKeyShortcutsEnabled}>
+              <div class="mb-4 flex items-center justify-between gap-3 border-b border-[var(--console-border)] pb-3">
+                <span class="text-xs font-medium text-[var(--console-text)]">
                   {t("Single-key shortcuts")}
                 </span>
                 <div
                   role="radiogroup"
                   aria-label={t("Single-key shortcuts")}
-                  className="grid w-28 shrink-0 grid-cols-2 gap-1 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]"
+                  class="grid w-28 shrink-0 grid-cols-2 gap-1 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]"
                 >
-                  {ON_OFF_OPTIONS.map((option) => {
-                    const selected = option.value === (singleKeyShortcutsEnabled ? "on" : "off");
-                    return (
-                      <button
-                        key={option.value}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        onClick={() => handleToggleSingleKey(option.value === "on")}
-                        className={cn(
-                          "h-7 rounded-md text-xs font-medium motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
-                          selected
-                            ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
-                            : "text-[var(--console-muted)] hover:text-[var(--console-text)]",
-                        )}
-                      >
-                        {t(option.label)}
-                      </button>
-                    );
-                  })}
+                  <For each={ON_OFF_OPTIONS}>
+                    {(option) => {
+                      const selected = () =>
+                        option.value === (singleKeyShortcutsEnabled() ? "on" : "off");
+                      return (
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={selected() ? "true" : "false"}
+                          onClick={() => handleToggleSingleKey(option.value === "on")}
+                          class={cn(
+                            "h-7 rounded-md text-xs font-medium motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
+                            selected()
+                              ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
+                              : "text-[var(--console-muted)] hover:text-[var(--console-text)]",
+                          )}
+                        >
+                          {t(option.label)}
+                        </button>
+                      );
+                    }}
+                  </For>
                 </div>
               </div>
-            ) : null}
-            <div className="grid gap-x-8 gap-y-4 md:grid-cols-2">
-              {SHORTCUT_GROUPS.map((group) => (
-                <section key={group.title}>
-                  <h3 className="mb-1 text-xs font-medium text-[var(--console-muted)]">
-                    {t(group.title)}
-                  </h3>
-                  {group.items.map((item) => {
-                    const disabled = item.singleKey && !singleKeyShortcutsEnabled;
-                    return (
-                      <div
-                        key={item.description}
-                        data-disabled={disabled ? "true" : undefined}
-                        className={cn(
-                          "flex items-center justify-between gap-4 border-b border-[var(--console-border)] py-2.5 text-[13px] text-[var(--console-text-secondary)] last:border-b-0",
-                          disabled && "opacity-50",
-                        )}
-                      >
-                        <span>{t(item.description)}</span>
-                        <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--console-muted)]">
-                          {disabled ? (
-                            <span className="rounded bg-[var(--console-surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--console-muted)]">
-                              {t("Off")}
-                            </span>
-                          ) : null}
-                          <span
-                            className={cn(
-                              "flex shrink-0 items-center gap-1",
-                              disabled && "line-through",
+            </Show>
+            <div class="grid gap-x-8 gap-y-4 md:grid-cols-2">
+              <For each={SHORTCUT_GROUPS}>
+                {(group) => (
+                  <section>
+                    <h3 class="mb-1 text-xs font-medium text-[var(--console-muted)]">
+                      {t(group.title)}
+                    </h3>
+                    <For each={group.items}>
+                      {(item) => {
+                        const disabled = () => item.singleKey && !singleKeyShortcutsEnabled();
+                        return (
+                          <div
+                            data-disabled={disabled() ? "true" : undefined}
+                            class={cn(
+                              "flex items-center justify-between gap-4 border-b border-[var(--console-border)] py-2.5 text-[13px] text-[var(--console-text-secondary)] last:border-b-0",
+                              disabled() && "opacity-50",
                             )}
                           >
-                            {item.keys.map((key, index) => (
-                              <Fragment key={key}>
-                                {index > 0 ? "/" : null}
-                                <Kbd>{key}</Kbd>
-                              </Fragment>
-                            ))}
-                          </span>
-                        </span>
-                      </div>
-                    );
-                  })}
-                </section>
-              ))}
+                            <span>{t(item.description)}</span>
+                            <span class="flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--console-muted)]">
+                              <Show when={disabled()}>
+                                <span class="rounded bg-[var(--console-surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--console-muted)]">
+                                  {t("Off")}
+                                </span>
+                              </Show>
+                              <span
+                                class={cn(
+                                  "flex shrink-0 items-center gap-1",
+                                  disabled() && "line-through",
+                                )}
+                              >
+                                <For each={item.keys}>
+                                  {(key, index) => (
+                                    <>
+                                      <Show when={index() > 0}>{"/"}</Show>
+                                      <Kbd>{key}</Kbd>
+                                    </>
+                                  )}
+                                </For>
+                              </span>
+                            </span>
+                          </div>
+                        );
+                      }}
+                    </For>
+                  </section>
+                )}
+              </For>
             </div>
           </div>
         </Dialog.Popup>

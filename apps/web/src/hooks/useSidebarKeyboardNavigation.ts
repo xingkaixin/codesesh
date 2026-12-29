@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useState } from "react";
+import { createMemo, createSignal, onSettled } from "solid-js";
 import type { SessionHead } from "@codesesh/contract";
 import { isEditableTarget, isInteractiveTarget } from "../lib/keyboard";
 import {
@@ -8,60 +8,74 @@ import {
 } from "../lib/session-indexes";
 import type { ViewState } from "../lib/view-state";
 
-interface SidebarKeyboardNavigationOptions {
-  viewState: ViewState;
-  sessions: SessionHead[];
-  sessionLookup: SidebarSessionLookup;
-  isSearchMode: boolean;
-  shortcutHelpOpen: boolean;
-  singleKeyShortcutsEnabled?: boolean;
-  onOpenSession: (session: SessionHead) => void;
+export interface SidebarKeyboardNavigationOptions {
+  readonly viewState: ViewState;
+  readonly sessions: SessionHead[];
+  readonly sessionLookup: SidebarSessionLookup;
+  readonly isSearchMode: boolean;
+  readonly shortcutHelpOpen: boolean;
+  readonly singleKeyShortcutsEnabled?: boolean;
+  readonly onOpenSession: (session: SessionHead) => void;
 }
 
-export function useSidebarKeyboardNavigation({
-  viewState,
-  sessions,
-  sessionLookup,
-  isSearchMode,
-  shortcutHelpOpen,
-  singleKeyShortcutsEnabled = true,
-  onOpenSession,
-}: SidebarKeyboardNavigationOptions) {
-  const routeSessionReference =
-    viewState.mode === "session"
+export interface SidebarKeyboardSelection {
+  scope: string;
+  reference: string;
+}
+
+export function useSidebarKeyboardNavigation(options: SidebarKeyboardNavigationOptions): {
+  readonly selectedSessionReference: string | null;
+  readonly selection: SidebarKeyboardSelection | null;
+  selectSession: (session: SessionHead) => void;
+} {
+  const routeSessionReference = createMemo(() => {
+    const viewState = options.viewState;
+    return viewState.mode === "session"
       ? getSessionReferenceKey({
           agentName: viewState.activeAgentKey,
           sessionId: viewState.activeSessionId,
           sourceNodeId: viewState.sourceNodeId,
         })
       : null;
-  const selectionScope = routeSessionReference ?? viewState.mode;
-  const [selection, setSelection] = useState<{ scope: string; reference: string } | null>(null);
-  const selectedSessionReference =
-    selection?.scope === selectionScope ? selection.reference : routeSessionReference;
+  });
 
-  const selectSession = useCallback(
-    (session: SessionHead) => {
-      setSelection({ scope: selectionScope, reference: getSessionHeadReferenceKey(session) });
-    },
-    [selectionScope],
+  const selectionScope = createMemo(() => routeSessionReference() ?? options.viewState.mode);
+  const [selection, setSelection] = createSignal<SidebarKeyboardSelection | null>(null);
+
+  const scopedSelection = createMemo(() => {
+    const current = selection();
+    return current?.scope === selectionScope() ? current : null;
+  });
+
+  const selectedSessionReference = createMemo(
+    () => scopedSelection()?.reference ?? routeSessionReference(),
   );
 
-  const handleKeydown = useEffectEvent((event: KeyboardEvent) => {
+  const selectSession = (session: SessionHead) => {
+    setSelection({ scope: selectionScope(), reference: getSessionHeadReferenceKey(session) });
+  };
+
+  const handleKeydown = (event: KeyboardEvent) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.isComposing || isEditableTarget(event.target)) return;
-    if (isSearchMode || shortcutHelpOpen || sessions.length === 0) return;
+    const sessions = options.sessions;
+    if (options.isSearchMode || options.shortcutHelpOpen || sessions.length === 0) return;
+
+    const currentScope = selectionScope();
+    const currentSelectedReference = selectedSessionReference();
+    const sessionLookup = options.sessionLookup;
+    const singleKeyShortcutsEnabled = options.singleKeyShortcutsEnabled ?? true;
 
     const moveSelection = (offset: number) => {
       const currentIndex =
-        selectedSessionReference == null
+        currentSelectedReference == null
           ? -1
-          : (sessionLookup.indexByReference.get(selectedSessionReference) ?? -1);
+          : (sessionLookup.indexByReference.get(currentSelectedReference) ?? -1);
       const baseIndex = currentIndex >= 0 ? currentIndex : offset >= 0 ? -1 : sessions.length;
       const nextIndex = Math.max(0, Math.min(baseIndex + offset, sessions.length - 1));
       const nextSession = sessions[nextIndex];
       if (nextSession) {
-        setSelection({ scope: selectionScope, reference: getSessionHeadReferenceKey(nextSession) });
+        setSelection({ scope: currentScope, reference: getSessionHeadReferenceKey(nextSession) });
       }
     };
 
@@ -80,7 +94,7 @@ export function useSidebarKeyboardNavigation({
         event.preventDefault();
         const first = sessions[0];
         if (first) {
-          setSelection({ scope: selectionScope, reference: getSessionHeadReferenceKey(first) });
+          setSelection({ scope: currentScope, reference: getSessionHeadReferenceKey(first) });
         }
         return;
       }
@@ -88,28 +102,32 @@ export function useSidebarKeyboardNavigation({
         event.preventDefault();
         const last = sessions.at(-1);
         if (last) {
-          setSelection({ scope: selectionScope, reference: getSessionHeadReferenceKey(last) });
+          setSelection({ scope: currentScope, reference: getSessionHeadReferenceKey(last) });
         }
         return;
       }
     }
-    if (event.key !== "Enter" || selectedSessionReference == null) return;
+    if (event.key !== "Enter" || currentSelectedReference == null) return;
     if (isInteractiveTarget(event.target)) return;
 
-    const selected = sessionLookup.byReference.get(selectedSessionReference);
+    const selected = sessionLookup.byReference.get(currentSelectedReference);
     if (!selected) return;
     event.preventDefault();
-    onOpenSession(selected);
-  });
+    options.onOpenSession(selected);
+  };
 
-  useEffect(() => {
+  onSettled(() => {
     window.addEventListener("keydown", handleKeydown);
     return () => window.removeEventListener("keydown", handleKeydown);
-  }, []);
+  });
 
   return {
-    selectedSessionReference,
-    selection: selection?.scope === selectionScope ? selection : null,
+    get selectedSessionReference() {
+      return selectedSessionReference();
+    },
+    get selection() {
+      return scopedSelection();
+    },
     selectSession,
   };
 }

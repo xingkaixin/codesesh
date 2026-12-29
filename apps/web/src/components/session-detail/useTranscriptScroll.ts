@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
+import { createEffect, createSignal, type Accessor } from "solid-js";
 import {
   findScrollParent,
   getScrollHeight,
@@ -7,17 +7,28 @@ import {
   scrollParentTo,
 } from "./scroll-behavior";
 
-export function useTranscriptScroll(content: unknown, followTail = true, layoutVersion = 0) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const restoreRef = useRef<() => void>(() => {});
-  const captureRef = useRef<() => number | undefined>(() => undefined);
-  const followTailRef = useRef(followTail);
-  const captureAnchor = useCallback(() => {
-    return captureRef.current();
-  }, []);
+export function useTranscriptScroll(
+  content: Accessor<unknown>,
+  followTail: Accessor<boolean> = () => true,
+  layoutVersion: Accessor<number> = () => 0,
+): {
+  containerRef: (el: HTMLDivElement) => void;
+  captureAnchor: () => number | undefined;
+} {
+  const [containerEl, setContainerEl] = createSignal<HTMLDivElement | null>(null, {
+    ownedWrite: true,
+  });
+  let restoreFn: () => void = () => {};
+  let captureFn: () => number | undefined = () => undefined;
+  let followTailCurrent = true;
 
-  useLayoutEffect(() => {
-    const node = containerRef.current;
+  const containerRef = (el: HTMLDivElement) => {
+    setContainerEl(el);
+  };
+
+  const captureAnchor = () => captureFn();
+
+  createEffect(containerEl, (node) => {
     if (!node) return;
     let parent = findScrollParent(node);
     let atBottom = false;
@@ -49,7 +60,7 @@ export function useTranscriptScroll(content: unknown, followTail = true, layoutV
       scrollHeight = getScrollHeight(parent);
       const currentScrollTop = getScrollTop(parent);
       atBottom =
-        followTailRef.current && scrollHeight - currentScrollTop - getViewportHeight(parent) <= 48;
+        followTailCurrent && scrollHeight - currentScrollTop - getViewportHeight(parent) <= 48;
       const parentTop = getParentTop();
       const rows = node.querySelectorAll<HTMLElement>("[data-message-id]");
       anchor = undefined;
@@ -144,12 +155,12 @@ export function useTranscriptScroll(content: unknown, followTail = true, layoutV
         cancelAnimationFrame(captureFrame);
         captureFrame = 0;
         atBottom =
-          followTailRef.current && previousScrollHeight - currentScrollTop - viewportHeight <= 48;
+          followTailCurrent && previousScrollHeight - currentScrollTop - viewportHeight <= 48;
       }
       scrollHeight = getScrollHeight(parent);
       let didScroll = false;
       let anchorValid = false;
-      if (atBottom && followTailRef.current) {
+      if (atBottom && followTailCurrent) {
         const bottom = Math.max(0, scrollHeight - viewportHeight);
         if (Math.abs(currentScrollTop - bottom) > 1) didScroll = scrollTo(bottom);
       } else if (anchor) {
@@ -164,13 +175,14 @@ export function useTranscriptScroll(content: unknown, followTail = true, layoutV
             : rowViewportTop - anchor.viewportTop;
           if (Math.abs(delta) > 1) {
             didScroll = scrollTo(currentScrollTop + delta);
-          } else if (!hadPendingScroll) {
+          }
+          if (!didScroll && !hadPendingScroll) {
             anchor.viewportTop = rowViewportTop;
             anchor.contentTop = rowViewportTop + currentScrollTop;
           }
         }
       }
-      if (didScroll || !anchorValid || (atBottom && followTailRef.current)) {
+      if (didScroll || !anchorValid || (atBottom && followTailCurrent)) {
         capture();
       } else if (hadPendingScroll) {
         scheduleCapture();
@@ -190,9 +202,8 @@ export function useTranscriptScroll(content: unknown, followTail = true, layoutV
       if (syncParent(true)) capture();
     };
 
-    capture();
-    restoreRef.current = restore;
-    captureRef.current = flushCapture;
+    restoreFn = restore;
+    captureFn = flushCapture;
     parent.addEventListener("scroll", handleScroll, { passive: true });
     window.addEventListener("resize", handleResize);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(restore);
@@ -202,14 +213,29 @@ export function useTranscriptScroll(content: unknown, followTail = true, layoutV
       parent.removeEventListener("scroll", handleScroll);
       window.removeEventListener("resize", handleResize);
       observer?.disconnect();
-      restoreRef.current = () => {};
-      captureRef.current = () => undefined;
+      restoreFn = () => {};
+      captureFn = () => undefined;
     };
-  }, []);
+  });
 
-  useLayoutEffect(() => {
-    restoreRef.current();
-    followTailRef.current = followTail;
-  }, [content, followTail, layoutVersion]);
+  createEffect(
+    () => ({
+      node: containerEl(),
+      content: content(),
+      followTail: followTail(),
+      layoutVersion: layoutVersion(),
+    }),
+    (next, prev) => {
+      if (!next.node) return;
+      if (prev?.node !== next.node) {
+        followTailCurrent = next.followTail;
+        captureFn();
+        return;
+      }
+      restoreFn();
+      followTailCurrent = next.followTail;
+    },
+  );
+
   return { containerRef, captureAnchor };
 }

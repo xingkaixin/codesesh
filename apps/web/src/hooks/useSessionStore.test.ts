@@ -12,17 +12,14 @@ import {
   type SessionHead,
   type BookmarkView,
 } from "@codesesh/contract";
-import { defaultScheduler, notifyManager, useQuery } from "@tanstack/react-query";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { createSignal, flush } from "solid-js";
+import { cleanup, renderHook, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../lib/api";
 import { queryKeys } from "../lib/query-keys";
+import { defaultScheduler, notifyManager, useQuery } from "../lib/solid-query";
 import { createQueryWrapper } from "../test/query-wrapper";
-import {
-  useSessionStore,
-  type LiveSessionApplyResult,
-  type SessionProjection,
-} from "./useSessionStore";
+import { useSessionStore, type SessionProjection } from "./useSessionStore";
 import { useDashboard } from "./useDashboard";
 
 // oxlint-disable-next-line anti-slop/no-module-mocking -- Control API response ordering and failures while testing client state transitions.
@@ -82,11 +79,11 @@ afterEach(() => {
 
 async function renderStore(window: AppConfig["window"] = config.window, loadDashboard = true) {
   const { client, Wrapper } = createQueryWrapper();
-  const hook = renderHook(({ selectedWindow }) => useSessionStore(selectedWindow, loadDashboard), {
+  const [selectedWindow] = createSignal<AppConfig["window"]>(window);
+  const hook = renderHook(() => useSessionStore(selectedWindow, () => loadDashboard), {
     wrapper: Wrapper,
-    initialProps: { selectedWindow: window },
   });
-  await waitFor(() => expect(hook.result.current.loading).toBe(false));
+  await waitFor(() => expect(hook.result.loading).toBe(false));
   return { ...hook, client };
 }
 
@@ -108,21 +105,20 @@ describe("useSessionStore", () => {
       const { Wrapper } = createQueryWrapper();
       const { result } = renderHook(
         () => ({
-          store: useSessionStore(config.window),
-          bookmarks: useQuery({ queryKey: queryKeys.bookmarks, queryFn: fetchBookmarks }),
+          store: useSessionStore(() => config.window),
+          bookmarks: useQuery(() => ({ queryKey: queryKeys.bookmarks, queryFn: fetchBookmarks })),
         }),
         { wrapper: Wrapper },
       );
-      await waitFor(() => expect(result.current.store.loading).toBe(false));
-      await waitFor(() => expect(result.current.bookmarks.data?.bookmarks).toEqual([initial]));
+      await waitFor(() => expect(result.store.loading).toBe(false));
+      await waitFor(() => expect(result.bookmarks.data?.bookmarks).toEqual([initial]));
       fetchBookmarks.mockResolvedValue({ bookmarks: [updated] });
 
-      await act(async () => {
-        if (refresh === "resync") await result.current.store.resyncLiveState();
-        else await result.current.store.applyLiveEvent(SAMPLE_SESSIONS_UPDATED_EVENT);
-      });
+      if (refresh === "resync") await result.store.resyncLiveState();
+      else await result.store.applyLiveEvent(SAMPLE_SESSIONS_UPDATED_EVENT);
+      flush();
 
-      await waitFor(() => expect(result.current.bookmarks.data?.bookmarks).toEqual([updated]));
+      await waitFor(() => expect(result.bookmarks.data?.bookmarks).toEqual([updated]));
     },
   );
 
@@ -141,11 +137,12 @@ describe("useSessionStore", () => {
       },
     );
 
-    await act(() => result.current.retrySessions());
+    await result.retrySessions();
+    flush();
 
-    await waitFor(() => expect(result.current.sessionListLoad.status).toBe("failed"));
-    expect(result.current.sessions).toEqual(completeSessions);
-    expect(result.current.error).toBeNull();
+    await waitFor(() => expect(result.sessionListLoad.status).toBe("failed"));
+    expect(result.sessions).toEqual(completeSessions);
+    expect(result.error).toBeNull();
   });
 
   it("keeps a complete session list complete while it refreshes in the background", async () => {
@@ -153,17 +150,13 @@ describe("useSessionStore", () => {
     const refresh = deferred<{ sessions: SessionHead[] }>();
     vi.mocked(api.fetchSessions).mockReturnValueOnce(refresh.promise);
 
-    let retried!: Promise<void>;
-    act(() => {
-      retried = result.current.retrySessions();
-    });
+    const retried = result.retrySessions();
 
     await waitFor(() => expect(api.fetchSessions).toHaveBeenCalledTimes(2));
-    expect(result.current.sessionListLoad.status).toBe("complete");
-    await act(async () => {
-      refresh.resolve({ sessions: [SAMPLE_SESSION_HEAD] });
-      await retried;
-    });
+    expect(result.sessionListLoad.status).toBe("complete");
+    refresh.resolve({ sessions: [SAMPLE_SESSION_HEAD] });
+    await retried;
+    flush();
   });
 
   it("preserves live additions received while the first page is still loading", async () => {
@@ -174,38 +167,33 @@ describe("useSessionStore", () => {
       return response.promise;
     });
     const { Wrapper } = createQueryWrapper();
-    const { result } = renderHook(() => useSessionStore(config.window), { wrapper: Wrapper });
+    const { result } = renderHook(() => useSessionStore(() => config.window), { wrapper: Wrapper });
     await waitFor(() => expect(api.fetchSessions).toHaveBeenCalled());
     const added = {
       ...SAMPLE_SESSION_HEAD,
       ...createSessionIdentity({ agentName: "claudecode", sessionId: "live-added" }),
     };
-    let applied!: ReturnType<typeof result.current.applyLiveEvent>;
-    act(() => {
-      applied = result.current.applyLiveEvent({
-        ...SAMPLE_SESSIONS_UPDATED_EVENT,
-        newSessionRefs: [added.reference],
-        changedSessionHeads: [{ reference: added.reference, session: added }],
-        projectionSessionOrder: [SAMPLE_SESSION_HEAD.reference, added.reference],
-      });
+    const applied = result.applyLiveEvent({
+      ...SAMPLE_SESSIONS_UPDATED_EVENT,
+      newSessionRefs: [added.reference],
+      changedSessionHeads: [{ reference: added.reference, session: added }],
+      projectionSessionOrder: [SAMPLE_SESSION_HEAD.reference, added.reference],
     });
-    act(() => firstPage([SAMPLE_SESSION_HEAD]));
-    await waitFor(() => expect(result.current.sessions).toContainEqual(added));
+    firstPage([SAMPLE_SESSION_HEAD]);
+    flush();
+    await waitFor(() => expect(result.sessions).toContainEqual(added));
     const changed = { ...added, title: "Updated while loading" };
-    await act(() =>
-      result.current.applyLiveEvent({
-        ...SAMPLE_SESSIONS_UPDATED_EVENT,
-        newSessionRefs: [],
-        changedSessionHeads: [{ reference: changed.reference, session: changed }],
-        projectionSessionOrder: [SAMPLE_SESSION_HEAD.reference, changed.reference],
-      }),
-    );
-    await act(async () => {
-      response.resolve({ sessions: [SAMPLE_SESSION_HEAD] });
-      await applied;
+    await result.applyLiveEvent({
+      ...SAMPLE_SESSIONS_UPDATED_EVENT,
+      newSessionRefs: [],
+      changedSessionHeads: [{ reference: changed.reference, session: changed }],
+      projectionSessionOrder: [SAMPLE_SESSION_HEAD.reference, changed.reference],
     });
-    await waitFor(() => expect(result.current.sessions).toHaveLength(2));
-    expect(result.current.sessions).toContainEqual(changed);
+    response.resolve({ sessions: [SAMPLE_SESSION_HEAD] });
+    await applied;
+    flush();
+    await waitFor(() => expect(result.sessions).toHaveLength(2));
+    expect(result.sessions).toContainEqual(changed);
   });
 
   it("preserves live changes and removals when an older full response finishes", async () => {
@@ -214,51 +202,38 @@ describe("useSessionStore", () => {
     const { result, client } = await renderStore();
     const response = deferred<{ sessions: SessionHead[] }>();
     vi.mocked(api.fetchSessions).mockReturnValueOnce(response.promise);
-    let reload!: Promise<void>;
-    act(() => {
-      reload = result.current.reload();
-    });
+    let reload = result.reload();
     await waitFor(() => expect(api.fetchSessions).toHaveBeenCalledTimes(2));
     const changed = { ...SAMPLE_SESSION_HEAD, title: "Live title" };
-    await act(() =>
-      result.current.applyLiveEvent({
-        ...SAMPLE_SESSIONS_UPDATED_EVENT,
-        changedSessionHeads: [{ reference: changed.reference, session: changed }],
-      }),
-    );
-    await act(async () => {
-      response.resolve({ sessions: [SAMPLE_SESSION_HEAD] });
-      await reload;
+    await result.applyLiveEvent({
+      ...SAMPLE_SESSIONS_UPDATED_EVENT,
+      changedSessionHeads: [{ reference: changed.reference, session: changed }],
     });
+    response.resolve({ sessions: [SAMPLE_SESSION_HEAD] });
+    await reload;
     expect(
       client.getQueryData<SessionProjection>(queryKeys.sessionProjection(config.window))
         ?.sessions[0]?.title,
     ).toBe("Live title");
-    await waitFor(() => expect(result.current.sessions[0]?.title).toBe("Live title"));
+    await waitFor(() => expect(result.sessions[0]?.title).toBe("Live title"));
 
     const removedResponse = deferred<{ sessions: SessionHead[] }>();
     vi.mocked(api.fetchSessions).mockReturnValueOnce(removedResponse.promise);
-    act(() => {
-      reload = result.current.reload();
-    });
+    reload = result.reload();
     await waitFor(() => expect(api.fetchSessions).toHaveBeenCalledTimes(3));
-    await act(() =>
-      result.current.applyLiveEvent({
-        ...SAMPLE_SESSIONS_UPDATED_EVENT,
-        changedSessionHeads: [],
-        newSessionRefs: [],
-        projectionSessionOrder: [],
-        removedSessionRefs: [changed.reference],
-      }),
-    );
-    await act(async () => {
-      removedResponse.resolve({ sessions: [changed] });
-      await reload;
+    await result.applyLiveEvent({
+      ...SAMPLE_SESSIONS_UPDATED_EVENT,
+      changedSessionHeads: [],
+      newSessionRefs: [],
+      projectionSessionOrder: [],
+      removedSessionRefs: [changed.reference],
     });
+    removedResponse.resolve({ sessions: [changed] });
+    await reload;
     expect(
       client.getQueryData<SessionProjection>(queryKeys.sessionProjection(config.window))?.sessions,
     ).toEqual([]);
-    await waitFor(() => expect(result.current.sessions).toEqual([]));
+    await waitFor(() => expect(result.sessions).toEqual([]));
   });
 
   it("keeps the latest snapshot when an earlier request finishes late", async () => {
@@ -269,27 +244,24 @@ describe("useSessionStore", () => {
       .mockResolvedValueOnce(latestAgents);
     const firstWindow = { from: 1, to: 2 };
     const latestWindow = { from: 3, to: 4 };
+    const [selectedWindow, setSelectedWindow] = createSignal<AppConfig["window"]>(firstWindow);
     const { Wrapper } = createQueryWrapper();
-    const { result, rerender } = renderHook(
-      ({ selectedWindow }) => useSessionStore(selectedWindow),
-      {
-        wrapper: Wrapper,
-        initialProps: { selectedWindow: firstWindow },
-      },
-    );
+    const { result } = renderHook(() => useSessionStore(selectedWindow), { wrapper: Wrapper });
     await waitFor(() => expect(api.fetchAgents).toHaveBeenCalledOnce());
 
-    rerender({ selectedWindow: latestWindow });
+    setSelectedWindow(latestWindow);
+    flush();
     await waitFor(() => {
-      expect(result.current.window).toEqual(latestWindow);
-      expect(result.current.agents).toEqual(latestAgents);
+      expect(result.window).toEqual(latestWindow);
+      expect(result.agents).toEqual(latestAgents);
     });
     firstAgents.resolve(agents);
-    await act(async () => firstAgents.promise);
+    await firstAgents.promise;
+    flush();
 
-    expect(result.current.window).toEqual(latestWindow);
-    expect(result.current.agents).toEqual(latestAgents);
-    expect(result.current.version).toBeGreaterThan(0);
+    expect(result.window).toEqual(latestWindow);
+    expect(result.agents).toEqual(latestAgents);
+    expect(result.version).toBeGreaterThan(0);
   });
 
   it("keeps window-external backfill sessions out of the active snapshot", async () => {
@@ -310,24 +282,22 @@ describe("useSessionStore", () => {
     }));
     vi.mocked(api.fetchSessions).mockResolvedValueOnce({ sessions: [recentSession] });
     const { result } = await renderStore(window);
-    let update!: LiveSessionApplyResult | null;
 
-    await act(async () => {
-      update = await result.current.applyLiveEvent({
-        ...SAMPLE_SESSIONS_UPDATED_EVENT,
-        newSessionRefs: historicalSessions.map((session) => ({
-          agentName: "claudecode",
-          sessionId: session.reference.sessionId,
-        })),
-        totalSessions: historicalSessions.length + 1,
-        changedSessionHeads: historicalSessions.map((session) => ({
-          reference: { agentName: "claudecode", sessionId: session.reference.sessionId },
-          session,
-        })),
-      });
+    const update = await result.applyLiveEvent({
+      ...SAMPLE_SESSIONS_UPDATED_EVENT,
+      newSessionRefs: historicalSessions.map((session) => ({
+        agentName: "claudecode",
+        sessionId: session.reference.sessionId,
+      })),
+      totalSessions: historicalSessions.length + 1,
+      changedSessionHeads: historicalSessions.map((session) => ({
+        reference: { agentName: "claudecode", sessionId: session.reference.sessionId },
+        session,
+      })),
     });
+    flush();
 
-    expect(result.current.sessions).toEqual([recentSession]);
+    expect(result.sessions).toEqual([recentSession]);
     expect(update?.visibleNewSessions).toBe(0);
   });
 
@@ -336,13 +306,19 @@ describe("useSessionStore", () => {
     const { Wrapper } = createQueryWrapper();
     const { result } = renderHook(
       () => ({
-        store: useSessionStore(config.window, false),
-        scoped: useDashboard(config.window, filters),
+        store: useSessionStore(
+          () => config.window,
+          () => false,
+        ),
+        scoped: useDashboard(
+          () => config.window,
+          () => filters,
+        ),
       }),
       { wrapper: Wrapper },
     );
-    await waitFor(() => expect(result.current.store.loading).toBe(false));
-    await waitFor(() => expect(result.current.scoped.dashboard).toEqual(SAMPLE_DASHBOARD_DATA));
+    await waitFor(() => expect(result.store.loading).toBe(false));
+    await waitFor(() => expect(result.scoped.dashboard).toEqual(SAMPLE_DASHBOARD_DATA));
     const liveDashboard = {
       ...SAMPLE_DASHBOARD_DATA,
       totals: { ...SAMPLE_DASHBOARD_DATA.totals, sessions: 50 },
@@ -351,15 +327,16 @@ describe("useSessionStore", () => {
       scope?.project ? liveDashboard : SAMPLE_DASHBOARD_DATA,
     );
 
-    await act(() => result.current.store.applyLiveEvent(SAMPLE_SESSIONS_UPDATED_EVENT));
+    await result.store.applyLiveEvent(SAMPLE_SESSIONS_UPDATED_EVENT);
+    flush();
 
-    await waitFor(() => expect(result.current.scoped.dashboard).toEqual(liveDashboard));
+    await waitFor(() => expect(result.scoped.dashboard).toEqual(liveDashboard));
     expect(api.fetchDashboard).toHaveBeenCalledTimes(2);
   });
 
   it("invalidates only session details changed by a live event", async () => {
     const { result, client } = await renderStore();
-    await act(() => result.current.reload());
+    await result.reload();
     const changedDetailKey = queryKeys.sessionDetail(
       "claudecode",
       SAMPLE_SESSION_HEAD.reference.sessionId,
@@ -370,23 +347,21 @@ describe("useSessionStore", () => {
     client.setQueryData(unchangedDetailKey, { id: "unchanged-session" });
     client.setQueryData(relatedDetailKey, { id: "related-session" });
 
-    await act(() =>
-      result.current.applyLiveEvent({
-        ...SAMPLE_SESSIONS_UPDATED_EVENT,
-        projectionRelatedSessionHeads: [
-          {
-            reference: { agentName: "claudecode", sessionId: "related-session" },
-            session: {
-              ...SAMPLE_SESSION_HEAD,
-              ...createSessionIdentity({
-                agentName: "claudecode",
-                sessionId: "related-session",
-              }),
-            },
+    await result.applyLiveEvent({
+      ...SAMPLE_SESSIONS_UPDATED_EVENT,
+      projectionRelatedSessionHeads: [
+        {
+          reference: { agentName: "claudecode", sessionId: "related-session" },
+          session: {
+            ...SAMPLE_SESSION_HEAD,
+            ...createSessionIdentity({
+              agentName: "claudecode",
+              sessionId: "related-session",
+            }),
           },
-        ],
-      }),
-    );
+        },
+      ],
+    });
 
     expect(client.getQueryState(changedDetailKey)?.isInvalidated).toBe(true);
     expect(client.getQueryState(unchangedDetailKey)?.isInvalidated).toBe(false);
@@ -395,18 +370,19 @@ describe("useSessionStore", () => {
 
   it("performs an explicit full reload when live state reconnects", async () => {
     const { result } = await renderStore();
-    await act(() => result.current.reload());
+    await result.reload();
     vi.mocked(api.fetchSessions).mockClear();
 
-    await act(() => result.current.resyncLiveState());
+    await result.resyncLiveState();
+    flush();
 
     expect(api.fetchSessions).toHaveBeenCalledOnce();
-    expect(result.current.version).toBeGreaterThan(0);
+    expect(result.version).toBeGreaterThan(0);
   });
 
   it("refreshes aggregates again after an event arrives during an in-flight refresh", async () => {
     const { result } = await renderStore();
-    await act(() => result.current.reload());
+    await result.reload();
     vi.mocked(api.fetchSessions).mockClear();
     const firstAgents = deferred<AgentInfo[]>();
     const updatedAgents = agents.map((agent) => ({ ...agent, count: agent.count + 1 }));
@@ -415,21 +391,18 @@ describe("useSessionStore", () => {
       .mockReturnValueOnce(firstAgents.promise)
       .mockResolvedValue(updatedAgents);
 
-    let firstUpdate!: ReturnType<typeof result.current.applyLiveEvent>;
-    let secondUpdate!: ReturnType<typeof result.current.applyLiveEvent>;
-    act(() => {
-      firstUpdate = result.current.applyLiveEvent(SAMPLE_SESSIONS_UPDATED_EVENT);
-      secondUpdate = result.current.applyLiveEvent(SAMPLE_SESSIONS_UPDATED_EVENT);
-    });
-    await act(() => Promise.all([firstUpdate, secondUpdate]));
+    const firstUpdate = result.applyLiveEvent(SAMPLE_SESSIONS_UPDATED_EVENT);
+    const secondUpdate = result.applyLiveEvent(SAMPLE_SESSIONS_UPDATED_EVENT);
+    await Promise.all([firstUpdate, secondUpdate]);
     expect(api.fetchAgents).toHaveBeenCalledOnce();
     firstAgents.resolve(agents);
-    await act(async () => firstAgents.promise);
+    await firstAgents.promise;
+    flush();
 
-    await waitFor(() => expect(result.current.agents).toEqual(updatedAgents));
+    await waitFor(() => expect(result.agents).toEqual(updatedAgents));
     expect(api.fetchAgents).toHaveBeenCalledTimes(2);
     expect(api.fetchSessions).not.toHaveBeenCalled();
-    expect(result.current.version).toBeGreaterThan(0);
+    expect(result.version).toBeGreaterThan(0);
   });
 
   it("keeps pricing overrides and unrelated bookmarks intact on live events while refreshing unmatched pricing and affected bookmarks", async () => {
@@ -449,22 +422,26 @@ describe("useSessionStore", () => {
     const { Wrapper, client } = createQueryWrapper();
     const { result } = renderHook(
       () => ({
-        store: useSessionStore(config.window),
-        bookmarks: useQuery({ queryKey: queryKeys.bookmarks, queryFn: fetchBookmarks }),
-        overrides: useQuery({ queryKey: queryKeys.pricingOverrides, queryFn: fetchOverrides }),
-        unmatched: useQuery({ queryKey: unmatchedKey, queryFn: fetchUnmatched }),
+        store: useSessionStore(() => config.window),
+        bookmarks: useQuery(() => ({ queryKey: queryKeys.bookmarks, queryFn: fetchBookmarks })),
+        overrides: useQuery(() => ({
+          queryKey: queryKeys.pricingOverrides,
+          queryFn: fetchOverrides,
+        })),
+        unmatched: useQuery(() => ({ queryKey: unmatchedKey, queryFn: fetchUnmatched })),
       }),
       { wrapper: Wrapper },
     );
-    await waitFor(() => expect(result.current.store.loading).toBe(false));
-    await waitFor(() => expect(result.current.bookmarks.data?.bookmarks).toEqual([pinned]));
-    await waitFor(() => expect(result.current.overrides.data).toEqual({ overrides: [] }));
-    await waitFor(() => expect(result.current.unmatched.data).toEqual({ unmatchedModels: [] }));
+    await waitFor(() => expect(result.store.loading).toBe(false));
+    await waitFor(() => expect(result.bookmarks.data?.bookmarks).toEqual([pinned]));
+    await waitFor(() => expect(result.overrides.data).toEqual({ overrides: [] }));
+    await waitFor(() => expect(result.unmatched.data).toEqual({ unmatchedModels: [] }));
     fetchBookmarks.mockClear();
     fetchOverrides.mockClear();
     fetchUnmatched.mockClear();
 
-    await act(() => result.current.store.applyLiveEvent(SAMPLE_SESSIONS_UPDATED_EVENT));
+    await result.store.applyLiveEvent(SAMPLE_SESSIONS_UPDATED_EVENT);
+    flush();
 
     await waitFor(() => expect(fetchUnmatched).toHaveBeenCalledOnce());
     expect(fetchOverrides).not.toHaveBeenCalled();
@@ -472,14 +449,13 @@ describe("useSessionStore", () => {
     expect(fetchBookmarks).not.toHaveBeenCalled();
     expect(client.getQueryState(queryKeys.bookmarks)?.isInvalidated).toBe(false);
 
-    await act(() =>
-      result.current.store.applyLiveEvent({
-        ...SAMPLE_SESSIONS_UPDATED_EVENT,
-        changedSessionHeads: [],
-        newSessionRefs: [],
-        removedSessionRefs: [pinned.reference],
-      }),
-    );
+    await result.store.applyLiveEvent({
+      ...SAMPLE_SESSIONS_UPDATED_EVENT,
+      changedSessionHeads: [],
+      newSessionRefs: [],
+      removedSessionRefs: [pinned.reference],
+    });
+    flush();
 
     await waitFor(() => expect(fetchBookmarks).toHaveBeenCalledOnce());
     expect(fetchOverrides).not.toHaveBeenCalled();
@@ -496,22 +472,26 @@ describe("useSessionStore", () => {
       .mockResolvedValueOnce(freshProjectPage);
 
     const { Wrapper } = createQueryWrapper();
-    const { result } = renderHook(() => useSessionStore(config.window, true, "off"), {
-      wrapper: Wrapper,
-    });
-    await waitFor(() => expect(result.current.loading).toBe(false));
+    const { result } = renderHook(
+      () =>
+        useSessionStore(
+          () => config.window,
+          () => true,
+          () => "off",
+        ),
+      { wrapper: Wrapper },
+    );
+    await waitFor(() => expect(result.loading).toBe(false));
     expect(api.fetchProjects).toHaveBeenCalledOnce();
-    expect(result.current.projectsLoading).toBe(true);
+    expect(result.projectsLoading).toBe(true);
 
-    let resyncPromise!: Promise<void>;
-    act(() => {
-      resyncPromise = result.current.resyncLiveState();
-    });
+    const resyncPromise = result.resyncLiveState();
     await waitFor(() => expect(api.fetchProjects).toHaveBeenCalledTimes(2));
     firstProjects.resolve(projectPage);
-    await act(() => resyncPromise);
+    await resyncPromise;
+    flush();
 
-    await waitFor(() => expect(result.current.projects).toEqual(freshProjectPage.projects));
+    await waitFor(() => expect(result.projects).toEqual(freshProjectPage.projects));
     expect(api.fetchProjects).toHaveBeenCalledTimes(2);
   });
 });

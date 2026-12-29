@@ -1,4 +1,5 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { For, createSignal } from "solid-js";
+import type { JSX } from "@solidjs/web";
 
 import { cn } from "../../lib/utils";
 
@@ -10,85 +11,84 @@ function nextItemIndex(key: string, index: number, lastIndex: number): number | 
   return null;
 }
 
-export function ChartKeyboardList({
-  label,
-  itemLabels,
-  activeIndex,
-  onActiveIndexChange,
-  onActivate,
-  layout,
-}: {
+export function ChartKeyboardList(props: {
   label: string;
   itemLabels: readonly string[];
   activeIndex: number | null;
   onActiveIndexChange: (index: number | null) => void;
   onActivate?: (index: number) => void;
   layout: "columns" | "surface";
-}) {
-  const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
-  const [rovingIndex, setRovingIndex] = useState(0);
-  const lastIndex = itemLabels.length - 1;
-  const tabIndex = Math.min(rovingIndex, Math.max(0, lastIndex));
+}): JSX.Element {
+  const itemEls: Array<HTMLDivElement | undefined> = [];
+  const [rovingIndex, setRovingIndex] = createSignal(0);
+  const lastIndex = () => props.itemLabels.length - 1;
+  const tabIndex = () => Math.min(rovingIndex(), Math.max(0, lastIndex()));
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>, index: number) => {
+  const handleKeyDown = (event: KeyboardEvent, index: number) => {
     if (event.key === "Escape") {
       event.preventDefault();
-      onActiveIndexChange(null);
+      props.onActiveIndexChange(null);
       return;
     }
-    if (onActivate && (event.key === "Enter" || event.key === " ")) {
+    if (props.onActivate && (event.key === "Enter" || event.key === " ")) {
       event.preventDefault();
-      onActivate(index);
+      props.onActivate(index);
       return;
     }
-    const nextIndex = nextItemIndex(event.key, index, lastIndex);
+    const nextIndex = nextItemIndex(event.key, index, lastIndex());
     if (nextIndex === null) return;
 
     event.preventDefault();
     setRovingIndex(nextIndex);
-    itemRefs.current[nextIndex]?.focus();
+    itemEls[nextIndex]?.focus();
   };
 
   return (
     <>
       <div
         role="listbox"
-        aria-label={label}
+        aria-label={props.label}
         aria-orientation="horizontal"
-        className={cn(
+        class={cn(
           "pointer-events-none absolute inset-0 z-[1]",
-          layout === "columns" ? "flex" : null,
+          props.layout === "columns" ? "flex" : null,
         )}
         onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) onActiveIndexChange(null);
+          if (
+            !(event.relatedTarget instanceof Node) ||
+            !event.currentTarget.contains(event.relatedTarget)
+          ) {
+            props.onActiveIndexChange(null);
+          }
         }}
       >
-        {itemLabels.map((itemLabel, index) => (
-          <div
-            key={index}
-            ref={(element) => {
-              itemRefs.current[index] = element;
-            }}
-            role="option"
-            aria-label={itemLabel}
-            aria-selected={activeIndex === index}
-            tabIndex={index === tabIndex ? 0 : -1}
-            className={cn(
-              "pointer-events-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)]",
-              layout === "columns"
-                ? "h-full min-w-0 flex-1 rounded-sm"
-                : "absolute inset-0 rounded-full",
-            )}
-            onFocus={() => {
-              setRovingIndex(index);
-              onActiveIndexChange(index);
-            }}
-            onKeyDown={(event) => handleKeyDown(event, index)}
-          />
-        ))}
+        <For each={props.itemLabels} keyed={false}>
+          {(itemLabel, index) => (
+            <div
+              ref={(element) => {
+                itemEls[index] = element;
+              }}
+              role="option"
+              aria-label={itemLabel()}
+              aria-selected={props.activeIndex === index ? "true" : "false"}
+              tabindex={index === tabIndex() ? 0 : -1}
+              class={cn(
+                "pointer-events-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)]",
+                props.layout === "columns"
+                  ? "h-full min-w-0 flex-1 rounded-sm"
+                  : "absolute inset-0 rounded-full",
+              )}
+              onFocus={() => {
+                setRovingIndex(index);
+                props.onActiveIndexChange(index);
+              }}
+              onKeyDown={(event) => handleKeyDown(event, index)}
+            />
+          )}
+        </For>
       </div>
-      <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
-        {activeIndex === null ? "" : itemLabels[activeIndex]}
+      <span role="status" aria-live="polite" aria-atomic="true" class="sr-only">
+        {props.activeIndex === null ? "" : (props.itemLabels[props.activeIndex] ?? "")}
       </span>
     </>
   );

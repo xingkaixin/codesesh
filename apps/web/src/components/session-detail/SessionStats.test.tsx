@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { flush } from "solid-js";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import type { SessionDetail } from "@codesesh/contract";
 import { SAMPLE_SESSION_HEAD } from "@codesesh/contract/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -63,7 +64,7 @@ afterEach(() => {
 describe("SessionStats", () => {
   it("renders compact metrics with hover, press, and keyboard breakdown tooltips", () => {
     const session = makeSession();
-    render(<SessionStats session={session} toc={makeToc()} />);
+    render(() => <SessionStats session={session} toc={makeToc()} />);
 
     expect(screen.getByText("28")).toBeTruthy();
     expect(screen.getByText("(6/22)")).toBeTruthy();
@@ -75,32 +76,38 @@ describe("SessionStats", () => {
 
     const messagesButton = screen.getByText("(6/22)").closest("button")!;
     fireEvent.pointerEnter(messagesButton.parentElement!, { pointerType: "mouse" });
-    act(() => {
-      vi.advanceTimersByTime(300);
-    });
+    vi.advanceTimersByTime(300);
+    flush();
     expect(screen.getByRole("tooltip").textContent).toBe("You 6 · Agent 22");
 
     fireEvent.pointerLeave(messagesButton.parentElement!, { pointerType: "mouse" });
+    flush();
     const toolsButton = screen.getByText("16").closest("button")!;
     fireEvent.click(toolsButton);
+    flush();
     expect(screen.getByRole("tooltip").textContent).toBe("Bash 8 · Read 6");
 
     // Touch tap emits pointerleave before click; a second tap should toggle closed.
     fireEvent.pointerLeave(toolsButton.parentElement!, { pointerType: "touch" });
     fireEvent.click(toolsButton);
+    flush();
     expect(screen.queryByRole("tooltip")).toBeNull();
 
     fireEvent.click(toolsButton);
+    flush();
     expect(screen.getByRole("tooltip").textContent).toBe("Bash 8 · Read 6");
 
     fireEvent.pointerDown(document.body);
+    flush();
     expect(screen.queryByRole("tooltip")).toBeNull();
 
     const tokensButton = screen.getByText("· 86%").closest("button")!;
     fireEvent.pointerEnter(tokensButton.parentElement!, { pointerType: "mouse" });
+    flush();
     expect(screen.getByRole("tooltip").textContent).toBe("Cache hit 86%");
 
     fireEvent.keyDown(window, { key: "Escape" });
+    flush();
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
@@ -126,7 +133,7 @@ describe("SessionStats", () => {
       tools: [],
     });
 
-    render(<SessionStats session={session} toc={toc} />);
+    render(() => <SessionStats session={session} toc={toc} />);
 
     expect(screen.queryByText("(1/1)")).toBeNull();
     expect(screen.queryByText("Estimated")).toBeNull();
@@ -135,9 +142,8 @@ describe("SessionStats", () => {
     const messagesFocusTarget = screen.getByText("28").closest("button") as HTMLElement;
     vi.spyOn(messagesFocusTarget, "matches").mockReturnValue(true);
     fireEvent.focus(messagesFocusTarget);
-    act(() => {
-      vi.advanceTimersByTime(300);
-    });
+    vi.advanceTimersByTime(300);
+    flush();
     expect(screen.getByRole("tooltip").textContent).toBe("From 2 of 28 loaded messages");
     expect(messagesFocusTarget.getAttribute("aria-describedby")).toBeTruthy();
   });

@@ -1,6 +1,6 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { memoryHistory } from "@solidjs/router";
 
 // oxlint-disable-next-line anti-slop/no-module-mocking -- Force a render failure to exercise the router error boundary.
 vi.mock("./App", () => ({
@@ -9,7 +9,7 @@ vi.mock("./App", () => ({
   },
 }));
 
-import { appRouterRoutes } from "./router";
+import { AppRouter, createAppRouter } from "./router";
 
 beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -22,8 +22,8 @@ afterEach(() => {
 });
 
 function renderRoute(path: string) {
-  const router = createMemoryRouter(appRouterRoutes, { initialEntries: [path] });
-  return render(<RouterProvider router={router} />);
+  const router = createAppRouter(memoryHistory(path));
+  return render(() => <AppRouter router={router} />);
 }
 
 describe("app router recovery", () => {

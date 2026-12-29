@@ -2,43 +2,42 @@
  * The redesign card shell. Every overview / timeline / reader card is a `Panel`
  * so the surface, hairline and elevation are declared exactly once.
  */
-import type * as React from "react";
+import { Show, omit } from "solid-js";
+import type { JSX } from "@solidjs/web";
 
 import { cn } from "../../lib/utils";
 
-export function Panel({ className, children, ...rest }: React.ComponentProps<"section">) {
+export function Panel(props: JSX.HTMLAttributes<HTMLElement>): JSX.Element {
+  const rest = omit(props, "class", "children");
+
   return (
     <section
-      className={cn(
+      class={cn(
         "console-superellipse rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-raised)]",
-        className,
+        props.class,
       )}
       {...rest}
     >
-      {children}
+      {props.children}
     </section>
   );
 }
 
-export function PanelHeader({
-  title,
-  meta,
-  action,
-}: {
-  title: React.ReactNode;
-  meta?: React.ReactNode;
-  action?: React.ReactNode;
-}) {
+export function PanelHeader(props: {
+  title: JSX.Element;
+  meta?: JSX.Element;
+  action?: JSX.Element;
+}): JSX.Element {
   return (
-    <div className="flex items-center gap-3">
-      <h3 className="console-display min-w-0 truncate text-[15px] font-semibold text-[var(--console-text)]">
-        {title}
+    <div class="flex items-center gap-3">
+      <h3 class="console-display min-w-0 truncate text-[15px] font-semibold text-[var(--console-text)]">
+        {props.title}
       </h3>
-      <div className="ml-auto flex shrink-0 items-center gap-3">
-        {meta === undefined ? null : (
-          <span className="console-mono text-[10.5px] text-[var(--console-muted)]">{meta}</span>
-        )}
-        {action}
+      <div class="ml-auto flex shrink-0 items-center gap-3">
+        <Show when={props.meta !== undefined}>
+          <span class="console-mono text-[10.5px] text-[var(--console-muted)]">{props.meta}</span>
+        </Show>
+        {props.action}
       </div>
     </div>
   );

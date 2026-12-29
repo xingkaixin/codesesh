@@ -1,5 +1,5 @@
-import { useEffect, useEffectEvent } from "react";
-import type { NavigateFunction } from "react-router-dom";
+import { onSettled } from "solid-js";
+import type { Navigator } from "@solidjs/router";
 import type { SearchResult } from "@codesesh/contract";
 import { agentRoutePath } from "../lib/session-indexes";
 import { searchResultPath } from "../lib/search";
@@ -7,25 +7,25 @@ import { isEditableTarget, isInteractiveTarget } from "../lib/keyboard";
 import { getProjectPath, type ProjectRouteIdentity } from "../lib/projects";
 import type { ViewState } from "../lib/view-state";
 
-interface KeyboardShortcutsDeps {
-  viewState: ViewState;
-  navigate: NavigateFunction;
-  selectedProjectNavigationIdentity: ProjectRouteIdentity | null;
-  parentSessionPath?: string | null;
-  shortcutHelpOpen: boolean;
-  setShortcutHelpOpen: (open: boolean) => void;
-  commandPaletteOpen: boolean;
-  onToggleCommandPalette: () => void;
-  isSearchMode: boolean;
-  activeSearchQuery: string;
-  searchResults: SearchResult[];
-  selectedSearchIndex: number;
-  getSelectedSearchIndex?: () => number;
-  setSelectedSearchIndex: React.Dispatch<React.SetStateAction<number>>;
-  clearSearchInput: () => void;
-  openSearch: () => void;
-  closeSearch: () => void;
-  singleKeyShortcutsEnabled?: boolean;
+export interface KeyboardShortcutsDeps {
+  readonly viewState: ViewState;
+  readonly navigate: Navigator;
+  readonly selectedProjectNavigationIdentity: ProjectRouteIdentity | null;
+  readonly parentSessionPath?: string | null;
+  readonly shortcutHelpOpen: boolean;
+  readonly setShortcutHelpOpen: (open: boolean) => void;
+  readonly commandPaletteOpen: boolean;
+  readonly onToggleCommandPalette: () => void;
+  readonly isSearchMode: boolean;
+  readonly activeSearchQuery: string;
+  readonly searchResults: SearchResult[];
+  readonly selectedSearchIndex: number;
+  readonly getSelectedSearchIndex?: () => number;
+  readonly setSelectedSearchIndex: (next: number | ((prev: number) => number)) => void;
+  readonly clearSearchInput: () => void;
+  readonly openSearch: () => void;
+  readonly closeSearch: () => void;
+  readonly singleKeyShortcutsEnabled?: boolean;
 }
 
 /**
@@ -34,37 +34,16 @@ interface KeyboardShortcutsDeps {
  * j/k/g/G/Enter move through search results. Sidebar navigation is local to
  * the sidebar so selection does not rerender route content.
  */
-export function useKeyboardShortcuts(deps: KeyboardShortcutsDeps) {
-  const {
-    viewState,
-    navigate,
-    selectedProjectNavigationIdentity,
-    parentSessionPath,
-    shortcutHelpOpen,
-    setShortcutHelpOpen,
-    commandPaletteOpen,
-    onToggleCommandPalette,
-    isSearchMode,
-    activeSearchQuery,
-    searchResults,
-    selectedSearchIndex,
-    getSelectedSearchIndex,
-    setSelectedSearchIndex,
-    clearSearchInput,
-    openSearch,
-    closeSearch,
-    singleKeyShortcutsEnabled = true,
-  } = deps;
-
-  const handleGlobalKeydown = useEffectEvent((event: KeyboardEvent) => {
+export function useKeyboardShortcuts(deps: KeyboardShortcutsDeps): void {
+  const handleGlobalKeydown = (event: KeyboardEvent) => {
     const key = event.key;
     if ((event.metaKey || event.ctrlKey) && key.toLowerCase() === "k") {
       event.preventDefault();
-      onToggleCommandPalette();
+      deps.onToggleCommandPalette();
       return;
     }
 
-    if (commandPaletteOpen) return;
+    if (deps.commandPaletteOpen) return;
 
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.isComposing) return;
@@ -72,10 +51,10 @@ export function useKeyboardShortcuts(deps: KeyboardShortcutsDeps) {
     const target = event.target;
     const inEditable = isEditableTarget(target);
 
-    if (shortcutHelpOpen) {
+    if (deps.shortcutHelpOpen) {
       if (key === "Escape") {
         event.preventDefault();
-        setShortcutHelpOpen(false);
+        deps.setShortcutHelpOpen(false);
       }
       return;
     }
@@ -88,80 +67,85 @@ export function useKeyboardShortcuts(deps: KeyboardShortcutsDeps) {
       return;
     }
 
+    const singleKeyShortcutsEnabled = deps.singleKeyShortcutsEnabled ?? true;
+
     if (singleKeyShortcutsEnabled && key === "?") {
       event.preventDefault();
-      setShortcutHelpOpen(true);
+      deps.setShortcutHelpOpen(true);
       return;
     }
 
     if (singleKeyShortcutsEnabled && key === "/") {
       event.preventDefault();
-      openSearch();
+      deps.openSearch();
       return;
     }
 
     if (key === "Escape") {
       event.preventDefault();
-      if (isSearchMode) {
-        closeSearch();
-        clearSearchInput();
+      if (deps.isSearchMode) {
+        deps.closeSearch();
+        deps.clearSearchInput();
         return;
       }
+      const viewState = deps.viewState;
       if (viewState.mode === "session" && viewState.activeAgentKey) {
-        if (parentSessionPath) {
-          navigate(parentSessionPath);
+        if (deps.parentSessionPath) {
+          deps.navigate(deps.parentSessionPath);
           return;
         }
-        if (selectedProjectNavigationIdentity) {
-          navigate(getProjectPath(selectedProjectNavigationIdentity));
+        if (deps.selectedProjectNavigationIdentity) {
+          deps.navigate(getProjectPath(deps.selectedProjectNavigationIdentity));
           return;
         }
-        navigate(agentRoutePath(viewState.activeAgentKey));
+        deps.navigate(agentRoutePath(viewState.activeAgentKey));
       }
       return;
     }
 
-    if (isSearchMode) {
+    if (deps.isSearchMode) {
+      const searchResults = deps.searchResults;
       if (searchResults.length === 0) return;
 
       if (singleKeyShortcutsEnabled) {
         if (key === "j") {
           event.preventDefault();
-          setSelectedSearchIndex((current) => Math.min(current + 1, searchResults.length - 1));
+          deps.setSelectedSearchIndex((current) => Math.min(current + 1, searchResults.length - 1));
           return;
         }
         if (key === "k") {
           event.preventDefault();
-          setSelectedSearchIndex((current) => Math.max(current - 1, 0));
+          deps.setSelectedSearchIndex((current) => Math.max(current - 1, 0));
           return;
         }
         if (key === "g") {
           event.preventDefault();
-          setSelectedSearchIndex(0);
+          deps.setSelectedSearchIndex(0);
           return;
         }
         if (key === "G") {
           event.preventDefault();
-          setSelectedSearchIndex(searchResults.length - 1);
+          deps.setSelectedSearchIndex(searchResults.length - 1);
           return;
         }
       }
       if (key === "Enter") {
         if (isInteractiveTarget(target)) return;
-        const currentIndex = getSelectedSearchIndex
-          ? getSelectedSearchIndex()
-          : selectedSearchIndex;
+        const currentIndex = deps.getSelectedSearchIndex
+          ? deps.getSelectedSearchIndex()
+          : deps.selectedSearchIndex;
         const result = searchResults[currentIndex];
         if (!result) return;
         event.preventDefault();
-        navigate(searchResultPath(result), { state: { searchQuery: activeSearchQuery } });
+        deps.navigate(searchResultPath(result), {
+          state: { searchQuery: deps.activeSearchQuery },
+        });
       }
-      return;
     }
-  });
+  };
 
-  useEffect(() => {
+  onSettled(() => {
     window.addEventListener("keydown", handleGlobalKeydown);
     return () => window.removeEventListener("keydown", handleGlobalKeydown);
-  }, []);
+  });
 }

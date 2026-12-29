@@ -1,8 +1,8 @@
 import type { AppConfig } from "@codesesh/contract";
 import { t } from "../i18n/translate";
-import { useQuery } from "@tanstack/react-query";
 import { fetchConfig } from "../lib/api";
 import { queryKeys } from "../lib/query-keys";
+import { useQuery } from "../lib/solid-query";
 
 let bootstrappedConfig: AppConfig | null | undefined;
 
@@ -29,7 +29,7 @@ function readBootstrappedConfig(): AppConfig | undefined {
 
 export function useAppConfig() {
   const initialConfig = readBootstrappedConfig();
-  const query = useQuery({
+  const query = useQuery(() => ({
     queryKey: queryKeys.config,
     initialData: initialConfig,
     staleTime: initialConfig ? Infinity : 0,
@@ -43,14 +43,20 @@ export function useAppConfig() {
         throw error;
       }
     },
-  });
+  }));
 
   return {
-    config: query.data ?? null,
-    loading: query.isPending,
-    error: query.isError
-      ? t("Failed to load configuration. The CLI may be restarting or unavailable.")
-      : null,
-    retry: query.refetch,
+    get config(): AppConfig | null {
+      return query.data ?? null;
+    },
+    get loading(): boolean {
+      return query.isPending;
+    },
+    get error(): string | null {
+      return query.isError
+        ? t("Failed to load configuration. The CLI may be restarting or unavailable.")
+        : null;
+    },
+    retry: () => query.refetch(),
   };
 }

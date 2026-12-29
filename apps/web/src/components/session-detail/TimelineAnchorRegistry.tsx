@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, type ReactNode, type RefCallback } from "react";
+import { createContext, createEffect, createSignal, useContext, type Accessor } from "solid-js";
+import type { JSX } from "@solidjs/web";
 
 type AnchorListener = (
   anchorId: string,
@@ -34,28 +35,46 @@ export function createTimelineAnchorRegistry(): TimelineAnchorRegistry {
   };
 }
 
-const TimelineAnchorRegistryContext = createContext<TimelineAnchorRegistry | null>(null);
+const TimelineAnchorRegistryContext = createContext<Accessor<TimelineAnchorRegistry> | null>(null);
 
-export function TimelineAnchorRegistryProvider({
-  registry,
-  children,
-}: {
+export function TimelineAnchorRegistryProvider(props: {
   registry: TimelineAnchorRegistry;
-  children: ReactNode;
-}) {
+  children: JSX.Element;
+}): JSX.Element {
   return (
-    <TimelineAnchorRegistryContext.Provider value={registry}>
-      {children}
-    </TimelineAnchorRegistryContext.Provider>
+    <TimelineAnchorRegistryContext value={() => props.registry}>
+      {props.children}
+    </TimelineAnchorRegistryContext>
   );
 }
 
-export function useTimelineAnchorRef(anchorId?: string): RefCallback<HTMLElement> {
-  const registry = useContext(TimelineAnchorRegistryContext);
-  return useCallback(
-    (element) => {
-      if (anchorId) registry?.register(anchorId, element);
+export function useTimelineAnchorRef(
+  anchorId?: Accessor<string | undefined> | string,
+): (element: HTMLElement) => void {
+  const registryAccessor = useContext(TimelineAnchorRegistryContext);
+  const readAnchorId = () => (typeof anchorId === "function" ? anchorId() : anchorId);
+  const [elementSignal, setElementSignal] = createSignal<HTMLElement | null>(null, {
+    ownedWrite: true,
+  });
+
+  createEffect(
+    () => ({
+      registry: registryAccessor?.() ?? null,
+      id: readAnchorId(),
+      element: elementSignal(),
+    }),
+    ({ registry, id, element }) => {
+      if (!registry || !id || !element) return;
+      registry.register(id, element);
+      return () => {
+        if (registry.get(id) === element) {
+          registry.register(id, null);
+        }
+      };
     },
-    [anchorId, registry],
   );
+
+  return (element: HTMLElement) => {
+    setElementSignal(element);
+  };
 }

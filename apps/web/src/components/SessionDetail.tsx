@@ -1,28 +1,20 @@
-import type { SessionMessagePaging } from "../hooks/useSessionDetail";
-import { useLocale } from "../hooks/useLocale";
-import { t } from "../i18n/translate";
-import { ChevronDown, ChevronsUpDown, FileText, Search, X } from "./ui/icons";
-import { Collapsible } from "./ui/collapsible";
-import { StableSwapLabel } from "./ui/stable-button-label";
-import { Kbd } from "./ui/kbd";
-import {
-  memo,
-  useCallback,
-  useDeferredValue,
-  useEffect,
-  useEffectEvent,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { Show, createDeferred, createEffect, createMemo, createSignal, untrack } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { useLocation } from "@solidjs/router";
 import {
   formatSessionReference,
   type SessionDetail as SessionDetailData,
   type SessionHead,
 } from "@codesesh/contract";
-import { useLocation } from "react-router-dom";
+import type { SessionMessagePaging } from "../hooks/useSessionDetail";
+import { useLocale } from "../hooks/useLocale";
+import { t } from "../i18n/translate";
 import { findAgent, type AgentCatalog } from "../lib/agents";
 import { getSessionDetailMessageOffset } from "../lib/api";
+import { ChevronDown, ChevronsUpDown, FileText, Search, X } from "./ui/icons";
+import { Collapsible } from "./ui/collapsible";
+import { StableSwapLabel } from "./ui/stable-button-label";
+import { Kbd } from "./ui/kbd";
 import { MarkdownContent } from "./MarkdownContent";
 import {
   isRenderProfilerEnabled,
@@ -71,7 +63,10 @@ import { SessionStats } from "./session-detail/SessionStats";
 import { SessionSubSessions } from "./session-detail/SessionSubSessions";
 import { useMobileSessionDock } from "./app/MobileSessionDockContext";
 import { useRegisterMainScrollTrack } from "./app/MainScrollTrackContext";
-import { SessionMobileDockBridge } from "./session-detail/SessionMobileDock";
+import {
+  SessionMobileDockBridge,
+  type SessionMobileFindBinding,
+} from "./session-detail/SessionMobileDock";
 import { SessionScrollTrackOverlay } from "./session-detail/SessionScrollTrackOverlay";
 import type { ScrollTrackOverlayContext } from "./ui/scroll-area";
 import {
@@ -99,6 +94,8 @@ interface SessionDetailProps {
   childSessions?: SessionHead[];
   singleKeyShortcutsEnabled?: boolean;
 }
+
+const EMPTY_CHILD_SESSIONS: SessionHead[] = [];
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -165,165 +162,167 @@ function measureSessionDetailWork<T>(id: string, compute: () => T): T {
   return value;
 }
 
-const SessionExpandCollapseButton = memo(function SessionExpandCollapseButton({
-  registry,
-  messages,
-  agent,
-  directory,
-}: {
+function SessionExpandCollapseButton(props: {
   registry: ExpandedItemsRegistry;
   messages: FilteredSessionMessage[];
   agent: string;
   directory: string;
-}) {
-  useLocale();
-  const expandedSnapshot = useExpandedItemsSnapshot(registry);
-  const { hasCollapsible, allExpanded } = useMemo(
-    () => deriveExpandedSummary(messages, expandedSnapshot, agent, directory),
-    [messages, expandedSnapshot, agent, directory],
+}): JSX.Element {
+  const expandedSnapshot = useExpandedItemsSnapshot(() => props.registry);
+  const summary = createMemo(() =>
+    deriveExpandedSummary(props.messages, expandedSnapshot(), props.agent, props.directory),
   );
-  if (!hasCollapsible) return null;
+
   return (
-    <button
-      type="button"
-      aria-pressed={allExpanded}
-      title={allExpanded ? t("Collapse all") : t("Expand all")}
-      onClick={() => (allExpanded ? registry.collapseAll() : registry.expandAll())}
-      className="motion-hover inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none @max-[380px]/session-actions:px-2"
-    >
-      <ChevronsUpDown className="size-3.5 shrink-0 text-[var(--console-muted)]" />
-      <span className="@max-[380px]/session-actions:sr-only">
-        <StableSwapLabel
-          active={allExpanded}
-          activeLabel={t("Collapse all")}
-          inactiveLabel={t("Expand all")}
-        />
-      </span>
-    </button>
+    <Show when={summary().hasCollapsible}>
+      <button
+        type="button"
+        aria-pressed={summary().allExpanded ? "true" : "false"}
+        title={summary().allExpanded ? t("Collapse all") : t("Expand all")}
+        onClick={() => {
+          if (summary().allExpanded) props.registry.collapseAll();
+          else props.registry.expandAll();
+        }}
+        class="motion-hover inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none @max-[380px]/session-actions:px-2"
+      >
+        <ChevronsUpDown class="size-3.5 shrink-0 text-[var(--console-muted)]" />
+        <span class="@max-[380px]/session-actions:sr-only">
+          <StableSwapLabel
+            active={summary().allExpanded}
+            activeLabel={t("Collapse all")}
+            inactiveLabel={t("Expand all")}
+          />
+        </span>
+      </button>
+    </Show>
   );
-});
+}
 
 // ---------------------------------------------------------------------------
 // SessionDetail (main export)
 // ---------------------------------------------------------------------------
 
-export function SessionDetailRoute(props: SessionDetailProps) {
-  const { hash } = useLocation();
-  const targetMessageIndex = /^#message-\d+$/.test(hash)
-    ? Number(hash.slice("#message-".length))
-    : undefined;
-  return <SessionDetail {...props} targetMessageIndex={targetMessageIndex} />;
+export function SessionDetailRoute(props: SessionDetailProps): JSX.Element {
+  const location = useLocation();
+  const targetMessageIndex = createMemo(() =>
+    /^#message-\d+$/.test(location.hash)
+      ? Number(location.hash.slice("#message-".length))
+      : undefined,
+  );
+  return <SessionDetail {...props} targetMessageIndex={targetMessageIndex()} />;
 }
 
-export function SessionDetail({
-  session,
-  agentCatalog,
-  highlightQuery,
-  onClearHighlight,
-  targetMessageIndex,
-  messagePaging,
-  childSessions = [],
-  singleKeyShortcutsEnabled = true,
-}: SessionDetailProps) {
+export function SessionDetail(props: SessionDetailProps): JSX.Element {
   const locale = useLocale();
+  const childSessions = () => props.childSessions ?? EMPTY_CHILD_SESSIONS;
+  const singleKeyShortcutsEnabled = () => props.singleKeyShortcutsEnabled ?? true;
+  const targetMessageIndex = createMemo(() => props.targetMessageIndex);
 
-  const sessionAgentKey = session.reference.agentName;
-  const sessionAgent = findAgent(agentCatalog, sessionAgentKey);
-  const messageOffset = getSessionDetailMessageOffset(session);
-  const displayModel = useMemo(
-    () =>
-      measureSessionDetailWork("SessionDetail:buildDisplayModel", () =>
-        buildSessionDetailDisplayModel({
-          messages: session.messages,
-          agentName: sessionAgentKey,
-          fileActivity: session.file_activity,
-          messageOffset,
-        }),
-      ),
+  const sessionAgentKey = createMemo(() => props.session.reference.agentName);
+  const sessionMessages = createMemo(() => props.session.messages);
+  const sessionFileActivity = createMemo(() => props.session.file_activity);
+  const sessionAgent = createMemo(() => findAgent(props.agentCatalog, sessionAgentKey()));
+  const messageOffset = createMemo(() => getSessionDetailMessageOffset(props.session));
+  const displayModel = createMemo(() => {
+    void locale();
+    return measureSessionDetailWork("SessionDetail:buildDisplayModel", () =>
+      buildSessionDetailDisplayModel({
+        messages: sessionMessages(),
+        agentName: sessionAgentKey(),
+        fileActivity: sessionFileActivity(),
+        messageOffset: messageOffset(),
+      }),
+    );
+  });
+  const messageModels = () => displayModel().messages;
+  const toc = () => displayModel().toc;
+  const fileChangeSummary = () => displayModel().fileChangeSummary;
+  const sessionReference = createMemo(() => formatSessionReference(props.session.reference));
+  const filters = useSessionFilters(toc, sessionReference);
+  const [openAuxPanel, setOpenAuxPanel] = createSignal<"toc" | "files" | null>(null);
+  const [receiptOpen, setReceiptOpen] = createSignal(false);
+  const openReceipt = () => setReceiptOpen(true);
 
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Display formatters read the active locale.
-    [locale, messageOffset, session.file_activity, session.messages, sessionAgentKey],
-  );
-  const { messages: messageModels, toc, fileChangeSummary } = displayModel;
-  const sessionReference = formatSessionReference(session.reference);
-  const { state: filterState, actions: filterActions } = useSessionFilters(toc, sessionReference);
-  const [openAuxPanel, setOpenAuxPanel] = useState<"toc" | "files" | null>(null);
-  const [receiptOpen, setReceiptOpen] = useState(false);
-  const openReceipt = useCallback(() => setReceiptOpen(true), []);
   const findState = useSessionFindState(sessionReference);
-  const rawHasFindQuery = findState.state.open && Boolean(findState.state.query.trim());
-  const deferredHasFindQuery = useDeferredValue(rawHasFindQuery);
-  const searchingAll = rawHasFindQuery ? deferredHasFindQuery : false;
-  const selection = useMemo(
-    () =>
-      measureSessionDetailWork("SessionDetail:selectDisplayModel", () =>
-        displayModel.select(
-          searchingAll ? toc.filterIds : deriveSelectedFilters(toc, filterState.excluded),
-        ),
+  const rawHasFindQuery = createMemo(
+    () => findState.state.open && Boolean(findState.state.query.trim()),
+  );
+  const deferredHasFindQuery = createDeferred(() => rawHasFindQuery());
+  const searchingAll = createMemo(() => (rawHasFindQuery() ? deferredHasFindQuery() : false));
+  const selection = createMemo(() => {
+    void locale();
+    const model = displayModel();
+    const currentToc = model.toc;
+    return measureSessionDetailWork("SessionDetail:selectDisplayModel", () =>
+      model.select(
+        searchingAll()
+          ? currentToc.filterIds
+          : deriveSelectedFilters(currentToc, filters.state.excluded),
       ),
-
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Display formatters read the active locale.
-    [locale, displayModel, toc, filterState.excluded, searchingAll],
+    );
+  });
+  const filteredMessages = () => selection().messages;
+  const timelineEntries = () => selection().timelineEntries;
+  const visibleUnitCount = () => selection().visibleUnitCount;
+  const childSessionById = createMemo(
+    () => new Map(childSessions().map((child) => [child.reference.sessionId, child])),
   );
-  const { messages: filteredMessages, timelineEntries, visibleUnitCount } = selection;
-  const childSessionById = useMemo(
-    () => new Map(childSessions.map((child) => [child.reference.sessionId, child])),
-    [childSessions],
-  );
-  const [anchorRegistry] = useState(createTimelineAnchorRegistry);
-  const trimmedHighlightQuery = highlightQuery?.trim() ?? "";
-  const [dismissedHighlight, setDismissedHighlight] = useState<{
+  const anchorRegistry = createTimelineAnchorRegistry();
+  const trimmedHighlightQuery = createMemo(() => props.highlightQuery?.trim() ?? "");
+  const [dismissedHighlight, setDismissedHighlight] = createSignal<{
     sessionKey: string;
     query: string;
   } | null>(null);
-  const effectiveHighlightQuery =
-    dismissedHighlight?.sessionKey === sessionReference &&
-    dismissedHighlight.query === trimmedHighlightQuery
+  const effectiveHighlightQuery = createMemo(() => {
+    const dismissed = dismissedHighlight();
+    return dismissed?.sessionKey === sessionReference() &&
+      dismissed.query === trimmedHighlightQuery()
       ? ""
-      : trimmedHighlightQuery;
-  const handleClearHighlight = useCallback(() => {
-    setDismissedHighlight({ sessionKey: sessionReference, query: trimmedHighlightQuery });
-    onClearHighlight?.();
-  }, [onClearHighlight, sessionReference, trimmedHighlightQuery]);
+      : trimmedHighlightQuery();
+  });
+  const handleClearHighlight = () => {
+    setDismissedHighlight({
+      sessionKey: sessionReference(),
+      query: trimmedHighlightQuery(),
+    });
+    props.onClearHighlight?.();
+  };
 
-  const expandedItems = useMemo(
-    () => createExpandedItemsRegistry(sessionReference),
-    [sessionReference],
-  );
-  const detailRef = useRef<HTMLDivElement>(null);
-  const virtualListRef = useRef<MessageListHandle | null>(null);
-  const scrollRequestRef = useRef(0);
-  const handleJumpToMessageAnchor = useCallback(
-    (anchorId: string, messageIndex: number | undefined, behavior: SessionAnchorScrollBehavior) => {
-      const requestId = scrollRequestRef.current + 1;
-      scrollRequestRef.current = requestId;
-      const listIndex = messageIndex == null ? undefined : selection.resolveListIndex(messageIndex);
-      scrollToSessionAnchor({
-        anchorId,
-        behavior,
-        anchorRegistry,
-        prepareAnchor:
-          listIndex == null ? undefined : () => virtualListRef.current?.scrollToIndex(listIndex),
-        onScrolled: () => virtualListRef.current?.captureAnchor(),
-        isCurrent: () => scrollRequestRef.current === requestId,
-      });
-    },
-    [anchorRegistry, selection],
-  );
-  const handleJumpToFindMatch = useCallback(
-    (
-      match: LoadedSessionFindMatch,
-      behavior: SessionAnchorScrollBehavior,
-      options?: { skipScroll?: boolean },
-    ) => {
-      if (options?.skipScroll) return;
-      handleJumpToMessageAnchor(match.anchorId, match.displayMessageIndex, behavior);
-    },
-    [handleJumpToMessageAnchor],
-  );
+  const expandedItems = createMemo(() => createExpandedItemsRegistry(sessionReference()));
+  let detailEl: HTMLDivElement | null = null;
+  const virtualListRef: { current: MessageListHandle | null } = { current: null };
+  let scrollRequestId = 0;
+
+  const handleJumpToMessageAnchor = (
+    anchorId: string,
+    messageIndex: number | undefined,
+    behavior: SessionAnchorScrollBehavior,
+  ) => {
+    const requestId = scrollRequestId + 1;
+    scrollRequestId = requestId;
+    const listIndex =
+      messageIndex == null ? undefined : untrack(() => selection()).resolveListIndex(messageIndex);
+    scrollToSessionAnchor({
+      anchorId,
+      behavior,
+      anchorRegistry,
+      prepareAnchor:
+        listIndex == null ? undefined : () => virtualListRef.current?.scrollToIndex(listIndex),
+      onScrolled: () => virtualListRef.current?.captureAnchor(),
+      isCurrent: () => scrollRequestId === requestId,
+    });
+  };
+  const handleJumpToFindMatch = (
+    match: LoadedSessionFindMatch,
+    behavior: SessionAnchorScrollBehavior,
+    options?: { skipScroll?: boolean },
+  ) => {
+    if (options?.skipScroll) return;
+    handleJumpToMessageAnchor(match.anchorId, match.displayMessageIndex, behavior);
+  };
   const sessionFind = useSessionFind({
     findState,
-    session,
+    session: () => props.session,
     messageOffset,
     sessionReference,
     displayModel,
@@ -332,507 +331,551 @@ export function SessionDetail({
     singleKeyShortcutsEnabled,
     onJumpToLoadedMatch: handleJumpToFindMatch,
   });
-  const { goToMatch: goToFindMatch, loadedMatches: loadedFindMatches } = sessionFind;
-  const handleSelectTrackFindMatch = useCallback(
-    (index: number) => {
-      const target = loadedFindMatches[index];
-      const alreadyMounted = target ? Boolean(anchorRegistry.get(target.anchorId)) : false;
-      goToFindMatch(index, { skipScroll: alreadyMounted });
-    },
-    [anchorRegistry, goToFindMatch, loadedFindMatches],
-  );
-  const handleJumpToTrackTurn = useCallback(
-    (anchorId: string, displayMessageIndex: number) => {
-      handleJumpToMessageAnchor(anchorId, displayMessageIndex, "smooth");
-    },
-    [handleJumpToMessageAnchor],
-  );
-  const renderTrackOverlay = useCallback(
-    (context: ScrollTrackOverlayContext) => (
-      <SessionScrollTrackOverlay
-        context={context}
-        filteredMessages={filteredMessages}
-        anchorRegistry={anchorRegistry}
-        findOpen={sessionFind.open}
-        findQuery={sessionFind.trimmedQuery}
-        loadedMatches={sessionFind.loadedMatches}
-        activeFindIndex={sessionFind.activeIndex}
-        unpagedMatchCount={sessionFind.unpagedMatchCount}
-        onSelectFindMatch={handleSelectTrackFindMatch}
-        onJumpToTurn={handleJumpToTrackTurn}
-      />
-    ),
-    [
-      anchorRegistry,
-      filteredMessages,
-      handleJumpToTrackTurn,
-      handleSelectTrackFindMatch,
-      sessionFind.activeIndex,
-      sessionFind.loadedMatches,
-      sessionFind.open,
-      sessionFind.trimmedQuery,
-      sessionFind.unpagedMatchCount,
-    ],
-  );
-  const mainScrollTrackConfig = useMemo(() => ({ renderTrackOverlay }), [renderTrackOverlay]);
-  useRegisterMainScrollTrack(mainScrollTrackConfig);
-  const activeHighlightQuery = sessionFind.trimmedQuery || effectiveHighlightQuery;
-  const targetDisplayMessageIndex = useMemo(
-    () =>
-      targetMessageIndex == null
-        ? undefined
-        : displayModel.resolveSourceMessageAnchor(targetMessageIndex)?.messageIndex,
-    [displayModel, targetMessageIndex],
-  );
-  const activeTargetDisplayMessageIndex =
-    sessionFind.activeDisplayMessageIndex ?? targetDisplayMessageIndex;
-  const usingFindHighlight = Boolean(sessionFind.trimmedQuery);
-  const matchedCollapsibleKeys = useMemo(
-    () =>
-      usingFindHighlight
-        ? selectAutoExpandCollapsibleKeys(
-            sessionFind.matchedCollapsibleKeysByMessage,
-            activeTargetDisplayMessageIndex,
-            sessionFind.trimmedQuery.length >= 2,
-          )
-        : collectMatchedCollapsibleKeys(
-            filteredMessages,
-            activeHighlightQuery,
-            activeTargetDisplayMessageIndex,
-          ),
-    [
-      activeHighlightQuery,
-      activeTargetDisplayMessageIndex,
-      filteredMessages,
-      sessionFind.matchedCollapsibleKeysByMessage,
-      sessionFind.trimmedQuery.length,
-      usingFindHighlight,
-    ],
-  );
-  const autoExpandedRef = useRef<{ scope: string; keys: Set<string> }>({
-    scope: "",
-    keys: new Set(),
-  });
-  useEffect(() => {
-    const scope = `${sessionReference}\0${activeHighlightQuery}\0${activeTargetDisplayMessageIndex ?? ""}`;
-    if (autoExpandedRef.current.scope !== scope) {
-      autoExpandedRef.current = { scope, keys: new Set() };
-    }
-    if (matchedCollapsibleKeys.length === 0) return;
-    const newlyMatched: string[] = [];
-    for (const key of matchedCollapsibleKeys) {
-      if (!autoExpandedRef.current.keys.has(key)) {
-        autoExpandedRef.current.keys.add(key);
-        newlyMatched.push(key);
-      }
-    }
-    if (newlyMatched.length > 0) {
-      expandedItems.expandItems(newlyMatched);
-    }
-  }, [
-    activeHighlightQuery,
-    activeTargetDisplayMessageIndex,
-    expandedItems,
-    matchedCollapsibleKeys,
-    sessionReference,
-  ]);
-  const handleJumpToAnchor = useCallback(
-    (anchorId: string, behavior: SessionAnchorScrollBehavior) => {
-      handleJumpToMessageAnchor(anchorId, displayModel.resolveMessageIndex(anchorId), behavior);
-    },
-    [displayModel, handleJumpToMessageAnchor],
-  );
-  const handleNavigateTimelineEntry = useCallback(
-    (entry: { anchorId: string; messageIndex: number }, behavior: SessionAnchorScrollBehavior) => {
-      handleJumpToMessageAnchor(entry.anchorId, entry.messageIndex, behavior);
-    },
-    [handleJumpToMessageAnchor],
-  );
 
-  const { isRestoringSavedScroll } = useMobileSessionDock();
-  const jumpToSearchMessage = useEffectEvent(() => {
-    if (targetMessageIndex == null || isRestoringSavedScroll()) return;
-    const target = displayModel.resolveSourceMessageAnchor(targetMessageIndex);
-    if (!target) return;
-    let cancelled = false;
-    let frame = requestAnimationFrame(async () => {
-      const animations =
-        detailRef.current
-          ?.getAnimations?.({ subtree: true })
-          .filter(
-            (animation) =>
-              animation.effect instanceof KeyframeEffect &&
-              animation.effect.target?.classList.contains("motion-collapsible"),
-          ) ?? [];
-      if (animations.length)
-        await Promise.allSettled(animations.map((animation) => animation.finished));
-      if (!cancelled && !isRestoringSavedScroll())
-        frame = requestAnimationFrame(() =>
-          handleJumpToMessageAnchor(target.anchorId, target.messageIndex, "auto"),
-        );
-    });
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(frame);
-      scrollRequestRef.current += 1;
-    };
-  });
-  const targetMessageLoaded =
-    targetMessageIndex != null &&
-    targetMessageIndex >= messageOffset &&
-    targetMessageIndex < messageOffset + session.messages.length;
-  useEffect(
-    () => jumpToSearchMessage(),
-    [sessionReference, targetMessageIndex, targetMessageLoaded],
-  );
-  const pendingSourceTarget = sessionFind.pendingSourceMessageIndex ?? targetMessageIndex;
-  const targetMessagePending =
-    pendingSourceTarget != null &&
-    Number.isSafeInteger(pendingSourceTarget) &&
-    pendingSourceTarget >= 0 &&
-    pendingSourceTarget < (session.message_total ?? 0) &&
-    (pendingSourceTarget < messageOffset ||
-      pendingSourceTarget >= messageOffset + session.messages.length);
-  const loadMore = messagePaging?.loadMore;
-  const loadToTarget = messagePaging?.loadToTarget;
-  const hasMoreAfter = messagePaging?.hasMoreAfter ?? true;
-  const pageLoading = messagePaging?.loading ?? false;
-  const pageFailed = messagePaging?.failed ?? false;
-  const pagingFooterRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!targetMessagePending || pageLoading || pageFailed || pendingSourceTarget == null) return;
-    if (loadToTarget) loadToTarget(pendingSourceTarget);
-    else loadMore?.();
-  }, [
-    targetMessagePending,
-    pageLoading,
-    pageFailed,
-    pendingSourceTarget,
-    loadToTarget,
-    loadMore,
-    messageOffset,
-    session.messages.length,
-  ]);
-
-  useEffect(() => {
-    const footer = pagingFooterRef.current;
-    if (!footer || !loadMore || !hasMoreAfter || pageLoading || pageFailed || targetMessagePending)
-      return;
-    const parent = findScrollParent(footer);
-    let frame = 0;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry?.isIntersecting) return;
-        observer.disconnect();
-        // Let virtual rows mount and establish the reading anchor before extending the list.
-        frame = requestAnimationFrame(() => {
-          frame = requestAnimationFrame(loadMore);
-        });
-      },
-      { root: isWindowScrollParent(parent) ? null : parent, rootMargin: "0px 0px 240px 0px" },
-    );
-    observer.observe(footer);
-    return () => {
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-    };
-  }, [
-    hasMoreAfter,
-    loadMore,
-    pageLoading,
-    pageFailed,
-    targetMessagePending,
-    session.messages.length,
-    sessionReference,
-  ]);
-
-  const pageControls = messagePaging ? (
-    <MessagePagingControls
-      key={sessionReference}
-      loaded={session.messages.length}
-      total={session.message_total ?? 0}
-      paging={messagePaging}
-      searchMatchPending={targetMessagePending}
-      showLoadAll
+  const handleSelectTrackFindMatch = (index: number) => {
+    const target = sessionFind.loadedMatches[index];
+    const alreadyMounted = target ? Boolean(anchorRegistry.get(target.anchorId)) : false;
+    sessionFind.goToMatch(index, { skipScroll: alreadyMounted });
+  };
+  const handleJumpToTrackTurn = (anchorId: string, displayMessageIndex: number) => {
+    handleJumpToMessageAnchor(anchorId, displayMessageIndex, "smooth");
+  };
+  const renderTrackOverlay = (context: ScrollTrackOverlayContext) => (
+    <SessionScrollTrackOverlay
+      context={context}
+      filteredMessages={filteredMessages()}
+      anchorRegistry={anchorRegistry}
+      findOpen={sessionFind.open}
+      findQuery={sessionFind.trimmedQuery}
+      loadedMatches={sessionFind.loadedMatches}
+      activeFindIndex={sessionFind.activeIndex}
+      unpagedMatchCount={sessionFind.unpagedMatchCount}
+      onSelectFindMatch={handleSelectTrackFindMatch}
+      onJumpToTurn={handleJumpToTrackTurn}
     />
-  ) : null;
+  );
+  useRegisterMainScrollTrack({ renderTrackOverlay });
 
-  const pagingFooter = messagePaging ? (
-    <div
-      ref={pagingFooterRef}
-      data-testid="session-message-paging-footer"
-      className="[overflow-anchor:none]"
-    >
-      <MessagePagingControls
-        loaded={session.messages.length}
-        total={session.message_total ?? 0}
-        paging={messagePaging}
-        searchMatchPending={targetMessagePending}
-      />
-    </div>
-  ) : null;
-
-  if (messageModels.length === 0) {
-    return (
-      <div data-testid="session-detail" className="mx-auto max-w-4xl space-y-4">
-        <SessionSubSessions childSessions={childSessions} />
-        <div className="rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] p-6 text-sm text-[var(--console-muted)]">
-          {pageControls}
-          <div ref={pagingFooterRef}>{t("This session has no displayable messages.")}</div>
-        </div>
-      </div>
+  const activeHighlightQuery = createMemo(
+    () => sessionFind.trimmedQuery || effectiveHighlightQuery(),
+  );
+  const targetDisplayMessageIndex = createMemo(() => {
+    const targetIndex = targetMessageIndex();
+    return targetIndex == null
+      ? undefined
+      : displayModel().resolveSourceMessageAnchor(targetIndex)?.messageIndex;
+  });
+  const activeTargetDisplayMessageIndex = createMemo(
+    () => sessionFind.activeDisplayMessageIndex ?? targetDisplayMessageIndex(),
+  );
+  const usingFindHighlight = createMemo(() => Boolean(sessionFind.trimmedQuery));
+  const matchedCollapsibleKeys = createMemo(() =>
+    usingFindHighlight()
+      ? selectAutoExpandCollapsibleKeys(
+          sessionFind.matchedCollapsibleKeysByMessage,
+          activeTargetDisplayMessageIndex(),
+          sessionFind.trimmedQuery.length >= 2,
+        )
+      : collectMatchedCollapsibleKeys(
+          filteredMessages(),
+          activeHighlightQuery(),
+          activeTargetDisplayMessageIndex(),
+        ),
+  );
+  let autoExpanded = { scope: "", keys: new Set<string>() };
+  createEffect(
+    () => ({
+      sessionReference: sessionReference(),
+      activeHighlightQuery: activeHighlightQuery(),
+      activeTargetDisplayMessageIndex: activeTargetDisplayMessageIndex(),
+      matchedCollapsibleKeys: matchedCollapsibleKeys(),
+      expandedItems: expandedItems(),
+    }),
+    ({
+      sessionReference: currentSessionReference,
+      activeHighlightQuery: currentHighlightQuery,
+      activeTargetDisplayMessageIndex: currentTargetIndex,
+      matchedCollapsibleKeys: currentMatchedKeys,
+      expandedItems: currentExpandedItems,
+    }) => {
+      const scope = `${currentSessionReference}\0${currentHighlightQuery}\0${currentTargetIndex ?? ""}`;
+      if (autoExpanded.scope !== scope) {
+        autoExpanded = { scope, keys: new Set() };
+      }
+      if (currentMatchedKeys.length === 0) return;
+      const newlyMatched: string[] = [];
+      for (const key of currentMatchedKeys) {
+        if (!autoExpanded.keys.has(key)) {
+          autoExpanded.keys.add(key);
+          newlyMatched.push(key);
+        }
+      }
+      if (newlyMatched.length > 0) {
+        currentExpandedItems.expandItems(newlyMatched);
+      }
+    },
+  );
+  const handleJumpToAnchor = (anchorId: string, behavior: SessionAnchorScrollBehavior) => {
+    handleJumpToMessageAnchor(
+      anchorId,
+      untrack(() => displayModel()).resolveMessageIndex(anchorId),
+      behavior,
     );
-  }
+  };
+  const handleNavigateTimelineEntry = (
+    entry: { anchorId: string; messageIndex: number },
+    behavior: SessionAnchorScrollBehavior,
+  ) => {
+    handleJumpToMessageAnchor(entry.anchorId, entry.messageIndex, behavior);
+  };
+
+  const mobileDock = useMobileSessionDock();
+  const targetMessageLoaded = createMemo(() => {
+    const targetIndex = targetMessageIndex();
+    const offset = messageOffset();
+    return (
+      targetIndex != null &&
+      targetIndex >= offset &&
+      targetIndex < offset + props.session.messages.length
+    );
+  });
+  createEffect(
+    () => ({
+      sessionReference: sessionReference(),
+      targetMessageIndex: targetMessageIndex(),
+      targetMessageLoaded: targetMessageLoaded(),
+    }),
+    ({ targetMessageIndex: currentTargetIndex }) => {
+      if (currentTargetIndex == null || mobileDock.isRestoringSavedScroll()) return;
+      const target = untrack(() => displayModel()).resolveSourceMessageAnchor(currentTargetIndex);
+      if (!target) return;
+      let cancelled = false;
+      let frame = requestAnimationFrame(async () => {
+        const animations =
+          detailEl
+            ?.getAnimations?.({ subtree: true })
+            .filter(
+              (animation) =>
+                animation.effect instanceof KeyframeEffect &&
+                animation.effect.target?.classList.contains("motion-collapsible"),
+            ) ?? [];
+        if (animations.length)
+          await Promise.allSettled(animations.map((animation) => animation.finished));
+        if (!cancelled && !mobileDock.isRestoringSavedScroll())
+          frame = requestAnimationFrame(() =>
+            handleJumpToMessageAnchor(target.anchorId, target.messageIndex, "auto"),
+          );
+      });
+      return () => {
+        cancelled = true;
+        cancelAnimationFrame(frame);
+        scrollRequestId += 1;
+      };
+    },
+  );
+
+  const pendingSourceTarget = createMemo(
+    () => sessionFind.pendingSourceMessageIndex ?? targetMessageIndex(),
+  );
+  const targetMessagePending = createMemo(() => {
+    const pending = pendingSourceTarget();
+    const offset = messageOffset();
+    return (
+      pending != null &&
+      Number.isSafeInteger(pending) &&
+      pending >= 0 &&
+      pending < (props.session.message_total ?? 0) &&
+      (pending < offset || pending >= offset + props.session.messages.length)
+    );
+  });
+  const loadMore = () => props.messagePaging?.loadMore;
+  const loadToTarget = () => props.messagePaging?.loadToTarget;
+  const hasMoreAfter = () => props.messagePaging?.hasMoreAfter ?? true;
+  const pageLoading = () => props.messagePaging?.loading ?? false;
+  const pageFailed = () => props.messagePaging?.failed ?? false;
+  const [pagingFooterEl, setPagingFooterEl] = createSignal<HTMLDivElement | null>(null, {
+    ownedWrite: true,
+  });
+
+  createEffect(
+    () => ({
+      targetMessagePending: targetMessagePending(),
+      pageLoading: pageLoading(),
+      pageFailed: pageFailed(),
+      pendingSourceTarget: pendingSourceTarget(),
+      loadToTarget: loadToTarget(),
+      loadMore: loadMore(),
+      messageOffset: messageOffset(),
+      messageCount: props.session.messages.length,
+    }),
+    ({
+      targetMessagePending: pending,
+      pageLoading: loading,
+      pageFailed: failed,
+      pendingSourceTarget: target,
+      loadToTarget: loadTarget,
+      loadMore: loadNext,
+    }) => {
+      if (!pending || loading || failed || target == null) return;
+      if (loadTarget) loadTarget(target);
+      else loadNext?.();
+    },
+  );
+
+  createEffect(
+    () => ({
+      footer: pagingFooterEl(),
+      hasMoreAfter: hasMoreAfter(),
+      loadMore: loadMore(),
+      pageLoading: pageLoading(),
+      pageFailed: pageFailed(),
+      targetMessagePending: targetMessagePending(),
+      messageCount: props.session.messages.length,
+      sessionReference: sessionReference(),
+    }),
+    ({
+      footer,
+      hasMoreAfter: moreAfter,
+      loadMore: loadNext,
+      pageLoading: loading,
+      pageFailed: failed,
+      targetMessagePending: pending,
+    }) => {
+      if (!footer || !loadNext || !moreAfter || loading || failed || pending) return;
+      const parent = findScrollParent(footer);
+      let frame = 0;
+      const observer = new IntersectionObserver(
+        ([entry]) => {
+          if (!entry?.isIntersecting) return;
+          observer.disconnect();
+          // Let virtual rows mount and establish the reading anchor before extending the list.
+          frame = requestAnimationFrame(() => {
+            frame = requestAnimationFrame(loadNext);
+          });
+        },
+        { root: isWindowScrollParent(parent) ? null : parent, rootMargin: "0px 0px 240px 0px" },
+      );
+      observer.observe(footer);
+      return () => {
+        observer.disconnect();
+        cancelAnimationFrame(frame);
+      };
+    },
+  );
+
+  const mobileFind: SessionMobileFindBinding = {
+    get open() {
+      return sessionFind.open;
+    },
+    get query() {
+      return sessionFind.query;
+    },
+    get activeIndex() {
+      return sessionFind.activeIndex;
+    },
+    get matchCount() {
+      return sessionFind.matchCount;
+    },
+    get searching() {
+      return sessionFind.searching;
+    },
+    get failed() {
+      return sessionFind.failed;
+    },
+    onRetry: sessionFind.retry,
+    onChangeQuery: sessionFind.updateQuery,
+    onPrev: sessionFind.goPrev,
+    onNext: sessionFind.goNext,
+    onOpen: sessionFind.openFind,
+    onClose: sessionFind.closeFind,
+  };
+
+  const renderPageControls = () => (
+    <Show when={props.messagePaging}>
+      {(paging) => (
+        <Show when={sessionReference()} keyed>
+          <MessagePagingControls
+            loaded={props.session.messages.length}
+            total={props.session.message_total ?? 0}
+            paging={paging()}
+            searchMatchPending={targetMessagePending()}
+            showLoadAll
+          />
+        </Show>
+      )}
+    </Show>
+  );
 
   return (
-    <div
-      ref={detailRef}
-      data-testid="session-detail"
-      className="mx-auto w-full max-w-[1440px] space-y-4 px-2 md:px-4"
-    >
-      <SessionStats
-        session={session}
-        toc={toc}
-        actions={<SessionMarkdownActions session={session} />}
-      />
-      {pageControls}
-      <SessionSubSessions childSessions={childSessions} />
-      <SessionSummarySection
-        summary={typeof session.summary_files === "string" ? session.summary_files : undefined}
-      />
-      <div className="grid gap-6 min-[1280px]:grid-cols-[minmax(0,1fr)_300px] min-[1280px]:items-start">
-        <SessionDetailAuxControls
-          toc={toc}
-          state={filterState}
-          fileChangeSummary={fileChangeSummary}
-          onOpen={setOpenAuxPanel}
-        />
-        <SessionDetailAuxOverlay
-          openPanel={openAuxPanel}
-          toc={toc}
-          state={filterState}
-          actions={filterActions}
-          visibleUnitCount={visibleUnitCount}
-          fileChangeSummary={fileChangeSummary}
-          baseDirectory={session.directory}
-          onClose={() => setOpenAuxPanel(null)}
-          onJumpToAnchor={(anchorId, behavior) => {
-            setOpenAuxPanel(null);
-            handleJumpToAnchor(anchorId, behavior);
-          }}
-        />
-        <SessionFilterAside
-          toc={toc}
-          state={filterState}
-          actions={filterActions}
-          visibleUnitCount={visibleUnitCount}
-          fileChangeSummary={fileChangeSummary}
-          baseDirectory={session.directory}
-          onJumpToAnchor={handleJumpToAnchor}
-        />
-        <div className="flex min-w-0 flex-col gap-4 min-[1280px]:col-start-1 min-[1280px]:row-start-1">
-          <div className="@container/session-actions flex flex-col gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <SessionFilterChips toc={toc} state={filterState} actions={filterActions} />
-              {effectiveHighlightQuery ? (
-                <span className="inline-flex h-[26px] max-w-full items-center gap-1.5 rounded-full border border-[var(--brand)]/30 bg-[var(--brand-soft)] pr-1 pl-2.5 text-xs text-[var(--brand-ink)]">
-                  <Search aria-hidden="true" className="size-3 shrink-0" />
-                  <span className="console-mono max-w-[200px] truncate font-medium">
-                    {effectiveHighlightQuery}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleClearHighlight}
-                    className="motion-hover inline-flex h-[20px] items-center gap-1 rounded-full px-1.5 text-[11px] font-medium hover:bg-[var(--console-surface)]/60 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-                  >
-                    <X aria-hidden="true" className="size-3" />
-                    {t("Clear highlights")}
-                  </button>
-                </span>
-              ) : null}
-              <div className="ml-auto flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  aria-expanded={sessionFind.open}
-                  title={t("Find in session")}
-                  onClick={sessionFind.open ? sessionFind.closeFind : sessionFind.openFind}
-                  className="motion-hover hidden h-7 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none min-[1025px]:inline-flex @max-[380px]/session-actions:px-2"
-                >
-                  <Search
-                    aria-hidden="true"
-                    className="size-3.5 shrink-0 text-[var(--console-muted)]"
-                  />
-                  <span className="@max-[380px]/session-actions:sr-only">
-                    {t("Find in session")}
-                  </span>
-                  {singleKeyShortcutsEnabled ? (
-                    <span className="hidden sm:inline-flex @max-[460px]/session-actions:hidden">
-                      <Kbd>F</Kbd>
-                    </span>
-                  ) : null}
-                </button>
-                <SessionExpandCollapseButton
-                  registry={expandedItems}
-                  messages={filteredMessages}
-                  agent={sessionAgentKey}
-                  directory={session.directory}
-                />
-              </div>
+    <Show
+      when={messageModels().length > 0}
+      fallback={
+        <div data-testid="session-detail" class="mx-auto max-w-4xl space-y-4">
+          <SessionSubSessions childSessions={childSessions()} />
+          <div class="rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] p-6 text-sm text-[var(--console-muted)]">
+            {renderPageControls()}
+            <div ref={(el) => setPagingFooterEl(el)}>
+              {t("This session has no displayable messages.")}
             </div>
           </div>
-          {sessionFind.open || filteredMessages.length > 0 ? (
-            <div
-              data-session-sticky-bar=""
-              className="sticky top-[calc(46px+env(safe-area-inset-top,0px))] z-20 -mx-2 flex flex-col gap-2 bg-[var(--console-bg)] px-2 py-2 min-[1025px]:top-0"
-            >
-              <div className="hidden min-[1025px]:block">
-                <Collapsible open={sessionFind.open}>
-                  {() => (
-                    <SessionFindBar
-                      query={sessionFind.query}
-                      inputRef={sessionFind.inputRef}
-                      activeIndex={sessionFind.activeIndex}
-                      matchCount={sessionFind.matchCount}
-                      searching={sessionFind.searching}
-                      failed={sessionFind.failed}
-                      onRetry={sessionFind.retry}
-                      onChangeQuery={sessionFind.updateQuery}
-                      onPrev={sessionFind.goPrev}
-                      onNext={sessionFind.goNext}
-                      onClose={sessionFind.closeFind}
-                    />
+        </div>
+      }
+    >
+      <div
+        ref={(el) => {
+          detailEl = el;
+        }}
+        data-testid="session-detail"
+        class="mx-auto w-full max-w-[1440px] space-y-4 px-2 md:px-4"
+      >
+        <SessionStats
+          session={props.session}
+          toc={toc()}
+          actions={<SessionMarkdownActions session={props.session} />}
+        />
+        {renderPageControls()}
+        <SessionSubSessions childSessions={childSessions()} />
+        <SessionSummarySection
+          summary={
+            typeof props.session.summary_files === "string"
+              ? props.session.summary_files
+              : undefined
+          }
+        />
+        <div class="grid gap-6 min-[1280px]:grid-cols-[minmax(0,1fr)_300px] min-[1280px]:items-start">
+          <SessionDetailAuxControls
+            toc={toc()}
+            state={filters.state}
+            fileChangeSummary={fileChangeSummary()}
+            onOpen={(panel) => setOpenAuxPanel(panel)}
+          />
+          <SessionDetailAuxOverlay
+            openPanel={openAuxPanel()}
+            toc={toc()}
+            state={filters.state}
+            actions={filters.actions}
+            visibleUnitCount={visibleUnitCount()}
+            fileChangeSummary={fileChangeSummary()}
+            baseDirectory={props.session.directory}
+            onClose={() => setOpenAuxPanel(null)}
+            onJumpToAnchor={(anchorId, behavior) => {
+              setOpenAuxPanel(null);
+              handleJumpToAnchor(anchorId, behavior);
+            }}
+          />
+          <SessionFilterAside
+            toc={toc()}
+            state={filters.state}
+            actions={filters.actions}
+            visibleUnitCount={visibleUnitCount()}
+            fileChangeSummary={fileChangeSummary()}
+            baseDirectory={props.session.directory}
+            onJumpToAnchor={handleJumpToAnchor}
+          />
+          <div class="flex min-w-0 flex-col gap-4 min-[1280px]:col-start-1 min-[1280px]:row-start-1">
+            <div class="@container/session-actions flex flex-col gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <SessionFilterChips toc={toc()} state={filters.state} actions={filters.actions} />
+                <Show when={effectiveHighlightQuery()}>
+                  {(query) => (
+                    <span class="inline-flex h-[26px] max-w-full items-center gap-1.5 rounded-full border border-[var(--brand)]/30 bg-[var(--brand-soft)] pr-1 pl-2.5 text-xs text-[var(--brand-ink)]">
+                      <Search aria-hidden="true" class="size-3 shrink-0" />
+                      <span class="console-mono max-w-[200px] truncate font-medium">{query()}</span>
+                      <button
+                        type="button"
+                        onClick={handleClearHighlight}
+                        class="motion-hover inline-flex h-[20px] items-center gap-1 rounded-full px-1.5 text-[11px] font-medium hover:bg-[var(--console-surface)]/60 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+                      >
+                        <X aria-hidden="true" class="size-3" />
+                        {t("Clear highlights")}
+                      </button>
+                    </span>
                   )}
-                </Collapsible>
+                </Show>
+                <div class="ml-auto flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    aria-expanded={sessionFind.open ? "true" : "false"}
+                    title={t("Find in session")}
+                    onClick={() => {
+                      if (sessionFind.open) sessionFind.closeFind();
+                      else sessionFind.openFind();
+                    }}
+                    class="motion-hover hidden h-7 items-center gap-1.5 rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text-secondary)] hover:bg-[var(--console-surface-muted)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none min-[1025px]:inline-flex @max-[380px]/session-actions:px-2"
+                  >
+                    <Search
+                      aria-hidden="true"
+                      class="size-3.5 shrink-0 text-[var(--console-muted)]"
+                    />
+                    <span class="@max-[380px]/session-actions:sr-only">{t("Find in session")}</span>
+                    <Show when={singleKeyShortcutsEnabled()}>
+                      <span class="hidden sm:inline-flex @max-[460px]/session-actions:hidden">
+                        <Kbd>F</Kbd>
+                      </span>
+                    </Show>
+                  </button>
+                  <SessionExpandCollapseButton
+                    registry={expandedItems()}
+                    messages={filteredMessages()}
+                    agent={sessionAgentKey()}
+                    directory={props.session.directory}
+                  />
+                </div>
               </div>
-              {filteredMessages.length > 0 && (
-                <SessionMessageTimeline
-                  entries={timelineEntries}
-                  anchorRegistry={anchorRegistry}
-                  onNavigate={handleNavigateTimelineEntry}
-                />
-              )}
             </div>
-          ) : null}
-          {filteredMessages.length > 0 ? (
-            <>
-              <ExpandedItemsProvider registry={expandedItems}>
+            <Show when={sessionFind.open || filteredMessages().length > 0}>
+              <div
+                data-session-sticky-bar=""
+                class="sticky top-[calc(46px+env(safe-area-inset-top,0px))] z-20 -mx-2 flex flex-col gap-2 bg-[var(--console-bg)] px-2 py-2 min-[1025px]:top-0"
+              >
+                <div class="hidden min-[1025px]:block">
+                  <Collapsible open={sessionFind.open}>
+                    {() => (
+                      <SessionFindBar
+                        query={sessionFind.query}
+                        inputRef={sessionFind.inputRef}
+                        activeIndex={sessionFind.activeIndex}
+                        matchCount={sessionFind.matchCount}
+                        searching={sessionFind.searching}
+                        failed={sessionFind.failed}
+                        onRetry={sessionFind.retry}
+                        onChangeQuery={sessionFind.updateQuery}
+                        onPrev={sessionFind.goPrev}
+                        onNext={sessionFind.goNext}
+                        onClose={sessionFind.closeFind}
+                      />
+                    )}
+                  </Collapsible>
+                </div>
+                <Show when={filteredMessages().length > 0}>
+                  <SessionMessageTimeline
+                    entries={timelineEntries()}
+                    anchorRegistry={anchorRegistry}
+                    onNavigate={handleNavigateTimelineEntry}
+                  />
+                </Show>
+              </div>
+            </Show>
+            <Show
+              when={filteredMessages().length > 0}
+              fallback={
+                <div class="rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] p-6 text-sm text-[var(--console-muted)]">
+                  {t("No messages match the current filters.")}
+                </div>
+              }
+            >
+              <ExpandedItemsProvider registry={expandedItems()}>
                 <RenderProfiler
                   id="MessageList"
                   detail={{
-                    messages: filteredMessages.length,
-                    virtualized: filteredMessages.length > VIRTUALIZED_MESSAGE_THRESHOLD,
+                    messages: filteredMessages().length,
+                    virtualized: filteredMessages().length > VIRTUALIZED_MESSAGE_THRESHOLD,
                   }}
                 >
-                  <MessageList
-                    key={sessionReference}
-                    messages={filteredMessages}
-                    sessionAgentKey={sessionAgentKey}
-                    agent={sessionAgent}
-                    baseDirectory={session.directory}
-                    highlightQuery={activeHighlightQuery || undefined}
-                    childSessionById={childSessionById}
-                    apiRef={virtualListRef}
-                    anchorRegistry={anchorRegistry}
-                    followTail={!messagePaging}
-                  />
+                  <Show when={sessionReference()} keyed>
+                    <MessageList
+                      messages={filteredMessages()}
+                      sessionAgentKey={sessionAgentKey()}
+                      agent={sessionAgent()}
+                      baseDirectory={props.session.directory}
+                      highlightQuery={activeHighlightQuery() || undefined}
+                      childSessionById={childSessionById()}
+                      apiRef={virtualListRef}
+                      anchorRegistry={anchorRegistry}
+                      followTail={!props.messagePaging}
+                    />
+                  </Show>
                 </RenderProfiler>
               </ExpandedItemsProvider>
-            </>
-          ) : (
-            <div className="rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] p-6 text-sm text-[var(--console-muted)]">
-              {t("No messages match the current filters.")}
-            </div>
-          )}
-          {!searchingAll && (
-            <HiddenToolsFooter
-              hiddenCount={deriveHiddenCount(toc, filterState)}
-              hiddenTools={deriveHiddenTools(toc, filterState)}
-              onShowAll={filterActions.resetAll}
-            />
-          )}
-          {pagingFooter}
+            </Show>
+            <Show when={!searchingAll()}>
+              <HiddenToolsFooter
+                hiddenCount={deriveHiddenCount(toc(), filters.state)}
+                hiddenTools={deriveHiddenTools(toc(), filters.state)}
+                onShowAll={filters.actions.resetAll}
+              />
+            </Show>
+            <Show when={props.messagePaging}>
+              {(paging) => (
+                <div
+                  ref={(el) => setPagingFooterEl(el)}
+                  data-testid="session-message-paging-footer"
+                  class="[overflow-anchor:none]"
+                >
+                  <MessagePagingControls
+                    loaded={props.session.messages.length}
+                    total={props.session.message_total ?? 0}
+                    paging={paging()}
+                    searchMatchPending={targetMessagePending()}
+                  />
+                </div>
+              )}
+            </Show>
+          </div>
         </div>
+        <DeferredInteractiveReceipt
+          session={props.session}
+          messagePaging={props.messagePaging}
+          open={receiptOpen()}
+          onOpenChange={(nextOpen) => setReceiptOpen(nextOpen)}
+        />
+        <SessionMobileDockBridge
+          toc={toc()}
+          state={filters.state}
+          actions={filters.actions}
+          visibleUnitCount={visibleUnitCount()}
+          fileChangeSummary={fileChangeSummary()}
+          baseDirectory={props.session.directory}
+          onJumpToAnchor={handleJumpToAnchor}
+          onOpenReceipt={openReceipt}
+          find={mobileFind}
+        />
       </div>
-      <DeferredInteractiveReceipt
-        session={session}
-        messagePaging={messagePaging}
-        open={receiptOpen}
-        onOpenChange={setReceiptOpen}
-      />
-      <SessionMobileDockBridge
-        toc={toc}
-        state={filterState}
-        actions={filterActions}
-        visibleUnitCount={visibleUnitCount}
-        fileChangeSummary={fileChangeSummary}
-        baseDirectory={session.directory}
-        onJumpToAnchor={handleJumpToAnchor}
-        onOpenReceipt={openReceipt}
-        find={{
-          open: sessionFind.open,
-          query: sessionFind.query,
-          activeIndex: sessionFind.activeIndex,
-          matchCount: sessionFind.matchCount,
-          searching: sessionFind.searching,
-          failed: sessionFind.failed,
-          onRetry: sessionFind.retry,
-          onChangeQuery: sessionFind.updateQuery,
-          onPrev: sessionFind.goPrev,
-          onNext: sessionFind.goNext,
-          onOpen: sessionFind.openFind,
-          onClose: sessionFind.closeFind,
-        }}
-      />
-    </div>
+    </Show>
   );
 }
-
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // SessionSummarySection
 // ---------------------------------------------------------------------------
 
-export function SessionSummarySection({
-  summary,
-  defaultExpanded = false,
-}: {
+export function SessionSummarySection(props: {
   summary?: string;
   defaultExpanded?: boolean;
-}) {
-  useLocale();
-
-  const content = typeof summary === "string" ? summary.trim() : "";
-  const [expanded, setExpanded] = useState(defaultExpanded);
-
-  if (!content) return null;
+}): JSX.Element {
+  const content = createMemo(() => (typeof props.summary === "string" ? props.summary.trim() : ""));
+  const [expanded, setExpanded] = createSignal(() => props.defaultExpanded ?? false);
 
   return (
-    <section className="rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-raised)]">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        className="flex min-h-12 w-full items-center justify-between gap-3 px-[18px] py-2.5 text-left focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none focus-visible:ring-inset"
-        onClick={() => setExpanded((value) => !value)}
-      >
-        <span className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--console-text)]">
-          <FileText className="size-4 text-[var(--console-muted)]" /> {t("Session Summary")}
-        </span>
-        <ChevronDown
-          aria-hidden="true"
-          data-open={expanded || undefined}
-          className="motion-chevron size-3.5 text-[var(--console-muted)]"
-        />
-      </button>
-      <Collapsible open={expanded}>
-        {() => (
-          <div className="border-t border-[var(--console-border)] px-[18px] py-4">
-            <div className="console-markdown text-sm leading-relaxed text-[var(--console-text)]">
-              <MarkdownContent text={content} />
-            </div>
-          </div>
-        )}
-      </Collapsible>
-    </section>
+    <Show when={content()}>
+      {(text) => (
+        <section class="rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-raised)]">
+          <button
+            type="button"
+            aria-expanded={expanded() ? "true" : "false"}
+            class="flex min-h-12 w-full items-center justify-between gap-3 px-[18px] py-2.5 text-left focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none focus-visible:ring-inset"
+            onClick={() => setExpanded((value) => !value)}
+          >
+            <span class="inline-flex items-center gap-2 text-sm font-semibold text-[var(--console-text)]">
+              <FileText class="size-4 text-[var(--console-muted)]" /> {t("Session Summary")}
+            </span>
+            <ChevronDown
+              aria-hidden="true"
+              data-open={expanded() || undefined}
+              class="motion-chevron size-3.5 text-[var(--console-muted)]"
+            />
+          </button>
+          <Collapsible open={expanded()}>
+            {() => (
+              <div class="border-t border-[var(--console-border)] px-[18px] py-4">
+                <div class="console-markdown text-sm leading-relaxed text-[var(--console-text)]">
+                  <MarkdownContent text={text()} />
+                </div>
+              </div>
+            )}
+          </Collapsible>
+        </section>
+      )}
+    </Show>
   );
 }

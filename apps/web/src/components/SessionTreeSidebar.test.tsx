@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createSignal, flush } from "solid-js";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionHead } from "@codesesh/contract";
 import { getSessionHeadReferenceKey } from "../lib/session-indexes";
@@ -213,7 +214,7 @@ describe("SessionTreeSidebar interaction and live updates", () => {
     const session = makeSession({ sessionId: "hostile", title: hostileTitle });
     const reference = getSessionHeadReferenceKey(session);
 
-    render(
+    render(() => (
       <SessionTreeSidebar
         sessions={[session]}
         activeSessionReference={reference}
@@ -223,8 +224,9 @@ describe("SessionTreeSidebar interaction and live updates", () => {
         onCopySessionAsMarkdown={() => {}}
         onToggleBookmark={() => {}}
         onRenameSession={() => {}}
-      />,
-    );
+      />
+    ));
+    flush();
 
     expect(screen.getByRole("treeitem", { name: hostileTitle })).toBeTruthy();
     expect(document.querySelector("img")).toBeNull();
@@ -260,7 +262,9 @@ describe("SessionTreeSidebar interaction and live updates", () => {
       groupByProject: true,
     };
 
-    const { rerender } = render(<SessionTreeSidebar sessions={[alpha, beta]} {...props} />);
+    const [sessions, setSessions] = createSignal([alpha, beta]);
+    render(() => <SessionTreeSidebar sessions={sessions()} {...props} />);
+    flush();
 
     // Active group is expanded on mount; non-active group starts collapsed.
     expect(screen.getByRole("treeitem", { name: "Alpha session" })).toBeTruthy();
@@ -269,6 +273,7 @@ describe("SessionTreeSidebar interaction and live updates", () => {
 
     // User manually expands the Beta group.
     fireEvent.click(screen.getByRole("treeitem", { name: "beta" }));
+    flush();
     expect(screen.getByRole("treeitem", { name: "Beta session" })).toBeTruthy();
 
     // Live SSE update pushes a fresh sessions array with updated metadata and a new session.
@@ -278,12 +283,8 @@ describe("SessionTreeSidebar interaction and live updates", () => {
       directory: "/repo/beta",
       time_updated: 30,
     });
-    rerender(
-      <SessionTreeSidebar
-        sessions={[{ ...alpha, time_updated: 25 }, { ...beta }, betaTwo]}
-        {...props}
-      />,
-    );
+    setSessions([{ ...alpha, time_updated: 25 }, { ...beta }, betaTwo]);
+    flush();
 
     // Both groups remain expanded and scrollIntoView is not re-triggered.
     expect(screen.getByRole("treeitem", { name: "Alpha session" })).toBeTruthy();
@@ -326,18 +327,16 @@ describe("SessionTreeSidebar interaction and live updates", () => {
       groupByProject: false,
     };
 
-    const { rerender } = render(<SessionTreeSidebar {...baseProps} selection={null} />);
+    const [selection, setSelection] = createSignal<{ reference: string } | null>(null);
+    render(() => <SessionTreeSidebar {...baseProps} selection={selection()} />);
+    flush();
 
     expect(screen.queryByRole("treeitem", { name: "Nested worker" })).toBeNull();
     expect(scrollIntoView).not.toHaveBeenCalled();
 
     // Keyboard navigation selects the nested child on a Project view.
-    rerender(
-      <SessionTreeSidebar
-        {...baseProps}
-        selection={{ reference: getSessionHeadReferenceKey(child) }}
-      />,
-    );
+    setSelection({ reference: getSessionHeadReferenceKey(child) });
+    flush();
 
     const childItem = screen.getByRole("treeitem", { name: "Nested worker" });
     expect(childItem.getAttribute("data-selected")).toBe("true");
@@ -345,12 +344,8 @@ describe("SessionTreeSidebar interaction and live updates", () => {
     expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
 
     // Moving to another root updates selection and scrolls it into view.
-    rerender(
-      <SessionTreeSidebar
-        {...baseProps}
-        selection={{ reference: getSessionHeadReferenceKey(second) }}
-      />,
-    );
+    setSelection({ reference: getSessionHeadReferenceKey(second) });
+    flush();
 
     const secondItem = screen.getByRole("treeitem", { name: "Second root" });
     expect(secondItem.getAttribute("data-selected")).toBe("true");
@@ -363,7 +358,7 @@ describe("SessionTreeSidebar interaction and live updates", () => {
     const onRenameSession = vi.fn();
     const onToggleBookmark = vi.fn();
 
-    render(
+    render(() => (
       <SessionTreeSidebar
         sessions={[session]}
         activeSessionReference={null}
@@ -374,13 +369,16 @@ describe("SessionTreeSidebar interaction and live updates", () => {
         onToggleBookmark={onToggleBookmark}
         onRenameSession={onRenameSession}
         groupByProject={false}
-      />,
-    );
+      />
+    ));
+    flush();
 
     fireEvent.click(screen.getByRole("button", { name: "Session options" }));
+    flush();
     expect(onSelectSession).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    flush();
     expect(onRenameSession).toHaveBeenCalledWith(session);
   });
 });

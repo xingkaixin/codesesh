@@ -552,7 +552,7 @@ crates/codesesh-cli/src/               Clap CLI, Axum HTTP, local queries, stdio
 crates/codesesh-cli/npm/               Thin npm launcher
 packages/contract/src/                Browser-safe contracts and pure logic
 packages/contract/src/generated/      Rust-generated TypeScript wire types
-apps/web/                            React application
+apps/web/                            Solid application
 apps/www/                            Astro product site
 scripts/rust/                        Native build, packaging, and benchmarks
 ```

@@ -1,22 +1,15 @@
 import {
+  Show,
   createContext,
-  useCallback,
+  createEffect,
+  createSignal,
+  omit,
+  onCleanup,
+  untrack,
   useContext,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ButtonHTMLAttributes,
-  type FocusEvent as ReactFocusEvent,
-  type HTMLAttributes,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
-  type Ref,
-  type RefObject,
-} from "react";
-import { createPortal } from "react-dom";
+  type Accessor,
+} from "solid-js";
+import { Portal, type JSX } from "@solidjs/web";
 import { cn } from "../../lib/utils";
 import { useScrollbarDisplayMode } from "./scroll-area";
 
@@ -26,6 +19,47 @@ type TransitionPhase = "closed" | "starting" | "open" | "ending";
 
 const EXIT_FALLBACK_MS = 140;
 
+export type ElementRefLike<T extends HTMLElement = HTMLElement> =
+  | { current: T | null }
+  | (() => T | null | undefined)
+  | T
+  | null;
+
+export type ForwardedRef<T> = JSX.Ref<T> | { current: T | null };
+
+function assignRef<T extends Element>(ref: ForwardedRef<T> | undefined, value: T | null): void {
+  if (!ref) return;
+  if (typeof ref === "function") {
+    if (value !== null) ref(value);
+    return;
+  }
+  if (Array.isArray(ref)) {
+    for (const item of ref) assignRef(item, value);
+    return;
+  }
+  if (typeof ref === "object" && "current" in ref) {
+    ref.current = value;
+  }
+}
+
+function resolveElementRef<T extends HTMLElement>(ref: ElementRefLike<T> | undefined): T | null {
+  if (!ref) return null;
+  if (typeof ref === "function") return ref() ?? null;
+  if ("current" in ref) return ref.current;
+  return ref;
+}
+
+function callEventHandler<T, E extends Event>(
+  handler: JSX.EventHandlerUnion<T, E> | undefined,
+  event: E & { currentTarget: T; target: Element },
+): void {
+  if (typeof handler === "function") {
+    handler(event);
+  } else if (Array.isArray(handler)) {
+    handler[0](handler[1], event);
+  }
+}
+
 function hasAnimatedExit(element: HTMLElement | null): boolean {
   if (!element || typeof window === "undefined") return false;
   if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return false;
@@ -34,17 +68,17 @@ function hasAnimatedExit(element: HTMLElement | null): boolean {
 }
 
 interface PopupMenuContextValue {
-  open: boolean;
-  mounted: boolean;
-  phase: TransitionPhase;
+  open: Accessor<boolean>;
+  mounted: Accessor<boolean>;
+  phase: Accessor<TransitionPhase>;
   finishExit: () => void;
   setOpen: (next: boolean, focusTarget?: OpenFocusTarget) => void;
-  openFocusTargetRef: RefObject<OpenFocusTarget>;
-  triggerEl: HTMLElement | null;
+  getOpenFocusTarget: () => OpenFocusTarget;
+  triggerEl: Accessor<HTMLElement | null>;
   setTriggerEl: (el: HTMLElement | null) => void;
-  popupEl: HTMLDivElement | null;
+  popupEl: Accessor<HTMLDivElement | null>;
   setPopupEl: (el: HTMLDivElement | null) => void;
-  finalFocusRef: RefObject<RefObject<HTMLElement | null> | undefined>;
+  setFinalFocus: (target: ElementRefLike<HTMLElement> | undefined) => void;
   closeAndRestoreFocus: () => void;
 }
 
@@ -56,12 +90,6 @@ function usePopupMenuContext(): PopupMenuContextValue {
   return ctx;
 }
 
-function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
-  if (!ref) return;
-  if (typeof ref === "function") ref(value);
-  else (ref as { current: T | null }).current = value;
-}
-
 function getFocusableMenuItems(container: HTMLElement | null): HTMLElement[] {
   if (!container) return [];
   return Array.from(
@@ -69,245 +97,244 @@ function getFocusableMenuItems(container: HTMLElement | null): HTMLElement[] {
   ).filter((el) => !el.hasAttribute("disabled"));
 }
 
-function Root({
-  open: controlledOpen,
-  onOpenChange,
-  children,
-}: {
+export interface MenuRootProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   modal?: boolean;
-  children: ReactNode;
-}) {
-  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
-  const [triggerEl, setTriggerEl] = useState<HTMLElement | null>(null);
-  const [popupEl, setPopupEl] = useState<HTMLDivElement | null>(null);
-  const openFocusTargetRef = useRef<OpenFocusTarget>("menu");
-  const finalFocusRef = useRef<RefObject<HTMLElement | null> | undefined>(undefined);
-  const open = controlledOpen ?? uncontrolledOpen;
-  const [wasOpen, setWasOpen] = useState(open);
-  const [phase, setPhase] = useState<TransitionPhase>(open ? "starting" : "closed");
+  children: JSX.Element;
+}
 
-  if (open !== wasOpen) {
-    setWasOpen(open);
-    if (open) {
-      setPhase("starting");
-    } else if (hasAnimatedExit(popupEl)) {
-      setPhase("ending");
-    } else {
-      setPhase("closed");
-    }
-  }
+function Root(props: MenuRootProps): JSX.Element {
+  const [uncontrolledOpen, setUncontrolledOpen] = createSignal(false);
+  const [triggerEl, setTriggerEl] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
+  const [popupEl, setPopupElSignal] = createSignal<HTMLDivElement | null>(null, {
+    ownedWrite: true,
+  });
+  let currentPopupEl: HTMLDivElement | null = null;
+  const setPopupEl = (el: HTMLDivElement | null) => {
+    currentPopupEl = el;
+    setPopupElSignal(el);
+  };
+  let openFocusTarget: OpenFocusTarget = "menu";
+  let finalFocusTarget: ElementRefLike<HTMLElement> | undefined;
 
-  const finishExit = useCallback(() => {
+  const open = () => props.open ?? uncontrolledOpen();
+  const initialOpen = untrack(() => props.open ?? false);
+  const [phase, setPhase] = createSignal<TransitionPhase>(initialOpen ? "starting" : "closed");
+  let wasOpen = initialOpen;
+
+  const finishExit = () => {
     setPhase((current) => (current === "ending" ? "closed" : current));
-  }, []);
+  };
 
-  useEffect(() => {
-    if (phase === "starting") {
-      const frame = requestAnimationFrame(() => {
-        setPhase((current) => (current === "starting" ? "open" : current));
-      });
-      return () => cancelAnimationFrame(frame);
-    }
-    if (phase === "ending") {
-      const timer = window.setTimeout(finishExit, EXIT_FALLBACK_MS);
-      return () => window.clearTimeout(timer);
-    }
-    return undefined;
-  }, [finishExit, phase]);
-
-  const mounted = open || phase !== "closed";
-
-  const setOpen = useCallback(
-    (next: boolean, focusTarget: OpenFocusTarget = "menu") => {
-      if (next) openFocusTargetRef.current = focusTarget;
-      if (controlledOpen === undefined) setUncontrolledOpen(next);
-      onOpenChange?.(next);
+  createEffect(
+    () => open(),
+    (isOpen) => {
+      if (isOpen === wasOpen) return;
+      wasOpen = isOpen;
+      if (isOpen) {
+        setPhase("starting");
+      } else if (hasAnimatedExit(currentPopupEl)) {
+        setPhase("ending");
+      } else {
+        setPhase("closed");
+      }
     },
-    [controlledOpen, onOpenChange],
   );
 
-  const closeAndRestoreFocus = useCallback(() => {
-    const target = finalFocusRef.current?.current ?? triggerEl;
+  createEffect(
+    () => phase(),
+    (currentPhase) => {
+      if (currentPhase === "starting") {
+        const frame = requestAnimationFrame(() => {
+          setPhase((current) => (current === "starting" ? "open" : current));
+        });
+        return () => cancelAnimationFrame(frame);
+      }
+      if (currentPhase === "ending") {
+        const timer = window.setTimeout(finishExit, EXIT_FALLBACK_MS);
+        return () => window.clearTimeout(timer);
+      }
+    },
+  );
+
+  const mounted = () => open() || phase() !== "closed";
+
+  const setOpen = (next: boolean, focusTarget: OpenFocusTarget = "menu") => {
+    if (next) openFocusTarget = focusTarget;
+    if (props.open === undefined) setUncontrolledOpen(next);
+    props.onOpenChange?.(next);
+  };
+
+  const closeAndRestoreFocus = () => {
+    const target = resolveElementRef(finalFocusTarget) ?? triggerEl();
     setOpen(false);
     if (target) {
       queueMicrotask(() => target.focus());
     }
-  }, [setOpen, triggerEl]);
+  };
 
-  return (
-    <PopupMenuContext.Provider
-      value={{
-        open,
-        mounted,
-        phase,
-        finishExit,
-        setOpen,
-        openFocusTargetRef,
-        triggerEl,
-        setTriggerEl,
-        popupEl,
-        setPopupEl,
-        finalFocusRef,
-        closeAndRestoreFocus,
-      }}
-    >
-      {children}
-    </PopupMenuContext.Provider>
-  );
+  const contextValue: PopupMenuContextValue = {
+    open,
+    mounted,
+    phase,
+    finishExit,
+    setOpen,
+    getOpenFocusTarget: () => openFocusTarget,
+    triggerEl,
+    setTriggerEl,
+    popupEl,
+    setPopupEl,
+    setFinalFocus: (target) => {
+      finalFocusTarget = target;
+    },
+    closeAndRestoreFocus,
+  };
+
+  return <PopupMenuContext value={contextValue}>{props.children}</PopupMenuContext>;
 }
 
-function Trigger({
-  ref,
-  onClick,
-  onKeyDown,
-  children,
-  ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { ref?: Ref<HTMLButtonElement> }) {
-  const { open, setOpen, setTriggerEl } = usePopupMenuContext();
+export interface MenuTriggerProps extends Omit<JSX.ButtonHTMLAttributes<HTMLButtonElement>, "ref"> {
+  ref?: ForwardedRef<HTMLButtonElement>;
+}
 
-  const handleRef = useCallback(
-    (node: HTMLButtonElement | null) => {
-      setTriggerEl(node);
-      assignRef(ref, node);
-    },
-    [ref, setTriggerEl],
-  );
+function Trigger(props: MenuTriggerProps): JSX.Element {
+  const ctx = usePopupMenuContext();
+  const rest = omit(props, "ref", "onClick", "onKeyDown", "children", "type");
+  let localEl: HTMLButtonElement | null = null;
 
-  const handleClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    onClick?.(event);
-    if (!event.defaultPrevented) {
-      setOpen(!open, event.detail === 0 ? "first" : "menu");
-    }
-  };
-
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-    onKeyDown?.(event);
-    if (event.defaultPrevented) return;
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      setOpen(true, "first");
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setOpen(true, "last");
-    }
-  };
+  onCleanup(() => {
+    if (ctx.triggerEl() === localEl) ctx.setTriggerEl(null);
+    assignRef(props.ref, null);
+  });
 
   return (
     <button
-      type="button"
+      type={props.type ?? "button"}
       {...rest}
-      ref={handleRef}
+      ref={(node) => {
+        localEl = node;
+        ctx.setTriggerEl(node);
+        assignRef(props.ref, node);
+      }}
       aria-haspopup="menu"
-      aria-expanded={open}
-      data-popup-open={open ? "" : undefined}
-      onClick={handleClick}
-      onKeyDown={handleKeyDown}
+      aria-expanded={ctx.open() ? "true" : "false"}
+      data-popup-open={ctx.open() ? "" : undefined}
+      onClick={(event) => {
+        callEventHandler(props.onClick, event);
+        if (!event.defaultPrevented) {
+          ctx.setOpen(!ctx.open(), event.detail === 0 ? "first" : "menu");
+        }
+      }}
+      onKeyDown={(event) => {
+        callEventHandler(props.onKeyDown, event);
+        if (event.defaultPrevented) return;
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          ctx.setOpen(true, "first");
+        } else if (event.key === "ArrowUp") {
+          event.preventDefault();
+          ctx.setOpen(true, "last");
+        }
+      }}
     >
-      {children}
+      {props.children}
     </button>
   );
 }
 
-function Portal({ children }: { children: ReactNode }) {
-  const { mounted } = usePopupMenuContext();
-  if (!mounted || typeof document === "undefined") return null;
-  return createPortal(children, document.body);
-}
-
-interface PositionerContextValue {
-  side: "top" | "bottom";
-  align: "start" | "end";
-  sideOffset: number;
-  anchor?: RefObject<HTMLElement | null>;
-  className?: string;
-}
-
-const PositionerContext = createContext<PositionerContextValue>({
-  side: "bottom",
-  align: "start",
-  sideOffset: 4,
-});
-
-function Positioner({
-  side = "bottom",
-  align = "start",
-  sideOffset = 4,
-  anchor,
-  className,
-  children,
-}: {
-  side?: "top" | "bottom";
-  align?: "start" | "end";
-  sideOffset?: number;
-  anchor?: RefObject<HTMLElement | null>;
-  className?: string;
-  children: ReactNode;
-}) {
+function MenuPortal(props: { children: JSX.Element }): JSX.Element {
+  const ctx = usePopupMenuContext();
   return (
-    <PositionerContext.Provider value={{ side, align, sideOffset, anchor, className }}>
-      {children}
-    </PositionerContext.Provider>
+    <Show when={ctx.mounted()}>
+      <Portal mount={document.body}>{props.children}</Portal>
+    </Show>
   );
 }
 
-function Popup({
-  finalFocus,
-  className,
-  onFocus,
-  children,
-  ...rest
-}: HTMLAttributes<HTMLDivElement> & {
-  finalFocus?: RefObject<HTMLElement | null>;
-}) {
-  const {
-    open,
-    phase,
-    finishExit,
-    setOpen,
-    openFocusTargetRef,
-    triggerEl,
-    setPopupEl,
-    finalFocusRef,
-    closeAndRestoreFocus,
-  } = usePopupMenuContext();
-  const {
-    side,
-    align,
-    sideOffset,
-    anchor,
-    className: positionerClass,
-  } = useContext(PositionerContext);
-  const wrapperRef = useRef<HTMLDivElement | null>(null);
-  const localRef = useRef<HTMLDivElement | null>(null);
-  const vZoneRef = useRef<HTMLDivElement | null>(null);
-  const vTrackRef = useRef<HTMLDivElement | null>(null);
-  const vThumbRef = useRef<HTMLDivElement | null>(null);
-  const scrollDragRef = useRef({
+interface PositionerContextValue {
+  side: Accessor<"top" | "bottom">;
+  align: Accessor<"start" | "end">;
+  sideOffset: Accessor<number>;
+  anchor: Accessor<ElementRefLike<HTMLElement> | undefined>;
+  class: Accessor<string | undefined>;
+}
+
+const PositionerContext = createContext<PositionerContextValue>({
+  side: () => "bottom",
+  align: () => "start",
+  sideOffset: () => 4,
+  anchor: () => undefined,
+  class: () => undefined,
+});
+
+export interface MenuPositionerProps {
+  side?: "top" | "bottom";
+  align?: "start" | "end";
+  sideOffset?: number;
+  anchor?: ElementRefLike<HTMLElement>;
+  class?: string;
+  children: JSX.Element;
+}
+
+function Positioner(props: MenuPositionerProps): JSX.Element {
+  const value: PositionerContextValue = {
+    side: () => props.side ?? "bottom",
+    align: () => props.align ?? "start",
+    sideOffset: () => props.sideOffset ?? 4,
+    anchor: () => props.anchor,
+    class: () => props.class,
+  };
+
+  return <PositionerContext value={value}>{props.children}</PositionerContext>;
+}
+
+export interface MenuPopupProps extends Omit<JSX.HTMLAttributes<HTMLDivElement>, "ref"> {
+  ref?: ForwardedRef<HTMLDivElement>;
+  finalFocus?: ElementRefLike<HTMLElement>;
+}
+
+function Popup(props: MenuPopupProps): JSX.Element {
+  const ctx = usePopupMenuContext();
+  const positioner = useContext(PositionerContext);
+  const rest = omit(
+    props,
+    "ref",
+    "finalFocus",
+    "class",
+    "onFocus",
+    "onKeyDown",
+    "onTransitionEnd",
+    "children",
+  );
+  let wrapperEl: HTMLDivElement | undefined;
+  let localEl: HTMLDivElement | null = null;
+  let vZoneEl: HTMLDivElement | undefined;
+  let vTrackEl: HTMLDivElement | undefined;
+  let vThumbEl: HTMLDivElement | undefined;
+  const scrollDrag = {
     dragging: false,
     startY: 0,
     startScroll: 0,
     thumbLen: 32,
     idleTimer: 0,
-  });
-  const setOpenRef = useRef(setOpen);
+  };
   const displayMode = useScrollbarDisplayMode();
 
-  const revealMenuBar = useCallback(() => {
-    if (displayMode !== "when-scrolling") return;
-    vZoneRef.current?.classList.add("is-active");
-    window.clearTimeout(scrollDragRef.current.idleTimer);
-    scrollDragRef.current.idleTimer = window.setTimeout(() => {
-      if (!scrollDragRef.current.dragging) vZoneRef.current?.classList.remove("is-active");
+  const revealMenuBar = () => {
+    if (displayMode() !== "when-scrolling") return;
+    vZoneEl?.classList.add("is-active");
+    window.clearTimeout(scrollDrag.idleTimer);
+    scrollDrag.idleTimer = window.setTimeout(() => {
+      if (!scrollDrag.dragging) vZoneEl?.classList.remove("is-active");
     }, 800);
-  }, [displayMode]);
+  };
 
-  const syncMenuScrollbar = useCallback(() => {
-    const popup = localRef.current;
-    const vZone = vZoneRef.current;
-    const vTrack = vTrackRef.current;
-    const vThumb = vThumbRef.current;
+  const syncMenuScrollbar = () => {
+    const popup = localEl;
+    const vZone = vZoneEl;
+    const vTrack = vTrackEl;
+    const vThumb = vThumbEl;
     if (!popup || !vZone || !vTrack || !vThumb) return;
     const maxScroll = Math.max(0, popup.scrollHeight - popup.clientHeight);
     if (maxScroll <= 1 || popup.clientHeight <= 0) {
@@ -321,35 +348,40 @@ function Popup({
     const thumbLen = Math.max(32, Math.min(trackH, trackH * ratio));
     const travel = Math.max(1, trackH - thumbLen);
     const progress = Math.min(1, Math.max(0, popup.scrollTop / maxScroll));
-    scrollDragRef.current.thumbLen = thumbLen;
+    scrollDrag.thumbLen = thumbLen;
     vThumb.style.height = `${thumbLen.toFixed(1)}px`;
     vThumb.style.transform = `translate3d(0, ${(progress * travel + 3).toFixed(1)}px, 0)`;
-  }, []);
+  };
 
-  useEffect(() => {
-    const drag = scrollDragRef.current;
-    return () => window.clearTimeout(drag.idleTimer);
-  }, []);
+  onCleanup(() => {
+    window.clearTimeout(scrollDrag.idleTimer);
+    if (ctx.popupEl() === localEl) ctx.setPopupEl(null);
+    assignRef(props.ref, null);
+  });
 
-  useLayoutEffect(() => {
-    finalFocusRef.current = finalFocus;
-    setOpenRef.current = setOpen;
-  }, [finalFocus, finalFocusRef, setOpen]);
-
-  const handleRef = useCallback(
-    (node: HTMLDivElement | null) => {
-      localRef.current = node;
-      setPopupEl(node);
+  createEffect(
+    () => props.finalFocus,
+    (target) => {
+      ctx.setFinalFocus(target);
     },
-    [setPopupEl],
   );
 
-  useLayoutEffect(() => {
-    if (!open) return;
-    const anchorEl = anchor?.current ?? triggerEl;
-    const wrapper = wrapperRef.current;
-    const popup = localRef.current;
-    if (anchorEl && wrapper && popup) {
+  createEffect(
+    () => ({
+      isOpen: ctx.open(),
+      anchor: positioner.anchor(),
+      trigger: ctx.triggerEl(),
+      side: positioner.side(),
+      align: positioner.align(),
+      sideOffset: positioner.sideOffset(),
+    }),
+    ({ isOpen, anchor, trigger, side, align, sideOffset }) => {
+      if (!isOpen) return;
+      const anchorEl = resolveElementRef(anchor) ?? trigger;
+      const wrapper = wrapperEl;
+      const popup = localEl;
+      if (!anchorEl || !wrapper || !popup) return;
+
       const updateScrollFade = () => {
         const overflow = popup.scrollHeight > popup.clientHeight + 2;
         if (!overflow) {
@@ -434,14 +466,14 @@ function Popup({
       };
 
       const handleOutsideScroll = (event: Event) => {
-        const target = event.target as Node | null;
-        if (target && popup.contains(target)) {
+        const target = event.target;
+        if (target instanceof Node && popup.contains(target)) {
           updateScrollFade();
           revealMenuBar();
           syncMenuScrollbar();
           return;
         }
-        setOpenRef.current(false);
+        ctx.setOpen(false);
       };
 
       updatePosition();
@@ -452,61 +484,73 @@ function Popup({
         window.removeEventListener("resize", updatePosition);
         window.removeEventListener("scroll", handleOutsideScroll, true);
       };
-    }
-    return undefined;
-  }, [open, anchor, triggerEl, side, align, sideOffset, revealMenuBar, syncMenuScrollbar]);
+    },
+  );
 
-  useLayoutEffect(() => {
-    if (!open) return;
-    const popup = localRef.current;
-    if (!popup) return;
-    const items = getFocusableMenuItems(popup);
-    const mode = openFocusTargetRef.current;
-    if (mode === "first" && items.length > 0) {
-      const first = items[0]!;
-      first.focus({ preventScroll: true });
-      first.scrollIntoView?.({ block: "nearest" });
-    } else if (mode === "last" && items.length > 0) {
-      const last = items[items.length - 1]!;
-      last.focus({ preventScroll: true });
-      last.scrollIntoView?.({ block: "nearest" });
-    } else {
-      popup.focus({ preventScroll: true });
-    }
-  }, [open, openFocusTargetRef]);
-
-  useEffect(() => {
-    if (!open) return;
-
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (wrapperRef.current?.contains(target)) return;
-      const anchorEl = anchor?.current ?? triggerEl;
-      if (anchorEl?.contains(target)) return;
-      setOpen(false);
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        closeAndRestoreFocus();
+  createEffect(
+    () => ctx.open(),
+    (isOpen) => {
+      if (!isOpen) return;
+      const popup = localEl;
+      if (!popup) return;
+      const items = getFocusableMenuItems(popup);
+      const mode = ctx.getOpenFocusTarget();
+      if (mode === "first" && items.length > 0) {
+        const first = items[0]!;
+        first.focus({ preventScroll: true });
+        first.scrollIntoView?.({ block: "nearest" });
+      } else if (mode === "last" && items.length > 0) {
+        const last = items[items.length - 1]!;
+        last.focus({ preventScroll: true });
+        last.scrollIntoView?.({ block: "nearest" });
+      } else {
+        popup.focus({ preventScroll: true });
       }
-    };
+    },
+  );
 
-    document.addEventListener("pointerdown", handlePointerDown, true);
-    document.addEventListener("keydown", handleKeyDown, true);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown, true);
-      document.removeEventListener("keydown", handleKeyDown, true);
-    };
-  }, [open, anchor, triggerEl, setOpen, closeAndRestoreFocus]);
+  createEffect(
+    () => ({
+      isOpen: ctx.open(),
+      anchor: positioner.anchor(),
+      trigger: ctx.triggerEl(),
+    }),
+    ({ isOpen, anchor, trigger }) => {
+      if (!isOpen) return;
 
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const items = getFocusableMenuItems(localRef.current);
+      const handlePointerDown = (event: PointerEvent) => {
+        const target = event.target;
+        if (!(target instanceof Node)) return;
+        if (wrapperEl?.contains(target)) return;
+        const anchorEl = resolveElementRef(anchor) ?? trigger;
+        if (anchorEl?.contains(target)) return;
+        ctx.setOpen(false);
+      };
+
+      const handleKeyDown = (event: KeyboardEvent) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.closeAndRestoreFocus();
+        }
+      };
+
+      document.addEventListener("pointerdown", handlePointerDown, true);
+      document.addEventListener("keydown", handleKeyDown, true);
+      return () => {
+        document.removeEventListener("pointerdown", handlePointerDown, true);
+        document.removeEventListener("keydown", handleKeyDown, true);
+      };
+    },
+  );
+
+  const handleMenuKeyDown: JSX.EventHandler<HTMLDivElement, KeyboardEvent> = (event) => {
+    callEventHandler(props.onKeyDown, event);
+    if (event.defaultPrevented) return;
+    const items = getFocusableMenuItems(localEl);
     if (items.length === 0) return;
-    const currentIndex = items.indexOf(document.activeElement as HTMLElement);
+    const currentIndex =
+      document.activeElement instanceof HTMLElement ? items.indexOf(document.activeElement) : -1;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       items[currentIndex < 0 ? 0 : (currentIndex + 1) % items.length]?.focus();
@@ -522,90 +566,102 @@ function Popup({
       event.preventDefault();
       items[items.length - 1]?.focus();
     } else if (event.key === "Tab") {
-      setOpen(false);
+      ctx.setOpen(false);
     }
   };
 
-  const handleFocus = (event: ReactFocusEvent<HTMLDivElement>) => {
-    onFocus?.(event);
-  };
-
-  const handleMenuThumbPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const popup = localRef.current;
+  const handleMenuThumbPointerDown: JSX.EventHandler<HTMLDivElement, PointerEvent> = (event) => {
+    const popup = localEl;
     if (!popup) return;
     event.preventDefault();
     event.stopPropagation();
-    scrollDragRef.current.dragging = true;
-    scrollDragRef.current.startY = event.clientY;
-    scrollDragRef.current.startScroll = popup.scrollTop;
-    vZoneRef.current?.classList.add("is-dragging");
+    scrollDrag.dragging = true;
+    scrollDrag.startY = event.clientY;
+    scrollDrag.startScroll = popup.scrollTop;
+    vZoneEl?.classList.add("is-dragging");
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };
 
-  const handleMenuThumbPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const popup = localRef.current;
-    const vTrack = vTrackRef.current;
-    if (!scrollDragRef.current.dragging || !popup || !vTrack) return;
-    const travel = Math.max(1, vTrack.clientHeight - scrollDragRef.current.thumbLen);
+  const handleMenuThumbPointerMove: JSX.EventHandler<HTMLDivElement, PointerEvent> = (event) => {
+    const popup = localEl;
+    const vTrack = vTrackEl;
+    if (!scrollDrag.dragging || !popup || !vTrack) return;
+    const travel = Math.max(1, vTrack.clientHeight - scrollDrag.thumbLen);
     const maxScroll = Math.max(1, popup.scrollHeight - popup.clientHeight);
-    const delta = event.clientY - scrollDragRef.current.startY;
+    const delta = event.clientY - scrollDrag.startY;
     popup.scrollTop = Math.max(
       0,
-      Math.min(maxScroll, scrollDragRef.current.startScroll + (delta / travel) * maxScroll),
+      Math.min(maxScroll, scrollDrag.startScroll + (delta / travel) * maxScroll),
     );
     syncMenuScrollbar();
   };
 
   const endMenuThumbDrag = () => {
-    if (!scrollDragRef.current.dragging) return;
-    scrollDragRef.current.dragging = false;
-    vZoneRef.current?.classList.remove("is-dragging");
+    if (!scrollDrag.dragging) return;
+    scrollDrag.dragging = false;
+    vZoneEl?.classList.remove("is-dragging");
     revealMenuBar();
   };
 
   return (
     <div
-      ref={wrapperRef}
-      inert={phase === "ending"}
-      className={positionerClass}
+      ref={(el) => {
+        wrapperEl = el;
+      }}
+      inert={ctx.phase() === "ending"}
+      class={positioner.class()}
       style={{
         position: "fixed",
-        top: 0,
-        left: 0,
-        pointerEvents: phase === "ending" ? "none" : undefined,
+        top: "0px",
+        left: "0px",
+        "pointer-events": ctx.phase() === "ending" ? "none" : undefined,
       }}
     >
       <div
         {...rest}
-        ref={handleRef}
+        ref={(node) => {
+          localEl = node;
+          ctx.setPopupEl(node);
+          assignRef(props.ref, node);
+        }}
         role="menu"
-        tabIndex={-1}
-        data-starting-style={phase === "starting" ? "" : undefined}
-        data-ending-style={phase === "ending" ? "" : undefined}
-        className={className}
-        onFocus={handleFocus}
-        onKeyDown={handleKeyDown}
+        tabindex={-1}
+        data-starting-style={ctx.phase() === "starting" ? "" : undefined}
+        data-ending-style={ctx.phase() === "ending" ? "" : undefined}
+        class={props.class}
+        onFocus={(event) => callEventHandler(props.onFocus, event)}
+        onKeyDown={handleMenuKeyDown}
         onTransitionEnd={(event) => {
-          if (event.target === event.currentTarget && phase === "ending") {
-            finishExit();
+          callEventHandler(props.onTransitionEnd, event);
+          if (event.target === event.currentTarget && ctx.phase() === "ending") {
+            ctx.finishExit();
           }
         }}
       >
-        {children}
+        {props.children}
       </div>
       <div
-        ref={vZoneRef}
+        ref={(el) => {
+          vZoneEl = el;
+        }}
         aria-hidden="true"
-        data-mode={displayMode}
+        data-mode={displayMode()}
         data-overflow="false"
-        className={cn("cs-sb-vzone is-menu-lane", phase !== "open" && "opacity-0")}
+        class={cn("cs-sb-vzone is-menu-lane", ctx.phase() !== "open" && "opacity-0")}
         onPointerEnter={revealMenuBar}
         onPointerLeave={revealMenuBar}
       >
-        <div ref={vTrackRef} className="cs-sb-vtrack" />
         <div
-          ref={vThumbRef}
-          className="cs-sb-vthumb"
+          ref={(el) => {
+            vTrackEl = el;
+          }}
+          class="cs-sb-vtrack"
+        />
+        <div
+          ref={(el) => {
+            vThumbEl = el;
+          }}
+          class="cs-sb-vthumb"
           onPointerDown={handleMenuThumbPointerDown}
           onPointerMove={handleMenuThumbPointerMove}
           onPointerUp={endMenuThumbDrag}
@@ -618,108 +674,95 @@ function Popup({
 
 const MENU_ITEM_FOCUS_CLASS = "focus-ring-inset";
 
-function Item({
-  onClick,
-  closeOnClick = true,
-  className,
-  children,
-  ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { closeOnClick?: boolean }) {
-  const { closeAndRestoreFocus } = usePopupMenuContext();
+export interface MenuItemProps extends JSX.ButtonHTMLAttributes<HTMLButtonElement> {
+  closeOnClick?: boolean;
+}
 
-  const handleClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    onClick?.(event);
-    if (closeOnClick && !event.defaultPrevented) {
-      closeAndRestoreFocus();
-    }
-  };
+function Item(props: MenuItemProps): JSX.Element {
+  const ctx = usePopupMenuContext();
+  const rest = omit(props, "onClick", "closeOnClick", "class", "children", "type");
 
   return (
     <button
-      type="button"
+      type={props.type ?? "button"}
       role="menuitem"
       {...rest}
-      className={cn(MENU_ITEM_FOCUS_CLASS, className)}
-      onClick={handleClick}
+      class={cn(MENU_ITEM_FOCUS_CLASS, props.class)}
+      onClick={(event) => {
+        callEventHandler(props.onClick, event);
+        if ((props.closeOnClick ?? true) && !event.defaultPrevented) {
+          ctx.closeAndRestoreFocus();
+        }
+      }}
     >
-      {children}
+      {props.children}
     </button>
   );
 }
 
-interface RadioGroupContextValue<T extends string = string> {
-  value: T;
-  onValueChange: (value: T) => void;
+interface RadioGroupContextValue {
+  value: Accessor<string>;
+  onValueChange: (value: string) => void;
 }
 
 const RadioGroupContext = createContext<RadioGroupContextValue | null>(null);
 
-function RadioGroup<T extends string>({
-  value,
-  onValueChange,
-  "aria-label": ariaLabel,
-  children,
-}: {
+function RadioGroup<T extends string>(props: {
   value: T;
   onValueChange: (value: T) => void;
   "aria-label"?: string;
-  children: ReactNode;
-}) {
-  return (
-    <RadioGroupContext.Provider
-      value={{
-        value,
-        onValueChange: onValueChange as (value: string) => void,
-      }}
-    >
-      <div role="group" aria-label={ariaLabel}>
-        {children}
-      </div>
-    </RadioGroupContext.Provider>
-  );
-}
-
-function RadioItem<T extends string>({
-  value,
-  closeOnClick = false,
-  onClick,
-  className,
-  children,
-  ...rest
-}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "value"> & {
-  value: T;
-  closeOnClick?: boolean;
-}) {
-  const { closeAndRestoreFocus } = usePopupMenuContext();
-  const group = useContext(RadioGroupContext);
-  const checked = group ? group.value === value : false;
-
-  const handleClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    onClick?.(event);
-    if (!event.defaultPrevented) {
-      group?.onValueChange(value);
-      if (closeOnClick) closeAndRestoreFocus();
-    }
+  children: JSX.Element;
+}): JSX.Element {
+  const contextValue: RadioGroupContextValue = {
+    value: () => props.value,
+    onValueChange: (next) => (props.onValueChange as (value: string) => void)(next),
   };
 
   return (
+    <RadioGroupContext value={contextValue}>
+      <div role="group" aria-label={props["aria-label"]}>
+        {props.children}
+      </div>
+    </RadioGroupContext>
+  );
+}
+
+function RadioItem<T extends string>(
+  props: Omit<JSX.ButtonHTMLAttributes<HTMLButtonElement>, "value"> & {
+    value: T;
+    closeOnClick?: boolean;
+  },
+): JSX.Element {
+  const ctx = usePopupMenuContext();
+  const group = useContext(RadioGroupContext);
+  const rest = omit(props, "value", "closeOnClick", "onClick", "class", "children", "type");
+  const checked = () => (group ? group.value() === props.value : false);
+
+  return (
     <button
-      type="button"
+      type={props.type ?? "button"}
       role="menuitemradio"
-      aria-checked={checked}
+      aria-checked={checked() ? "true" : "false"}
       {...rest}
-      className={cn(MENU_ITEM_FOCUS_CLASS, className)}
-      onClick={handleClick}
+      class={cn(MENU_ITEM_FOCUS_CLASS, props.class)}
+      onClick={(event) => {
+        callEventHandler(props.onClick, event);
+        if (!event.defaultPrevented) {
+          group?.onValueChange(props.value);
+          if (props.closeOnClick) ctx.closeAndRestoreFocus();
+        }
+      }}
     >
-      {children}
+      {props.children}
     </button>
   );
 }
 
-function GroupLabel({ className, children, ...rest }: HTMLAttributes<HTMLDivElement>) {
+function GroupLabel(props: JSX.HTMLAttributes<HTMLDivElement>): JSX.Element {
+  const rest = omit(props, "class", "children");
   return (
-    <div {...rest} className={className}>
-      {children}
+    <div {...rest} class={props.class}>
+      {props.children}
     </div>
   );
 }
@@ -727,7 +770,7 @@ function GroupLabel({ className, children, ...rest }: HTMLAttributes<HTMLDivElem
 export const Menu = {
   Root,
   Trigger,
-  Portal,
+  Portal: MenuPortal,
   Positioner,
   Popup,
   Item,
