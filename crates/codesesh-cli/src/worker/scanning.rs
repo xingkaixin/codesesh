@@ -919,4 +919,103 @@ mod tests {
         assert!(!scanning.errors.contains_key("codex"));
         assert!(!scanning.logged_errors.contains_key("codex"));
     }
+
+    #[tokio::test]
+    async fn worker_presence_tracks_empty_and_retained_sources() {
+        use codesesh_core::discovery::SourcePresence;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("worker.db");
+        let mut store = WorkerStore::open(&path).unwrap();
+        let codex_root = dir.path().join("codex");
+        let sessions = codex_root.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let source = AgentSource {
+            antigravity_profiles: None,
+            agent: "codex".into(),
+            data_root: codex_root,
+            scan_path: sessions.clone(),
+        };
+        let mut scanning = Scanning::new(vec![source], path);
+        scanning.changes = Arc::new([Mutex::new(PendingChange::Full)]);
+
+        let run_scan = |scanning: &mut Scanning, change: PendingChange| {
+            *scanning.changes[0].lock().unwrap() = change;
+            scanning.schedules[0].next_scan = Instant::now();
+        };
+        let presence = |scanning: &Scanning, store: &WorkerStore| {
+            scanning.status(store).unwrap().sources.unwrap()["codex"]
+                .presence
+                .clone()
+        };
+
+        scanning.tick(&mut store, false).await.unwrap();
+        finish(&scanning).await;
+        scanning.tick(&mut store, false).await.unwrap();
+        assert_eq!(presence(&scanning, &store), SourcePresence::NotFound);
+
+        let empty = sessions.join("rollout-empty.jsonl");
+        std::fs::write(&empty, "").unwrap();
+        run_scan(
+            &mut scanning,
+            PendingChange::Paths(BTreeSet::from([empty.clone()])),
+        );
+        scanning.tick(&mut store, false).await.unwrap();
+        finish(&scanning).await;
+        scanning.tick(&mut store, false).await.unwrap();
+        assert_eq!(presence(&scanning, &store), SourcePresence::Available);
+        assert_eq!(store.queue_status().unwrap().batches, 0);
+
+        std::fs::remove_file(&empty).unwrap();
+        run_scan(&mut scanning, PendingChange::Paths(BTreeSet::from([empty])));
+        scanning.tick(&mut store, false).await.unwrap();
+        finish(&scanning).await;
+        scanning.tick(&mut store, false).await.unwrap();
+        assert_eq!(presence(&scanning, &store), SourcePresence::NotFound);
+
+        let recorded = write_codex_session(
+            &sessions,
+            "019f0000-0000-0000-0000-000000000010",
+            "Retained worker session",
+        );
+        run_scan(
+            &mut scanning,
+            PendingChange::Paths(BTreeSet::from([recorded.clone()])),
+        );
+        scanning.tick(&mut store, false).await.unwrap();
+        finish(&scanning).await;
+        scanning.tick(&mut store, false).await.unwrap();
+        assert_eq!(presence(&scanning, &store), SourcePresence::Available);
+        assert_eq!(store.queue_status().unwrap().batches, 1);
+
+        std::fs::remove_file(&recorded).unwrap();
+        run_scan(
+            &mut scanning,
+            PendingChange::Paths(BTreeSet::from([recorded])),
+        );
+        scanning.tick(&mut store, false).await.unwrap();
+        finish(&scanning).await;
+        scanning.tick(&mut store, false).await.unwrap();
+        assert_eq!(presence(&scanning, &store), SourcePresence::Missing);
+
+        scanning.reset();
+        scanning.tick(&mut store, false).await.unwrap();
+        finish(&scanning).await;
+        scanning.tick(&mut store, false).await.unwrap();
+        assert_eq!(presence(&scanning, &store), SourcePresence::Missing);
+
+        let restored = write_codex_session(
+            &sessions,
+            "019f0000-0000-0000-0000-000000000011",
+            "Returned worker session",
+        );
+        run_scan(
+            &mut scanning,
+            PendingChange::Paths(BTreeSet::from([restored])),
+        );
+        scanning.tick(&mut store, false).await.unwrap();
+        finish(&scanning).await;
+        scanning.tick(&mut store, false).await.unwrap();
+        assert_eq!(presence(&scanning, &store), SourcePresence::Available);
+    }
 }
