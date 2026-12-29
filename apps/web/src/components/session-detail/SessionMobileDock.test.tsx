@@ -1,9 +1,10 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createMemo, createSignal, flush } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter } from "react-router-dom";
 import type { AgentInfo, ApiProjectGroup } from "@codesesh/contract";
 import { createAgentCatalog } from "../../lib/agents";
+import { MemoryRouter } from "../../test/router-helper";
 import {
   MobileBottomNav,
   type MobileBottomNavActions,
@@ -11,6 +12,7 @@ import {
 } from "../app/MobileBottomNav";
 import {
   MobileSessionDockContext,
+  type MobileSessionDockContextValue,
   type SessionDockOverride,
 } from "../app/MobileSessionDockContext";
 import type { FileChangeSummary } from "./file-change";
@@ -109,102 +111,96 @@ function createActions(overrides: Partial<MobileBottomNavActions> = {}): MobileB
 const NOOP_JUMP: SessionAnchorScrollHandler = vi.fn();
 const NOOP_RECEIPT = vi.fn();
 
-function SessionDockHarness({
-  findOverrides,
-  onJumpToAnchor = NOOP_JUMP,
-  children,
-}: {
+function SessionDockHarness(props: {
   findOverrides?: Partial<SessionMobileFindBinding>;
   onJumpToAnchor?: SessionAnchorScrollHandler;
-  children?: ReactNode;
+  children?: JSX.Element;
 }) {
-  const [sessionDock, setSessionDock] = useState<SessionDockOverride | null>(null);
-  const [quickNavOpen, setQuickNavOpen] = useState(false);
-  const [findOpen, setFindOpen] = useState(false);
-  const { state, actions } = useSessionFilters(toc, "session-1");
-
-  const handleOpenFind = useCallback(() => setFindOpen(true), []);
-  const handleCloseFind = useCallback(() => setFindOpen(false), []);
-  const toggleQuickNav = useCallback(() => setQuickNavOpen((open) => !open), []);
-  const closeQuickNav = useCallback(() => setQuickNavOpen(false), []);
-  const setOpenReceipt = useCallback(() => {}, []);
-  const isRestoringSavedScroll = useCallback(() => false, []);
-
-  const stableFind = useMemo(
-    () =>
-      createFindBinding({
-        open: findOpen,
-        onOpen: handleOpenFind,
-        onClose: handleCloseFind,
-        ...findOverrides,
-      }),
-    [findOpen, handleOpenFind, handleCloseFind, findOverrides],
+  const [sessionDock, setSessionDock] = createSignal<SessionDockOverride | null>(null);
+  const [quickNavOpen, setQuickNavOpen] = createSignal(false);
+  const [findOpen, setFindOpen] = createSignal(false);
+  const filters = useSessionFilters(
+    () => toc,
+    () => "session-1",
   );
 
-  const contextValue = useMemo(
-    () => ({
-      setSessionDock,
-      setOpenReceipt,
-      toggleQuickNav,
-      quickNavOpen,
-      closeQuickNav,
-      isRestoringSavedScroll,
+  const handleOpenFind = () => setFindOpen(true);
+  const handleCloseFind = () => setFindOpen(false);
+  const toggleQuickNav = () => setQuickNavOpen((open) => !open);
+  const closeQuickNav = () => setQuickNavOpen(false);
+  const setOpenReceipt = () => {};
+  const isRestoringSavedScroll = () => false;
+
+  const stableFind = createMemo(() =>
+    createFindBinding({
+      open: findOpen(),
+      onOpen: handleOpenFind,
+      onClose: handleCloseFind,
+      ...props.findOverrides,
     }),
-    [setOpenReceipt, toggleQuickNav, quickNavOpen, closeQuickNav, isRestoringSavedScroll],
   );
 
-  const navActions = useMemo(() => createActions(), []);
+  const contextValue: MobileSessionDockContextValue = {
+    setSessionDock,
+    setOpenReceipt,
+    toggleQuickNav,
+    get quickNavOpen() {
+      return quickNavOpen();
+    },
+    closeQuickNav,
+    isRestoringSavedScroll,
+  };
 
-  const model: MobileBottomNavModel = useMemo(
-    () => ({
-      viewState: { mode: "root", activeAgentKey: null, activeSessionId: null },
-      isSearchMode: false,
-      projects,
-      projectCount: 1,
-      projectsLoading: false,
-      projectsError: null,
-      selectedProjectNavigationId: null,
-      bookmarkedSessions: [],
-      bookmarksLoading: false,
-      bookmarksError: null,
-      agentCatalog: createAgentCatalog(agents),
-    }),
-    [],
-  );
+  const navActions = createActions();
+
+  const model: MobileBottomNavModel = {
+    viewState: { mode: "root", activeAgentKey: null, activeSessionId: null },
+    isSearchMode: false,
+    projects,
+    projectCount: 1,
+    projectsLoading: false,
+    projectsError: null,
+    selectedProjectNavigationId: null,
+    bookmarkedSessions: [],
+    bookmarksLoading: false,
+    bookmarksError: null,
+    agentCatalog: createAgentCatalog(agents),
+  };
 
   return (
     <MemoryRouter>
-      <MobileSessionDockContext.Provider value={contextValue}>
+      <MobileSessionDockContext value={contextValue}>
         <SessionMobileDockBridge
           toc={toc}
-          state={state}
-          actions={actions}
+          state={filters.state}
+          actions={filters.actions}
           visibleUnitCount={toc.totalUnitCount}
           fileChangeSummary={fileChangeSummary}
           baseDirectory="/repo"
-          onJumpToAnchor={onJumpToAnchor}
-          find={stableFind}
+          onJumpToAnchor={props.onJumpToAnchor ?? NOOP_JUMP}
+          find={stableFind()}
           onOpenReceipt={NOOP_RECEIPT}
         />
         <MobileBottomNav
           model={model}
           actions={navActions}
-          sessionDock={sessionDock}
-          quickNavOpen={quickNavOpen}
+          sessionDock={sessionDock()}
+          quickNavOpen={quickNavOpen()}
           onCloseQuickNav={closeQuickNav}
         />
-        {children}
-      </MobileSessionDockContext.Provider>
+        {props.children}
+      </MobileSessionDockContext>
     </MemoryRouter>
   );
 }
 
 describe("SessionMobileDock", () => {
   it("opens Filters as an accessible dialog, moves focus inside, and returns focus on Escape", async () => {
-    render(<SessionDockHarness />);
+    render(() => <SessionDockHarness />);
 
     const filtersButton = await screen.findByRole("button", { name: "Filters" });
     fireEvent.click(filtersButton);
+    flush();
 
     const dialog = screen.getByRole("dialog", { name: "Content filters" });
     expect(dialog).toBeTruthy();
@@ -215,6 +211,7 @@ describe("SessionMobileDock", () => {
     });
 
     fireEvent.keyDown(document.activeElement ?? dialog, { key: "Escape" });
+    flush();
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Content filters" })).toBeNull();
@@ -223,10 +220,11 @@ describe("SessionMobileDock", () => {
   });
 
   it("opens Files as an accessible dialog and returns focus to Files on Close button", async () => {
-    render(<SessionDockHarness />);
+    render(() => <SessionDockHarness />);
 
     const filesButton = await screen.findByRole("button", { name: /Files/ });
     fireEvent.click(filesButton);
+    flush();
 
     const dialog = screen.getByRole("dialog", { name: "File Tracker" });
     expect(dialog).toBeTruthy();
@@ -236,6 +234,7 @@ describe("SessionMobileDock", () => {
     });
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    flush();
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "File Tracker" })).toBeNull();
@@ -244,10 +243,11 @@ describe("SessionMobileDock", () => {
   });
 
   it("opens Quick Nav from the Navigation button and restores focus on Escape", async () => {
-    render(<SessionDockHarness />);
+    render(() => <SessionDockHarness />);
 
     const navButton = await screen.findByRole("button", { name: "Navigation" });
     fireEvent.click(navButton);
+    flush();
 
     const dialog = screen.getByRole("dialog", { name: "Navigation" });
     expect(dialog).toBeTruthy();
@@ -257,6 +257,7 @@ describe("SessionMobileDock", () => {
     });
 
     fireEvent.keyDown(document.activeElement ?? dialog, { key: "Escape" });
+    flush();
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Navigation" })).toBeNull();
@@ -265,16 +266,18 @@ describe("SessionMobileDock", () => {
   });
 
   it("switches from Filters to Files and Find in one click without stealing focus back to Filters", async () => {
-    render(<SessionDockHarness />);
+    render(() => <SessionDockHarness />);
 
     const filtersButton = await screen.findByRole("button", { name: "Filters" });
     const filesButton = screen.getByRole("button", { name: /Files/ });
     const findButton = screen.getByRole("button", { name: "Find" });
 
     fireEvent.click(filtersButton);
+    flush();
     expect(screen.getByRole("dialog", { name: "Content filters" })).toBeTruthy();
 
     fireEvent.click(filesButton);
+    flush();
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Content filters" })).toBeNull();
       const filesDialog = screen.getByRole("dialog", { name: "File Tracker" });
@@ -282,6 +285,7 @@ describe("SessionMobileDock", () => {
     });
 
     fireEvent.click(findButton);
+    flush();
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "File Tracker" })).toBeNull();
       expect(screen.getByRole("searchbox", { name: "Find in session" })).toBeTruthy();
@@ -296,13 +300,12 @@ describe("SessionMobileDock", () => {
     });
     Object.defineProperty(window, "innerHeight", { value: 800, configurable: true });
 
-    render(<SessionDockHarness />);
+    render(() => <SessionDockHarness />);
     await screen.findByRole("button", { name: "Filters" });
 
-    act(() => {
-      Object.defineProperty(window, "scrollY", { value: 120, configurable: true, writable: true });
-      window.dispatchEvent(new Event("scroll"));
-    });
+    Object.defineProperty(window, "scrollY", { value: 120, configurable: true, writable: true });
+    window.dispatchEvent(new Event("scroll"));
+    flush();
 
     const foldedButton = await screen.findByRole("button", { name: /^Filters/ });
     expect(foldedButton.getAttribute("aria-expanded")).toBe("false");
@@ -310,19 +313,22 @@ describe("SessionMobileDock", () => {
   });
 
   it("closes Bookmarks cleanly when switching to Filters, Navigation, or Find from Quick Nav", async () => {
-    render(<SessionDockHarness />);
+    render(() => <SessionDockHarness />);
 
     const navButton = await screen.findByRole("button", { name: "Navigation" });
     const filtersButton = screen.getByRole("button", { name: "Filters" });
     const findButton = screen.getByRole("button", { name: "Find" });
 
     fireEvent.click(navButton);
+    flush();
     const quickNavDialog = screen.getByRole("dialog", { name: "Navigation" });
     fireEvent.click(within(quickNavDialog).getByRole("button", { name: "Bookmarks" }));
+    flush();
     expect(screen.getByRole("dialog", { name: "Bookmarks" })).toBeTruthy();
 
     // Switching to Filters must close Bookmarks so only Filters is open.
     fireEvent.click(filtersButton);
+    flush();
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Bookmarks" })).toBeNull();
       expect(screen.getAllByRole("dialog")).toHaveLength(1);
@@ -331,25 +337,31 @@ describe("SessionMobileDock", () => {
 
     // Reopening Navigation opens Quick Nav rather than stale Bookmarks, and toggling Navigation closes Bookmarks.
     fireEvent.click(navButton);
+    flush();
     const reopenedQuickNav = screen.getByRole("dialog", { name: "Navigation" });
     fireEvent.click(within(reopenedQuickNav).getByRole("button", { name: "Bookmarks" }));
+    flush();
     expect(screen.getByRole("dialog", { name: "Bookmarks" })).toBeTruthy();
 
     fireEvent.click(navButton);
+    flush();
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
 
     // Switching from Quick Nav -> Bookmarks -> Find closes Bookmarks cleanly.
     fireEvent.click(navButton);
+    flush();
     fireEvent.click(
       within(screen.getByRole("dialog", { name: "Navigation" })).getByRole("button", {
         name: "Bookmarks",
       }),
     );
+    flush();
     expect(screen.getByRole("dialog", { name: "Bookmarks" })).toBeTruthy();
 
     fireEvent.click(findButton);
+    flush();
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(screen.getByRole("searchbox", { name: "Find in session" })).toBeTruthy();
@@ -357,17 +369,19 @@ describe("SessionMobileDock", () => {
   });
 
   it("renders a single header bar for embedded Filters and Files trays", async () => {
-    render(<SessionDockHarness />);
+    render(() => <SessionDockHarness />);
 
     const filtersButton = await screen.findByRole("button", { name: "Filters" });
     const filesButton = screen.getByRole("button", { name: /Files/ });
 
     fireEvent.click(filtersButton);
+    flush();
     const filtersDialog = screen.getByRole("dialog", { name: "Content filters" });
     expect(within(filtersDialog).getAllByText("Content filters")).toHaveLength(1);
     expect(within(filtersDialog).getByRole("button", { name: "Reset" })).toBeTruthy();
 
     fireEvent.click(filesButton);
+    flush();
     const filesDialog = screen.getByRole("dialog", { name: "File Tracker" });
     expect(within(filesDialog).getAllByText("File Tracker")).toHaveLength(1);
   });

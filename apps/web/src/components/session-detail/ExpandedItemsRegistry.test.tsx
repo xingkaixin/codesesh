@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { createSignal, flush } from "solid-js";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, expect, it, vi } from "vitest";
 import type { SessionDetail as Detail } from "@codesesh/contract";
 import { createAgentCatalog } from "../../lib/agents";
@@ -78,15 +79,17 @@ it("preserves expanded tool, reasoning, and plan cards across virtualized unmoun
   };
 
   const flushFrames = () => {
-    act(() => {
-      while (rafQueue.length > 0) rafQueue.shift()?.(16);
-    });
+    while (rafQueue.length > 0) rafQueue.shift()?.(16);
+    flush();
   };
 
   const session = buildSession("virt", VIRTUALIZED_MESSAGE_THRESHOLD + 20);
-  const view = render(<SessionDetail session={session} agentCatalog={createAgentCatalog([])} />, {
-    container: parent,
-  });
+  const view = render(
+    () => <SessionDetail session={session} agentCatalog={createAgentCatalog([])} />,
+    {
+      container: parent,
+    },
+  );
   const virtualContainer = view.container.querySelector<HTMLElement>(".relative.min-w-0");
   expect(virtualContainer).not.toBeNull();
   vi.spyOn(virtualContainer!, "getBoundingClientRect").mockImplementation(
@@ -101,26 +104,23 @@ it("preserves expanded tool, reasoning, and plan cards across virtualized unmoun
   fireEvent.click(reasoningButton);
   fireEvent.click(planButton);
   fireEvent.click(toolButton);
+  flush();
 
   expect(view.container.textContent).toContain("Reasoning detail virt");
   expect(view.container.textContent).toContain("Plan body virt");
   expect(view.container.textContent).toContain("Tool output virt");
 
   // Scroll far away so message 0 unmounts from the virtualized window.
-  act(() => {
-    parent.scrollTop = 20000;
-    fireEvent.scroll(parent);
-  });
+  parent.scrollTop = 20000;
+  fireEvent.scroll(parent);
   flushFrames();
 
   expect(view.queryByText(/Reasoning detail virt/)).toBeNull();
   expect(view.queryByText(/Tool output virt/)).toBeNull();
 
   // Scroll back to the top; all three cards should remount still expanded.
-  act(() => {
-    parent.scrollTop = 0;
-    fireEvent.scroll(parent);
-  });
+  parent.scrollTop = 0;
+  fireEvent.scroll(parent);
   flushFrames();
 
   expect(view.container.textContent).toContain("Reasoning detail virt");
@@ -135,14 +135,16 @@ it("toggles all collapsible blocks via Expand all / Collapse all and resets on s
   const catalog = createAgentCatalog([]);
   const sessionA = buildSession("session-a", 3);
   const sessionB = buildSession("session-b", 3);
+  const [session, setSession] = createSignal(sessionA);
 
-  const view = render(<SessionDetail session={sessionA} agentCatalog={catalog} />);
+  const view = render(() => <SessionDetail session={session()} agentCatalog={catalog} />);
 
   expect(view.container.textContent).not.toContain("Reasoning detail session-a");
   expect(view.container.textContent).not.toContain("Plan body session-a");
   expect(view.container.textContent).not.toContain("Tool output session-a");
 
   fireEvent.click(view.getByRole("button", { name: "Expand all" }));
+  flush();
 
   expect(view.container.textContent).toContain("Reasoning detail session-a");
   expect(view.container.textContent).toContain("Plan body session-a");
@@ -152,6 +154,7 @@ it("toggles all collapsible blocks via Expand all / Collapse all and resets on s
   expect(collapseButton.getAttribute("aria-pressed")).toBe("true");
 
   fireEvent.click(collapseButton);
+  flush();
 
   expect(view.container.textContent).not.toContain("Reasoning detail session-a");
   expect(view.container.textContent).not.toContain("Plan body session-a");
@@ -159,9 +162,11 @@ it("toggles all collapsible blocks via Expand all / Collapse all and resets on s
 
   // Expand all again, then switch sessions and verify expanded state resets.
   fireEvent.click(view.getByRole("button", { name: "Expand all" }));
+  flush();
   expect(view.container.textContent).toContain("Tool output session-a");
 
-  view.rerender(<SessionDetail session={sessionB} agentCatalog={catalog} />);
+  setSession(sessionB);
+  flush();
 
   expect(view.getByRole("button", { name: "Expand all" })).toBeTruthy();
   expect(view.container.textContent).not.toContain("Reasoning detail session-b");
@@ -226,15 +231,15 @@ it("auto-expands matched collapsed cards, highlights tool output, and clears hig
     ],
   };
 
-  const view = render(
+  const view = render(() => (
     <SessionDetail
       session={session}
       agentCatalog={catalog}
       highlightQuery="needleToken"
       onClearHighlight={onClearHighlight}
       targetMessageIndex={1}
-    />,
-  );
+    />
+  ));
 
   // Matching collapsed cards auto-expand while non-matching cards stay collapsed.
   expect(view.container.textContent).not.toContain("Unrelated thinking block");
@@ -251,10 +256,12 @@ it("auto-expands matched collapsed cards, highlights tool output, and clears hig
   const matchedToolButton = view.getByRole("button", { name: /bash.*pnpm test/i });
   expect(matchedToolButton.getAttribute("aria-expanded")).toBe("true");
   fireEvent.click(matchedToolButton);
+  flush();
   expect(matchedToolButton.getAttribute("aria-expanded")).toBe("false");
 
   // Clear highlights removes <mark> elements and hides the highlight chip.
   fireEvent.click(view.getByRole("button", { name: /Clear highlights/i }));
+  flush();
   expect(onClearHighlight).toHaveBeenCalledOnce();
   expect(view.queryByRole("button", { name: /Clear highlights/i })).toBeNull();
   expect(view.container.querySelectorAll("mark")).toHaveLength(0);

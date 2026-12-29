@@ -1,6 +1,6 @@
-import { useLocale } from "../../hooks/useLocale";
+import { For, Show, createMemo, createSignal } from "solid-js";
+import { Dynamic, type JSX } from "@solidjs/web";
 import { t } from "../../i18n/translate";
-import { useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
@@ -22,119 +22,112 @@ import {
   type SessionAnchorScrollHandler,
 } from "./scroll-behavior";
 
+const SECTION_DEFS = [
+  { key: "read", label: "Read", Icon: FileSearch },
+  { key: "edit", label: "Edit", Icon: FilePenLine },
+  { key: "write", label: "Write", Icon: NotebookPen },
+  { key: "delete", label: "Delete", Icon: XCircle },
+] as const satisfies ReadonlyArray<{
+  key: FileChangeKind;
+  label: string;
+  Icon: typeof LoaderCircle;
+}>;
+
 export function getFileTrackerItemCount(summary: FileChangeSummary) {
   return summary.read.length + summary.edit.length + summary.write.length + summary.delete.length;
 }
 
-export function FileChangeTracker({
-  summary,
-  baseDirectory,
-  onJumpToAnchor,
-  embedded = false,
-}: {
+export function FileChangeTracker(props: {
   summary: FileChangeSummary;
   baseDirectory: string;
   onJumpToAnchor: SessionAnchorScrollHandler;
   embedded?: boolean;
-}) {
-  useLocale();
+}): JSX.Element {
+  const sections = createMemo(() =>
+    SECTION_DEFS.filter((section) => props.summary[section.key].length > 0),
+  );
 
-  const sections = [
-    { key: "read" as const, label: t("Read"), Icon: FileSearch, items: summary.read },
-    { key: "edit" as const, label: t("Edit"), Icon: FilePenLine, items: summary.edit },
-    { key: "write" as const, label: t("Write"), Icon: NotebookPen, items: summary.write },
-    { key: "delete" as const, label: t("Delete"), Icon: XCircle, items: summary.delete },
-  ].filter((section) => section.items.length > 0) satisfies Array<{
-    key: FileChangeKind;
-    label: string;
-    Icon: typeof LoaderCircle;
-    items: FileChangeSummaryItem[];
-  }>;
-
-  if (sections.length === 0) return null;
-
-  const body = (
-    <div className="divide-y divide-[var(--console-border)]">
-      {sections.map(({ key, label, Icon, items }) => (
-        <FileTrackerSection
-          key={key}
-          label={label}
-          Icon={Icon}
-          items={items}
-          baseDirectory={baseDirectory}
-          onJumpToAnchor={onJumpToAnchor}
-        />
-      ))}
+  const renderBody = () => (
+    <div class="divide-y divide-[var(--console-border)]">
+      <For each={sections()}>
+        {(section) => (
+          <FileTrackerSection
+            label={t(section.label)}
+            Icon={section.Icon}
+            items={props.summary[section.key]}
+            baseDirectory={props.baseDirectory}
+            onJumpToAnchor={props.onJumpToAnchor}
+          />
+        )}
+      </For>
     </div>
   );
 
-  if (embedded) return body;
-
-  const totalItems = getFileTrackerItemCount(summary);
-
   return (
-    <div className="overflow-hidden rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-raised)]">
-      <div className="flex min-h-[43px] items-center justify-between gap-2 border-b border-[var(--console-border)] px-4 py-2.5">
-        <span className="flex items-center gap-2 text-xs font-semibold text-[var(--console-text)]">
-          <FileText className="size-3.5 text-[var(--console-muted)]" />
-          {t("File Tracker")}
-        </span>
-        <span className="console-mono text-[10.5px] text-[var(--console-muted)]">{totalItems}</span>
-      </div>
-      {body}
-    </div>
+    <Show when={sections().length > 0}>
+      <Show when={!props.embedded} fallback={renderBody()}>
+        <div class="overflow-hidden rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] shadow-[var(--shadow-raised)]">
+          <div class="flex min-h-[43px] items-center justify-between gap-2 border-b border-[var(--console-border)] px-4 py-2.5">
+            <span class="flex items-center gap-2 text-xs font-semibold text-[var(--console-text)]">
+              <FileText class="size-3.5 text-[var(--console-muted)]" />
+              {t("File Tracker")}
+            </span>
+            <span class="console-mono text-[10.5px] text-[var(--console-muted)]">
+              {getFileTrackerItemCount(props.summary)}
+            </span>
+          </div>
+          {renderBody()}
+        </div>
+      </Show>
+    </Show>
   );
 }
 
-function FileTrackerSection({
-  label,
-  Icon,
-  items,
-  baseDirectory,
-  onJumpToAnchor,
-}: {
+function FileTrackerSection(props: {
   label: string;
   Icon: typeof LoaderCircle;
   items: FileChangeSummaryItem[];
   baseDirectory: string;
   onJumpToAnchor: SessionAnchorScrollHandler;
-}) {
-  useLocale();
-
-  const [expanded, setExpanded] = useState(false);
+}): JSX.Element {
+  const [expanded, setExpanded] = createSignal(false);
 
   return (
     <div>
       <button
         type="button"
-        aria-expanded={expanded}
+        aria-expanded={expanded() ? "true" : "false"}
         onClick={() => setExpanded((value) => !value)}
-        className="motion-hover flex w-full items-center gap-2 px-4 py-2.5 text-left hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none focus-visible:ring-inset"
+        class="motion-hover flex w-full items-center gap-2 px-4 py-2.5 text-left hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none focus-visible:ring-inset"
       >
-        <Icon className="size-3.5 shrink-0 text-[var(--console-muted)]" />
-        <span className="console-mono min-w-0 flex-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--console-text-secondary)]">
-          {label}
+        <Dynamic component={props.Icon} class="size-3.5 shrink-0 text-[var(--console-muted)]" />
+        <span class="console-mono min-w-0 flex-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--console-text-secondary)]">
+          {props.label}
         </span>
-        <span className="console-mono shrink-0 text-[10.5px] text-[var(--console-muted)]">
-          {items.length}
+        <span class="console-mono shrink-0 text-[10.5px] text-[var(--console-muted)]">
+          {props.items.length}
         </span>
         <ChevronDown
-          className="motion-chevron size-3.5 shrink-0 text-[var(--console-muted)]"
-          data-open={expanded || undefined}
+          class="motion-chevron size-3.5 shrink-0 text-[var(--console-muted)]"
+          data-open={expanded() || undefined}
         />
       </button>
-      <Collapsible open={expanded}>
+      <Collapsible open={expanded()}>
         {() => (
           <OverflowTooltipGroup>
-            <div className="space-y-0.5 pb-2 pr-3 pl-7">
-              {items.map((item) => (
-                <FileTrackerItem
-                  key={`${item.path}:${item.latestAnchorId || item.latestTime}`}
-                  item={item}
-                  baseDirectory={baseDirectory}
-                  onJumpToAnchor={onJumpToAnchor}
-                />
-              ))}
+            <div class="space-y-0.5 pb-2 pr-3 pl-7">
+              <For
+                each={props.items}
+                keyed={(item) => `${item.path}:${item.latestAnchorId || item.latestTime}`}
+              >
+                {(item) => (
+                  <FileTrackerItem
+                    item={item()}
+                    baseDirectory={props.baseDirectory}
+                    onJumpToAnchor={props.onJumpToAnchor}
+                  />
+                )}
+              </For>
             </div>
           </OverflowTooltipGroup>
         )}
@@ -143,92 +136,91 @@ function FileTrackerSection({
   );
 }
 
-function FileTrackerItem({
-  item,
-  baseDirectory,
-  onJumpToAnchor,
-}: {
+function FileTrackerItem(props: {
   item: FileChangeSummaryItem;
   baseDirectory: string;
   onJumpToAnchor: SessionAnchorScrollHandler;
-}) {
-  useLocale();
-
-  const [currentIndex, setCurrentIndex] = useState(0);
+}): JSX.Element {
+  const [currentIndex, setCurrentIndex] = createSignal(0);
 
   function jumpToIndex(nextIndex: number, behavior: SessionAnchorScrollBehavior) {
-    const total = item.anchors.length;
+    const total = props.item.anchors.length;
     if (total === 0) return;
     const normalizedIndex = ((nextIndex % total) + total) % total;
     setCurrentIndex(normalizedIndex);
-    const anchor = item.anchors[normalizedIndex];
+    const anchor = props.item.anchors[normalizedIndex];
     if (anchor) {
-      onJumpToAnchor(anchor.anchorId, behavior);
+      props.onJumpToAnchor(anchor.anchorId, behavior);
     }
   }
 
-  const trackedPath = formatTrackedPath(item.path, baseDirectory);
+  const trackedPath = createMemo(() => formatTrackedPath(props.item.path, props.baseDirectory));
 
   return (
-    <div className="flex items-center gap-2 rounded-sm px-2 py-1.5 motion-hover hover:bg-[var(--console-surface-muted)]">
+    <div class="flex items-center gap-2 rounded-sm px-2 py-1.5 motion-hover hover:bg-[var(--console-surface-muted)]">
       <OverflowTooltip
-        text={item.path}
-        always={trackedPath !== item.path}
-        className="min-w-0 flex-1"
+        text={props.item.path}
+        always={trackedPath() !== props.item.path}
+        class="min-w-0 flex-1"
       >
         <button
           type="button"
-          onClick={(event) => jumpToIndex(currentIndex, getActivationScrollBehavior(event.detail))}
-          className="block w-full min-w-0 text-left focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+          onClick={(event) =>
+            jumpToIndex(currentIndex(), getActivationScrollBehavior(event.detail))
+          }
+          class="block w-full min-w-0 text-left focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
         >
           <SmartMiddleText
-            value={trackedPath}
+            value={trackedPath()}
             mode="path"
             trailingSegments={1}
             emphasizeTail
-            className="console-mono text-xs text-[var(--console-muted)]"
+            class="console-mono text-xs text-[var(--console-muted)]"
           />
         </button>
       </OverflowTooltip>
-      {item.anchors.length > 1 ? (
-        <div className="flex shrink-0 items-center gap-0.5">
+      <Show
+        when={props.item.anchors.length > 1}
+        fallback={
           <button
             type="button"
-            aria-label={t("Previous {0}", [item.path])}
-            onClick={(event) =>
-              jumpToIndex(currentIndex - 1, getActivationScrollBehavior(event.detail))
-            }
-            className="rounded-sm p-1 text-[var(--console-muted)] motion-hover hover:bg-[var(--console-sidebar-accent)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+            title={t("Jump to tool call")}
+            onClick={(event) => jumpToIndex(0, getActivationScrollBehavior(event.detail))}
+            class="console-mono shrink-0 text-[10px] text-[var(--console-muted)]"
           >
-            <ChevronUp className="size-3" />
+            {props.item.count}
+          </button>
+        }
+      >
+        <div class="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            aria-label={t("Previous {0}", [props.item.path])}
+            onClick={(event) =>
+              jumpToIndex(currentIndex() - 1, getActivationScrollBehavior(event.detail))
+            }
+            class="rounded-sm p-1 text-[var(--console-muted)] motion-hover hover:bg-[var(--console-sidebar-accent)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+          >
+            <ChevronUp class="size-3" />
           </button>
           <span
-            className="console-mono text-center text-[10px] text-[var(--console-muted)]"
-            style={{ minWidth: `${String(item.anchors.length).length * 2 + 1}ch` }}
+            class="console-mono text-center text-[10px] text-[var(--console-muted)]"
+            style={{ "min-width": `${String(props.item.anchors.length).length * 2 + 1}ch` }}
           >
-            {currentIndex + 1}/{item.anchors.length}
+            {currentIndex() + 1}/{props.item.anchors.length}
           </span>
           <button
             type="button"
-            aria-label={t("Next {0}", [item.path])}
+            aria-label={t("Next {0}", [props.item.path])}
             onClick={(event) =>
-              jumpToIndex(currentIndex + 1, getActivationScrollBehavior(event.detail))
+              jumpToIndex(currentIndex() + 1, getActivationScrollBehavior(event.detail))
             }
-            className="rounded-sm p-1 text-[var(--console-muted)] motion-hover hover:bg-[var(--console-sidebar-accent)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+            class="rounded-sm p-1 text-[var(--console-muted)] motion-hover hover:bg-[var(--console-sidebar-accent)] hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
           >
-            <ChevronDown className="size-3" />
+            <ChevronDown class="size-3" />
           </button>
         </div>
-      ) : (
-        <button
-          type="button"
-          title={t("Jump to tool call")}
-          onClick={(event) => jumpToIndex(0, getActivationScrollBehavior(event.detail))}
-          className="console-mono shrink-0 text-[10px] text-[var(--console-muted)]"
-        >
-          {item.count}
-        </button>
-      )}
+      </Show>
     </div>
   );
 }

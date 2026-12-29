@@ -6,7 +6,8 @@ import {
   type SessionDetail,
   type SessionHead,
 } from "@codesesh/contract";
-import { cleanup, renderHook } from "@testing-library/react";
+import { createSignal, flush } from "solid-js";
+import { cleanup, renderHook } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSessionIndexes, getSessionHeadReferenceKey } from "../lib/session-indexes";
 import type { ViewState } from "../lib/view-state";
@@ -67,40 +68,56 @@ function renderModel(
   indexes = sessionIndexes,
   initialSession: SessionDetail | null = null,
 ) {
+  const [viewState, setViewState] = createSignal<ViewState>(initialViewState);
+  const [selectedProjectAgent, setSelectedProjectAgent] = createSignal<string | undefined>(
+    undefined,
+  );
+  const [session, setSession] = createSignal<SessionDetail | null>(initialSession);
   const isSessionBookmarked = vi.fn((agentKey, sessionId) => {
     return agentKey === "codex" && sessionId === codexSession.reference.sessionId;
   });
-  return renderHook(
-    ({ viewState, selectedProjectAgent, session }) =>
-      useSidebarModel({
-        viewState,
-        sessionIndexes: indexes,
-        session,
-        agents,
-        projects,
-        selectedProjectAgent,
-        isSessionBookmarked,
-      }),
-    {
-      initialProps: {
-        viewState: initialViewState,
-        selectedProjectAgent: undefined as string | undefined,
-        session: initialSession,
+  const hook = renderHook(() =>
+    useSidebarModel({
+      get viewState() {
+        return viewState();
       },
-    },
+      sessionIndexes: indexes,
+      get session() {
+        return session();
+      },
+      agents,
+      projects,
+      get selectedProjectAgent() {
+        return selectedProjectAgent();
+      },
+      isSessionBookmarked,
+    }),
   );
+
+  const update = (next: {
+    viewState: ViewState;
+    selectedProjectAgent: string | undefined;
+    session: SessionDetail | null;
+  }) => {
+    setViewState(next.viewState);
+    setSelectedProjectAgent(next.selectedProjectAgent);
+    setSession(next.session);
+    flush();
+  };
+
+  return { ...hook, update };
 }
 
 describe("useSidebarModel", () => {
   it("filters project sessions by the selected agent", () => {
-    const { result, rerender } = renderModel(projectView);
+    const { result, update } = renderModel(projectView);
 
-    rerender({ viewState: projectView, selectedProjectAgent: "codex", session: null });
+    update({ viewState: projectView, selectedProjectAgent: "codex", session: null });
 
-    expect(result.current.sidebarSessions).toEqual([codexSession]);
+    expect(result.sidebarSessions).toEqual([codexSession]);
     const reference = getSessionHeadReferenceKey(codexSession);
-    expect(result.current.bookmarkedSidebarSessionReferences).toEqual(new Set([reference]));
-    expect(result.current.sidebarSessionLookup.byReference.get(reference)).toBe(codexSession);
+    expect(result.bookmarkedSidebarSessionReferences).toEqual(new Set([reference]));
+    expect(result.sidebarSessionLookup.byReference.get(reference)).toBe(codexSession);
   });
 
   it("keeps bookmark and lookup identity separate across agents with the same session id", () => {
@@ -116,9 +133,9 @@ describe("useSidebarModel", () => {
     const codexReference = getSessionHeadReferenceKey(codexSession);
     const claudeReference = getSessionHeadReferenceKey(sameIdClaude);
 
-    expect(result.current.bookmarkedSidebarSessionReferences).toEqual(new Set([codexReference]));
-    expect(result.current.sidebarSessionLookup.byReference.get(codexReference)).toBe(codexSession);
-    expect(result.current.sidebarSessionLookup.byReference.get(claudeReference)).toBe(sameIdClaude);
+    expect(result.bookmarkedSidebarSessionReferences).toEqual(new Set([codexReference]));
+    expect(result.sidebarSessionLookup.byReference.get(codexReference)).toBe(codexSession);
+    expect(result.sidebarSessionLookup.byReference.get(claudeReference)).toBe(sameIdClaude);
   });
 
   it("populates sidebarSessions with the active agent's sessions on agent routes", () => {
@@ -130,9 +147,9 @@ describe("useSidebarModel", () => {
 
     const { result } = renderModel(agentView);
 
-    expect(result.current.sidebarSessions).toEqual([codexSession]);
+    expect(result.sidebarSessions).toEqual([codexSession]);
     const codexReference = getSessionHeadReferenceKey(codexSession);
-    expect(result.current.sidebarSessionLookup.byReference.get(codexReference)).toBe(codexSession);
+    expect(result.sidebarSessionLookup.byReference.get(codexReference)).toBe(codexSession);
   });
 
   it("keeps sidebarSessionLookup and sidebarSessions stable across streaming message appends", () => {
@@ -154,9 +171,9 @@ describe("useSidebarModel", () => {
       ],
     } as SessionDetail;
 
-    const { result, rerender } = renderModel(sessionView, sessionIndexes, initialSession);
-    const initialSidebarSessions = result.current.sidebarSessions;
-    const initialSidebarSessionLookup = result.current.sidebarSessionLookup;
+    const { result, update } = renderModel(sessionView, sessionIndexes, initialSession);
+    const initialSidebarSessions = result.sidebarSessions;
+    const initialSidebarSessionLookup = result.sidebarSessionLookup;
 
     const streamedSession = {
       ...initialSession,
@@ -172,14 +189,14 @@ describe("useSidebarModel", () => {
       ],
     } as SessionDetail;
 
-    rerender({
+    update({
       viewState: sessionView,
       selectedProjectAgent: undefined,
       session: streamedSession,
     });
 
-    expect(result.current.sidebarSessions).toBe(initialSidebarSessions);
-    expect(result.current.sidebarSessionLookup).toBe(initialSidebarSessionLookup);
+    expect(result.sidebarSessions).toBe(initialSidebarSessions);
+    expect(result.sidebarSessionLookup).toBe(initialSidebarSessionLookup);
   });
 
   it("recomputes openedSessionProjectIdentity when a loaded session populates richer identity fields", () => {
@@ -189,8 +206,8 @@ describe("useSidebarModel", () => {
       activeSessionId: codexSession.reference.sessionId,
     } satisfies ViewState;
 
-    const { result, rerender } = renderModel(sessionView, sessionIndexes, null);
-    expect(result.current.openedSessionProjectIdentity).toEqual(projectIdentity);
+    const { result, update } = renderModel(sessionView, sessionIndexes, null);
+    expect(result.openedSessionProjectIdentity).toEqual(projectIdentity);
 
     const updatedIdentity = {
       ...projectIdentity,
@@ -202,12 +219,12 @@ describe("useSidebarModel", () => {
       messages: [],
     } as SessionDetail;
 
-    rerender({
+    update({
       viewState: sessionView,
       selectedProjectAgent: undefined,
       session: loadedSession,
     });
 
-    expect(result.current.openedSessionProjectIdentity).toEqual(updatedIdentity);
+    expect(result.openedSessionProjectIdentity).toEqual(updatedIdentity);
   });
 });

@@ -1,4 +1,5 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { flush } from "solid-js";
+import { cleanup, renderHook } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UI_PREFERENCES_STORAGE_KEY, useUiPreferences } from "./useUiPreferences";
 
@@ -39,9 +40,9 @@ describe("useUiPreferences", () => {
   ])("falls back for invalid stored data", (raw) => {
     window.localStorage.setItem(UI_PREFERENCES_STORAGE_KEY, raw);
     const { result } = renderHook(() => useUiPreferences());
-    expect(result.current.sidebarCollapsed).toBe(false);
-    expect(result.current.soundEnabled).toBe(true);
-    expect(result.current.singleKeyShortcutsEnabled).toBe(true);
+    expect(result.sidebarCollapsed).toBe(false);
+    expect(result.soundEnabled).toBe(true);
+    expect(result.singleKeyShortcutsEnabled).toBe(true);
   });
 
   it("preserves legacy envelopes without soundEnabled or singleKeyShortcutsEnabled and persists toggles", () => {
@@ -52,18 +53,18 @@ describe("useUiPreferences", () => {
         state: { sidebarCollapsed: true, theme: "dark" },
       }),
     );
-    const { result, unmount } = renderHook(() => useUiPreferences());
-    expect(result.current.sidebarCollapsed).toBe(true);
-    expect(result.current.theme).toBe("dark");
-    expect(result.current.soundEnabled).toBe(true);
-    expect(result.current.singleKeyShortcutsEnabled).toBe(true);
+    const { result, cleanup: unmount } = renderHook(() => useUiPreferences());
+    expect(result.sidebarCollapsed).toBe(true);
+    expect(result.theme).toBe("dark");
+    expect(result.soundEnabled).toBe(true);
+    expect(result.singleKeyShortcutsEnabled).toBe(true);
 
-    act(() => {
-      result.current.setSoundEnabled(false);
-      result.current.setSingleKeyShortcutsEnabled(false);
-    });
-    expect(result.current.soundEnabled).toBe(false);
-    expect(result.current.singleKeyShortcutsEnabled).toBe(false);
+    result.setSoundEnabled(false);
+    result.setSingleKeyShortcutsEnabled(false);
+    flush();
+
+    expect(result.soundEnabled).toBe(false);
+    expect(result.singleKeyShortcutsEnabled).toBe(false);
     const stored = JSON.parse(window.localStorage.getItem(UI_PREFERENCES_STORAGE_KEY) ?? "{}");
     expect(stored.version).toBe(1);
     expect(stored.state.soundEnabled).toBe(false);
@@ -71,10 +72,10 @@ describe("useUiPreferences", () => {
 
     unmount();
     const { result: reloaded } = renderHook(() => useUiPreferences());
-    expect(reloaded.current.sidebarCollapsed).toBe(true);
-    expect(reloaded.current.theme).toBe("dark");
-    expect(reloaded.current.soundEnabled).toBe(false);
-    expect(reloaded.current.singleKeyShortcutsEnabled).toBe(false);
+    expect(reloaded.sidebarCollapsed).toBe(true);
+    expect(reloaded.theme).toBe("dark");
+    expect(reloaded.soundEnabled).toBe(false);
+    expect(reloaded.singleKeyShortcutsEnabled).toBe(false);
   });
 
   it("falls back when storage reads fail", () => {
@@ -82,6 +83,6 @@ describe("useUiPreferences", () => {
       throw new Error("blocked");
     });
     const { result } = renderHook(() => useUiPreferences());
-    expect(result.current.sidebarCollapsed).toBe(false);
+    expect(result.sidebarCollapsed).toBe(false);
   });
 });

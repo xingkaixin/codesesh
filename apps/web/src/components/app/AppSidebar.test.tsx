@@ -1,7 +1,7 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { createSignal, flush } from "solid-js";
+import { cleanup, render, screen } from "@solidjs/testing-library";
 import { SAMPLE_SCAN_STATUS_EVENT, SAMPLE_SESSION_HEAD } from "@codesesh/contract/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter } from "react-router-dom";
 import {
   createSessionIdentity,
   type AgentInfo,
@@ -13,7 +13,8 @@ import {
 import { createAgentCatalog } from "../../lib/agents";
 import { ScanStatusProvider } from "../../hooks/useScanStatus";
 import { buildSidebarSessionLookup } from "../../lib/session-indexes";
-import { SessionTreeSidebar } from "../SessionTreeSidebar";
+import { MemoryRouter } from "../../test/router-helper";
+import * as SessionTreeSidebarModule from "../SessionTreeSidebar";
 import { AppSidebar, type AppSidebarActions, type AppSidebarViewModel } from "./AppSidebar";
 
 afterEach(() => {
@@ -50,50 +51,54 @@ function createActions(overrides: Partial<AppSidebarActions> = {}): AppSidebarAc
   };
 }
 
-function buildSidebarElement(
-  model: Partial<AppSidebarViewModel> = {},
-  actions: AppSidebarActions = createActions(),
-  scanStatus: ScanStatusEvent = SAMPLE_SCAN_STATUS_EVENT,
-) {
-  return (
-    <ScanStatusProvider initialStatus={scanStatus}>
-      <MemoryRouter>
-        <AppSidebar
-          model={{
-            sidebarCollapsed: false,
-            viewState: { mode: "root", activeAgentKey: null, activeSessionId: null },
-            agentCatalog: createAgentCatalog(agents),
-            projects,
-            projectCount: projects.length,
-            projectsError: null,
-            projectsLoading: false,
-            selectedProjectNavigationId: null,
-            bookmarkedSessions: [],
-            bookmarksError: null,
-            bookmarksLoading: false,
-            sidebarSessions: [],
-            sidebarSessionLookup: buildSidebarSessionLookup([]),
-            bookmarkedSidebarSessionReferences: new Set(),
-            isSearchMode: false,
-            shortcutHelpOpen: false,
-            hubEnabled: false,
-            sessionCount: 0,
-            theme: "system",
-            ...model,
-          }}
-          actions={actions}
-        />
-      </MemoryRouter>
-    </ScanStatusProvider>
-  );
+function buildSidebarModel(overrides: Partial<AppSidebarViewModel> = {}): AppSidebarViewModel {
+  return {
+    sidebarCollapsed: false,
+    viewState: { mode: "root", activeAgentKey: null, activeSessionId: null },
+    agentCatalog: createAgentCatalog(agents),
+    projects,
+    projectCount: projects.length,
+    projectsError: null,
+    projectsLoading: false,
+    selectedProjectNavigationId: null,
+    bookmarkedSessions: [],
+    bookmarksError: null,
+    bookmarksLoading: false,
+    sidebarSessions: [],
+    sidebarSessionLookup: buildSidebarSessionLookup([]),
+    bookmarkedSidebarSessionReferences: new Set(),
+    isSearchMode: false,
+    shortcutHelpOpen: false,
+    hubEnabled: false,
+    sessionCount: 0,
+    theme: "system",
+    ...overrides,
+  };
 }
 
 function renderSidebar(
-  model: Partial<AppSidebarViewModel> = {},
-  actions: AppSidebarActions = createActions(),
+  initialModel: Partial<AppSidebarViewModel> = {},
+  initialActions: AppSidebarActions = createActions(),
   scanStatus: ScanStatusEvent = SAMPLE_SCAN_STATUS_EVENT,
 ) {
-  return render(buildSidebarElement(model, actions, scanStatus));
+  const [model, setModel] = createSignal(buildSidebarModel(initialModel));
+  const [actions, setActions] = createSignal(initialActions);
+  const view = render(() => (
+    <ScanStatusProvider initialStatus={scanStatus}>
+      <MemoryRouter>
+        <AppSidebar model={model()} actions={actions()} />
+      </MemoryRouter>
+    </ScanStatusProvider>
+  ));
+
+  return {
+    ...view,
+    update(nextModel: Partial<AppSidebarViewModel>, nextActions: AppSidebarActions = actions()) {
+      setModel(buildSidebarModel(nextModel));
+      setActions(nextActions);
+      flush();
+    },
+  };
 }
 
 describe("AppSidebar", () => {
@@ -121,8 +126,8 @@ describe("AppSidebar", () => {
     expect(screen.queryByRole("link", { name: /orphan/ })).toBeNull();
   });
 
-  it("does not rerender SessionTreeSidebar when sidebar inputs are unchanged", async () => {
-    const renderSpy = vi.spyOn(SessionTreeSidebar, "type");
+  it("does not remount SessionTreeSidebar when sidebar inputs are unchanged", async () => {
+    const renderSpy = vi.spyOn(SessionTreeSidebarModule, "SessionTreeSidebar");
     const sidebarSessions: SessionHead[] = [
       {
         ...SAMPLE_SESSION_HEAD,
@@ -149,43 +154,40 @@ describe("AppSidebar", () => {
       sessionCount: 1,
     };
 
-    const { rerender } = renderSidebar(baseModel, actions);
+    const { update } = renderSidebar(baseModel, actions);
     await screen.findByRole("tree");
     const rendersAfterMount = renderSpy.mock.calls.length;
     expect(rendersAfterMount).toBeGreaterThan(0);
 
-    rerender(
-      buildSidebarElement(
-        {
-          ...baseModel,
-          sessionCount: 2,
-        },
-        { ...actions },
-      ),
+    update(
+      {
+        ...baseModel,
+        sessionCount: 2,
+      },
+      { ...actions },
     );
 
     expect(renderSpy).toHaveBeenCalledTimes(rendersAfterMount);
 
-    // Passing a fresh callback reference breaks memoization and triggers a rerender,
-    // confirming the spy observes real SessionTreeSidebar renders.
-    rerender(
-      buildSidebarElement(
-        {
-          ...baseModel,
-          sessionCount: 2,
-        },
-        {
-          ...actions,
-          onCopySessionAsMarkdown: vi.fn(),
-        },
-      ),
+    // Updating a callback propagates reactively through props without remounting the tree.
+    const nextCopyAction = vi.fn();
+    update(
+      {
+        ...baseModel,
+        sessionCount: 2,
+      },
+      {
+        ...actions,
+        onCopySessionAsMarkdown: nextCopyAction,
+      },
     );
 
-    expect(renderSpy).toHaveBeenCalledTimes(rendersAfterMount + 1);
+    expect(renderSpy).toHaveBeenCalledTimes(rendersAfterMount);
+    expect(renderSpy.mock.calls.at(-1)?.[0]?.onCopySessionAsMarkdown).toBe(nextCopyAction);
   });
 
   it("only passes sourceLabel to SessionTreeSidebar when sidebarSessions span multiple sources", async () => {
-    const renderSpy = vi.spyOn(SessionTreeSidebar, "type");
+    const renderSpy = vi.spyOn(SessionTreeSidebarModule, "SessionTreeSidebar");
     const localImplicitSession: SessionHead = {
       ...SAMPLE_SESSION_HEAD,
       ...createSessionIdentity({ agentName: "codex", sessionId: "local-1" }),
@@ -220,7 +222,7 @@ describe("AppSidebar", () => {
       selectedProjectNavigationId: "path:/repo/codesesh",
     };
 
-    const { rerender } = renderSidebar(
+    const { update } = renderSidebar(
       {
         ...baseModel,
         sidebarSessions: singleSourceSessions,
@@ -231,15 +233,13 @@ describe("AppSidebar", () => {
     await screen.findByRole("tree");
     expect(renderSpy.mock.calls.at(-1)?.[0]?.sourceLabel).toBeUndefined();
 
-    rerender(
-      buildSidebarElement(
-        {
-          ...baseModel,
-          sidebarSessions: multiSourceSessions,
-          sidebarSessionLookup: buildSidebarSessionLookup(multiSourceSessions),
-        },
-        actions,
-      ),
+    update(
+      {
+        ...baseModel,
+        sidebarSessions: multiSourceSessions,
+        sidebarSessionLookup: buildSidebarSessionLookup(multiSourceSessions),
+      },
+      actions,
     );
     expect(typeof renderSpy.mock.calls.at(-1)?.[0]?.sourceLabel).toBe("function");
   });

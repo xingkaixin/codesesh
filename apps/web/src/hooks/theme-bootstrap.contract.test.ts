@@ -1,4 +1,5 @@
-import { act, renderHook } from "@testing-library/react";
+import { cleanup, renderHook } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import bootstrapSource from "../../public/theme-bootstrap.js?raw";
 import { useUiPreferences, type Theme } from "./useUiPreferences";
@@ -22,9 +23,10 @@ function runBootstrap(prefersDark: boolean): boolean {
 }
 
 function persistTheme(theme: Theme): void {
-  const { result, unmount } = renderHook(() => useUiPreferences());
-  act(() => result.current.setTheme(theme));
-  unmount();
+  const { result, cleanup: dispose } = renderHook(() => useUiPreferences());
+  result.setTheme(theme);
+  flush();
+  dispose();
 }
 
 beforeEach(() => {
@@ -32,6 +34,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   vi.unstubAllGlobals();
   document.documentElement.classList.remove("dark");
 });
@@ -54,16 +57,18 @@ describe("theme-bootstrap ↔ useUiPreferences contract", () => {
   });
 
   it("syncs persisted sidebarCollapsed state before hydration", () => {
-    const { result, unmount } = renderHook(() => useUiPreferences());
-    act(() => result.current.setSidebarCollapsed(true));
-    unmount();
+    const { result, cleanup: dispose } = renderHook(() => useUiPreferences());
+    result.setSidebarCollapsed(true);
+    flush();
+    dispose();
 
     runBootstrap(false);
     expect(document.documentElement.dataset.sidebarCollapsed).toBe("true");
 
-    const { result: nextResult, unmount: nextUnmount } = renderHook(() => useUiPreferences());
-    act(() => nextResult.current.setSidebarCollapsed(false));
-    nextUnmount();
+    const { result: nextResult, cleanup: nextDispose } = renderHook(() => useUiPreferences());
+    nextResult.setSidebarCollapsed(false);
+    flush();
+    nextDispose();
 
     runBootstrap(false);
     expect(document.documentElement.dataset.sidebarCollapsed).toBeUndefined();

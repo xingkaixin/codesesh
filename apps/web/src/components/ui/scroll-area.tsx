@@ -1,17 +1,14 @@
 import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ComponentPropsWithoutRef,
-  type HTMLAttributes,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
-  type Ref,
-  type UIEventHandler,
-} from "react";
+  Match,
+  Show,
+  Switch,
+  createEffect,
+  createSignal,
+  onCleanup,
+  onSettled,
+  type Accessor,
+} from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { cn } from "../../lib/utils";
 import {
   findScrollParent,
@@ -33,10 +30,6 @@ const TRACK_PAGE_MS = 260;
 // guessing by OS/UA, so custom bars stay in step with the user's system setting.
 // ---------------------------------------------------------------------------
 
-let cachedDisplayMode: ScrollbarDisplayMode | null = null;
-const modeListeners = new Set<() => void>();
-let modeProbeBound = false;
-
 function measureScrollbarDisplayMode(): ScrollbarDisplayMode {
   if (typeof document === "undefined" || !document.body) return "when-scrolling";
   const probe = document.createElement("div");
@@ -48,11 +41,17 @@ function measureScrollbarDisplayMode(): ScrollbarDisplayMode {
   return classicWidth > 0 ? "always" : "when-scrolling";
 }
 
+let hasMeasuredDisplayMode = typeof document !== "undefined" && Boolean(document.body);
+const [displayModeSignal, setDisplayModeSignal] = createSignal<ScrollbarDisplayMode>(
+  hasMeasuredDisplayMode ? measureScrollbarDisplayMode() : "when-scrolling",
+);
+let modeProbeBound = false;
+
 function refreshDisplayMode(): void {
+  hasMeasuredDisplayMode = true;
   const next = measureScrollbarDisplayMode();
-  if (next === cachedDisplayMode) return;
-  cachedDisplayMode = next;
-  modeListeners.forEach((listener) => listener());
+  if (next === displayModeSignal()) return;
+  setDisplayModeSignal(next);
 }
 
 function ensureDisplayModeListeners(): void {
@@ -62,21 +61,12 @@ function ensureDisplayModeListeners(): void {
   window.addEventListener("focus", refreshDisplayMode, { passive: true });
 }
 
-function subscribeDisplayMode(listener: () => void): () => void {
+export function useScrollbarDisplayMode(): Accessor<ScrollbarDisplayMode> {
   ensureDisplayModeListeners();
-  modeListeners.add(listener);
-  return () => modeListeners.delete(listener);
-}
-
-function getDisplayModeSnapshot(): ScrollbarDisplayMode {
-  if (cachedDisplayMode === null) {
-    cachedDisplayMode = measureScrollbarDisplayMode();
+  if (!hasMeasuredDisplayMode && typeof document !== "undefined" && document.body) {
+    onSettled(refreshDisplayMode);
   }
-  return cachedDisplayMode;
-}
-
-export function useScrollbarDisplayMode(): ScrollbarDisplayMode {
-  return useSyncExternalStore(subscribeDisplayMode, getDisplayModeSnapshot, () => "when-scrolling");
+  return displayModeSignal;
 }
 
 function prefersReducedMotion(): boolean {
@@ -87,10 +77,35 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
+export type ScrollViewportRef = JSX.Ref<HTMLElement> | { current: HTMLElement | null };
+
+function assignRef<T extends Element>(
+  ref: JSX.Ref<T> | { current: T | null } | undefined,
+  value: T | null,
+): void {
   if (!ref) return;
-  if (typeof ref === "function") ref(value);
-  else ref.current = value;
+  if (typeof ref === "function") {
+    if (value !== null) ref(value);
+    return;
+  }
+  if (Array.isArray(ref)) {
+    for (const item of ref) assignRef(item, value);
+    return;
+  }
+  if (typeof ref === "object" && "current" in ref) {
+    ref.current = value;
+  }
+}
+
+function callEventHandler<T, E extends Event>(
+  handler: JSX.EventHandlerUnion<T, E> | undefined,
+  event: E & { currentTarget: T; target: Element },
+): void {
+  if (typeof handler === "function") {
+    handler(event);
+  } else if (Array.isArray(handler)) {
+    handler[0](handler[1], event);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -183,11 +198,11 @@ export interface ScrollTrackOverlayContext {
 
 export interface ScrollAreaProps {
   as?: "div" | "section" | "aside" | "pre";
-  className?: string;
+  class?: JSX.ClassValue;
   viewportClassName?: string;
-  viewportRef?: Ref<HTMLElement>;
-  viewportProps?: Omit<HTMLAttributes<HTMLElement>, "className" | "onScroll" | "children">;
-  onScroll?: UIEventHandler<HTMLElement>;
+  viewportRef?: ScrollViewportRef;
+  viewportProps?: Omit<JSX.HTMLAttributes<HTMLElement>, "class" | "onScroll" | "children">;
+  onScroll?: JSX.EventHandlerUnion<HTMLElement, Event>;
   capThumb?: boolean;
   menuLane?: boolean;
   horizontal?: boolean;
@@ -196,35 +211,22 @@ export interface ScrollAreaProps {
     thumbCenterRatio: number,
     viewport: HTMLElement,
   ) => string | null;
-  renderTrackOverlay?: (context: ScrollTrackOverlayContext) => ReactNode;
-  children: ReactNode;
+  renderTrackOverlay?: (context: ScrollTrackOverlayContext) => JSX.Element;
+  children: JSX.Element;
 }
 
-export function ScrollArea({
-  as = "div",
-  className,
-  viewportClassName,
-  viewportRef,
-  viewportProps,
-  onScroll,
-  capThumb = false,
-  menuLane = false,
-  horizontal = false,
-  resolveGroupLabel,
-  renderTrackOverlay,
-  children,
-}: ScrollAreaProps) {
+export function ScrollArea(props: ScrollAreaProps): JSX.Element {
   const mode = useScrollbarDisplayMode();
-  const localViewportRef = useRef<HTMLElement | null>(null);
-  const vZoneRef = useRef<HTMLDivElement | null>(null);
-  const vTrackRef = useRef<HTMLDivElement | null>(null);
-  const vThumbRef = useRef<HTMLDivElement | null>(null);
-  const hZoneRef = useRef<HTMLDivElement | null>(null);
-  const hTrackRef = useRef<HTMLDivElement | null>(null);
-  const hThumbRef = useRef<HTMLDivElement | null>(null);
-  const bubbleRef = useRef<HTMLDivElement | null>(null);
+  let localViewportEl: HTMLElement | null = null;
+  let vZoneEl: HTMLDivElement | undefined;
+  let vTrackEl: HTMLDivElement | undefined;
+  let vThumbEl: HTMLDivElement | undefined;
+  let hZoneEl: HTMLDivElement | undefined;
+  let hTrackEl: HTMLDivElement | undefined;
+  let hThumbEl: HTMLDivElement | undefined;
+  let bubbleEl: HTMLDivElement | undefined;
 
-  const metricsRef = useRef({
+  const metrics = {
     thumbTop: 0,
     thumbLength: MIN_THUMB_PX,
     targetLength: MIN_THUMB_PX,
@@ -237,311 +239,303 @@ export function ScrollArea({
     dragStartScroll: 0,
     idleTimer: 0,
     pagingCancel: 0,
-  });
+  };
 
-  const [viewportEl, setViewportEl] = useState<HTMLElement | null>(null);
-  const [zoneHovered, setZoneHovered] = useState(false);
-  const [draggingV, setDraggingV] = useState(false);
-  const [bubbleLabel, setBubbleLabel] = useState<string | null>(null);
-  const [overlayMetrics, setOverlayMetrics] = useState<{
+  const [viewportEl, setViewportEl] = createSignal<HTMLElement | null>(null);
+  const [zoneHovered, setZoneHovered] = createSignal(false);
+  const [draggingV, setDraggingV] = createSignal(false);
+  const [bubbleLabel, setBubbleLabel] = createSignal<string | null>(null);
+  const [overlayMetrics, setOverlayMetrics] = createSignal<{
     trackHeight: number;
     scrollHeight: number;
     clientHeight: number;
   }>({ trackHeight: 0, scrollHeight: 0, clientHeight: 0 });
-  const [overlayScrollBus] = useState(createOverlayBus<OverlayScrollMetrics>);
-  const [overlayPointerBus] = useState(createOverlayBus<number | null>);
-  const pointerYRef = useRef<number | null>(null);
-  const pendingPointerYRef = useRef<number | null>(null);
-  const pointerFrameRef = useRef(0);
-  const trackTopRef = useRef<number | null>(null);
+  const overlayScrollBus = createOverlayBus<OverlayScrollMetrics>();
+  const overlayPointerBus = createOverlayBus<number | null>();
+  let pointerY: number | null = null;
+  let pendingPointerY: number | null = null;
+  let pointerFrame = 0;
+  let trackTop: number | null = null;
+  let syncFrame: FrameSubscriber | null = null;
 
-  const emitOverlayPointerY = useCallback(
-    (nextY: number | null) => {
-      pendingPointerYRef.current = nextY;
-      if (pointerFrameRef.current) return;
-      pointerFrameRef.current = window.requestAnimationFrame(() => {
-        pointerFrameRef.current = 0;
-        const value = pendingPointerYRef.current;
-        if (pointerYRef.current === value) return;
-        pointerYRef.current = value;
-        overlayPointerBus.emit(value);
-      });
-    },
-    [overlayPointerBus],
-  );
-
-  const setCombinedViewportRef = useCallback(
-    (node: HTMLElement | null) => {
-      localViewportRef.current = node;
-      setViewportEl(node);
-      assignRef(viewportRef, node);
-    },
-    [viewportRef],
-  );
-
-  const revealTemporary = useCallback(() => {
-    const vZone = vZoneRef.current;
-    const hZone = hZoneRef.current;
-    if (mode !== "when-scrolling") return;
-    vZone?.classList.add("is-active");
-    hZone?.classList.add("is-active");
-    window.clearTimeout(metricsRef.current.idleTimer);
-    metricsRef.current.idleTimer = window.setTimeout(() => {
-      if (!metricsRef.current.draggingV) vZoneRef.current?.classList.remove("is-active");
-      if (!metricsRef.current.draggingH) hZoneRef.current?.classList.remove("is-active");
-    }, IDLE_FADE_MS);
-  }, [mode]);
-
-  const syncFrameRef = useRef<FrameSubscriber | null>(null);
-
-  const syncScrollbars = useCallback(
-    (allowLengthEase: boolean) => {
-      const subscriber: FrameSubscriber = (dt) => {
-        const vp = localViewportRef.current;
-        const vZone = vZoneRef.current;
-        const vTrack = vTrackRef.current;
-        const vThumb = vThumbRef.current;
-        if (!vp) return false;
-
-        let needsMoreFrames = false;
-
-        // Vertical axis
-        if (vZone && vTrack && vThumb) {
-          const clientH = vp.clientHeight;
-          const scrollH = vp.scrollHeight;
-          const maxScroll = Math.max(0, scrollH - clientH);
-
-          if (maxScroll <= 1 || clientH <= 0) {
-            vZone.dataset.overflow = "false";
-            metricsRef.current.hasInitializedLength = false;
-          } else {
-            vZone.dataset.overflow = "true";
-            const trackH = vTrack.clientHeight;
-            if (trackH > 0) {
-              const rawRatio = clientH / scrollH;
-              const ratio = capThumb ? Math.min(rawRatio, CAPPED_THUMB_RATIO) : rawRatio;
-              const targetLen = Math.max(MIN_THUMB_PX, Math.min(trackH, trackH * ratio));
-              metricsRef.current.targetLength = targetLen;
-
-              if (
-                !metricsRef.current.hasInitializedLength ||
-                !allowLengthEase ||
-                prefersReducedMotion()
-              ) {
-                metricsRef.current.thumbLength = targetLen;
-                metricsRef.current.hasInitializedLength = true;
-              } else {
-                const diff = targetLen - metricsRef.current.thumbLength;
-                if (Math.abs(diff) > 0.35) {
-                  metricsRef.current.thumbLength += diff * (1 - Math.exp(-14 * dt));
-                  needsMoreFrames = true;
-                } else {
-                  metricsRef.current.thumbLength = targetLen;
-                }
-              }
-
-              const thumbLen = metricsRef.current.thumbLength;
-              const travel = Math.max(1, trackH - thumbLen);
-              const progress = Math.min(1, Math.max(0, vp.scrollTop / maxScroll));
-              const top = progress * travel;
-              metricsRef.current.thumbTop = top;
-
-              vThumb.style.height = `${thumbLen.toFixed(1)}px`;
-              vThumb.style.transform = `translate3d(0, ${(top + TRACK_INSET_PX).toFixed(1)}px, 0)`;
-
-              if (metricsRef.current.draggingV && resolveGroupLabel) {
-                const centerY = top + TRACK_INSET_PX + thumbLen / 2;
-                const clampedY = Math.max(20, Math.min(clientH - 20, centerY));
-                if (bubbleRef.current) {
-                  bubbleRef.current.style.top = `${clampedY.toFixed(1)}px`;
-                }
-                const nextLabel = resolveGroupLabel(
-                  vp.scrollTop,
-                  centerY / Math.max(1, clientH),
-                  vp,
-                );
-                setBubbleLabel((prev) => (prev === nextLabel ? prev : nextLabel));
-              }
-
-              if (renderTrackOverlay) {
-                overlayScrollBus.emit({
-                  scrollTop: vp.scrollTop,
-                  scrollHeight: scrollH,
-                  clientHeight: clientH,
-                  trackHeight: trackH,
-                });
-                setOverlayMetrics((prev) => {
-                  const significantScrollHeightChange =
-                    (prev.scrollHeight === 0) !== (scrollH === 0) ||
-                    Math.abs(prev.scrollHeight - scrollH) > Math.max(24, prev.scrollHeight * 0.05);
-                  if (
-                    prev.trackHeight === trackH &&
-                    prev.clientHeight === clientH &&
-                    !significantScrollHeightChange
-                  ) {
-                    return prev;
-                  }
-                  return {
-                    trackHeight: trackH,
-                    scrollHeight: scrollH,
-                    clientHeight: clientH,
-                  };
-                });
-              }
-            }
-          }
-        }
-
-        // Optional horizontal axis
-        if (horizontal && hZoneRef.current && hTrackRef.current && hThumbRef.current) {
-          const hZone = hZoneRef.current;
-          const hTrack = hTrackRef.current;
-          const hThumb = hThumbRef.current;
-          const clientW = vp.clientWidth;
-          const scrollW = vp.scrollWidth;
-          const maxScrollX = Math.max(0, scrollW - clientW);
-
-          if (maxScrollX <= 1 || clientW <= 0) {
-            hZone.dataset.overflow = "false";
-          } else {
-            hZone.dataset.overflow = "true";
-            const trackW = hTrack.clientWidth;
-            if (trackW > 0) {
-              const rawRatio = clientW / scrollW;
-              const ratio = capThumb ? Math.min(rawRatio, CAPPED_THUMB_RATIO) : rawRatio;
-              const thumbW = Math.max(MIN_THUMB_PX, Math.min(trackW, trackW * ratio));
-              const travel = Math.max(1, trackW - thumbW);
-              const progress = Math.min(1, Math.max(0, vp.scrollLeft / maxScrollX));
-              const left = progress * travel;
-              metricsRef.current.hThumbLength = thumbW;
-              metricsRef.current.hThumbLeft = left;
-              hThumb.style.width = `${thumbW.toFixed(1)}px`;
-              hThumb.style.transform = `translate3d(${(left + TRACK_INSET_PX).toFixed(1)}px, 0, 0)`;
-            }
-          }
-        }
-
-        return needsMoreFrames;
-      };
-
-      if (syncFrameRef.current) cancelSharedFrame(syncFrameRef.current);
-      syncFrameRef.current = subscriber;
-      scheduleSharedFrame(subscriber);
-    },
-    [capThumb, horizontal, overlayScrollBus, renderTrackOverlay, resolveGroupLabel],
-  );
-
-  useLayoutEffect(() => {
-    const vp = localViewportRef.current;
-    if (!vp) return;
-    syncScrollbars(false);
-
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => syncScrollbars(true));
-    const observedChildren = new Set<Element>();
-    const syncObservedChildren = () => {
-      const current = new Set(Array.from(vp.children));
-      for (const el of observedChildren) {
-        if (!current.has(el)) {
-          ro.unobserve(el);
-          observedChildren.delete(el);
-        }
-      }
-      for (const el of current) {
-        if (!observedChildren.has(el)) {
-          ro.observe(el);
-          observedChildren.add(el);
-        }
-      }
-    };
-
-    ro.observe(vp);
-    syncObservedChildren();
-    if (vTrackRef.current) ro.observe(vTrackRef.current);
-
-    let mo: MutationObserver | null = null;
-    if (typeof MutationObserver !== "undefined") {
-      // Only observe direct children so virtualized subtree mutations inside the viewport
-      // never trigger MutationObserver work; ResizeObserver tracks height changes directly.
-      mo = new MutationObserver(() => {
-        syncObservedChildren();
-        syncScrollbars(true);
-      });
-      mo.observe(vp, { childList: true });
-    }
-
-    return () => {
-      ro.disconnect();
-      mo?.disconnect();
-    };
-  }, [syncScrollbars]);
-
-  useEffect(() => {
-    const metrics = metricsRef.current;
-    return () => {
-      window.clearTimeout(metrics.idleTimer);
-      window.cancelAnimationFrame(metrics.pagingCancel);
-      if (pointerFrameRef.current) window.cancelAnimationFrame(pointerFrameRef.current);
-      if (syncFrameRef.current) cancelSharedFrame(syncFrameRef.current);
-    };
-  }, []);
-
-  const handleViewportScroll: UIEventHandler<HTMLElement> = (event) => {
-    revealTemporary();
-    syncScrollbars(false);
-    onScroll?.(event);
+  const emitOverlayPointerY = (nextY: number | null) => {
+    pendingPointerY = nextY;
+    if (pointerFrame) return;
+    pointerFrame = window.requestAnimationFrame(() => {
+      pointerFrame = 0;
+      const value = pendingPointerY;
+      if (pointerY === value) return;
+      pointerY = value;
+      overlayPointerBus.emit(value);
+    });
   };
 
-  const handleVThumbPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const vp = localViewportRef.current;
+  const setCombinedViewportRef = (node: HTMLElement) => {
+    localViewportEl = node;
+    setViewportEl(node);
+    assignRef(props.viewportRef, node);
+    assignRef(props.viewportProps?.ref, node);
+  };
+
+  const revealTemporary = () => {
+    if (mode() !== "when-scrolling") return;
+    vZoneEl?.classList.add("is-active");
+    hZoneEl?.classList.add("is-active");
+    window.clearTimeout(metrics.idleTimer);
+    metrics.idleTimer = window.setTimeout(() => {
+      if (!metrics.draggingV) vZoneEl?.classList.remove("is-active");
+      if (!metrics.draggingH) hZoneEl?.classList.remove("is-active");
+    }, IDLE_FADE_MS);
+  };
+
+  const syncScrollbars = (allowLengthEase: boolean) => {
+    const subscriber: FrameSubscriber = (dt) => {
+      const vp = localViewportEl;
+      const vZone = vZoneEl;
+      const vTrack = vTrackEl;
+      const vThumb = vThumbEl;
+      if (!vp) return false;
+
+      let needsMoreFrames = false;
+
+      // Vertical axis
+      if (vZone && vTrack && vThumb) {
+        const clientH = vp.clientHeight;
+        const scrollH = vp.scrollHeight;
+        const maxScroll = Math.max(0, scrollH - clientH);
+
+        if (maxScroll <= 1 || clientH <= 0) {
+          vZone.dataset.overflow = "false";
+          metrics.hasInitializedLength = false;
+        } else {
+          vZone.dataset.overflow = "true";
+          const trackH = vTrack.clientHeight;
+          if (trackH > 0) {
+            const rawRatio = clientH / scrollH;
+            const ratio = props.capThumb ? Math.min(rawRatio, CAPPED_THUMB_RATIO) : rawRatio;
+            const targetLen = Math.max(MIN_THUMB_PX, Math.min(trackH, trackH * ratio));
+            metrics.targetLength = targetLen;
+
+            if (!metrics.hasInitializedLength || !allowLengthEase || prefersReducedMotion()) {
+              metrics.thumbLength = targetLen;
+              metrics.hasInitializedLength = true;
+            } else {
+              const diff = targetLen - metrics.thumbLength;
+              if (Math.abs(diff) > 0.35) {
+                metrics.thumbLength += diff * (1 - Math.exp(-14 * dt));
+                needsMoreFrames = true;
+              } else {
+                metrics.thumbLength = targetLen;
+              }
+            }
+
+            const thumbLen = metrics.thumbLength;
+            const travel = Math.max(1, trackH - thumbLen);
+            const progress = Math.min(1, Math.max(0, vp.scrollTop / maxScroll));
+            const top = progress * travel;
+            metrics.thumbTop = top;
+
+            vThumb.style.height = `${thumbLen.toFixed(1)}px`;
+            vThumb.style.transform = `translate3d(0, ${(top + TRACK_INSET_PX).toFixed(1)}px, 0)`;
+
+            if (metrics.draggingV && props.resolveGroupLabel) {
+              const centerY = top + TRACK_INSET_PX + thumbLen / 2;
+              const clampedY = Math.max(20, Math.min(clientH - 20, centerY));
+              if (bubbleEl) {
+                bubbleEl.style.top = `${clampedY.toFixed(1)}px`;
+              }
+              const nextLabel = props.resolveGroupLabel(
+                vp.scrollTop,
+                centerY / Math.max(1, clientH),
+                vp,
+              );
+              setBubbleLabel((prev) => (prev === nextLabel ? prev : nextLabel));
+            }
+
+            if (props.renderTrackOverlay) {
+              overlayScrollBus.emit({
+                scrollTop: vp.scrollTop,
+                scrollHeight: scrollH,
+                clientHeight: clientH,
+                trackHeight: trackH,
+              });
+              setOverlayMetrics((prev) => {
+                const significantScrollHeightChange =
+                  (prev.scrollHeight === 0) !== (scrollH === 0) ||
+                  Math.abs(prev.scrollHeight - scrollH) > Math.max(24, prev.scrollHeight * 0.05);
+                if (
+                  prev.trackHeight === trackH &&
+                  prev.clientHeight === clientH &&
+                  !significantScrollHeightChange
+                ) {
+                  return prev;
+                }
+                return {
+                  trackHeight: trackH,
+                  scrollHeight: scrollH,
+                  clientHeight: clientH,
+                };
+              });
+            }
+          }
+        }
+      }
+
+      // Optional horizontal axis
+      if (props.horizontal && hZoneEl && hTrackEl && hThumbEl) {
+        const hZone = hZoneEl;
+        const hTrack = hTrackEl;
+        const hThumb = hThumbEl;
+        const clientW = vp.clientWidth;
+        const scrollW = vp.scrollWidth;
+        const maxScrollX = Math.max(0, scrollW - clientW);
+
+        if (maxScrollX <= 1 || clientW <= 0) {
+          hZone.dataset.overflow = "false";
+        } else {
+          hZone.dataset.overflow = "true";
+          const trackW = hTrack.clientWidth;
+          if (trackW > 0) {
+            const rawRatio = clientW / scrollW;
+            const ratio = props.capThumb ? Math.min(rawRatio, CAPPED_THUMB_RATIO) : rawRatio;
+            const thumbW = Math.max(MIN_THUMB_PX, Math.min(trackW, trackW * ratio));
+            const travel = Math.max(1, trackW - thumbW);
+            const progress = Math.min(1, Math.max(0, vp.scrollLeft / maxScrollX));
+            const left = progress * travel;
+            metrics.hThumbLength = thumbW;
+            metrics.hThumbLeft = left;
+            hThumb.style.width = `${thumbW.toFixed(1)}px`;
+            hThumb.style.transform = `translate3d(${(left + TRACK_INSET_PX).toFixed(1)}px, 0, 0)`;
+          }
+        }
+      }
+
+      return needsMoreFrames;
+    };
+
+    if (syncFrame) cancelSharedFrame(syncFrame);
+    syncFrame = subscriber;
+    scheduleSharedFrame(subscriber);
+  };
+
+  createEffect(
+    () => ({
+      vp: viewportEl(),
+      capThumb: Boolean(props.capThumb),
+      horizontal: Boolean(props.horizontal),
+      hasOverlay: Boolean(props.renderTrackOverlay),
+      hasGroupLabel: Boolean(props.resolveGroupLabel),
+    }),
+    ({ vp }) => {
+      if (!vp) return;
+      syncScrollbars(false);
+
+      if (typeof ResizeObserver === "undefined") return;
+      const ro = new ResizeObserver(() => syncScrollbars(true));
+      const observedChildren = new Set<Element>();
+      const syncObservedChildren = () => {
+        const current = new Set(Array.from(vp.children));
+        for (const el of observedChildren) {
+          if (!current.has(el)) {
+            ro.unobserve(el);
+            observedChildren.delete(el);
+          }
+        }
+        for (const el of current) {
+          if (!observedChildren.has(el)) {
+            ro.observe(el);
+            observedChildren.add(el);
+          }
+        }
+      };
+
+      ro.observe(vp);
+      syncObservedChildren();
+      if (vTrackEl) ro.observe(vTrackEl);
+
+      let mo: MutationObserver | null = null;
+      if (typeof MutationObserver !== "undefined") {
+        // Only observe direct children so virtualized subtree mutations inside the viewport
+        // never trigger MutationObserver work; ResizeObserver tracks height changes directly.
+        mo = new MutationObserver(() => {
+          syncObservedChildren();
+          syncScrollbars(true);
+        });
+        mo.observe(vp, { childList: true });
+      }
+
+      return () => {
+        ro.disconnect();
+        mo?.disconnect();
+      };
+    },
+  );
+
+  onCleanup(() => {
+    window.clearTimeout(metrics.idleTimer);
+    window.cancelAnimationFrame(metrics.pagingCancel);
+    if (pointerFrame) window.cancelAnimationFrame(pointerFrame);
+    if (syncFrame) cancelSharedFrame(syncFrame);
+    assignRef(props.viewportRef, null);
+    assignRef(props.viewportProps?.ref, null);
+  });
+
+  const handleViewportScroll: JSX.EventHandler<HTMLElement, Event> = (event) => {
+    revealTemporary();
+    syncScrollbars(false);
+    callEventHandler(props.onScroll, event);
+  };
+
+  const handleVThumbPointerDown: JSX.EventHandler<HTMLDivElement, PointerEvent> = (event) => {
+    const vp = localViewportEl;
     if (!vp) return;
     event.preventDefault();
     event.stopPropagation();
-    metricsRef.current.draggingV = true;
-    metricsRef.current.dragStartPos = event.clientY;
-    metricsRef.current.dragStartScroll = vp.scrollTop;
-    vZoneRef.current?.classList.add("is-dragging");
+    metrics.draggingV = true;
+    metrics.dragStartPos = event.clientY;
+    metrics.dragStartScroll = vp.scrollTop;
+    vZoneEl?.classList.add("is-dragging");
     setDraggingV(true);
     event.currentTarget.setPointerCapture?.(event.pointerId);
     syncScrollbars(false);
   };
 
-  const handleVThumbPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const vp = localViewportRef.current;
-    const vTrack = vTrackRef.current;
-    if (!metricsRef.current.draggingV || !vp || !vTrack) return;
-    const travel = Math.max(1, vTrack.clientHeight - metricsRef.current.thumbLength);
+  const handleVThumbPointerMove: JSX.EventHandler<HTMLDivElement, PointerEvent> = (event) => {
+    const vp = localViewportEl;
+    const vTrack = vTrackEl;
+    if (!metrics.draggingV || !vp || !vTrack) return;
+    const travel = Math.max(1, vTrack.clientHeight - metrics.thumbLength);
     const maxScroll = Math.max(1, vp.scrollHeight - vp.clientHeight);
-    const delta = event.clientY - metricsRef.current.dragStartPos;
+    const delta = event.clientY - metrics.dragStartPos;
     vp.scrollTop = Math.max(
       0,
-      Math.min(maxScroll, metricsRef.current.dragStartScroll + (delta / travel) * maxScroll),
+      Math.min(maxScroll, metrics.dragStartScroll + (delta / travel) * maxScroll),
     );
     syncScrollbars(false);
   };
 
   const endVDrag = () => {
-    if (!metricsRef.current.draggingV) return;
-    metricsRef.current.draggingV = false;
-    vZoneRef.current?.classList.remove("is-dragging");
+    if (!metrics.draggingV) return;
+    metrics.draggingV = false;
+    vZoneEl?.classList.remove("is-dragging");
     setDraggingV(false);
     setBubbleLabel(null);
     revealTemporary();
   };
 
-  const handleVTrackPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const vp = localViewportRef.current;
-    const vTrack = vTrackRef.current;
-    if (!vp || !vTrack || event.target === vThumbRef.current) return;
+  const handleVTrackPointerDown: JSX.EventHandler<HTMLDivElement, PointerEvent> = (event) => {
+    const vp = localViewportEl;
+    const vTrack = vTrackEl;
+    if (!vp || !vTrack || event.target === vThumbEl) return;
     event.preventDefault();
     const rect = vTrack.getBoundingClientRect();
     const clickY = event.clientY - rect.top;
-    const direction = clickY < metricsRef.current.thumbTop ? -1 : 1;
+    const direction = clickY < metrics.thumbTop ? -1 : 1;
     const page = vp.clientHeight * 0.9;
     const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
     const target = Math.max(0, Math.min(maxScroll, vp.scrollTop + direction * page));
 
-    window.cancelAnimationFrame(metricsRef.current.pagingCancel);
+    window.cancelAnimationFrame(metrics.pagingCancel);
     if (prefersReducedMotion()) {
       vp.scrollTop = target;
       return;
@@ -553,173 +547,232 @@ export function ScrollArea({
       const eased = 1 - Math.pow(1 - p, 3);
       vp.scrollTop = start + (target - start) * eased;
       if (p < 1) {
-        metricsRef.current.pagingCancel = window.requestAnimationFrame(step);
+        metrics.pagingCancel = window.requestAnimationFrame(step);
       }
     };
-    metricsRef.current.pagingCancel = window.requestAnimationFrame(step);
+    metrics.pagingCancel = window.requestAnimationFrame(step);
   };
 
-  const handleHThumbPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const vp = localViewportRef.current;
+  const handleHThumbPointerDown: JSX.EventHandler<HTMLDivElement, PointerEvent> = (event) => {
+    const vp = localViewportEl;
     if (!vp) return;
     event.preventDefault();
     event.stopPropagation();
-    metricsRef.current.draggingH = true;
-    metricsRef.current.dragStartPos = event.clientX;
-    metricsRef.current.dragStartScroll = vp.scrollLeft;
-    hZoneRef.current?.classList.add("is-dragging");
+    metrics.draggingH = true;
+    metrics.dragStartPos = event.clientX;
+    metrics.dragStartScroll = vp.scrollLeft;
+    hZoneEl?.classList.add("is-dragging");
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };
 
-  const handleHThumbPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const vp = localViewportRef.current;
-    const hTrack = hTrackRef.current;
-    if (!metricsRef.current.draggingH || !vp || !hTrack) return;
-    const travel = Math.max(1, hTrack.clientWidth - metricsRef.current.hThumbLength);
+  const handleHThumbPointerMove: JSX.EventHandler<HTMLDivElement, PointerEvent> = (event) => {
+    const vp = localViewportEl;
+    const hTrack = hTrackEl;
+    if (!metrics.draggingH || !vp || !hTrack) return;
+    const travel = Math.max(1, hTrack.clientWidth - metrics.hThumbLength);
     const maxScrollX = Math.max(1, vp.scrollWidth - vp.clientWidth);
-    const delta = event.clientX - metricsRef.current.dragStartPos;
+    const delta = event.clientX - metrics.dragStartPos;
     vp.scrollLeft = Math.max(
       0,
-      Math.min(maxScrollX, metricsRef.current.dragStartScroll + (delta / travel) * maxScrollX),
+      Math.min(maxScrollX, metrics.dragStartScroll + (delta / travel) * maxScrollX),
     );
     syncScrollbars(false);
   };
 
   const endHDrag = () => {
-    if (!metricsRef.current.draggingH) return;
-    metricsRef.current.draggingH = false;
-    hZoneRef.current?.classList.remove("is-dragging");
+    if (!metrics.draggingH) return;
+    metrics.draggingH = false;
+    hZoneEl?.classList.remove("is-dragging");
     revealTemporary();
   };
 
-  const handleHTrackPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const vp = localViewportRef.current;
-    const hTrack = hTrackRef.current;
-    if (!vp || !hTrack || event.target === hThumbRef.current) return;
+  const handleHTrackPointerDown: JSX.EventHandler<HTMLDivElement, PointerEvent> = (event) => {
+    const vp = localViewportEl;
+    const hTrack = hTrackEl;
+    if (!vp || !hTrack || event.target === hThumbEl) return;
     event.preventDefault();
     const rect = hTrack.getBoundingClientRect();
     const clickX = event.clientX - rect.left;
-    const direction = clickX < metricsRef.current.hThumbLeft ? -1 : 1;
+    const direction = clickX < metrics.hThumbLeft ? -1 : 1;
     const page = vp.clientWidth * 0.9;
     const maxScrollX = Math.max(0, vp.scrollWidth - vp.clientWidth);
     const target = Math.max(0, Math.min(maxScrollX, vp.scrollLeft + direction * page));
     vp.scrollTo({ left: target, behavior: prefersReducedMotion() ? "auto" : "smooth" });
   };
 
-  const sharedViewportProps = {
-    ...viewportProps,
-    ref: setCombinedViewportRef,
-    onScroll: handleViewportScroll,
-    className: cn("cs-scroll-viewport min-h-0 min-w-0 flex-auto", viewportClassName),
+  const viewportClass = () =>
+    cn("cs-scroll-viewport min-h-0 min-w-0 flex-auto", props.viewportClassName);
+
+  const overlayContext: ScrollTrackOverlayContext = {
+    get viewport() {
+      return viewportEl();
+    },
+    get trackHeight() {
+      return overlayMetrics().trackHeight;
+    },
+    scrollTop: 0,
+    get scrollHeight() {
+      return overlayMetrics().scrollHeight;
+    },
+    get clientHeight() {
+      return overlayMetrics().clientHeight;
+    },
+    get zoneHovered() {
+      return zoneHovered();
+    },
+    get dragging() {
+      return draggingV();
+    },
+    pointerY: null,
+    subscribeScroll: overlayScrollBus.subscribe,
+    subscribePointerY: overlayPointerBus.subscribe,
   };
 
-  const viewportElement =
-    as === "section" ? (
-      <section {...sharedViewportProps}>{children}</section>
-    ) : as === "aside" ? (
-      <aside {...sharedViewportProps}>{children}</aside>
-    ) : as === "pre" ? (
-      <pre {...sharedViewportProps}>{children}</pre>
-    ) : (
-      <div {...sharedViewportProps}>{children}</div>
-    );
-
   return (
-    <div className={cn("relative flex min-h-0 flex-col", className)}>
-      {viewportElement}
+    <div class={cn("relative flex min-h-0 flex-col", props.class)}>
+      <Switch
+        fallback={
+          <div
+            {...props.viewportProps}
+            ref={setCombinedViewportRef}
+            onScroll={handleViewportScroll}
+            class={viewportClass()}
+          >
+            {props.children}
+          </div>
+        }
+      >
+        <Match when={props.as === "section"}>
+          <section
+            {...props.viewportProps}
+            ref={setCombinedViewportRef}
+            onScroll={handleViewportScroll}
+            class={viewportClass()}
+          >
+            {props.children}
+          </section>
+        </Match>
+        <Match when={props.as === "aside"}>
+          <aside
+            {...props.viewportProps}
+            ref={setCombinedViewportRef}
+            onScroll={handleViewportScroll}
+            class={viewportClass()}
+          >
+            {props.children}
+          </aside>
+        </Match>
+        <Match when={props.as === "pre"}>
+          <pre
+            {...props.viewportProps}
+            ref={setCombinedViewportRef}
+            onScroll={handleViewportScroll}
+            class={viewportClass()}
+          >
+            {props.children}
+          </pre>
+        </Match>
+      </Switch>
 
       <div
-        ref={vZoneRef}
+        ref={(el) => {
+          vZoneEl = el;
+        }}
         aria-hidden="true"
-        data-mode={mode}
+        data-mode={mode()}
         data-overflow="false"
-        className={cn(
+        class={cn(
           "cs-sb-vzone",
-          menuLane && "is-menu-lane",
-          renderTrackOverlay && "has-overlay",
+          props.menuLane && "is-menu-lane",
+          props.renderTrackOverlay && "has-overlay",
         )}
         onPointerEnter={(event) => {
           setZoneHovered(true);
-          if (renderTrackOverlay && vTrackRef.current) {
-            const top = vTrackRef.current.getBoundingClientRect().top;
-            trackTopRef.current = top;
+          if (props.renderTrackOverlay && vTrackEl) {
+            const top = vTrackEl.getBoundingClientRect().top;
+            trackTop = top;
             emitOverlayPointerY(event.clientY - top);
           }
           revealTemporary();
         }}
-        onPointerMove={
-          renderTrackOverlay
-            ? (event) => {
-                if (!vTrackRef.current) return;
-                const top = trackTopRef.current ?? vTrackRef.current.getBoundingClientRect().top;
-                trackTopRef.current = top;
-                emitOverlayPointerY(event.clientY - top);
-              }
-            : undefined
-        }
+        onPointerMove={(event) => {
+          if (!props.renderTrackOverlay || !vTrackEl) return;
+          const top = trackTop ?? vTrackEl.getBoundingClientRect().top;
+          trackTop = top;
+          emitOverlayPointerY(event.clientY - top);
+        }}
         onPointerLeave={() => {
           setZoneHovered(false);
-          trackTopRef.current = null;
-          if (renderTrackOverlay) emitOverlayPointerY(null);
+          trackTop = null;
+          if (props.renderTrackOverlay) emitOverlayPointerY(null);
           revealTemporary();
         }}
       >
-        <div ref={vTrackRef} className="cs-sb-vtrack" onPointerDown={handleVTrackPointerDown} />
         <div
-          ref={vThumbRef}
-          className="cs-sb-vthumb"
+          ref={(el) => {
+            vTrackEl = el;
+          }}
+          class="cs-sb-vtrack"
+          onPointerDown={handleVTrackPointerDown}
+        />
+        <div
+          ref={(el) => {
+            vThumbEl = el;
+          }}
+          class="cs-sb-vthumb"
           onPointerDown={handleVThumbPointerDown}
           onPointerMove={handleVThumbPointerMove}
           onPointerUp={endVDrag}
           onPointerCancel={endVDrag}
         />
-        {renderTrackOverlay
-          ? renderTrackOverlay({
-              viewport: viewportEl,
-              trackHeight: overlayMetrics.trackHeight,
-              scrollTop: 0,
-              scrollHeight: overlayMetrics.scrollHeight,
-              clientHeight: overlayMetrics.clientHeight,
-              zoneHovered,
-              dragging: draggingV,
-              pointerY: null,
-              subscribeScroll: overlayScrollBus.subscribe,
-              subscribePointerY: overlayPointerBus.subscribe,
-            })
-          : null}
+        <Show when={Boolean(props.renderTrackOverlay)}>
+          {props.renderTrackOverlay?.(overlayContext)}
+        </Show>
       </div>
 
-      {resolveGroupLabel ? (
+      <Show when={Boolean(props.resolveGroupLabel)}>
         <div
-          ref={bubbleRef}
+          ref={(el) => {
+            bubbleEl = el;
+          }}
           aria-hidden="true"
-          className={cn("cs-sb-bubble", draggingV && bubbleLabel && "is-visible")}
+          class={cn("cs-sb-bubble", draggingV() && bubbleLabel() && "is-visible")}
         >
-          {bubbleLabel ?? ""}
+          {bubbleLabel() ?? ""}
         </div>
-      ) : null}
+      </Show>
 
-      {horizontal ? (
+      <Show when={props.horizontal}>
         <div
-          ref={hZoneRef}
+          ref={(el) => {
+            hZoneEl = el;
+          }}
           aria-hidden="true"
-          data-mode={mode}
+          data-mode={mode()}
           data-overflow="false"
-          className="cs-sb-hzone"
+          class="cs-sb-hzone"
           onPointerEnter={revealTemporary}
           onPointerLeave={revealTemporary}
         >
-          <div ref={hTrackRef} className="cs-sb-htrack" onPointerDown={handleHTrackPointerDown} />
           <div
-            ref={hThumbRef}
-            className="cs-sb-hthumb"
+            ref={(el) => {
+              hTrackEl = el;
+            }}
+            class="cs-sb-htrack"
+            onPointerDown={handleHTrackPointerDown}
+          />
+          <div
+            ref={(el) => {
+              hThumbEl = el;
+            }}
+            class="cs-sb-hthumb"
             onPointerDown={handleHThumbPointerDown}
             onPointerMove={handleHThumbPointerMove}
             onPointerUp={endHDrag}
             onPointerCancel={endHDrag}
           />
         </div>
-      ) : null}
+      </Show>
     </div>
   );
 }
@@ -924,26 +977,23 @@ function subscribeStickyParent(
   };
 }
 
-export function StickyHorizontalScroll({
-  className,
-  viewportClassName,
-  viewportProps,
-  children,
-}: {
-  className?: string;
+export interface StickyHorizontalScrollProps {
+  class?: JSX.ClassValue;
   viewportClassName?: string;
-  viewportProps?: Omit<ComponentPropsWithoutRef<"div">, "className" | "onScroll" | "children">;
-  children: ReactNode;
-}) {
-  const mode = useScrollbarDisplayMode();
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const zoneRef = useRef<HTMLDivElement | null>(null);
-  const trackRef = useRef<HTMLDivElement | null>(null);
-  const thumbRef = useRef<HTMLDivElement | null>(null);
-  const instanceRef = useRef<StickyScrollInstance | null>(null);
+  viewportProps?: Omit<JSX.HTMLAttributes<HTMLDivElement>, "class" | "onScroll" | "children">;
+  children: JSX.Element;
+}
 
-  const dragRef = useRef({
+export function StickyHorizontalScroll(props: StickyHorizontalScrollProps): JSX.Element {
+  const mode = useScrollbarDisplayMode();
+  let hostEl: HTMLDivElement | undefined;
+  let viewportEl: HTMLDivElement | undefined;
+  let zoneEl: HTMLDivElement | undefined;
+  let trackEl: HTMLDivElement | undefined;
+  let thumbEl: HTMLDivElement | undefined;
+  let instance: StickyScrollInstance | null = null;
+
+  const drag = {
     dragging: false,
     startX: 0,
     startScroll: 0,
@@ -951,40 +1001,40 @@ export function StickyHorizontalScroll({
     thumbLeft: 0,
     idleTimer: 0,
     wasStuck: false,
-  });
+  };
 
-  const revealTemporary = useCallback(() => {
-    if (mode !== "when-scrolling") return;
-    zoneRef.current?.classList.add("is-active");
-    window.clearTimeout(dragRef.current.idleTimer);
-    dragRef.current.idleTimer = window.setTimeout(() => {
-      if (!dragRef.current.dragging) zoneRef.current?.classList.remove("is-active");
+  const revealTemporary = () => {
+    if (mode() !== "when-scrolling") return;
+    zoneEl?.classList.add("is-active");
+    window.clearTimeout(drag.idleTimer);
+    drag.idleTimer = window.setTimeout(() => {
+      if (!drag.dragging) zoneEl?.classList.remove("is-active");
     }, IDLE_FADE_MS);
-  }, [mode]);
+  };
 
-  const scheduleMeasure = useCallback(() => {
-    if (instanceRef.current) {
-      scheduleStickySync(instanceRef.current, true);
+  const scheduleMeasure = () => {
+    if (instance) {
+      scheduleStickySync(instance, true);
     }
-  }, []);
+  };
 
-  useLayoutEffect(() => {
-    const host = hostRef.current;
-    const vp = viewportRef.current;
-    const zone = zoneRef.current;
-    const track = trackRef.current;
-    const thumb = thumbRef.current;
+  onSettled(() => {
+    const host = hostEl;
+    const vp = viewportEl;
+    const zone = zoneEl;
+    const track = trackEl;
+    const thumb = thumbEl;
     if (!host || !vp || !zone || !track || !thumb) return;
 
     const scrollParent = findScrollParent(host);
-    const instance: StickyScrollInstance = {
+    const nextInstance: StickyScrollInstance = {
       host,
       viewport: vp,
       zone,
       track,
       thumb,
       scrollParent,
-      drag: dragRef.current,
+      drag,
       revealTemporary,
       hasOverflow: false,
       needsOverflowMeasure: true,
@@ -992,84 +1042,84 @@ export function StickyHorizontalScroll({
       lastThumbW: -1,
       lastThumbLeft: -1,
     };
-    instanceRef.current = instance;
+    instance = nextInstance;
 
-    let unsubscribeParent = subscribeStickyParent(scrollParent, instance);
-    scheduleStickySync(instance, true);
+    let unsubscribeParent = subscribeStickyParent(scrollParent, nextInstance);
+    scheduleStickySync(nextInstance, true);
 
     const onResize = () => {
       const nextParent = findScrollParent(host);
-      if (nextParent !== instance.scrollParent) {
+      if (nextParent !== nextInstance.scrollParent) {
         unsubscribeParent();
-        instance.scrollParent = nextParent;
-        unsubscribeParent = subscribeStickyParent(nextParent, instance);
+        nextInstance.scrollParent = nextParent;
+        unsubscribeParent = subscribeStickyParent(nextParent, nextInstance);
       }
-      scheduleStickySync(instance, true);
+      scheduleStickySync(nextInstance, true);
     };
     window.addEventListener("resize", onResize, { passive: true });
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(() => scheduleStickySync(instance, true));
+      ro = new ResizeObserver(() => scheduleStickySync(nextInstance, true));
       ro.observe(vp);
       if (vp.firstElementChild) ro.observe(vp.firstElementChild);
     }
 
     return () => {
       unsubscribeParent();
-      dirtyStickyInstances.delete(instance);
-      instanceRef.current = null;
+      dirtyStickyInstances.delete(nextInstance);
+      instance = null;
       window.removeEventListener("resize", onResize);
       ro?.disconnect();
     };
-  }, [revealTemporary]);
+  });
 
-  useEffect(() => {
-    const drag = dragRef.current;
-    return () => window.clearTimeout(drag.idleTimer);
-  }, []);
+  onCleanup(() => {
+    window.clearTimeout(drag.idleTimer);
+    assignRef(props.viewportProps?.ref, null);
+  });
 
-  const handleThumbPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const vp = viewportRef.current;
+  const handleThumbPointerDown: JSX.EventHandler<HTMLDivElement, PointerEvent> = (event) => {
+    const vp = viewportEl;
     if (!vp) return;
     event.preventDefault();
     event.stopPropagation();
-    dragRef.current.dragging = true;
-    dragRef.current.startX = event.clientX;
-    dragRef.current.startScroll = vp.scrollLeft;
-    zoneRef.current?.classList.add("is-dragging");
+    drag.dragging = true;
+    drag.startX = event.clientX;
+    drag.startScroll = vp.scrollLeft;
+    zoneEl?.classList.add("is-dragging");
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };
 
-  const handleThumbPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const vp = viewportRef.current;
-    const track = trackRef.current;
-    if (!dragRef.current.dragging || !vp || !track) return;
-    const travel = Math.max(1, track.clientWidth - dragRef.current.thumbW);
+  const handleThumbPointerMove: JSX.EventHandler<HTMLDivElement, PointerEvent> = (event) => {
+    const vp = viewportEl;
+    const track = trackEl;
+    if (!drag.dragging || !vp || !track) return;
+    const travel = Math.max(1, track.clientWidth - drag.thumbW);
     const maxScrollX = Math.max(1, vp.scrollWidth - vp.clientWidth);
-    const delta = event.clientX - dragRef.current.startX;
+    const delta = event.clientX - drag.startX;
     vp.scrollLeft = Math.max(
       0,
-      Math.min(maxScrollX, dragRef.current.startScroll + (delta / travel) * maxScrollX),
+      Math.min(maxScrollX, drag.startScroll + (delta / travel) * maxScrollX),
     );
     scheduleMeasure();
   };
 
   const endDrag = () => {
-    if (!dragRef.current.dragging) return;
-    dragRef.current.dragging = false;
-    zoneRef.current?.classList.remove("is-dragging");
+    if (!drag.dragging) return;
+    drag.dragging = false;
+    zoneEl?.classList.remove("is-dragging");
     revealTemporary();
   };
 
-  const handleTrackPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const vp = viewportRef.current;
-    const track = trackRef.current;
-    if (!vp || !track || event.target === thumbRef.current) return;
+  const handleTrackPointerDown: JSX.EventHandler<HTMLDivElement, PointerEvent> = (event) => {
+    const vp = viewportEl;
+    const track = trackEl;
+    if (!vp || !track || event.target === thumbEl) return;
     event.preventDefault();
     const rect = track.getBoundingClientRect();
     const clickX = event.clientX - rect.left;
-    const direction = clickX < dragRef.current.thumbLeft ? -1 : 1;
+    const direction = clickX < drag.thumbLeft ? -1 : 1;
     const page = vp.clientWidth * 0.9;
     const maxScrollX = Math.max(0, vp.scrollWidth - vp.clientWidth);
     const target = Math.max(0, Math.min(maxScrollX, vp.scrollLeft + direction * page));
@@ -1077,31 +1127,49 @@ export function StickyHorizontalScroll({
   };
 
   return (
-    <div ref={hostRef} className={cn("relative min-w-0", className)}>
+    <div
+      ref={(el) => {
+        hostEl = el;
+      }}
+      class={cn("relative min-w-0", props.class)}
+    >
       <div
-        {...viewportProps}
-        ref={viewportRef}
+        {...props.viewportProps}
+        ref={(node) => {
+          viewportEl = node;
+          assignRef(props.viewportProps?.ref, node);
+        }}
         onScroll={() => {
           revealTemporary();
           scheduleMeasure();
         }}
-        className={cn("cs-scroll-viewport overflow-x-auto", viewportClassName)}
+        class={cn("cs-scroll-viewport overflow-x-auto", props.viewportClassName)}
       >
-        {children}
+        {props.children}
       </div>
       <div
-        ref={zoneRef}
+        ref={(el) => {
+          zoneEl = el;
+        }}
         aria-hidden="true"
-        data-mode={mode}
+        data-mode={mode()}
         data-overflow="false"
-        className="cs-sb-hzone is-sticky"
+        class="cs-sb-hzone is-sticky"
         onPointerEnter={revealTemporary}
         onPointerLeave={revealTemporary}
       >
-        <div ref={trackRef} className="cs-sb-htrack" onPointerDown={handleTrackPointerDown} />
         <div
-          ref={thumbRef}
-          className="cs-sb-hthumb"
+          ref={(el) => {
+            trackEl = el;
+          }}
+          class="cs-sb-htrack"
+          onPointerDown={handleTrackPointerDown}
+        />
+        <div
+          ref={(el) => {
+            thumbEl = el;
+          }}
+          class="cs-sb-hthumb"
           onPointerDown={handleThumbPointerDown}
           onPointerMove={handleThumbPointerMove}
           onPointerUp={endDrag}

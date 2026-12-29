@@ -1,5 +1,5 @@
-import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { createPortal } from "react-dom";
+import { Show, createEffect, createSignal } from "solid-js";
+import { Portal, type JSX } from "@solidjs/web";
 import type { SessionTimelineEntry } from "./timeline";
 
 const TIMELINE_TOOLTIP_VIEWPORT_PADDING = 8;
@@ -14,55 +14,64 @@ export interface TimelineTooltip {
 }
 
 export function useSessionMessageTimelineTooltip() {
-  const tooltipRef = useRef<HTMLSpanElement | null>(null);
-  const triggerRef = useRef<HTMLElement | null>(null);
-  const [tooltip, setTooltip] = useState<TimelineTooltip | null>(null);
+  const [tooltipEl, setTooltipEl] = createSignal<HTMLSpanElement | null>(null, {
+    ownedWrite: true,
+  });
+  let triggerEl: HTMLElement | null = null;
+  const [tooltip, setTooltip] = createSignal<TimelineTooltip | null>(null);
 
-  useLayoutEffect(() => {
-    const element = tooltipRef.current;
-    if (!element || !tooltip) return;
-    const halfWidth = element.offsetWidth / 2;
-    const left = Math.min(
-      window.innerWidth - TIMELINE_TOOLTIP_VIEWPORT_PADDING - halfWidth,
-      Math.max(TIMELINE_TOOLTIP_VIEWPORT_PADDING + halfWidth, tooltip.anchorX),
-    );
-    element.style.left = `${left}px`;
-  }, [tooltip]);
+  const tooltipRef = (el: HTMLSpanElement) => {
+    setTooltipEl(el);
+  };
 
-  const show = useCallback(
-    (entry: SessionTimelineEntry, trigger: HTMLElement, source: TimelineTooltip["source"]) => {
-      const rect = trigger.getBoundingClientRect();
-      triggerRef.current = trigger;
-      setTooltip({
-        entryId: entry.id,
-        id: `timeline-tooltip-${entry.id}`,
-        text: entry.tooltip,
-        anchorX: rect.left + rect.width / 2,
-        top: rect.bottom + 8,
-        source,
-      });
+  createEffect(
+    () => ({ element: tooltipEl(), tooltip: tooltip() }),
+    ({ element, tooltip: currentTooltip }) => {
+      if (!element || !currentTooltip) return;
+      const halfWidth = element.offsetWidth / 2;
+      const left = Math.min(
+        window.innerWidth - TIMELINE_TOOLTIP_VIEWPORT_PADDING - halfWidth,
+        Math.max(TIMELINE_TOOLTIP_VIEWPORT_PADDING + halfWidth, currentTooltip.anchorX),
+      );
+      element.style.left = `${left}px`;
     },
-    [],
   );
 
-  const hide = useCallback((entryId: string) => {
+  const show = (
+    entry: SessionTimelineEntry,
+    trigger: HTMLElement,
+    source: TimelineTooltip["source"],
+  ) => {
+    const rect = trigger.getBoundingClientRect();
+    triggerEl = trigger;
+    setTooltip({
+      entryId: entry.id,
+      id: `timeline-tooltip-${entry.id}`,
+      text: entry.tooltip,
+      anchorX: rect.left + rect.width / 2,
+      top: rect.bottom + 8,
+      source,
+    });
+  };
+
+  const hide = (entryId: string) => {
     setTooltip((current) => {
       if (current?.entryId !== entryId) return current;
-      triggerRef.current = null;
+      triggerEl = null;
       return null;
     });
-  }, []);
+  };
 
-  const handleScroll = useCallback(() => {
+  const handleScroll = () => {
     setTooltip((current) => {
-      const trigger = triggerRef.current;
+      const trigger = triggerEl;
       if (
         !current ||
         current.source !== "focus" ||
         !trigger ||
         trigger !== document.activeElement
       ) {
-        triggerRef.current = null;
+        triggerEl = null;
         return null;
       }
 
@@ -73,29 +82,38 @@ export function useSessionMessageTimelineTooltip() {
         top: rect.bottom + 8,
       };
     });
-  }, []);
+  };
 
-  return { tooltip, tooltipRef, show, hide, handleScroll };
+  return {
+    get tooltip() {
+      return tooltip();
+    },
+    tooltipRef,
+    show,
+    hide,
+    handleScroll,
+  };
 }
 
-export function SessionMessageTimelineTooltip({
-  tooltip,
-  tooltipRef,
-}: {
+export function SessionMessageTimelineTooltip(props: {
   tooltip: TimelineTooltip | null;
-  tooltipRef: RefObject<HTMLSpanElement | null>;
-}) {
-  if (!tooltip) return null;
-  return createPortal(
-    <span
-      ref={tooltipRef}
-      id={tooltip.id}
-      role="tooltip"
-      className="t-tt session-timeline-floating-tooltip console-mono text-[11px]"
-      style={{ left: tooltip.anchorX, top: tooltip.top }}
-    >
-      {tooltip.text}
-    </span>,
-    document.body,
+  tooltipRef: (el: HTMLSpanElement) => void;
+}): JSX.Element {
+  return (
+    <Show when={props.tooltip}>
+      {(tooltip) => (
+        <Portal mount={document.body}>
+          <span
+            ref={props.tooltipRef}
+            id={tooltip().id}
+            role="tooltip"
+            class="t-tt session-timeline-floating-tooltip console-mono text-[11px]"
+            style={{ left: `${tooltip().anchorX}px`, top: `${tooltip().top}px` }}
+          >
+            {tooltip().text}
+          </span>
+        </Portal>
+      )}
+    </Show>
   );
 }

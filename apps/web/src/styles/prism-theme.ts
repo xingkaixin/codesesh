@@ -1,7 +1,9 @@
-import type { CSSProperties } from "react";
+import type { JSX } from "@solidjs/web";
+
+type CSSProperties = JSX.CSSProperties;
 
 /**
- * The CodeSesh syntax theme for `react-syntax-highlighter`.
+ * The CodeSesh syntax theme for Prism / refractor token rendering.
  *
  * Every colour is a `var(--code-*)` reference, so a single object serves both
  * light and dark: the tokens flip with `.dark` on `<html>` and the highlighter
@@ -11,13 +13,13 @@ import type { CSSProperties } from "react";
 const CODE_BASE: CSSProperties = {
   background: "var(--code-bg)",
   color: "var(--code-fg)",
-  fontFamily: "var(--font-mono)",
+  "font-family": "var(--font-mono)",
   direction: "ltr",
-  textAlign: "left",
-  whiteSpace: "pre",
-  wordSpacing: "normal",
-  wordBreak: "normal",
-  tabSize: 2,
+  "text-align": "left",
+  "white-space": "pre",
+  "word-spacing": "normal",
+  "word-break": "normal",
+  "tab-size": 2,
   hyphens: "none",
 };
 
@@ -28,7 +30,7 @@ function paint(color: string, ...tokens: string[]): Record<string, CSSProperties
 export const codeseshPrismTheme: Record<string, CSSProperties> = {
   'code[class*="language-"]': CODE_BASE,
   'pre[class*="language-"]': { ...CODE_BASE, margin: 0, overflow: "auto", padding: "1em" },
-  comment: { color: "var(--code-comment)", fontStyle: "italic" },
+  comment: { color: "var(--code-comment)", "font-style": "italic" },
   ...paint("var(--code-comment)", "prolog", "cdata", "doctype"),
   ...paint("var(--code-punctuation)", "punctuation", "operator", "entity"),
   ...paint("var(--code-keyword)", "keyword", "atrule", "rule", "important", "selector"),
@@ -38,6 +40,6 @@ export const codeseshPrismTheme: Record<string, CSSProperties> = {
   ...paint("var(--code-variable)", "variable", "property", "parameter"),
   ...paint("var(--code-deleted)", "deleted"),
   ...paint("var(--code-inserted)", "inserted"),
-  bold: { fontWeight: "bold" },
-  italic: { fontStyle: "italic" },
+  bold: { "font-weight": "bold" },
+  italic: { "font-style": "italic" },
 };

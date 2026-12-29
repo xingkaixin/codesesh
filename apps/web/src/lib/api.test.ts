@@ -1,4 +1,5 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { flush } from "solid-js";
+import { cleanup, renderHook } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SAMPLE_DASHBOARD_DATA, SAMPLE_SESSION_HEAD } from "@codesesh/contract/test-fixtures";
 import { useLiveSync } from "../hooks/useLiveSync";
@@ -347,7 +348,7 @@ describe("subscribeSessionUpdates", () => {
       await fetchProjects({});
     });
 
-    const { unmount } = renderHook(() =>
+    const { cleanup: unmount } = renderHook(() =>
       useLiveSync({
         applyLiveEvent: vi.fn().mockResolvedValue({ visibleNewSessions: 0 }),
         resyncLiveState,
@@ -356,22 +357,20 @@ describe("subscribeSessionUpdates", () => {
     );
 
     const source = latest();
-    await act(async () => {
-      source.open();
-      source.emit("connected", { timestamp: Date.now(), revision: 2 });
-    });
+    source.open();
+    source.emit("connected", { timestamp: Date.now(), revision: 2 });
+    flush();
     expect(resyncLiveState).not.toHaveBeenCalled();
 
     // Fast server restart (CONNECTING without onDisconnect): open + rev=1 HTTP responses arrive before connected(1).
-    await act(async () => {
-      source.interrupt();
-      await fetchProjects({});
-      source.open();
-      await Promise.resolve();
-      await Promise.resolve();
-      source.emit("connected", { timestamp: Date.now(), revision: 1 });
-      await Promise.resolve();
-    });
+    source.interrupt();
+    await fetchProjects({});
+    source.open();
+    await Promise.resolve();
+    await Promise.resolve();
+    source.emit("connected", { timestamp: Date.now(), revision: 1 });
+    await Promise.resolve();
+    flush();
 
     expect(resyncLiveState).toHaveBeenCalledTimes(1);
     unmount();

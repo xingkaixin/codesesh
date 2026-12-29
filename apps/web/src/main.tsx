@@ -1,9 +1,8 @@
-import React from "react";
-import ReactDOM from "react-dom/client";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { render } from "@solidjs/web";
 import { preloadRouteChunk } from "./components/app/AppRouteContent.tsx";
 import { RenderProfiler } from "./components/RenderProfiler.tsx";
 import { queryClient } from "./lib/query-client.ts";
+import { QueryClientProvider } from "./lib/solid-query.tsx";
 import { AppRouter } from "./router.tsx";
 import { ScanStatusProvider } from "./hooks/useScanStatus.tsx";
 import { getLocale } from "./i18n/language.ts";
@@ -12,8 +11,10 @@ import "./styles/fonts.css";
 import "./index.css";
 
 function mountApp() {
-  ReactDOM.createRoot(document.getElementById("root")!).render(
-    <React.StrictMode>
+  const root = document.getElementById("root")!;
+  root.replaceChildren();
+  render(
+    () => (
       <QueryClientProvider client={queryClient}>
         <ScanStatusProvider>
           <RenderProfiler id="App">
@@ -21,7 +22,8 @@ function mountApp() {
           </RenderProfiler>
         </ScanStatusProvider>
       </QueryClientProvider>
-    </React.StrictMode>,
+    ),
+    root,
   );
 }
 

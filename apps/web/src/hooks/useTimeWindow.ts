@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { createEffect, createMemo, createSignal, type Accessor } from "solid-js";
+import { useLocation, useNavigate } from "@solidjs/router";
+import { useUrlSearchParams } from "../lib/search-params";
 import {
   resolveTimeWindow,
   writeCustomTimeWindow,
@@ -32,106 +33,137 @@ function isRollingPreset(preset: TimeWindowPreset | null): boolean {
   return preset !== null && preset !== "all" && preset !== "custom";
 }
 
-export function useTimeWindow(defaultWindow: TimeWindow | undefined) {
+export interface TimeWindowController {
+  readonly timeWindow: TimeWindow | null;
+  readonly preset: TimeWindowPreset | null;
+  readonly customFrom: string | undefined;
+  readonly customTo: string | undefined;
+  resolve: (fallback: TimeWindow) => TimeWindow;
+  resolveCurrent: () => TimeWindow | null;
+  selectPreset: (preset: TimeWindowPreset) => void;
+  selectCustom: (from: string, to: string) => void;
+}
+
+export function useTimeWindow(
+  defaultWindow: Accessor<TimeWindow | undefined>,
+): TimeWindowController {
   const location = useLocation();
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const search = searchParams.toString();
-  const hasRange = searchParams.has("range");
-  const selectedRangeSearch = hasRange ? selectedTimeWindowSearch(searchParams) : null;
-  const [selectionMemory, setSelectionMemory] = useState(() => ({
-    pathname: location.pathname,
-    rangeSearch: selectedRangeSearch,
-  }));
-  const [nextPresetRefreshAt, setNextPresetRefreshAt] = useState(nextLocalMidnight);
-  const pathChanged = selectionMemory.pathname !== location.pathname;
-  if (
-    selectedRangeSearch !== null &&
-    (pathChanged || selectionMemory.rangeSearch !== selectedRangeSearch)
-  ) {
-    setSelectionMemory({ pathname: location.pathname, rangeSearch: selectedRangeSearch });
-  }
-  const effectiveSearch = useMemo(() => {
-    if (hasRange || !pathChanged || !selectionMemory.rangeSearch) {
-      return search;
+  const [searchParams, setSearchParams] = useUrlSearchParams();
+  const [nextPresetRefreshAt, setNextPresetRefreshAt] = createSignal(nextLocalMidnight());
+
+  const search = createMemo(() => searchParams().toString());
+  const hasRange = createMemo(() => searchParams().has("range"));
+  const selectedRangeSearch = createMemo(() =>
+    hasRange() ? selectedTimeWindowSearch(searchParams()) : null,
+  );
+
+  const selectionMemory = createMemo<{ pathname: string; rangeSearch: string | null }>((prev) => {
+    const pathname = location.pathname;
+    const rangeSearch = selectedRangeSearch();
+    if (!prev) {
+      return { pathname, rangeSearch };
     }
-    const next = new URLSearchParams(search);
-    const remembered = new URLSearchParams(selectionMemory.rangeSearch);
+    if (rangeSearch !== null && (prev.pathname !== pathname || prev.rangeSearch !== rangeSearch)) {
+      return { pathname, rangeSearch };
+    }
+    return prev;
+  });
+
+  const pathChanged = createMemo(() => selectionMemory().pathname !== location.pathname);
+
+  const effectiveSearch = createMemo(() => {
+    const currentSearch = search();
+    const rememberedRange = selectionMemory().rangeSearch;
+    if (hasRange() || !pathChanged() || !rememberedRange) {
+      return currentSearch;
+    }
+    const next = new URLSearchParams(currentSearch);
+    const remembered = new URLSearchParams(rememberedRange);
     for (const [key, value] of remembered) {
       next.set(key, value);
     }
     return next.toString();
-  }, [hasRange, pathChanged, search, selectionMemory.rangeSearch]);
-  const effectiveParams = useMemo(() => new URLSearchParams(effectiveSearch), [effectiveSearch]);
-  const selectedWindowSearch = selectedTimeWindowSearch(effectiveParams);
-  const selectedWindowParams = useMemo(
-    () => new URLSearchParams(selectedWindowSearch),
-    [selectedWindowSearch],
+  });
+
+  const selectedWindowSearch = createMemo(() =>
+    selectedTimeWindowSearch(new URLSearchParams(effectiveSearch())),
+  );
+  const selectedWindowParams = createMemo(() => new URLSearchParams(selectedWindowSearch()));
+
+  createEffect(
+    () => ({
+      effective: effectiveSearch(),
+      current: search(),
+      pathname: location.pathname,
+      hash: location.hash,
+      state: location.state,
+    }),
+    ({ effective, current, pathname, hash, state }) => {
+      if (effective !== current) {
+        navigate(`${pathname}${effective ? `?${effective}` : ""}${hash}`, {
+          replace: true,
+          state,
+        });
+      }
+    },
   );
 
-  useEffect(() => {
-    if (effectiveSearch !== search) {
-      navigate(
-        {
-          pathname: location.pathname,
-          search: effectiveSearch ? `?${effectiveSearch}` : "",
-          hash: location.hash,
-        },
-        { replace: true, state: location.state },
-      );
-    }
-  }, [effectiveSearch, location.hash, location.pathname, location.state, navigate, search]);
+  const resolved = createMemo(() => {
+    const fallback = defaultWindow();
+    return fallback
+      ? resolveTimeWindow(
+          selectedWindowParams(),
+          fallback,
+          currentLocalDayEnd(nextPresetRefreshAt()),
+        )
+      : null;
+  });
 
-  const resolved = useMemo(
-    () =>
-      defaultWindow
-        ? resolveTimeWindow(
-            selectedWindowParams,
-            defaultWindow,
-            currentLocalDayEnd(nextPresetRefreshAt),
-          )
-        : null,
-    [defaultWindow, nextPresetRefreshAt, selectedWindowParams],
-  );
-  const resolve = useCallback(
-    (fallback: TimeWindow) => resolveTimeWindow(selectedWindowParams, fallback).window,
-    [selectedWindowParams],
-  );
-  const resolveCurrent = useCallback(
-    () => (defaultWindow ? resolve(defaultWindow) : null),
-    [defaultWindow, resolve],
+  const resolve = (fallback: TimeWindow) =>
+    resolveTimeWindow(selectedWindowParams(), fallback).window;
+
+  const resolveCurrent = () => {
+    const fallback = defaultWindow();
+    return fallback ? resolve(fallback) : null;
+  };
+
+  const rollingRefreshTarget = createMemo(() =>
+    isRollingPreset(resolved()?.preset ?? null) ? nextPresetRefreshAt() : null,
   );
 
-  useEffect(() => {
-    if (!isRollingPreset(resolved?.preset ?? null)) return;
-
-    const delay = Math.max(0, nextPresetRefreshAt - Date.now());
+  createEffect(rollingRefreshTarget, (refreshAt) => {
+    if (refreshAt === null) return;
+    const delay = Math.max(0, refreshAt - Date.now());
     const timer = window.setTimeout(() => {
       setNextPresetRefreshAt(nextLocalMidnight());
     }, delay);
-
     return () => window.clearTimeout(timer);
-  }, [nextPresetRefreshAt, resolved?.preset]);
-  const selectPreset = useCallback(
-    (preset: TimeWindowPreset) =>
-      setSearchParams(writeTimeWindowPreset(new URLSearchParams(search), preset), {
-        state: location.state,
-      }),
-    [location.state, search, setSearchParams],
-  );
-  const selectCustom = useCallback(
-    (from: string, to: string) =>
-      setSearchParams(writeCustomTimeWindow(new URLSearchParams(search), from, to), {
-        state: location.state,
-      }),
-    [location.state, search, setSearchParams],
-  );
+  });
+
+  const selectPreset = (preset: TimeWindowPreset) =>
+    setSearchParams(writeTimeWindowPreset(new URLSearchParams(search()), preset), {
+      state: location.state,
+    });
+
+  const selectCustom = (from: string, to: string) =>
+    setSearchParams(writeCustomTimeWindow(new URLSearchParams(search()), from, to), {
+      state: location.state,
+    });
 
   return {
-    timeWindow: resolved?.window ?? null,
-    preset: resolved?.preset ?? null,
-    customFrom: resolved?.customFrom,
-    customTo: resolved?.customTo,
+    get timeWindow() {
+      return resolved()?.window ?? null;
+    },
+    get preset() {
+      return resolved()?.preset ?? null;
+    },
+    get customFrom() {
+      return resolved()?.customFrom;
+    },
+    get customTo() {
+      return resolved()?.customTo;
+    },
     resolve,
     resolveCurrent,
     selectPreset,

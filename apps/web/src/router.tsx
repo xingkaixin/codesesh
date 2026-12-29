@@ -1,37 +1,60 @@
-import { useLocale } from "./hooks/useLocale";
+import { Errored, type Accessor } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import {
+  browserHistory,
+  createRouter,
+  useLocation,
+  type RouteDefinition,
+  type RouterHistory,
+} from "@solidjs/router";
+import App from "./App";
 import { t } from "./i18n/translate";
 import {
-  createBrowserRouter,
+  appRouteChildren,
+  assertValidPathnameEncoding,
   isRouteErrorResponse,
-  RouterProvider,
-  type RouteObject,
-  useRouteError,
-} from "react-router-dom";
-import App from "./App";
-import { appRouteChildren, validateRouteEncoding } from "./lib/app-routes";
+} from "./lib/app-routes";
 
-export function RouteErrorFallback() {
-  useLocale();
-  const error = useRouteError();
-  const message = isRouteErrorResponse(error)
-    ? `${error.status} ${error.statusText}`
-    : t("The application route failed to render.");
-  return <div role="alert">{message}</div>;
+export function RouteErrorFallback(props: { error: unknown }): JSX.Element {
+  const message = () =>
+    isRouteErrorResponse(props.error)
+      ? `${props.error.status} ${props.error.statusText}`
+      : t("The application route failed to render.");
+  return <div role="alert">{message()}</div>;
 }
 
-export const appRouterRoutes = [
+function ValidatedAppShell(): JSX.Element {
+  const location = useLocation();
+  assertValidPathnameEncoding(location.pathname);
+  return <App />;
+}
+
+export const appRouterRoutes: RouteDefinition[] = [
   {
-    id: "app-shell",
     path: "/",
-    Component: App,
-    ErrorBoundary: RouteErrorFallback,
-    loader: validateRouteEncoding,
+    info: { id: "app-shell" },
     children: appRouteChildren,
   },
-] satisfies RouteObject[];
+];
 
-const router = createBrowserRouter(appRouterRoutes);
+export function createAppRouter(history?: RouterHistory) {
+  return createRouter({
+    history: history ?? browserHistory(),
+    routes: appRouterRoutes,
+  });
+}
 
-export function AppRouter() {
-  return <RouterProvider router={router} />;
+const defaultRouter = typeof window !== "undefined" ? createAppRouter() : null;
+
+export function AppRouter(props: { router?: ReturnType<typeof createAppRouter> }): JSX.Element {
+  const Router = props.router ?? defaultRouter ?? createAppRouter();
+  return (
+    <Errored
+      fallback={(errorAccessor: Accessor<unknown>) => (
+        <RouteErrorFallback error={errorAccessor()} />
+      )}
+    >
+      <Router>{() => <ValidatedAppShell />}</Router>
+    </Errored>
+  );
 }

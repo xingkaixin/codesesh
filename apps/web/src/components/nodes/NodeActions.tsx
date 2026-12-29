@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { AGENT_CATALOG, type SourceNode } from "@codesesh/contract";
 import { t } from "./pairing-messages";
 import { createPairingToken, removeNode, requestRescan, updateNode } from "../../lib/api";
@@ -15,23 +16,25 @@ export type NodeAction =
   | { kind: "replace"; node: SourceNode }
   | { kind: "rename"; node: SourceNode };
 
-export function NodeActions({
-  action,
-  onClose,
-  onUpdated,
-}: {
+export function NodeActions(props: {
   action: NodeAction;
   onClose: () => void;
   onUpdated: () => void;
-}) {
-  const [replacement, setReplacement] = useState<{ token: string; expires: number } | null>(null);
-  const [finished, setFinished] = useState(false);
-  const [agent, setAgent] = useState("");
-  const [name, setName] = useState(action.kind === "rename" ? action.node.name : "");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const title =
-    action.kind === "pair"
+}): JSX.Element {
+  const [replacement, setReplacement] = createSignal<{ token: string; expires: number } | null>(
+    null,
+  );
+  const [finished, setFinished] = createSignal(false);
+  const [agent, setAgent] = createSignal("");
+  const [name, setName] = createSignal(() =>
+    props.action.kind === "rename" ? props.action.node.name : "",
+  );
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+
+  const title = createMemo(() => {
+    const action = props.action;
+    return action.kind === "pair"
       ? t("Pair a Worker")
       : action.kind === "replace"
         ? t("Replace Worker for {0}?", [action.node.name])
@@ -44,8 +47,11 @@ export function NodeActions({
               : action.all
                 ? t("Rescan all Workers")
                 : t("Rescan {0}", [action.nodes[0]?.name ?? "Worker"]);
-  const description =
-    action.kind === "pair"
+  });
+
+  const description = createMemo(() => {
+    const action = props.action;
+    return action.kind === "pair"
       ? t("Run this command on the Worker machine, then paste the one-time token.")
       : action.kind === "replace"
         ? t(
@@ -64,8 +70,24 @@ export function NodeActions({
               : t(
                   "Re-read source files and update existing sessions. Offline Workers will run this task when they reconnect.",
                 );
+  });
+
+  const submitLabel = createMemo(() => {
+    const action = props.action;
+    return action.kind === "revoke"
+      ? t("Confirm revoke")
+      : action.kind === "remove"
+        ? t("Confirm remove")
+        : action.kind === "replace"
+          ? t("Create replacement token")
+          : action.kind === "rename"
+            ? t("Save")
+            : t("Confirm rescan");
+  });
+
   const submit = async () => {
-    if (busy) return;
+    if (busy()) return;
+    const action = props.action;
     setBusy(true);
     setError(null);
     try {
@@ -74,15 +96,17 @@ export function NodeActions({
         setReplacement({ token: value.token, expires: Date.now() + value.expiresInSeconds * 1000 });
         return;
       }
-      if (action.kind === "rescan")
+      if (action.kind === "rescan") {
+        const selectedAgent = agent();
         await requestRescan(
           action.nodes.map((node) => node.id),
-          agent ? [agent] : [],
+          selectedAgent ? [selectedAgent] : [],
         );
+      }
       if (action.kind === "revoke") await updateNode(action.node.id, "revoke");
       if (action.kind === "remove") await removeNode(action.node.id);
-      if (action.kind === "rename") await updateNode(action.node.id, "name", name.trim());
-      onUpdated();
+      if (action.kind === "rename") await updateNode(action.node.id, "name", name().trim());
+      props.onUpdated();
       setFinished(true);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : t("Unable to update node."));
@@ -90,115 +114,130 @@ export function NodeActions({
       setBusy(false);
     }
   };
+
   return (
     <NodeDialog
-      title={title}
-      description={description}
-      onClose={onClose}
-      busy={busy}
-      closeRequested={finished}
+      title={title()}
+      description={description()}
+      onClose={() => props.onClose()}
+      busy={busy()}
+      closeRequested={finished()}
     >
-      {action.kind === "pair" ? (
-        <NodePairing token={action.token} expires={action.expires} />
-      ) : action.kind === "replace" && replacement ? (
-        <NodePairing
-          token={replacement.token}
-          expires={replacement.expires}
-          replacementNodeId={action.node.id}
-        />
-      ) : (
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submit();
-          }}
-          className="mt-6 space-y-5"
-        >
-          {action.kind === "replace" && (
-            <p className="break-words text-sm">
-              {action.node.id === "local"
-                ? t(
-                    "The local source can only be replaced from this Hub's data directory. Other machines must be added as new Workers.",
-                  )
-                : t(
-                    "Run the pairing command only on the machine that should continue this source. A new token replaces any earlier replacement token for this node.",
-                  )}
-            </p>
-          )}
-          {action.kind === "rescan" && (
-            <>
-              <p className="text-sm">
-                {t("Target Workers: {0}", [action.nodes.map((node) => node.name).join(", ")])}
-              </p>
-              <label className="flex flex-wrap items-center gap-3 text-sm">
-                {t("Rescan Agent")}
-                <NativeSelect
-                  value={agent}
-                  onChange={(event) => setAgent(event.target.value)}
-                  disabled={busy}
-                >
-                  <option value="">{t("All agents")}</option>
-                  {AGENT_CATALOG.map((entry) => (
-                    <option key={entry.name} value={entry.name}>
-                      {entry.displayName}
-                    </option>
-                  ))}
-                </NativeSelect>
-              </label>
-            </>
-          )}
-          {action.kind === "rename" && (
-            <input
-              aria-label={t("Node name")}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              maxLength={128}
-              disabled={busy}
-              className="w-full rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2 text-sm"
-            />
-          )}
-          <p
-            role={error ? "alert" : undefined}
-            className={
-              error
-                ? "min-h-5 text-sm leading-5 text-[var(--console-error)]"
-                : "min-h-5 text-sm leading-5 text-transparent select-none"
-            }
+      <Switch
+        fallback={
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submit();
+            }}
+            class="mt-6 space-y-5"
           >
-            {error ?? "\u00a0"}
-          </p>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              className={nodeButton}
-              onClick={() => setFinished(true)}
-            >
-              {t("Cancel")}
-            </button>
-            <button
-              disabled={busy || (action.kind === "rename" && !name.trim())}
-              className={
-                action.kind === "revoke" || action.kind === "remove"
-                  ? `${nodeButton} text-[var(--console-error)] border-[var(--console-error)]`
-                  : nodePrimary
+            <Show when={props.action.kind === "replace" ? props.action : undefined}>
+              {(replaceAction) => (
+                <p class="break-words text-sm">
+                  {replaceAction().node.id === "local"
+                    ? t(
+                        "The local source can only be replaced from this Hub's data directory. Other machines must be added as new Workers.",
+                      )
+                    : t(
+                        "Run the pairing command only on the machine that should continue this source. A new token replaces any earlier replacement token for this node.",
+                      )}
+                </p>
+              )}
+            </Show>
+            <Show when={props.action.kind === "rescan" ? props.action : undefined}>
+              {(rescanAction) => (
+                <>
+                  <p class="text-sm">
+                    {t("Target Workers: {0}", [
+                      rescanAction()
+                        .nodes.map((node) => node.name)
+                        .join(", "),
+                    ])}
+                  </p>
+                  <label class="flex flex-wrap items-center gap-3 text-sm">
+                    {t("Rescan Agent")}
+                    <NativeSelect
+                      value={agent()}
+                      onChange={(event) => setAgent(event.currentTarget.value)}
+                      disabled={busy()}
+                    >
+                      <option value="">{t("All agents")}</option>
+                      <For each={AGENT_CATALOG}>
+                        {(entry) => <option value={entry.name}>{entry.displayName}</option>}
+                      </For>
+                    </NativeSelect>
+                  </label>
+                </>
+              )}
+            </Show>
+            <Show when={props.action.kind === "rename"}>
+              <input
+                aria-label={t("Node name")}
+                value={name()}
+                onInput={(event) => setName(event.currentTarget.value)}
+                maxlength={128}
+                disabled={busy()}
+                class="w-full rounded-md border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2 text-sm"
+              />
+            </Show>
+            <p
+              role={error() ? "alert" : undefined}
+              class={
+                error()
+                  ? "min-h-5 text-sm leading-5 text-[var(--console-error)]"
+                  : "min-h-5 text-sm leading-5 text-transparent select-none"
               }
             >
-              <BusyButtonLabel busy={busy} busyLabel={t("Working…")}>
-                {action.kind === "revoke"
-                  ? t("Confirm revoke")
-                  : action.kind === "remove"
-                    ? t("Confirm remove")
-                    : action.kind === "replace"
-                      ? t("Create replacement token")
-                      : action.kind === "rename"
-                        ? t("Save")
-                        : t("Confirm rescan")}
-              </BusyButtonLabel>
-            </button>
-          </div>
-        </form>
-      )}
+              {error() ?? "\u00a0"}
+            </p>
+            <div class="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={busy()}
+                class={nodeButton}
+                onClick={() => setFinished(true)}
+              >
+                {t("Cancel")}
+              </button>
+              <button
+                type="submit"
+                disabled={busy() || (props.action.kind === "rename" && !name().trim())}
+                class={
+                  props.action.kind === "revoke" || props.action.kind === "remove"
+                    ? `${nodeButton} text-[var(--console-error)] border-[var(--console-error)]`
+                    : nodePrimary
+                }
+              >
+                <BusyButtonLabel busy={busy()} busyLabel={t("Working…")}>
+                  {submitLabel()}
+                </BusyButtonLabel>
+              </button>
+            </div>
+          </form>
+        }
+      >
+        <Match when={props.action.kind === "pair" ? props.action : undefined}>
+          {(pairAction) => (
+            <NodePairing token={pairAction().token} expires={pairAction().expires} />
+          )}
+        </Match>
+        <Match
+          when={
+            props.action.kind === "replace" && replacement()
+              ? { nodeId: props.action.node.id, pairing: replacement()! }
+              : undefined
+          }
+        >
+          {(replacePairing) => (
+            <NodePairing
+              token={replacePairing().pairing.token}
+              expires={replacePairing().pairing.expires}
+              replacementNodeId={replacePairing().nodeId}
+            />
+          )}
+        </Match>
+      </Switch>
     </NodeDialog>
   );
 }

@@ -1,24 +1,41 @@
-import { ScanStatusAnnouncement } from "./components/app/ScanStatusAnnouncement";
-import { useLocale } from "./hooks/useLocale";
-import { t } from "./i18n/translate";
 import {
+  Loading,
+  Match,
+  Show,
+  Switch,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
   lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { Link, useLocation, useMatches, useNavigate } from "react-router-dom";
+  onSettled,
+} from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { useLocation, useNavigate, useRouteMatches } from "@solidjs/router";
 import type { AgentInfo, BookmarkView, SessionDetail, SessionHead } from "@codesesh/contract";
+import { t } from "./i18n/translate";
 import { logClientEvent } from "./lib/api";
-import { getSessionRoutePath } from "./lib/session-indexes";
+import {
+  agentRoutePath,
+  buildSessionIndexes,
+  getSessionAgentKey,
+  getSessionReferenceKey,
+  getSessionRoutePath,
+  sessionRoutePath,
+} from "./lib/session-indexes";
 import { viewStateFromRouteMatches } from "./lib/view-state";
+import { useQueryClient } from "./lib/solid-query";
+import { Link } from "./lib/router-link";
+import { findAgent } from "./lib/agents";
+import { toBookmarkView } from "./lib/bookmarks";
+import { getProjectIdentityKey, getProjectPath, isProjectIdentityKind } from "./lib/projects";
+import { queryKeys } from "./lib/query-keys";
+import { APP_ROUTE_IDS } from "./lib/app-routes";
+import { buildLocalRecentResults, readSearchUrlState } from "./lib/search";
+import { formatTimeWindowLabel } from "./lib/scan-format";
+import { playSound } from "./lib/sound";
+import { cn } from "./lib/utils";
+import { buildRouteHeaderModel } from "./lib/build-route-header-model";
 import { useHasScanStatusIssue, useScanStatusPublisher } from "./hooks/useScanStatus";
 import { useSessionDetail } from "./hooks/useSessionDetail";
 import { useSessionSearch } from "./hooks/useSessionSearch";
@@ -40,8 +57,15 @@ import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { useTimeWindow } from "./hooks/useTimeWindow";
 import { useUiPreferences } from "./hooks/useUiPreferences";
 import { ResolvedThemeContext, useTheme } from "./hooks/useTheme";
-import { buildRouteHeaderModel } from "./lib/build-route-header-model";
-import { AppSidebar } from "./components/app/AppSidebar";
+import { useCopySessionAsMarkdown } from "./hooks/useCopySessionAsMarkdown";
+import { useMobileScrollRestoration } from "./hooks/useMobileScrollRestoration";
+import { useSessionAliasDialog } from "./hooks/useSessionAliasDialog";
+import { ScanStatusAnnouncement } from "./components/app/ScanStatusAnnouncement";
+import {
+  AppSidebar,
+  type AppSidebarActions,
+  type AppSidebarViewModel,
+} from "./components/app/AppSidebar";
 import type { SearchControlsHandle } from "./components/app/SearchControls";
 import {
   AppRouteContent,
@@ -52,6 +76,7 @@ import { AppPageHeader, AppPageHero } from "./components/app/AppPageHeader";
 import { AppToasts, type AppToastItem } from "./components/app/AppToasts";
 import {
   MobileSessionDockContext,
+  type MobileSessionDockContextValue,
   type SessionDockOverride,
 } from "./components/app/MobileSessionDockContext";
 import { SessionHeaderActions } from "./components/app/SessionHeaderActions";
@@ -62,36 +87,12 @@ import { sourceName } from "./components/nodes/SourceBadge";
 import { AppMainContent } from "./components/app/AppMainContent";
 import { PricingNotice } from "./components/app/PricingNotice";
 import type { PricingDrawerTab } from "./components/pricing/PricingDrawer";
-import { findAgent } from "./lib/agents";
-import { toBookmarkView } from "./lib/bookmarks";
-import { getProjectIdentityKey, getProjectPath, isProjectIdentityKind } from "./lib/projects";
-import { queryKeys } from "./lib/query-keys";
-import {
-  agentRoutePath,
-  buildSessionIndexes,
-  getSessionAgentKey,
-  getSessionReferenceKey,
-  sessionRoutePath,
-} from "./lib/session-indexes";
-import { useCopySessionAsMarkdown } from "./hooks/useCopySessionAsMarkdown";
-import { useMobileScrollRestoration } from "./hooks/useMobileScrollRestoration";
-import { useSessionAliasDialog } from "./hooks/useSessionAliasDialog";
-import { APP_ROUTE_IDS } from "./lib/app-routes";
-import { buildLocalRecentResults, readSearchUrlState } from "./lib/search";
-import { formatTimeWindowLabel } from "./lib/scan-format";
-import { playSound } from "./lib/sound";
-import { cn } from "./lib/utils";
+import type {
+  MobileBottomNavActions,
+  MobileBottomNavModel,
+} from "./components/app/MobileBottomNav";
 
 const MOBILE_MEDIA_QUERY = "(max-width: 1024px)";
-
-function subscribeMobileViewport(onStoreChange: () => void): () => void {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return () => {};
-  }
-  const mq = window.matchMedia(MOBILE_MEDIA_QUERY);
-  mq.addEventListener("change", onStoreChange);
-  return () => mq.removeEventListener("change", onStoreChange);
-}
 
 function getMobileViewportSnapshot(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -100,1251 +101,1484 @@ function getMobileViewportSnapshot(): boolean {
   return window.matchMedia(MOBILE_MEDIA_QUERY).matches;
 }
 
-import type {
-  MobileBottomNavActions,
-  MobileBottomNavModel,
-} from "./components/app/MobileBottomNav";
-
-interface SessionDockStore {
-  get: () => SessionDockOverride | null;
-  set: (next: SessionDockOverride | null) => void;
-  subscribe: (listener: () => void) => () => void;
+function sameSessionScope(
+  left: SessionProjectionScope | null | undefined,
+  right: SessionProjectionScope | null | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  if ("agent" in left && "agent" in right) return left.agent === right.agent;
+  if ("projectKind" in left && "projectKind" in right) {
+    return left.projectKind === right.projectKind && left.projectKey === right.projectKey;
+  }
+  return false;
 }
 
-function createSessionDockStore(): SessionDockStore {
-  let current: SessionDockOverride | null = null;
-  const listeners = new Set<() => void>();
-  return {
-    get: () => current,
-    set: (next) => {
-      if (current === next) return;
-      current = next;
-      listeners.forEach((listener) => listener());
-    },
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-  };
-}
+const MobileBottomNav = lazy(() => import("./components/app/MobileBottomNav"), {
+  export: "MobileBottomNav",
+});
+const MobileUtilityMenu = lazy(() => import("./components/app/MobileUtilityMenu"), {
+  export: "MobileUtilityMenu",
+});
+const NodePanel = lazy(() => import("./components/nodes/NodePanel"), {
+  export: "NodePanel",
+});
+const PricingDrawer = lazy(() => import("./components/pricing/PricingDrawer"), {
+  export: "PricingDrawer",
+});
+const ScanStatusNotice = lazy(() => import("./components/app/ScanStatusNotice"), {
+  export: "ScanStatusNotice",
+});
+const SessionSourceDetails = lazy(() => import("./components/nodes/SessionSourceDetails"), {
+  export: "SessionSourceDetails",
+});
+const SessionAliasDialog = lazy(() => import("./components/SessionAliasDialog"), {
+  export: "SessionAliasDialog",
+});
+const ShortcutHelpDialog = lazy(() => import("./components/app/ShortcutHelpDialog"), {
+  export: "ShortcutHelpDialog",
+});
+const CommandPalette = lazy(() => import("./components/app/CommandPalette"), {
+  export: "CommandPalette",
+});
 
-function MobileBottomNavHost({
-  store,
-  sessionRouteActive,
-  model,
-  actions,
-  quickNavOpen,
-  onCloseQuickNav,
-}: {
-  store: SessionDockStore;
-  sessionRouteActive: boolean;
-  model: MobileBottomNavModel;
-  actions: MobileBottomNavActions;
-  quickNavOpen: boolean;
-  onCloseQuickNav: () => void;
-}) {
-  const sessionDock = useSyncExternalStore(store.subscribe, store.get, () => null);
-  return (
-    <Suspense fallback={null}>
-      <MobileBottomNav
-        model={model}
-        actions={actions}
-        sessionDock={sessionRouteActive ? sessionDock : null}
-        quickNavOpen={quickNavOpen}
-        onCloseQuickNav={onCloseQuickNav}
-      />
-    </Suspense>
-  );
-}
-
-const MobileBottomNav = lazy(() =>
-  import("./components/app/MobileBottomNav").then((module) => ({
-    default: module.MobileBottomNav,
-  })),
-);
-const MobileUtilityMenu = lazy(() =>
-  import("./components/app/MobileUtilityMenu").then((module) => ({
-    default: module.MobileUtilityMenu,
-  })),
-);
-
-const NodePanel = lazy(() =>
-  import("./components/nodes/NodePanel").then((module) => ({
-    default: module.NodePanel,
-  })),
-);
-const PricingDrawer = lazy(() =>
-  import("./components/pricing/PricingDrawer").then((module) => ({
-    default: module.PricingDrawer,
-  })),
-);
-const ScanStatusNotice = lazy(() =>
-  import("./components/app/ScanStatusNotice").then((module) => ({
-    default: module.ScanStatusNotice,
-  })),
-);
-const SessionSourceDetails = lazy(() =>
-  import("./components/nodes/SessionSourceDetails").then((module) => ({
-    default: module.SessionSourceDetails,
-  })),
-);
-const SessionAliasDialog = lazy(() =>
-  import("./components/SessionAliasDialog").then((module) => ({
-    default: module.SessionAliasDialog,
-  })),
-);
-const ShortcutHelpDialog = lazy(() =>
-  import("./components/app/ShortcutHelpDialog").then((module) => ({
-    default: module.ShortcutHelpDialog,
-  })),
-);
-const CommandPalette = lazy(() =>
-  import("./components/app/CommandPalette").then((module) => ({
-    default: module.CommandPalette,
-  })),
-);
-
-export default function App() {
-  useLocale();
-
+export default function App(): JSX.Element {
   const navigate = useNavigate();
   const appConfig = useAppConfig();
-  const timeWindowController = useTimeWindow(appConfig.config?.window);
-  const { timeWindow } = timeWindowController;
+  const timeWindowController = useTimeWindow(() => appConfig.config?.window);
   const queryClient = useQueryClient();
-  const routeMatches = useMatches();
+  const rawRouteMatches = useRouteMatches();
   const location = useLocation();
-  const activeMatch = routeMatches.at(-1);
-  const activeRouteId = activeMatch?.id;
-  const searchActiveFromUrl = useMemo(
-    () => readSearchUrlState(new URLSearchParams(location.search)).active,
-    [location.search],
-  );
-  const [lastProjectScope, setLastProjectScope] = useState<SessionProjectionScope | null>(null);
-  const routeProjectScope = useMemo<SessionProjectionScope | null>(() => {
-    if (activeRouteId !== APP_ROUTE_IDS.project) return null;
-    const kind = activeMatch?.params.projectKind;
-    const key = activeMatch?.params.projectKey;
-    if (!kind || !key || !isProjectIdentityKind(kind)) return null;
-    return { projectKind: kind, projectKey: key };
-  }, [activeMatch?.params.projectKey, activeMatch?.params.projectKind, activeRouteId]);
-  const isSessionRoute =
-    activeRouteId === APP_ROUTE_IDS.session || activeRouteId === APP_ROUTE_IDS.sourceSession;
-  const routeAgentKey = activeMatch?.params.agentKey?.toLowerCase();
-  const routeSessionId = activeMatch?.params.sessionId;
-  const routeSourceNodeId = activeMatch?.params.sourceNodeId;
-  const cachedDetailKey =
-    isSessionRoute && routeAgentKey && routeSessionId
-      ? queryKeys.sessionDetail(routeAgentKey, routeSessionId, routeSourceNodeId)
-      : null;
-  const cachedDetail = cachedDetailKey
-    ? queryClient.getQueryData<SessionDetail>(cachedDetailKey)
-    : undefined;
-  const cachedDetailStatus = cachedDetailKey
-    ? queryClient.getQueryState(cachedDetailKey)?.status
-    : undefined;
-  const cachedDetailProjectKind = cachedDetail?.project_identity?.kind;
-  const cachedDetailProjectKey = cachedDetail?.project_identity?.key;
-  const cachedDetailScope: SessionProjectionScope | null =
-    cachedDetailProjectKind && cachedDetailProjectKey
-      ? { projectKind: cachedDetailProjectKind, projectKey: cachedDetailProjectKey }
-      : null;
 
-  const activeKnownProjectScope = routeProjectScope ?? cachedDetailScope;
-  if (
-    activeKnownProjectScope &&
-    (lastProjectScope === null ||
-      !("projectKind" in lastProjectScope) ||
-      !("projectKind" in activeKnownProjectScope) ||
-      lastProjectScope.projectKind !== activeKnownProjectScope.projectKind ||
-      lastProjectScope.projectKey !== activeKnownProjectScope.projectKey)
-  ) {
-    setLastProjectScope(activeKnownProjectScope);
-  }
+  const routeMatches = createMemo(() =>
+    rawRouteMatches().map((match) => ({
+      id: typeof match.route.info?.id === "string" ? match.route.info.id : "",
+      params: match.params,
+    })),
+  );
+  const activeMatch = createMemo(() => routeMatches().at(-1));
+  const activeRouteId = createMemo(() => activeMatch()?.id);
+
+  const searchActiveFromUrl = createMemo(
+    () => readSearchUrlState(new URLSearchParams(location.search)).active,
+  );
+
+  const routeProjectScope = createMemo<SessionProjectionScope | null>(
+    () => {
+      if (activeRouteId() !== APP_ROUTE_IDS.project) return null;
+      const match = activeMatch();
+      const kind = match?.params.projectKind;
+      const key = match?.params.projectKey;
+      if (!kind || !key || !isProjectIdentityKind(kind)) return null;
+      return { projectKind: kind, projectKey: key };
+    },
+    { equals: sameSessionScope },
+  );
+
+  const isSessionRoute = createMemo(() => {
+    const routeId = activeRouteId();
+    return routeId === APP_ROUTE_IDS.session || routeId === APP_ROUTE_IDS.sourceSession;
+  });
+  const routeAgentKey = createMemo(() => activeMatch()?.params.agentKey?.toLowerCase());
+  const routeSessionId = createMemo(() => activeMatch()?.params.sessionId);
+  const routeSourceNodeId = createMemo(() => activeMatch()?.params.sourceNodeId);
+
+  // React to TanStack Query cache updates read via getQueryData/getQueryState in scope memos.
+  const [cacheVersion, setCacheVersion] = createSignal(0, { ownedWrite: true });
+  onSettled(() =>
+    queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" && event.type !== "removed") return;
+      const rootKey = event.query.queryKey[0];
+      if (
+        rootKey === queryKeys.sessionDetails[0] ||
+        rootKey === queryKeys.agentCatalogs[0] ||
+        rootKey === queryKeys.sessionProjections[0]
+      ) {
+        setCacheVersion((version) => version + 1);
+      }
+    }),
+  );
+
+  const cachedDetailInfo = createMemo(
+    () => {
+      cacheVersion();
+      const agentKey = routeAgentKey();
+      const sessionId = routeSessionId();
+      if (!isSessionRoute() || !agentKey || !sessionId) {
+        return {
+          hasData: false,
+          status: undefined as string | undefined,
+          scope: null as SessionProjectionScope | null,
+        };
+      }
+      const key = queryKeys.sessionDetail(agentKey, sessionId, routeSourceNodeId());
+      const detail = queryClient.getQueryData<SessionDetail>(key);
+      const status = queryClient.getQueryState(key)?.status;
+      const kind = detail?.project_identity?.kind;
+      const projectKey = detail?.project_identity?.key;
+      const scope: SessionProjectionScope | null =
+        kind && projectKey ? { projectKind: kind, projectKey } : null;
+      return { hasData: detail != null, status, scope };
+    },
+    {
+      equals: (left, right) =>
+        left.hasData === right.hasData &&
+        left.status === right.status &&
+        sameSessionScope(left.scope, right.scope),
+    },
+  );
+
+  const lastProjectScope = createMemo<SessionProjectionScope | null>(
+    (prev) => {
+      const activeKnownProjectScope = routeProjectScope() ?? cachedDetailInfo().scope;
+      if (!activeKnownProjectScope) return prev ?? null;
+      if (prev && sameSessionScope(prev, activeKnownProjectScope)) return prev;
+      return activeKnownProjectScope;
+    },
+    { equals: sameSessionScope },
+  );
 
   // Preserve the previous project scope while a session detail clicked from that project is loading.
-  let warmSessionScope: SessionProjectionScope | null = null;
-  if (
-    isSessionRoute &&
-    !cachedDetailScope &&
-    cachedDetailStatus !== "error" &&
-    timeWindow &&
-    routeAgentKey &&
-    routeSessionId &&
-    lastProjectScope
-  ) {
-    const cachedProjection = queryClient.getQueryData<SessionProjection>(
-      queryKeys.sessionProjection(timeWindow, lastProjectScope),
-    );
-    const targetRefKey = getSessionReferenceKey({
-      agentName: routeAgentKey,
-      sessionId: routeSessionId,
-      sourceNodeId: routeSourceNodeId,
-    });
-    if (
-      cachedProjection?.sessions.some(
-        (item) => getSessionReferenceKey(item.reference) === targetRefKey,
-      )
-    ) {
-      warmSessionScope = lastProjectScope;
-    }
-  }
-
-  const cachedAgents = timeWindow
-    ? queryClient.getQueryData<AgentInfo[]>(queryKeys.agentCatalog(timeWindow))
-    : undefined;
-  const isKnownMissingAgent =
-    activeRouteId === APP_ROUTE_IDS.agent &&
-    cachedAgents !== undefined &&
-    (!routeAgentKey || !cachedAgents.some((a) => a.name.toLowerCase() === routeAgentKey));
-
-  const routeAgentScope = useMemo<SessionProjectionScope | null>(
-    () =>
-      activeRouteId === APP_ROUTE_IDS.agent && routeAgentKey && !isKnownMissingAgent
-        ? { agent: routeAgentKey }
-        : null,
-    [activeRouteId, isKnownMissingAgent, routeAgentKey],
+  const warmSessionScope = createMemo<SessionProjectionScope | null>(
+    () => {
+      cacheVersion();
+      const detailInfo = cachedDetailInfo();
+      const tw = timeWindowController.timeWindow;
+      const agentKey = routeAgentKey();
+      const sessionId = routeSessionId();
+      const previousScope = lastProjectScope();
+      if (
+        !isSessionRoute() ||
+        detailInfo.scope ||
+        detailInfo.status === "error" ||
+        !tw ||
+        !agentKey ||
+        !sessionId ||
+        !previousScope
+      ) {
+        return null;
+      }
+      const cachedProjection = queryClient.getQueryData<SessionProjection>(
+        queryKeys.sessionProjection(tw, previousScope),
+      );
+      const targetRefKey = getSessionReferenceKey({
+        agentName: agentKey,
+        sessionId,
+        sourceNodeId: routeSourceNodeId(),
+      });
+      if (
+        cachedProjection?.sessions.some(
+          (item) => getSessionReferenceKey(item.reference) === targetRefKey,
+        )
+      ) {
+        return previousScope;
+      }
+      return null;
+    },
+    { equals: sameSessionScope },
   );
-  const sessionFallbackAgentScope = useMemo<SessionProjectionScope | null>(
-    () => (isSessionRoute && routeAgentKey ? { agent: routeAgentKey } : null),
-    [isSessionRoute, routeAgentKey],
+
+  const isKnownMissingAgent = createMemo(() => {
+    cacheVersion();
+    if (activeRouteId() !== APP_ROUTE_IDS.agent) return false;
+    const tw = timeWindowController.timeWindow;
+    if (!tw) return false;
+    const cachedAgents = queryClient.getQueryData<AgentInfo[]>(queryKeys.agentCatalog(tw));
+    if (cachedAgents === undefined) return false;
+    const agentKey = routeAgentKey();
+    return !agentKey || !cachedAgents.some((agent) => agent.name.toLowerCase() === agentKey);
+  });
+
+  const routeAgentScope = createMemo<SessionProjectionScope | null>(
+    () => {
+      const agentKey = routeAgentKey();
+      return activeRouteId() === APP_ROUTE_IDS.agent && agentKey && !isKnownMissingAgent()
+        ? { agent: agentKey }
+        : null;
+    },
+    { equals: sameSessionScope },
+  );
+
+  const sessionFallbackAgentScope = createMemo<SessionProjectionScope | null>(
+    () => {
+      const agentKey = routeAgentKey();
+      return isSessionRoute() && agentKey ? { agent: agentKey } : null;
+    },
+    { equals: sameSessionScope },
   );
 
   // Scoped routes (project, agent, session) fetch only their active project or agent
   // instead of paginating the entire account. Root/projects render from aggregates.
-  let sessionMode: SessionProjectionMode;
-  let sessionScope: SessionProjectionScope | null;
-  if (searchActiveFromUrl) {
-    sessionMode = "background";
-    sessionScope = null;
-  } else if (
-    activeRouteId === APP_ROUTE_IDS.root ||
-    activeRouteId === APP_ROUTE_IDS.projects ||
-    activeRouteId === APP_ROUTE_IDS.notFound
-  ) {
-    sessionMode = "off";
-    sessionScope = null;
-  } else if (activeRouteId === APP_ROUTE_IDS.project) {
-    sessionMode = routeProjectScope ? "blocking" : "off";
-    sessionScope = routeProjectScope;
-  } else if (activeRouteId === APP_ROUTE_IDS.agent) {
-    sessionMode = isKnownMissingAgent ? "background" : "blocking";
-    sessionScope = routeAgentScope;
-  } else if (isSessionRoute) {
-    if (cachedDetailScope) {
-      sessionMode = "background";
-      sessionScope = cachedDetailScope;
-    } else if (warmSessionScope) {
-      sessionMode = "background";
-      sessionScope = warmSessionScope;
-    } else if (cachedDetailStatus === "error" || cachedDetail != null) {
-      sessionMode = "background";
-      sessionScope = sessionFallbackAgentScope;
-    } else {
-      sessionMode = "off";
-      sessionScope = null;
-    }
-  } else {
-    sessionMode = "blocking";
-    sessionScope = null;
-  }
+  const sessionProjectionConfig = createMemo<{
+    mode: SessionProjectionMode;
+    scope: SessionProjectionScope | null;
+  }>(
+    () => {
+      const routeId = activeRouteId();
+      if (searchActiveFromUrl()) {
+        return { mode: "background", scope: null };
+      }
+      if (
+        routeId === APP_ROUTE_IDS.root ||
+        routeId === APP_ROUTE_IDS.projects ||
+        routeId === APP_ROUTE_IDS.notFound
+      ) {
+        return { mode: "off", scope: null };
+      }
+      if (routeId === APP_ROUTE_IDS.project) {
+        const projectScope = routeProjectScope();
+        return { mode: projectScope ? "blocking" : "off", scope: projectScope };
+      }
+      if (routeId === APP_ROUTE_IDS.agent) {
+        return {
+          mode: isKnownMissingAgent() ? "background" : "blocking",
+          scope: routeAgentScope(),
+        };
+      }
+      if (isSessionRoute()) {
+        const detailInfo = cachedDetailInfo();
+        if (detailInfo.scope) {
+          return { mode: "background", scope: detailInfo.scope };
+        }
+        const warmScope = warmSessionScope();
+        if (warmScope) {
+          return { mode: "background", scope: warmScope };
+        }
+        if (detailInfo.status === "error" || detailInfo.hasData) {
+          return { mode: "background", scope: sessionFallbackAgentScope() };
+        }
+        return { mode: "off", scope: null };
+      }
+      return { mode: "blocking", scope: null };
+    },
+    {
+      equals: (left, right) =>
+        left.mode === right.mode && sameSessionScope(left.scope, right.scope),
+    },
+  );
+  const sessionMode = () => sessionProjectionConfig().mode;
+  const sessionScope = () => sessionProjectionConfig().scope;
 
   const sessionStore = useSessionStore(
-    timeWindow,
-    activeRouteId === APP_ROUTE_IDS.root,
+    () => timeWindowController.timeWindow,
+    () => activeRouteId() === APP_ROUTE_IDS.root,
     sessionMode,
     sessionScope,
   );
-  const {
-    activeAgents,
-    agentCatalog,
-    sessions,
-    sessionCount,
-    sessionListLoad,
-    projects,
-    projectPage,
-    projectsError,
-    projectsLoading,
-    window: loadedWindow,
-    validAgentKeys,
-    agentNameMap,
-    reload,
-    applyLiveEvent,
-    resyncLiveState,
-    retryProjects,
-    retrySessions,
-  } = sessionStore;
-  const loading = appConfig.loading || (!appConfig.error && sessionStore.loading);
-  const error = appConfig.error ?? sessionStore.error;
-  const retryLoad = appConfig.error ? appConfig.retry : sessionStore.retryLoad;
-  const isMobileViewport = useSyncExternalStore(
-    subscribeMobileViewport,
-    getMobileViewportSnapshot,
-    () => false,
+  const loading = createMemo(() => appConfig.loading || (!appConfig.error && sessionStore.loading));
+  const error = createMemo(() => appConfig.error ?? sessionStore.error);
+  const retryLoad = () => (appConfig.error ? appConfig.retry() : sessionStore.retryLoad());
+
+  const [isMobileViewport, setIsMobileViewport] = createSignal(getMobileViewportSnapshot());
+  onSettled(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia(MOBILE_MEDIA_QUERY);
+    setIsMobileViewport(mq.matches);
+    const onChange = (event: MediaQueryListEvent) => setIsMobileViewport(event.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  });
+
+  createEffect(
+    () => location.pathname,
+    (pathname) => {
+      preloadRouteChunk(pathname);
+    },
   );
 
-  useEffect(() => {
-    preloadRouteChunk(location.pathname);
-  }, [location.pathname]);
   const setScanStatus = useScanStatusPublisher();
   const hasScanIssue = useHasScanStatusIssue();
-  const hubEnabled = Boolean(appConfig.config?.hubEnabled);
-  const [nodesPanelOpen, setNodesPanelOpen] = useState(false);
-  const modelPricing = useModelPricing(timeWindow, appConfig.config != null);
-  const pricingOverrides = modelPricing.overrides ?? [];
-  const pricingUnmatchedError = modelPricing.unmatched.status === "error";
-  const pricingOverridesError = modelPricing.overridesError;
-  const pricingError = pricingUnmatchedError || pricingOverridesError;
-  const unmatchedModelCount =
-    modelPricing.unmatched.status === "ready" ? modelPricing.unmatched.models.length : undefined;
-  const officialAvailableCount = pricingOverrides.filter(
-    (item) => item.officialPriceAvailable,
-  ).length;
-  const pricingAttentionCount =
-    (unmatchedModelCount ?? 0) +
-    pricingOverrides.filter((item) => item.officialPriceAvailable || item.targetMissing).length;
-  const pricingPending = modelPricing.unmatched.status === "pending" && !pricingError;
-  const retryPricing = useCallback(() => {
-    if (pricingUnmatchedError) modelPricing.retryUnmatched();
-    if (pricingOverridesError) modelPricing.retryOverrides();
-  }, [modelPricing, pricingOverridesError, pricingUnmatchedError]);
-  const [pricingDrawerOpen, setPricingDrawerOpen] = useState(false);
-  const [pricingDrawerMounted, setPricingDrawerMounted] = useState(false);
-  const [pricingDrawerTab, setPricingDrawerTab] = useState<PricingDrawerTab>("unmatched");
-  const [pricingNoticeDismissed, setPricingNoticeDismissed] = useState(false);
-  const openPricingDrawer = useCallback((tab: PricingDrawerTab) => {
+  const hubEnabled = createMemo(() => Boolean(appConfig.config?.hubEnabled));
+  const [nodesPanelOpen, setNodesPanelOpen] = createSignal(false);
+
+  const modelPricing = useModelPricing(
+    () => timeWindowController.timeWindow,
+    () => appConfig.config != null,
+  );
+  const pricingOverrides = createMemo(() => modelPricing.overrides ?? []);
+  const pricingUnmatchedError = createMemo(() => modelPricing.unmatched.status === "error");
+  const pricingOverridesError = createMemo(() => modelPricing.overridesError);
+  const pricingError = createMemo(() => pricingUnmatchedError() || pricingOverridesError());
+  const unmatchedModelCount = createMemo(() =>
+    modelPricing.unmatched.status === "ready" ? modelPricing.unmatched.models.length : undefined,
+  );
+  const officialAvailableCount = createMemo(
+    () => pricingOverrides().filter((item) => item.officialPriceAvailable).length,
+  );
+  const pricingAttentionCount = createMemo(
+    () =>
+      (unmatchedModelCount() ?? 0) +
+      pricingOverrides().filter((item) => item.officialPriceAvailable || item.targetMissing).length,
+  );
+  const pricingPending = createMemo(
+    () => modelPricing.unmatched.status === "pending" && !pricingError(),
+  );
+  const retryPricing = () => {
+    if (pricingUnmatchedError()) modelPricing.retryUnmatched();
+    if (pricingOverridesError()) modelPricing.retryOverrides();
+  };
+
+  const [pricingDrawerOpen, setPricingDrawerOpen] = createSignal(false);
+  const [pricingDrawerMounted, setPricingDrawerMounted] = createSignal(false);
+  const [pricingDrawerTab, setPricingDrawerTab] = createSignal<PricingDrawerTab>("unmatched");
+  const [pricingNoticeDismissed, setPricingNoticeDismissed] = createSignal(false);
+  const openPricingDrawer = (tab: PricingDrawerTab) => {
     setPricingDrawerTab(tab);
     setPricingDrawerMounted(true);
     setPricingDrawerOpen(true);
-  }, []);
-  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
-  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [commandPaletteMounted, setCommandPaletteMounted] = useState(false);
-  const openCommandPalette = useCallback(() => {
+  };
+
+  const [shortcutHelpOpen, setShortcutHelpOpen] = createSignal(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = createSignal(false);
+  const [commandPaletteMounted, setCommandPaletteMounted] = createSignal(false);
+  const openCommandPalette = () => {
     setShortcutHelpOpen(false);
     setCommandPaletteMounted(true);
     setCommandPaletteOpen(true);
-  }, []);
-  const closeCommandPalette = useCallback(() => setCommandPaletteOpen(false), []);
-  const toggleCommandPalette = useCallback(() => {
+  };
+  const closeCommandPalette = () => setCommandPaletteOpen(false);
+  const toggleCommandPalette = () => {
     setShortcutHelpOpen(false);
     setCommandPaletteMounted(true);
     setCommandPaletteOpen((open) => !open);
-  }, []);
-  const [sessionDockStore] = useState(createSessionDockStore);
-  const setSessionDock = sessionDockStore.set;
-  const [openSessionReceipt, setOpenSessionReceipt] = useState<(() => void) | null>(null);
-  const [quickNavPath, setQuickNavPath] = useState<string | null>(null);
-  const quickNavOpen = quickNavPath === location.pathname;
-  const toggleQuickNav = useCallback(
-    () => setQuickNavPath((cur) => (cur === location.pathname ? null : location.pathname)),
-    [location.pathname],
-  );
-  const closeQuickNav = useCallback(() => setQuickNavPath(null), []);
-  const {
-    sidebarCollapsed,
-    theme,
-    soundEnabled,
-    singleKeyShortcutsEnabled,
-    setSidebarCollapsed,
-    setTheme,
-    setSoundEnabled,
-    setSingleKeyShortcutsEnabled,
-  } = useUiPreferences();
-  const resolvedTheme = useTheme(theme);
-  const { copySessionAsMarkdown, sessionCopyNotice } = useCopySessionAsMarkdown();
+  };
 
-  const viewState = useMemo(
-    () => viewStateFromRouteMatches(routeMatches, validAgentKeys),
-    [routeMatches, validAgentKeys],
+  const [sessionDock, setSessionDock] = createSignal<SessionDockOverride | null>(null);
+  const [openSessionReceipt, setOpenSessionReceipt] = createSignal<(() => void) | null>(null);
+  // Wrap opener in an updater so Solid does not invoke a function value as a signal updater.
+  const setOpenReceipt = (opener: (() => void) | null) => {
+    setOpenSessionReceipt(() => opener);
+  };
+  const [quickNavPath, setQuickNavPath] = createSignal<string | null>(null);
+  const quickNavOpen = createMemo(() => quickNavPath() === location.pathname);
+  const toggleQuickNav = () =>
+    setQuickNavPath((current) => (current === location.pathname ? null : location.pathname));
+  const closeQuickNav = () => setQuickNavPath(null);
+
+  const uiPrefs = useUiPreferences();
+  const resolvedTheme = useTheme(() => uiPrefs.theme);
+  const copyMarkdown = useCopySessionAsMarkdown();
+
+  const viewState = createMemo(() =>
+    viewStateFromRouteMatches(routeMatches(), sessionStore.validAgentKeys),
   );
 
-  const targetMessageIndexFromHash = /^#message-\d+$/.test(location.hash)
-    ? Number(location.hash.slice("#message-".length))
-    : undefined;
+  const targetMessageIndexFromHash = createMemo(() =>
+    /^#message-\d+$/.test(location.hash)
+      ? Number(location.hash.slice("#message-".length))
+      : undefined,
+  );
   const sessionDetail = useSessionDetail(viewState, targetMessageIndexFromHash);
-  const sessionPhase = sessionDetail.phase;
-  const session = sessionPhase.kind === "ready" ? sessionPhase.session : null;
+  const sessionPhase = () => sessionDetail.phase;
+  const session = createMemo(() => {
+    const phase = sessionDetail.phase;
+    return phase.kind === "ready" ? phase.session : null;
+  });
 
-  useEffect(() => {
+  const routeTelemetry = createMemo(
+    () => {
+      const current = viewState();
+      return {
+        pathname: location.pathname,
+        mode: current.mode,
+        agent: current.activeAgentKey,
+        session: current.activeSessionId,
+      };
+    },
+    {
+      equals: (left, right) =>
+        left.pathname === right.pathname &&
+        left.mode === right.mode &&
+        left.agent === right.agent &&
+        left.session === right.session,
+    },
+  );
+
+  createEffect(routeTelemetry, ({ mode, agent, session: sessionId }) => {
     logClientEvent("route.change", {
-      mode: viewState.mode,
-      agent: viewState.activeAgentKey,
-      session: viewState.activeSessionId,
+      mode,
+      agent,
+      session: sessionId,
     });
-  }, [location.pathname, viewState.mode, viewState.activeAgentKey, viewState.activeSessionId]);
+  });
 
-  const activeProjectKind = viewState.mode === "project" ? viewState.activeProjectKind : null;
-  const activeProjectKey = viewState.mode === "project" ? viewState.activeProjectKey : null;
+  const activeProjectIdentity = createMemo(
+    () => {
+      const current = viewState();
+      return current.mode === "project"
+        ? { kind: current.activeProjectKind, key: current.activeProjectKey }
+        : null;
+    },
+    {
+      equals: (left, right) =>
+        left === right ||
+        (left !== null && right !== null && left.kind === right.kind && left.key === right.key),
+    },
+  );
+  const activeProjectIdentityKey = createMemo(() => {
+    const identity = activeProjectIdentity();
+    return identity ? getProjectIdentityKey(identity) : null;
+  });
 
-  const activeProjectIdentityKey =
-    activeProjectKind && activeProjectKey
-      ? getProjectIdentityKey({ kind: activeProjectKind, key: activeProjectKey })
-      : null;
-  const activeProjectIdentity =
-    activeProjectKind && activeProjectKey
-      ? { kind: activeProjectKind, key: activeProjectKey }
-      : null;
-  const projectLookup = useProjectLookup(loadedWindow, activeProjectIdentity, projects);
-  const resolvedProjects = useMemo(() => {
-    if (!projectLookup.project || projects.includes(projectLookup.project)) return projects;
-    return [...projects, projectLookup.project];
-  }, [projectLookup.project, projects]);
+  const projectLookup = useProjectLookup(
+    () => sessionStore.window,
+    activeProjectIdentity,
+    () => sessionStore.projects,
+  );
+  const resolvedProjects = createMemo(() => {
+    const projects = sessionStore.projects;
+    const lookedUp = projectLookup.project;
+    if (!lookedUp || projects.includes(lookedUp)) return projects;
+    return [...projects, lookedUp];
+  });
 
-  const sessionIndexes = useMemo(
-    () => buildSessionIndexes(sessions, activeAgents, resolvedProjects),
-    [sessions, activeAgents, resolvedProjects],
+  const sessionIndexes = createMemo(() =>
+    buildSessionIndexes(sessionStore.sessions, sessionStore.activeAgents, resolvedProjects()),
   );
 
   const search = useSessionSearch(
     sessionIndexes,
-    loadedWindow,
-    sessionListLoad.status === "loading" && sessions.length === 0,
+    () => sessionStore.window,
+    () => sessionStore.sessionListLoad.status === "loading" && sessionStore.sessions.length === 0,
   );
-  const searchControlsRef = useRef<SearchControlsHandle>(null);
-  const {
-    activeSearchQuery,
-    searchMode,
-    searchState,
-    searchResults,
-    searchLoading,
-    selectedSearchIndex,
-    selectionStore,
-    getSelectedSearchIndex,
-    scrollResultIntoView,
-    setSelectedSearchIndex,
-    openSearch,
-    submitSearch,
-    closeSearch,
-  } = search;
-  const openSearchAndFocus = useCallback(() => {
-    openSearch();
+  const searchControlsRef: { current: SearchControlsHandle | null } = { current: null };
+  const openSearchAndFocus = () => {
+    search.openSearch();
     searchControlsRef.current?.focusAndSelect();
-  }, [openSearch]);
-  const openFullSearchFromPalette = useCallback(
-    (query: string) => {
-      setCommandPaletteOpen(false);
-      submitSearch(query);
-    },
-    [submitSearch],
+  };
+  const openFullSearchFromPalette = (query: string) => {
+    setCommandPaletteOpen(false);
+    search.submitSearch(query);
+  };
+  const recentPaletteSessions = createMemo(() =>
+    commandPaletteMounted() && sessionScope() === null
+      ? buildLocalRecentResults(sessionIndexes(), {}, undefined).slice(0, 8)
+      : [],
   );
-  const recentPaletteSessions = useMemo(
-    () =>
-      commandPaletteMounted && sessionScope === null
-        ? buildLocalRecentResults(sessionIndexes, {}, undefined).slice(0, 8)
-        : [],
-    [commandPaletteMounted, sessionIndexes, sessionScope],
-  );
-  const clearSearchInput = useCallback(() => {
+  const clearSearchInput = () => {
     searchControlsRef.current?.clear();
-  }, []);
-  const isSearchMode = searchMode;
-  const detailHighlightQuery = isSearchMode
-    ? activeSearchQuery
-    : typeof location.state === "object" &&
-        location.state !== null &&
-        "searchQuery" in location.state &&
-        typeof location.state.searchQuery === "string"
-      ? location.state.searchQuery
+  };
+
+  const detailHighlightQuery = createMemo(() => {
+    if (search.searchMode) return search.activeSearchQuery;
+    const state = location.state;
+    return typeof state === "object" &&
+      state !== null &&
+      "searchQuery" in state &&
+      typeof state.searchQuery === "string"
+      ? state.searchQuery
       : "";
-  const clearDetailHighlight = useCallback(() => {
-    if (
-      typeof location.state !== "object" ||
-      location.state === null ||
-      !("searchQuery" in location.state)
-    ) {
+  });
+
+  const clearDetailHighlight = () => {
+    const state = location.state;
+    if (typeof state !== "object" || state === null || !("searchQuery" in state)) {
       return;
     }
-    const nextEntries = Object.entries(location.state).filter(([key]) => key !== "searchQuery");
-    navigate(
-      { pathname: location.pathname, search: location.search, hash: location.hash },
-      {
-        replace: true,
-        preventScrollReset: true,
-        state: nextEntries.length > 0 ? Object.fromEntries(nextEntries) : null,
-      },
-    );
-  }, [location.hash, location.pathname, location.search, location.state, navigate]);
+    const nextEntries = Object.entries(state).filter(([key]) => key !== "searchQuery");
+    navigate(`${location.pathname}${location.search}${location.hash}`, {
+      replace: true,
+      scroll: false,
+      state: nextEntries.length > 0 ? Object.fromEntries(nextEntries) : null,
+    });
+  };
 
   const bookmarks = useBookmarks();
-  const {
-    bookmarkedSessions,
-    loading: bookmarksLoading,
-    error: bookmarksError,
-    isSessionBookmarked,
-    toggleBookmark,
-    refresh: refreshBookmarks,
-  } = bookmarks;
-  const [removedBookmarkToast, setRemovedBookmarkToast] = useState<{
+  const [removedBookmarkToast, setRemovedBookmarkToast] = createSignal<{
     id: string;
     bookmark: BookmarkView;
   } | null>(null);
-  const removedBookmarkTimerRef = useRef<number | null>(null);
+  let removedBookmarkTimer: number | null = null;
 
-  useEffect(() => {
-    return () => {
-      if (removedBookmarkTimerRef.current !== null) {
-        window.clearTimeout(removedBookmarkTimerRef.current);
-      }
-    };
-  }, []);
+  onSettled(() => () => {
+    if (removedBookmarkTimer !== null) {
+      window.clearTimeout(removedBookmarkTimer);
+      removedBookmarkTimer = null;
+    }
+  });
 
-  const clearRemovedBookmarkToast = useCallback(() => {
-    if (removedBookmarkTimerRef.current !== null) {
-      window.clearTimeout(removedBookmarkTimerRef.current);
-      removedBookmarkTimerRef.current = null;
+  const clearRemovedBookmarkToast = () => {
+    if (removedBookmarkTimer !== null) {
+      window.clearTimeout(removedBookmarkTimer);
+      removedBookmarkTimer = null;
     }
     setRemovedBookmarkToast(null);
-  }, []);
+  };
 
-  const handleToggleBookmarkWithUndo = useCallback(
-    (bookmark: BookmarkView) => {
-      const wasBookmarked = isSessionBookmarked(
-        bookmark.reference.agentName,
-        bookmark.reference.sessionId,
-        bookmark.reference.sourceNodeId,
-      );
-      if (wasBookmarked) {
-        const toastId = `bookmark-undo:${Date.now()}`;
-        toggleBookmark(bookmark, {
-          onError: () => {
-            setRemovedBookmarkToast((current) => {
-              if (current?.id !== toastId) return current;
-              if (removedBookmarkTimerRef.current !== null) {
-                window.clearTimeout(removedBookmarkTimerRef.current);
-                removedBookmarkTimerRef.current = null;
-              }
-              return null;
-            });
-          },
-        });
-        if (removedBookmarkTimerRef.current !== null) {
-          window.clearTimeout(removedBookmarkTimerRef.current);
-        }
-        setRemovedBookmarkToast({ id: toastId, bookmark });
-        removedBookmarkTimerRef.current = window.setTimeout(() => {
-          removedBookmarkTimerRef.current = null;
-          setRemovedBookmarkToast(null);
-        }, 4500);
-      } else {
-        toggleBookmark(bookmark);
-        clearRemovedBookmarkToast();
+  const handleToggleBookmarkWithUndo = (bookmark: BookmarkView) => {
+    const wasBookmarked = bookmarks.isSessionBookmarked(
+      bookmark.reference.agentName,
+      bookmark.reference.sessionId,
+      bookmark.reference.sourceNodeId,
+    );
+    if (wasBookmarked) {
+      const toastId = `bookmark-undo:${Date.now()}`;
+      bookmarks.toggleBookmark(bookmark, {
+        onError: () => {
+          setRemovedBookmarkToast((current) => {
+            if (current?.id !== toastId) return current;
+            if (removedBookmarkTimer !== null) {
+              window.clearTimeout(removedBookmarkTimer);
+              removedBookmarkTimer = null;
+            }
+            return null;
+          });
+        },
+      });
+      if (removedBookmarkTimer !== null) {
+        window.clearTimeout(removedBookmarkTimer);
       }
-    },
-    [clearRemovedBookmarkToast, isSessionBookmarked, toggleBookmark],
-  );
+      setRemovedBookmarkToast({ id: toastId, bookmark });
+      removedBookmarkTimer = window.setTimeout(() => {
+        removedBookmarkTimer = null;
+        setRemovedBookmarkToast(null);
+      }, 4500);
+    } else {
+      bookmarks.toggleBookmark(bookmark);
+      clearRemovedBookmarkToast();
+    }
+  };
 
-  const handleToggleSessionBookmarkWithUndo = useCallback(
-    (sessionItem: SessionHead, agentKey: string) => {
-      handleToggleBookmarkWithUndo(toBookmarkView(sessionItem, agentKey));
-    },
-    [handleToggleBookmarkWithUndo],
-  );
+  const handleToggleSessionBookmarkWithUndo = (sessionItem: SessionHead, agentKey: string) => {
+    handleToggleBookmarkWithUndo(toBookmarkView(sessionItem, agentKey));
+  };
 
-  const actionToasts = useMemo<AppToastItem[]>(() => {
-    if (!removedBookmarkToast) return [];
+  const actionToasts = createMemo<AppToastItem[]>(() => {
+    const toast = removedBookmarkToast();
+    if (!toast) return [];
     return [
       {
-        id: removedBookmarkToast.id,
+        id: toast.id,
         message: t("Removed from bookmarks"),
         durationMs: 4500,
         action: {
           label: t("Undo"),
           onClick: () => {
-            const target = removedBookmarkToast.bookmark;
+            const target = toast.bookmark;
             clearRemovedBookmarkToast();
             if (
-              !isSessionBookmarked(
+              !bookmarks.isSessionBookmarked(
                 target.reference.agentName,
                 target.reference.sessionId,
                 target.reference.sourceNodeId,
               )
             ) {
-              toggleBookmark(target);
+              bookmarks.toggleBookmark(target);
             }
           },
         },
       },
     ];
-  }, [clearRemovedBookmarkToast, isSessionBookmarked, removedBookmarkToast, toggleBookmark]);
-  const sessionsError =
-    sessionListLoad.status === "failed"
-      ? t("Session loading failed. Displayed sessions may be incomplete or out of date.")
-      : null;
-  useWindowLoadTelemetry({
-    window: timeWindow,
-    pending:
-      appConfig.loading || (!appConfig.error && (sessionStore.loadPending || bookmarksLoading)),
-    error: error ?? sessionsError ?? sessionStore.loadError ?? bookmarksError,
-    agentCount: sessionStore.agents.length,
-    sessionCount,
   });
 
-  const [projectAgentFilter, setProjectAgentFilter] = useState<{
+  const sessionsError = createMemo(() =>
+    sessionStore.sessionListLoad.status === "failed"
+      ? t("Session loading failed. Displayed sessions may be incomplete or out of date.")
+      : null,
+  );
+
+  useWindowLoadTelemetry({
+    get window() {
+      return timeWindowController.timeWindow;
+    },
+    get pending() {
+      return (
+        appConfig.loading || (!appConfig.error && (sessionStore.loadPending || bookmarks.loading))
+      );
+    },
+    get error() {
+      return error() ?? sessionsError() ?? sessionStore.loadError ?? bookmarks.error;
+    },
+    get agentCount() {
+      return sessionStore.agents.length;
+    },
+    get sessionCount() {
+      return sessionStore.sessionCount;
+    },
+  });
+
+  const [projectAgentFilter, setProjectAgentFilter] = createSignal<{
     identityKey: string;
     agentKey?: string;
   } | null>(null);
-  const selectedProjectAgent =
-    projectAgentFilter?.identityKey === activeProjectIdentityKey
-      ? projectAgentFilter?.agentKey
-      : undefined;
-  const selectProjectAgent = useCallback(
-    (agentKey?: string) => {
-      setProjectAgentFilter(
-        activeProjectIdentityKey ? { identityKey: activeProjectIdentityKey, agentKey } : null,
-      );
-    },
-    [activeProjectIdentityKey],
-  );
+  const selectedProjectAgent = createMemo(() => {
+    const filter = projectAgentFilter();
+    return filter?.identityKey === activeProjectIdentityKey() ? filter?.agentKey : undefined;
+  });
+  const selectProjectAgent = (agentKey?: string) => {
+    const identityKey = activeProjectIdentityKey();
+    setProjectAgentFilter(identityKey ? { identityKey, agentKey } : null);
+  };
+
   const sourceNodes = useNodes();
   const sidebar = useSidebarModel({
-    viewState,
-    sessionIndexes,
-    session,
-    agents: activeAgents,
-    projects: resolvedProjects,
-    selectedProjectAgent,
-    isSessionBookmarked,
-  });
-  const {
-    activeAgent,
-    activeProject,
-    activeProjectSessions,
-    selectedProjectNavigation,
-    sidebarSessions,
-    bookmarkedSidebarSessionReferences,
-  } = sidebar;
-  const selectedProjectNavigationIdentity = selectedProjectNavigation?.identity ?? null;
-  const selectedProjectNavigationId = selectedProjectNavigation?.identityKey ?? null;
-
-  const handleSelectFlatSidebarSession = useCallback(
-    (sessionItem: SessionHead) => {
-      navigate(getSessionRoutePath(sessionItem));
+    get viewState() {
+      return viewState();
     },
-    [navigate],
+    get sessionIndexes() {
+      return sessionIndexes();
+    },
+    get session() {
+      return session();
+    },
+    get agents() {
+      return sessionStore.activeAgents;
+    },
+    get projects() {
+      return resolvedProjects();
+    },
+    get selectedProjectAgent() {
+      return selectedProjectAgent();
+    },
+    isSessionBookmarked: bookmarks.isSessionBookmarked,
+  });
+  const selectedProjectNavigationIdentity = createMemo(
+    () => sidebar.selectedProjectNavigation?.identity ?? null,
+  );
+  const selectedProjectNavigationId = createMemo(
+    () => sidebar.selectedProjectNavigation?.identityKey ?? null,
   );
 
-  const handleToggleSidebarSessionBookmark = useCallback(
-    (sessionItem: SessionHead) => {
-      handleToggleSessionBookmarkWithUndo(sessionItem, getSessionAgentKey(sessionItem));
-    },
-    [handleToggleSessionBookmarkWithUndo],
-  );
-
-  const handleCopySessionAsMarkdown = useCallback(
-    (sessionHead: SessionHead) => {
-      void copySessionAsMarkdown(sessionHead);
-    },
-    [copySessionAsMarkdown],
-  );
-
-  const { liveNotice } = useLiveSync({
-    applyLiveEvent,
-    resyncLiveState,
-    setScanStatus,
-    enabled: !loading,
-  });
-
-  const sessionAliases = useSessionAliasDialog(reload);
-
-  const sessionSourceNodeId =
-    viewState.mode === "session" && session ? (session.reference.sourceNodeId ?? "local") : null;
-  const parentSessionReference =
-    viewState.mode === "session" ? (session?.parent_reference ?? null) : null;
-  const parentSession = parentSessionReference
-    ? (sessionIndexes.byRouteKey.get(getSessionReferenceKey(parentSessionReference)) ?? null)
-    : null;
-  const parentSessionPath = parentSession ? sessionRoutePath(parentSession.reference) : null;
-  const routeHeader = buildRouteHeaderModel({
-    viewState,
-    isSearchMode,
-    searchResultCount:
-      searchState.status === "loaded" && !searchLoading ? searchResults.length : null,
-    projectCount: projectPage.summary.projects,
-    activeProject: activeProject?.project ?? null,
-    activeAgent,
-    sidebarSessionCount: sidebarSessions.length,
-    session,
-    parentSession,
-    sessionError:
-      sessionPhase.kind === "missing" || sessionPhase.kind === "load-failed"
-        ? sessionPhase.kind
-        : null,
-    sessionSourceLabel: sessionSourceNodeId
-      ? sourceName(sessionSourceNodeId, sourceNodes.data?.nodes)
-      : null,
-    selectedProjectIdentity: selectedProjectNavigationIdentity,
-    selectedProject: selectedProjectNavigation?.project ?? null,
-  });
-
-  const overview = {
-    window: loadedWindow,
-    rangePreset: timeWindowController.preset ?? "all",
-    unmatchedModelCount,
-    onOpenPricing: () => openPricingDrawer("unmatched"),
+  const handleSelectFlatSidebarSession = (sessionItem: SessionHead) => {
+    navigate(getSessionRoutePath(sessionItem));
   };
+
+  const handleToggleSidebarSessionBookmark = (sessionItem: SessionHead) => {
+    handleToggleSessionBookmarkWithUndo(sessionItem, getSessionAgentKey(sessionItem));
+  };
+
+  const handleCopySessionAsMarkdown = (sessionHead: SessionHead) => {
+    void copyMarkdown.copySessionAsMarkdown(sessionHead);
+  };
+
+  const liveSync = useLiveSync({
+    applyLiveEvent: sessionStore.applyLiveEvent,
+    resyncLiveState: sessionStore.resyncLiveState,
+    setScanStatus,
+    get enabled() {
+      return !loading();
+    },
+  });
+
+  const sessionAliases = useSessionAliasDialog(sessionStore.reload);
+
+  const sessionSourceNodeId = createMemo(() => {
+    const currentSession = session();
+    return viewState().mode === "session" && currentSession
+      ? (currentSession.reference.sourceNodeId ?? "local")
+      : null;
+  });
+  const parentSessionReference = createMemo(() =>
+    viewState().mode === "session" ? (session()?.parent_reference ?? null) : null,
+  );
+  const parentSession = createMemo(() => {
+    const ref = parentSessionReference();
+    return ref ? (sessionIndexes().byRouteKey.get(getSessionReferenceKey(ref)) ?? null) : null;
+  });
+  const parentSessionPath = createMemo(() => {
+    const parent = parentSession();
+    return parent ? sessionRoutePath(parent.reference) : null;
+  });
+
+  const routeHeader = createMemo(() => {
+    const phase = sessionPhase();
+    const sourceNodeId = sessionSourceNodeId();
+    return buildRouteHeaderModel({
+      viewState: viewState(),
+      isSearchMode: search.searchMode,
+      searchResultCount:
+        search.searchState.status === "loaded" && !search.searchLoading
+          ? search.searchResults.length
+          : null,
+      projectCount: sessionStore.projectPage.summary.projects,
+      activeProject: sidebar.activeProject?.project ?? null,
+      activeAgent: sidebar.activeAgent,
+      sidebarSessionCount: sidebar.sidebarSessions.length,
+      session: session(),
+      parentSession: parentSession(),
+      sessionError: phase.kind === "missing" || phase.kind === "load-failed" ? phase.kind : null,
+      sessionSourceLabel: sourceNodeId ? sourceName(sourceNodeId, sourceNodes.data?.nodes) : null,
+      selectedProjectIdentity: selectedProjectNavigationIdentity(),
+      selectedProject: sidebar.selectedProjectNavigation?.project ?? null,
+    });
+  });
+
   const bookmarkActions = {
     isBookmarked: bookmarks.isSessionBookmarked,
     toggleSessionBookmark: handleToggleSessionBookmarkWithUndo,
   };
-  let routeContent: AppRouteModel;
-  switch (viewState.mode) {
-    case "root":
-      routeContent = {
-        ...viewState,
-        agentCatalog,
-        projectCount: projectPage.summary.projects,
-        overview,
-      };
-      break;
-    case "projects":
-      routeContent = {
-        ...viewState,
-        agentCatalog,
-        projectsLoad: {
-          loading: projectsLoading,
-          error: projectsError,
-          retry: () => void retryProjects(),
-        },
-        window: loadedWindow,
-      };
-      break;
-    case "project":
-      routeContent = {
-        ...viewState,
-        agentCatalog,
-        project: activeProject?.project ?? null,
-        projectLoad: {
-          loading: projectLookup.loading,
-          error: projectLookup.error,
-          retry: () => void projectLookup.retry(),
-        },
-        sessions: activeProjectSessions,
-        agentFilter: {
-          selectedAgent: selectedProjectAgent,
-          onChangeAgent: selectProjectAgent,
-        },
-        overview,
-      };
-      break;
-    case "agent":
-      routeContent = {
-        ...viewState,
-        agents: activeAgents,
-        agentCatalog,
-        sessions: sessionIndexes.byLandingAgent.get(viewState.activeAgentKey) ?? [],
-        bookmarks: bookmarkActions,
-      };
-      break;
-    case "session":
-      routeContent = {
-        ...viewState,
-        agents: activeAgents,
-        agentCatalog,
-        sessions: sessionIndexes.byLandingAgent.get(viewState.activeAgentKey) ?? [],
-        bookmarks: bookmarkActions,
-        detail: {
-          phase: sessionPhase,
-          retry: () => void sessionDetail.refresh(),
-        },
-        detailHighlightQuery,
-        onClearDetailHighlight: clearDetailHighlight,
-        childSessionsByParentRouteKey: sessionIndexes.childrenByParentRouteKey,
-        singleKeyShortcutsEnabled,
-      };
-      break;
-    case "missingAgent":
-      routeContent = {
-        ...viewState,
-        agents: activeAgents,
-        agentCatalog,
-        sessions: sessionIndexes.landingSessions,
-        bookmarks: bookmarkActions,
-      };
-      break;
-    case "invalidRoute":
-      routeContent = viewState;
-      break;
-  }
 
-  const content = (
-    <AppRouteContent
-      load={{ loading, error, retry: () => void retryLoad() }}
-      route={routeContent}
-      search={{
-        active: search.searchMode,
-        query: search.activeSearchQuery,
-        state: search.searchState,
-        agentNameMap,
-        agents: activeAgents,
-        projectOptions: search.projectOptions,
-        projectDisplayNames: search.projectDisplayNames,
-        filters: search.searchFilters,
-        onChangeFilters: search.setSearchFilters,
-        onClose: search.closeSearch,
-        onRetry: search.retrySearch,
-        selectedIndex: search.selectedSearchIndex,
-        selectionStore,
-        onSelectIndex: search.selectSearchIndex,
-        scrollResultIntoView,
-        registerResultRef: search.registerResultRef,
-        controls: searchControlsRef,
-        onSubmit: submitSearch,
-        singleKeyShortcutsEnabled,
-      }}
-    />
-  );
+  const overview = createMemo(() => ({
+    window: sessionStore.window,
+    rangePreset: timeWindowController.preset ?? "all",
+    unmatchedModelCount: unmatchedModelCount(),
+    onOpenPricing: () => openPricingDrawer("unmatched"),
+  }));
 
-  useKeyboardShortcuts({
-    viewState,
-    navigate,
-    selectedProjectNavigationIdentity,
-    parentSessionPath,
-    shortcutHelpOpen,
-    setShortcutHelpOpen,
-    commandPaletteOpen,
-    onToggleCommandPalette: toggleCommandPalette,
-    isSearchMode,
-    activeSearchQuery,
-    searchResults,
-    selectedSearchIndex,
-    getSelectedSearchIndex,
-    setSelectedSearchIndex,
-    clearSearchInput,
-    openSearch: openSearchAndFocus,
-    closeSearch,
-    singleKeyShortcutsEnabled,
+  const routeContent = createMemo<AppRouteModel>(() => {
+    const currentView = viewState();
+    switch (currentView.mode) {
+      case "root":
+        return {
+          ...currentView,
+          agentCatalog: sessionStore.agentCatalog,
+          projectCount: sessionStore.projectPage.summary.projects,
+          overview: overview(),
+        };
+      case "projects":
+        return {
+          ...currentView,
+          agentCatalog: sessionStore.agentCatalog,
+          projectsLoad: {
+            loading: sessionStore.projectsLoading,
+            error: sessionStore.projectsError,
+            retry: () => void sessionStore.retryProjects(),
+          },
+          window: sessionStore.window,
+        };
+      case "project":
+        return {
+          ...currentView,
+          agentCatalog: sessionStore.agentCatalog,
+          project: sidebar.activeProject?.project ?? null,
+          projectLoad: {
+            loading: projectLookup.loading,
+            error: projectLookup.error,
+            retry: () => void projectLookup.retry(),
+          },
+          sessions: sidebar.activeProjectSessions,
+          agentFilter: {
+            selectedAgent: selectedProjectAgent(),
+            onChangeAgent: selectProjectAgent,
+          },
+          overview: overview(),
+        };
+      case "agent":
+        return {
+          ...currentView,
+          agents: sessionStore.activeAgents,
+          agentCatalog: sessionStore.agentCatalog,
+          sessions: sessionIndexes().byLandingAgent.get(currentView.activeAgentKey) ?? [],
+          bookmarks: bookmarkActions,
+        };
+      case "session":
+        return {
+          ...currentView,
+          agents: sessionStore.activeAgents,
+          agentCatalog: sessionStore.agentCatalog,
+          sessions: sessionIndexes().byLandingAgent.get(currentView.activeAgentKey) ?? [],
+          bookmarks: bookmarkActions,
+          detail: {
+            phase: sessionPhase(),
+            retry: () => void sessionDetail.refresh(),
+          },
+          detailHighlightQuery: detailHighlightQuery(),
+          onClearDetailHighlight: clearDetailHighlight,
+          childSessionsByParentRouteKey: sessionIndexes().childrenByParentRouteKey,
+          singleKeyShortcutsEnabled: uiPrefs.singleKeyShortcutsEnabled,
+        };
+      case "missingAgent":
+        return {
+          ...currentView,
+          agents: sessionStore.activeAgents,
+          agentCatalog: sessionStore.agentCatalog,
+          sessions: sessionIndexes().landingSessions,
+          bookmarks: bookmarkActions,
+        };
+      case "invalidRoute":
+        return currentView;
+    }
   });
 
-  const showShortcutHelp = useCallback(() => setShortcutHelpOpen(true), []);
-  const sessionRouteActive = !isSearchMode && viewState.mode === "session";
-  const resumeSession =
-    sessionRouteActive && session
-      ? {
-          resumeCommandPrefix:
-            findAgent(agentCatalog, viewState.activeAgentKey)?.resumeCommandPrefix ?? null,
-          sessionId: session.reference.sessionId,
-          directory: session.directory,
-        }
-      : null;
-  const sessionBack =
-    sessionRouteActive && viewState.activeAgentKey
-      ? parentSessionPath
-        ? { to: parentSessionPath, label: t("Parent session") }
-        : selectedProjectNavigationIdentity
-          ? { to: getProjectPath(selectedProjectNavigationIdentity), label: t("Back to project") }
-          : { to: agentRoutePath(viewState.activeAgentKey), label: t("Back to sessions") }
-      : null;
-  const sessionLoadNotice =
-    !loading && !error && sessionListLoad.status !== "complete" ? sessionListLoad : null;
-  const resumeDescriptionId = useId();
+  const routeLoadModel = {
+    get loading() {
+      return loading();
+    },
+    get error() {
+      return error();
+    },
+    retry: () => void retryLoad(),
+  };
 
-  const searchExitButton = isSearchMode ? (
-    <button
-      type="button"
-      onClick={closeSearch}
-      className="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs text-[var(--console-text)] motion-hover hover:bg-[var(--console-sidebar-accent)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-    >
-      <kbd
-        aria-hidden
-        className="hidden h-[18px] items-center rounded-[4px] border border-b-2 border-[var(--console-border)] bg-[var(--console-surface)] px-[5px] text-[10px] font-semibold text-[var(--console-muted)] sm:inline-flex"
-      >
-        Esc
-      </kbd>
-      {t("Exit search")}
-    </button>
-  ) : null;
+  const routeSearchModel = {
+    get active() {
+      return search.searchMode;
+    },
+    get query() {
+      return search.activeSearchQuery;
+    },
+    get state() {
+      return search.searchState;
+    },
+    get agentNameMap() {
+      return sessionStore.agentNameMap;
+    },
+    get agents() {
+      return sessionStore.activeAgents;
+    },
+    get projectOptions() {
+      return search.projectOptions;
+    },
+    get projectDisplayNames() {
+      return search.projectDisplayNames;
+    },
+    get filters() {
+      return search.searchFilters;
+    },
+    onChangeFilters: search.setSearchFilters,
+    onClose: search.closeSearch,
+    onRetry: search.retrySearch,
+    get selectedIndex() {
+      return search.selectedSearchIndex;
+    },
+    selectionStore: search.selectionStore,
+    onSelectIndex: search.selectSearchIndex,
+    scrollResultIntoView: search.scrollResultIntoView,
+    registerResultRef: search.registerResultRef,
+    controls: searchControlsRef,
+    onSubmit: search.submitSearch,
+    get singleKeyShortcutsEnabled() {
+      return uiPrefs.singleKeyShortcutsEnabled;
+    },
+  };
 
-  let headerActions: ReactNode = searchExitButton;
-  if (sessionRouteActive && session && resumeSession) {
-    const agentKey = viewState.activeAgentKey;
-    headerActions = (
-      <SessionHeaderActions
-        back={sessionBack}
-        bookmarked={isSessionBookmarked(
-          agentKey,
-          session.reference.sessionId,
-          session.reference.sourceNodeId,
-        )}
-        onToggleBookmark={() => handleToggleSessionBookmarkWithUndo(session, agentKey)}
-        onRename={() => sessionAliases.openSession(session)}
-        onCopyAsMarkdown={() => void copySessionAsMarkdown(session)}
-        onOpenReceipt={openSessionReceipt}
-        resume={resumeSession}
-        resumeDescriptionId={resumeDescriptionId}
-      />
-    );
-  } else if (!sessionRouteActive && timeWindow && timeWindowController.preset) {
-    headerActions = (
-      <>
-        {searchExitButton}
-        <TimeRangeControl
-          window={timeWindow}
-          preset={timeWindowController.preset}
-          customFrom={timeWindowController.customFrom}
-          customTo={timeWindowController.customTo}
-          onSelectPreset={timeWindowController.selectPreset}
-          onSelectCustom={timeWindowController.selectCustom}
-        />
-        {viewState.mode === "root" && !isSearchMode ? (
-          <button
-            type="button"
-            onClick={showShortcutHelp}
-            className="hidden h-7 items-center gap-1.5 rounded-md px-2.5 text-xs text-[var(--console-text)] motion-hover hover:bg-[var(--console-sidebar-accent)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none sm:inline-flex"
-          >
-            {singleKeyShortcutsEnabled ? (
-              <kbd className="inline-flex h-[18px] items-center rounded-[4px] border border-b-2 border-[var(--console-border)] bg-[var(--console-surface)] px-[5px] text-[10px] font-semibold text-[var(--console-muted)]">
-                ?
-              </kbd>
-            ) : null}
-            {t("Shortcuts")}
-          </button>
-        ) : null}
-      </>
-    );
-  }
+  useKeyboardShortcuts({
+    get viewState() {
+      return viewState();
+    },
+    navigate,
+    get selectedProjectNavigationIdentity() {
+      return selectedProjectNavigationIdentity();
+    },
+    get parentSessionPath() {
+      return parentSessionPath();
+    },
+    get shortcutHelpOpen() {
+      return shortcutHelpOpen();
+    },
+    setShortcutHelpOpen: (open) => setShortcutHelpOpen(open),
+    get commandPaletteOpen() {
+      return commandPaletteOpen();
+    },
+    onToggleCommandPalette: toggleCommandPalette,
+    get isSearchMode() {
+      return search.searchMode;
+    },
+    get activeSearchQuery() {
+      return search.activeSearchQuery;
+    },
+    get searchResults() {
+      return search.searchResults;
+    },
+    get selectedSearchIndex() {
+      return search.selectedSearchIndex;
+    },
+    getSelectedSearchIndex: search.getSelectedSearchIndex,
+    setSelectedSearchIndex: search.setSelectedSearchIndex,
+    clearSearchInput,
+    openSearch: openSearchAndFocus,
+    closeSearch: search.closeSearch,
+    get singleKeyShortcutsEnabled() {
+      return uiPrefs.singleKeyShortcutsEnabled;
+    },
+  });
 
-  const isDashboardOrSearch = viewState.mode === "root" || isSearchMode;
-  const scanStatusVisible =
-    appConfig.config != null && !hubEnabled && (isDashboardOrSearch || hasScanIssue);
-  const pricingNoticeVisible =
-    appConfig.config != null &&
-    !pricingNoticeDismissed &&
-    (pricingAttentionCount > 0 || pricingError);
-  const sidebarPricingTab: PricingDrawerTab = pricingUnmatchedError
-    ? "unmatched"
-    : pricingOverridesError
-      ? "overrides"
-      : (unmatchedModelCount ?? 0) === 0 &&
-          (officialAvailableCount > 0 || pricingOverrides.length > 0)
-        ? "overrides"
-        : "unmatched";
-  const showSessionHeroSkeleton =
-    !routeHeader.hero && sessionRouteActive && sessionPhase.kind === "loading";
-  const intro = routeHeader.hero ? (
-    <AppPageHero hero={routeHeader.hero}>
-      {sessionSourceNodeId ? (
-        <Suspense fallback={<div aria-hidden="true" className="mt-2 h-16" />}>
-          <SessionSourceDetails
-            sourceNodeId={sessionSourceNodeId}
-            canResume={Boolean(resumeSession?.resumeCommandPrefix)}
-            resumeDescriptionId={resumeDescriptionId}
-          />
-        </Suspense>
-      ) : null}
-    </AppPageHero>
-  ) : showSessionHeroSkeleton ? (
-    <div aria-hidden="true" className="space-y-2 pb-1">
-      <div className="skeleton-shimmer h-3 w-36 rounded-sm" />
-      <div className="skeleton-shimmer h-7 w-72 max-w-full rounded-sm" />
-      <div className="skeleton-shimmer h-3.5 w-64 max-w-full rounded-sm" />
-    </div>
-  ) : undefined;
-  const hasFloatingNotices = Boolean(
-    scanStatusVisible || pricingNoticeVisible || hubEnabled || sessionLoadNotice || liveNotice,
+  const showShortcutHelp = () => setShortcutHelpOpen(true);
+  const sessionRouteActive = createMemo(() => !search.searchMode && viewState().mode === "session");
+
+  const resumeSession = createMemo(() => {
+    const currentView = viewState();
+    const currentSession = session();
+    if (!sessionRouteActive() || currentView.mode !== "session" || !currentSession) return null;
+    return {
+      resumeCommandPrefix:
+        findAgent(sessionStore.agentCatalog, currentView.activeAgentKey)?.resumeCommandPrefix ??
+        null,
+      sessionId: currentSession.reference.sessionId,
+      directory: currentSession.directory,
+    };
+  });
+
+  const sessionBack = createMemo(() => {
+    const currentView = viewState();
+    if (!sessionRouteActive() || currentView.mode !== "session" || !currentView.activeAgentKey) {
+      return null;
+    }
+    const parentPath = parentSessionPath();
+    if (parentPath) return { to: parentPath, label: t("Parent session") };
+    const projectIdentity = selectedProjectNavigationIdentity();
+    if (projectIdentity) {
+      return { to: getProjectPath(projectIdentity), label: t("Back to project") };
+    }
+    return { to: agentRoutePath(currentView.activeAgentKey), label: t("Back to sessions") };
+  });
+
+  const sessionLoadNotice = createMemo(() => {
+    const listLoad = sessionStore.sessionListLoad;
+    return !loading() && !error() && listLoad.status !== "complete" ? listLoad : null;
+  });
+  const failedSessionLoadNotice = createMemo(() => {
+    const notice = sessionLoadNotice();
+    return notice?.status === "failed" ? notice : null;
+  });
+  const resumeDescriptionId = createUniqueId();
+
+  const activeSessionHeader = createMemo(() => {
+    const currentView = viewState();
+    const currentSession = session();
+    const resume = resumeSession();
+    if (!sessionRouteActive() || currentView.mode !== "session" || !currentSession || !resume) {
+      return null;
+    }
+    return {
+      agentKey: currentView.activeAgentKey,
+      session: currentSession,
+      resume,
+    };
+  });
+
+  const activeTimeRangeHeader = createMemo(() => {
+    const window = timeWindowController.timeWindow;
+    const preset = timeWindowController.preset;
+    if (sessionRouteActive() || !window || !preset) return null;
+    return { window, preset };
+  });
+
+  const isDashboardOrSearch = createMemo(() => viewState().mode === "root" || search.searchMode);
+  const scanStatusVisible = createMemo(
+    () => appConfig.config != null && !hubEnabled() && (isDashboardOrSearch() || hasScanIssue()),
   );
-  const floatingNotices = hasFloatingNotices ? (
-    <>
-      {liveNotice ? (
-        <div
-          role="status"
-          className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-[10px] border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2 text-xs font-medium text-[var(--console-text-secondary)] shadow-[var(--shadow-overlay)]"
-        >
-          <span>{liveNotice}</span>
-        </div>
-      ) : null}
-      {scanStatusVisible ? (
-        <Suspense fallback={null}>
-          <ScanStatusNotice visible issuesOnly={!isDashboardOrSearch} />
-        </Suspense>
-      ) : null}
-      {pricingNoticeVisible ? (
-        <PricingNotice
-          visible
-          attentionCount={pricingAttentionCount}
-          unmatchedCount={unmatchedModelCount ?? 0}
-          officialAvailableCount={officialAvailableCount}
-          unmatchedError={pricingUnmatchedError}
-          overridesError={pricingOverridesError}
-          onRetry={retryPricing}
-          onOpenPricing={openPricingDrawer}
-          onDismiss={() => setPricingNoticeDismissed(true)}
-        />
-      ) : null}
-      {hubEnabled ? (
-        <HubStatusNotice
-          sidebarCollapsed={sidebarCollapsed}
-          onManage={() => setNodesPanelOpen(true)}
-        />
-      ) : null}
-      {sessionLoadNotice ? (
-        <div
-          role={sessionLoadNotice.status === "failed" ? "alert" : "status"}
-          className="flex max-w-full flex-wrap items-center gap-2 rounded-[10px] border border-[var(--console-warning-border)] bg-[var(--console-warning-bg)] px-3 py-2 text-xs text-[var(--console-warning)] shadow-[var(--shadow-overlay)]"
-        >
-          <span>{sessionsError ?? t("Loading sessions… Results are not yet complete.")}</span>
-          {sessionLoadNotice.status === "failed" ? (
-            <button
-              type="button"
-              disabled={sessionLoadNotice.retrying}
-              onClick={() => void retrySessions()}
-              className="rounded-md border border-current px-2 py-0.5 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none disabled:opacity-50"
-            >
-              {t("Retry session load")}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-    </>
-  ) : null;
+  const pricingNoticeVisible = createMemo(
+    () =>
+      appConfig.config != null &&
+      !pricingNoticeDismissed() &&
+      (pricingAttentionCount() > 0 || pricingError()),
+  );
+  const sidebarPricingTab = createMemo<PricingDrawerTab>(() =>
+    pricingUnmatchedError()
+      ? "unmatched"
+      : pricingOverridesError()
+        ? "overrides"
+        : (unmatchedModelCount() ?? 0) === 0 &&
+            (officialAvailableCount() > 0 || pricingOverrides().length > 0)
+          ? "overrides"
+          : "unmatched",
+  );
+  const showSessionHeroSkeleton = createMemo(
+    () => !routeHeader().hero && sessionRouteActive() && sessionPhase().kind === "loading",
+  );
+  const hasFloatingNotices = createMemo(() =>
+    Boolean(
+      scanStatusVisible() ||
+      pricingNoticeVisible() ||
+      hubEnabled() ||
+      sessionLoadNotice() ||
+      liveSync.liveNotice,
+    ),
+  );
 
-  const parentBreadcrumb =
-    routeHeader.breadcrumbs.length >= 2
-      ? routeHeader.breadcrumbs[routeHeader.breadcrumbs.length - 2]
-      : null;
-  const mobileSessionBack = sessionRouteActive
-    ? parentBreadcrumb?.to
-      ? { to: parentBreadcrumb.to, label: parentBreadcrumb.label, mono: parentBreadcrumb.mono }
-      : sessionBack
-        ? { to: sessionBack.to, label: sessionBack.label, mono: false }
-        : null
-    : null;
-  const mobileSessionBackLink = mobileSessionBack ? (
-    <Link
-      to={mobileSessionBack.to}
-      className="inline-flex min-w-0 items-center gap-1 rounded-md py-1 pr-1.5 pl-0.5 text-[13px] font-medium text-[var(--console-text)] motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-    >
-      <ChevronLeft aria-hidden="true" className="size-4 shrink-0 text-[var(--console-muted)]" />
-      <span className={mobileSessionBack.mono ? "console-mono truncate" : "truncate"}>
-        {mobileSessionBack.label}
-      </span>
-    </Link>
-  ) : undefined;
+  const mobileSessionBack = createMemo(() => {
+    if (!sessionRouteActive()) return null;
+    const breadcrumbs = routeHeader().breadcrumbs;
+    const parentBreadcrumb = breadcrumbs.length >= 2 ? breadcrumbs[breadcrumbs.length - 2] : null;
+    if (parentBreadcrumb?.to) {
+      return {
+        to: parentBreadcrumb.to,
+        label: parentBreadcrumb.label,
+        mono: parentBreadcrumb.mono,
+      };
+    }
+    const back = sessionBack();
+    if (back) return { to: back.to, label: back.label, mono: false };
+    return null;
+  });
 
-  const mobileScrollReady =
-    !loading &&
-    (viewState.mode === "session"
-      ? sessionPhase.kind !== "loading"
-      : viewState.mode === "projects"
-        ? !projectsLoading
-        : true);
+  const mobileScrollReady = createMemo(() => {
+    if (loading()) return false;
+    const mode = viewState().mode;
+    if (mode === "session") return sessionPhase().kind !== "loading";
+    if (mode === "projects") return !sessionStore.projectsLoading;
+    return true;
+  });
   const isRestoringSavedScroll = useMobileScrollRestoration(mobileScrollReady);
-  const mobileSessionDockValue = useMemo(
-    () => ({
-      setSessionDock,
-      setOpenReceipt: setOpenSessionReceipt,
-      toggleQuickNav,
-      quickNavOpen,
-      closeQuickNav,
-      isRestoringSavedScroll,
-      isMobileViewport,
-    }),
-    [
-      setSessionDock,
-      toggleQuickNav,
-      quickNavOpen,
-      closeQuickNav,
-      isRestoringSavedScroll,
-      isMobileViewport,
-    ],
+
+  const mobileSessionDockValue: MobileSessionDockContextValue = {
+    setSessionDock,
+    setOpenReceipt,
+    toggleQuickNav,
+    get quickNavOpen() {
+      return quickNavOpen();
+    },
+    closeQuickNav,
+    isRestoringSavedScroll,
+    get isMobileViewport() {
+      return isMobileViewport();
+    },
+  };
+
+  const sidebarModel: AppSidebarViewModel = {
+    get sidebarCollapsed() {
+      return uiPrefs.sidebarCollapsed;
+    },
+    get viewState() {
+      return viewState();
+    },
+    get agentCatalog() {
+      return sessionStore.agentCatalog;
+    },
+    get projects() {
+      return resolvedProjects();
+    },
+    get projectCount() {
+      return sessionStore.projectPage.summary.projects;
+    },
+    get projectsError() {
+      return sessionStore.projectsError;
+    },
+    get projectsLoading() {
+      return sessionStore.projectsLoading;
+    },
+    get selectedProjectNavigationId() {
+      return selectedProjectNavigationId();
+    },
+    get bookmarkedSessions() {
+      return bookmarks.bookmarkedSessions;
+    },
+    get bookmarksError() {
+      return bookmarks.error;
+    },
+    get bookmarksLoading() {
+      return bookmarks.loading;
+    },
+    get sidebarSessions() {
+      return sidebar.sidebarSessions;
+    },
+    get sidebarSessionLookup() {
+      return sidebar.sidebarSessionLookup;
+    },
+    get bookmarkedSidebarSessionReferences() {
+      return sidebar.bookmarkedSidebarSessionReferences;
+    },
+    get sourceNodes() {
+      return sourceNodes.data?.nodes;
+    },
+    get isSearchMode() {
+      return search.searchMode;
+    },
+    get shortcutHelpOpen() {
+      return shortcutHelpOpen();
+    },
+    get commandPaletteOpen() {
+      return commandPaletteOpen();
+    },
+    get hubEnabled() {
+      return hubEnabled();
+    },
+    get sessionCount() {
+      return sessionStore.sessionCount;
+    },
+    get pricingAttentionCount() {
+      return pricingPending() ? null : pricingAttentionCount();
+    },
+    get pricingError() {
+      return pricingError();
+    },
+    get theme() {
+      return uiPrefs.theme;
+    },
+    get soundEnabled() {
+      return uiPrefs.soundEnabled;
+    },
+    get singleKeyShortcutsEnabled() {
+      return uiPrefs.singleKeyShortcutsEnabled;
+    },
+  };
+
+  const sidebarActions: AppSidebarActions = {
+    onCollapse: () => {
+      uiPrefs.setSidebarCollapsed(true);
+      playSound("toggle.off");
+    },
+    onToggleBookmark: handleToggleBookmarkWithUndo,
+    onSelectFlatSidebarSession: handleSelectFlatSidebarSession,
+    onCopySessionAsMarkdown: handleCopySessionAsMarkdown,
+    onToggleSidebarSessionBookmark: handleToggleSidebarSessionBookmark,
+    onRenameSession: sessionAliases.openSession,
+    onRenameBookmarkedSession: sessionAliases.openBookmark,
+    onRetryProjects: () => void sessionStore.retryProjects(),
+    onRetryBookmarks: () => void bookmarks.refresh(),
+    onOpenSearch: openCommandPalette,
+    onOpenPricing: () => openPricingDrawer(sidebarPricingTab()),
+    onManageNodes: () => setNodesPanelOpen(true),
+    onChangeTheme: uiPrefs.setTheme,
+    onChangeSoundEnabled: uiPrefs.setSoundEnabled,
+    onShowShortcuts: showShortcutHelp,
+  };
+
+  const mobileBottomNavModel: MobileBottomNavModel = {
+    get viewState() {
+      return viewState();
+    },
+    get isSearchMode() {
+      return search.searchMode;
+    },
+    get projects() {
+      return resolvedProjects();
+    },
+    get projectCount() {
+      return sessionStore.projectPage.summary.projects;
+    },
+    get projectsLoading() {
+      return sessionStore.projectsLoading;
+    },
+    get projectsError() {
+      return sessionStore.projectsError;
+    },
+    get selectedProjectNavigationId() {
+      return selectedProjectNavigationId();
+    },
+    get bookmarkedSessions() {
+      return bookmarks.bookmarkedSessions;
+    },
+    get bookmarksLoading() {
+      return bookmarks.loading;
+    },
+    get bookmarksError() {
+      return bookmarks.error;
+    },
+    get agentCatalog() {
+      return sessionStore.agentCatalog;
+    },
+  };
+
+  const mobileBottomNavActions: MobileBottomNavActions = {
+    onOpenSearch: openSearchAndFocus,
+    onCloseSearch: search.closeSearch,
+    onRetryProjects: () => void sessionStore.retryProjects(),
+    onRetryBookmarks: () => void bookmarks.refresh(),
+    onToggleBookmark: handleToggleBookmarkWithUndo,
+    onCopySessionAsMarkdown: (sessionHead) => void copyMarkdown.copySessionAsMarkdown(sessionHead),
+    onRenameBookmarkedSession: sessionAliases.openBookmark,
+  };
+
+  const renderSearchExitButton = () => (
+    <Show when={search.searchMode}>
+      <button
+        type="button"
+        onClick={() => search.closeSearch()}
+        class="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs text-[var(--console-text)] motion-hover hover:bg-[var(--console-sidebar-accent)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+      >
+        <kbd
+          aria-hidden="true"
+          class="hidden h-[18px] items-center rounded-[4px] border border-b-2 border-[var(--console-border)] bg-[var(--console-surface)] px-[5px] text-[10px] font-semibold text-[var(--console-muted)] sm:inline-flex"
+        >
+          Esc
+        </kbd>
+        {t("Exit search")}
+      </button>
+    </Show>
   );
 
   return (
-    <ResolvedThemeContext.Provider value={resolvedTheme}>
-      <MobileSessionDockContext.Provider value={mobileSessionDockValue}>
-        <div className="console-ui relative flex min-h-dvh flex-col bg-[var(--console-bg)] text-[var(--console-text)] min-[1025px]:h-dvh min-[1025px]:flex-row min-[1025px]:overflow-hidden min-[1025px]:bg-[var(--console-sidebar-bg)]">
+    <ResolvedThemeContext value={resolvedTheme}>
+      <MobileSessionDockContext value={mobileSessionDockValue}>
+        <div class="console-ui relative flex min-h-dvh flex-col bg-[var(--console-bg)] text-[var(--console-text)] min-[1025px]:h-dvh min-[1025px]:flex-row min-[1025px]:overflow-hidden min-[1025px]:bg-[var(--console-sidebar-bg)]">
           <a
             href="#main"
-            className="sr-only rounded-sm border border-[var(--console-border-strong)] bg-[var(--console-surface)] px-3 py-1.5 text-xs text-[var(--console-text)] focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--console-bg)] focus-visible:outline-none"
+            class="sr-only rounded-sm border border-[var(--console-border-strong)] bg-[var(--console-surface)] px-3 py-1.5 text-xs text-[var(--console-text)] focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--console-bg)] focus-visible:outline-none"
           >
             {t("Skip to content")}
           </a>
-          <ScanStatusAnnouncement visible={scanStatusVisible} issuesOnly={!isDashboardOrSearch} />
-          <AppSidebar
-            model={{
-              sidebarCollapsed,
-              viewState,
-              agentCatalog,
-              projects: resolvedProjects,
-              projectCount: projectPage.summary.projects,
-              projectsError,
-              projectsLoading,
-              selectedProjectNavigationId,
-              bookmarkedSessions,
-              bookmarksError,
-              bookmarksLoading,
-              sidebarSessions,
-              sidebarSessionLookup: sidebar.sidebarSessionLookup,
-              bookmarkedSidebarSessionReferences,
-              sourceNodes: sourceNodes.data?.nodes,
-              isSearchMode,
-              shortcutHelpOpen,
-              commandPaletteOpen,
-              hubEnabled,
-              sessionCount,
-              pricingAttentionCount: pricingPending ? null : pricingAttentionCount,
-              pricingError,
-              theme,
-              soundEnabled,
-              singleKeyShortcutsEnabled,
-            }}
-            actions={{
-              onCollapse: () => {
-                setSidebarCollapsed(true);
-                playSound("toggle.off");
-              },
-              onToggleBookmark: handleToggleBookmarkWithUndo,
-              onSelectFlatSidebarSession: handleSelectFlatSidebarSession,
-              onCopySessionAsMarkdown: handleCopySessionAsMarkdown,
-              onToggleSidebarSessionBookmark: handleToggleSidebarSessionBookmark,
-              onRenameSession: sessionAliases.openSession,
-              onRenameBookmarkedSession: sessionAliases.openBookmark,
-              onRetryProjects: () => void retryProjects(),
-              onRetryBookmarks: () => void refreshBookmarks(),
-              onOpenSearch: openCommandPalette,
-              onOpenPricing: () => openPricingDrawer(sidebarPricingTab),
-              onManageNodes: () => setNodesPanelOpen(true),
-              onChangeTheme: setTheme,
-              onChangeSoundEnabled: setSoundEnabled,
-              onShowShortcuts: showShortcutHelp,
-            }}
+          <ScanStatusAnnouncement
+            visible={scanStatusVisible()}
+            issuesOnly={!isDashboardOrSearch()}
           />
+          <AppSidebar model={sidebarModel} actions={sidebarActions} />
 
           <main
             id="main"
-            tabIndex={-1}
-            className={cn(
+            tabindex={-1}
+            class={cn(
               "flex min-w-0 flex-1 flex-col bg-[var(--console-bg)] outline-none min-[1025px]:my-2 min-[1025px]:mr-2 min-[1025px]:ml-2 min-[1025px]:overflow-hidden min-[1025px]:rounded-lg min-[1025px]:border min-[1025px]:border-[var(--console-border)]",
-              !sidebarCollapsed && "min-[1025px]:ml-0",
+              !uiPrefs.sidebarCollapsed && "min-[1025px]:ml-0",
             )}
           >
             <AppPageHeader
-              route={routeHeader}
-              sidebarCollapsed={sidebarCollapsed}
+              route={routeHeader()}
+              sidebarCollapsed={uiPrefs.sidebarCollapsed}
               onExpandSidebar={() => {
-                setSidebarCollapsed(false);
+                uiPrefs.setSidebarCollapsed(false);
                 playSound("toggle.on");
               }}
-              mobileLeft={mobileSessionBackLink}
-              actions={headerActions}
+              mobileLeft={
+                <Show when={mobileSessionBack()}>
+                  {(back) => (
+                    <Link
+                      to={back().to}
+                      class="inline-flex min-w-0 items-center gap-1 rounded-md py-1 pr-1.5 pl-0.5 text-[13px] font-medium text-[var(--console-text)] motion-press focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+                    >
+                      <ChevronLeft
+                        aria-hidden="true"
+                        class="size-4 shrink-0 text-[var(--console-muted)]"
+                      />
+                      <span class={back().mono ? "console-mono truncate" : "truncate"}>
+                        {back().label}
+                      </span>
+                    </Link>
+                  )}
+                </Show>
+              }
+              actions={
+                <Switch fallback={renderSearchExitButton()}>
+                  <Match when={activeSessionHeader()}>
+                    {(header) => (
+                      <SessionHeaderActions
+                        back={sessionBack()}
+                        bookmarked={bookmarks.isSessionBookmarked(
+                          header().agentKey,
+                          header().session.reference.sessionId,
+                          header().session.reference.sourceNodeId,
+                        )}
+                        onToggleBookmark={() =>
+                          handleToggleSessionBookmarkWithUndo(header().session, header().agentKey)
+                        }
+                        onRename={() => sessionAliases.openSession(header().session)}
+                        onCopyAsMarkdown={() =>
+                          void copyMarkdown.copySessionAsMarkdown(header().session)
+                        }
+                        onOpenReceipt={openSessionReceipt()}
+                        resume={header().resume}
+                        resumeDescriptionId={resumeDescriptionId}
+                      />
+                    )}
+                  </Match>
+                  <Match when={activeTimeRangeHeader()}>
+                    {(range) => (
+                      <>
+                        {renderSearchExitButton()}
+                        <TimeRangeControl
+                          window={range().window}
+                          preset={range().preset}
+                          customFrom={timeWindowController.customFrom}
+                          customTo={timeWindowController.customTo}
+                          onSelectPreset={timeWindowController.selectPreset}
+                          onSelectCustom={timeWindowController.selectCustom}
+                        />
+                        <Show when={viewState().mode === "root" && !search.searchMode}>
+                          <button
+                            type="button"
+                            onClick={showShortcutHelp}
+                            class="hidden h-7 items-center gap-1.5 rounded-md px-2.5 text-xs text-[var(--console-text)] motion-hover hover:bg-[var(--console-sidebar-accent)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none sm:inline-flex"
+                          >
+                            <Show when={uiPrefs.singleKeyShortcutsEnabled}>
+                              <kbd class="inline-flex h-[18px] items-center rounded-[4px] border border-b-2 border-[var(--console-border)] bg-[var(--console-surface)] px-[5px] text-[10px] font-semibold text-[var(--console-muted)]">
+                                ?
+                              </kbd>
+                            </Show>
+                            {t("Shortcuts")}
+                          </button>
+                        </Show>
+                      </>
+                    )}
+                  </Match>
+                </Switch>
+              }
               mobileUtility={
-                !sessionRouteActive && isMobileViewport ? (
-                  <Suspense fallback={<div aria-hidden="true" className="size-8 shrink-0" />}>
+                <Show when={!sessionRouteActive() && isMobileViewport()}>
+                  <Loading fallback={<div aria-hidden="true" class="size-8 shrink-0" />}>
                     <MobileUtilityMenu
-                      hubEnabled={hubEnabled}
-                      sessionCount={sessionCount}
-                      pricingAttentionCount={pricingPending ? null : pricingAttentionCount}
-                      pricingError={pricingError}
-                      onOpenPricing={() => openPricingDrawer(sidebarPricingTab)}
+                      hubEnabled={hubEnabled()}
+                      sessionCount={sessionStore.sessionCount}
+                      pricingAttentionCount={pricingPending() ? null : pricingAttentionCount()}
+                      pricingError={pricingError()}
+                      onOpenPricing={() => openPricingDrawer(sidebarPricingTab())}
                       onManageNodes={() => setNodesPanelOpen(true)}
-                      theme={theme}
-                      onChangeTheme={setTheme}
-                      soundEnabled={soundEnabled}
-                      onChangeSoundEnabled={setSoundEnabled}
+                      theme={uiPrefs.theme}
+                      onChangeTheme={uiPrefs.setTheme}
+                      soundEnabled={uiPrefs.soundEnabled}
+                      onChangeSoundEnabled={uiPrefs.setSoundEnabled}
                     />
-                  </Suspense>
-                ) : undefined
+                  </Loading>
+                </Show>
               }
             />
             <AppMainContent
               locationPath={location.pathname}
-              mode={viewState.mode}
-              searchActive={isSearchMode}
-              sessionCount={sessionCount}
-              intro={intro}
+              mode={viewState().mode}
+              searchActive={search.searchMode}
+              sessionCount={sessionStore.sessionCount}
+              intro={
+                <Switch>
+                  <Match when={routeHeader().hero}>
+                    {(hero) => (
+                      <AppPageHero hero={hero()}>
+                        <Show when={sessionSourceNodeId()}>
+                          {(sourceNodeId) => (
+                            <Loading fallback={<div aria-hidden="true" class="mt-2 h-16" />}>
+                              <SessionSourceDetails
+                                sourceNodeId={sourceNodeId()}
+                                canResume={Boolean(resumeSession()?.resumeCommandPrefix)}
+                                resumeDescriptionId={resumeDescriptionId}
+                              />
+                            </Loading>
+                          )}
+                        </Show>
+                      </AppPageHero>
+                    )}
+                  </Match>
+                  <Match when={showSessionHeroSkeleton()}>
+                    <div aria-hidden="true" class="space-y-2 pb-1">
+                      <div class="skeleton-shimmer h-3 w-36 rounded-sm" />
+                      <div class="skeleton-shimmer h-7 w-72 max-w-full rounded-sm" />
+                      <div class="skeleton-shimmer h-3.5 w-64 max-w-full rounded-sm" />
+                    </div>
+                  </Match>
+                </Switch>
+              }
             >
-              {content}
+              <AppRouteContent
+                load={routeLoadModel}
+                route={routeContent()}
+                search={routeSearchModel}
+              />
             </AppMainContent>
             <AppToasts
-              messages={[sessionCopyNotice]}
-              toasts={actionToasts}
-              notices={floatingNotices}
+              messages={[copyMarkdown.sessionCopyNotice]}
+              toasts={actionToasts()}
+              notices={
+                <Show when={hasFloatingNotices()}>
+                  <>
+                    <Show when={liveSync.liveNotice}>
+                      {(notice) => (
+                        <div
+                          role="status"
+                          class="inline-flex max-w-full flex-wrap items-center gap-2 rounded-[10px] border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2 text-xs font-medium text-[var(--console-text-secondary)] shadow-[var(--shadow-overlay)]"
+                        >
+                          <span>{notice()}</span>
+                        </div>
+                      )}
+                    </Show>
+                    <Show when={scanStatusVisible()}>
+                      <Loading fallback={null}>
+                        <ScanStatusNotice visible issuesOnly={!isDashboardOrSearch()} />
+                      </Loading>
+                    </Show>
+                    <Show when={pricingNoticeVisible()}>
+                      <PricingNotice
+                        visible
+                        attentionCount={pricingAttentionCount()}
+                        unmatchedCount={unmatchedModelCount() ?? 0}
+                        officialAvailableCount={officialAvailableCount()}
+                        unmatchedError={pricingUnmatchedError()}
+                        overridesError={pricingOverridesError()}
+                        onRetry={retryPricing}
+                        onOpenPricing={openPricingDrawer}
+                        onDismiss={() => setPricingNoticeDismissed(true)}
+                      />
+                    </Show>
+                    <Show when={hubEnabled()}>
+                      <HubStatusNotice
+                        sidebarCollapsed={uiPrefs.sidebarCollapsed}
+                        onManage={() => setNodesPanelOpen(true)}
+                      />
+                    </Show>
+                    <Show when={sessionLoadNotice()}>
+                      {(notice) => (
+                        <div
+                          role={notice().status === "failed" ? "alert" : "status"}
+                          class="flex max-w-full flex-wrap items-center gap-2 rounded-[10px] border border-[var(--console-warning-border)] bg-[var(--console-warning-bg)] px-3 py-2 text-xs text-[var(--console-warning)] shadow-[var(--shadow-overlay)]"
+                        >
+                          <span>
+                            {sessionsError() ??
+                              t("Loading sessions… Results are not yet complete.")}
+                          </span>
+                          <Show when={failedSessionLoadNotice()}>
+                            {(failedNotice) => (
+                              <button
+                                type="button"
+                                disabled={failedNotice().retrying}
+                                onClick={() => void sessionStore.retrySessions()}
+                                class="rounded-md border border-current px-2 py-0.5 focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none disabled:opacity-50"
+                              >
+                                {t("Retry session load")}
+                              </button>
+                            )}
+                          </Show>
+                        </div>
+                      )}
+                    </Show>
+                  </>
+                </Show>
+              }
             />
           </main>
-          {isMobileViewport ? (
-            <MobileBottomNavHost
-              store={sessionDockStore}
-              sessionRouteActive={sessionRouteActive}
-              model={{
-                viewState,
-                isSearchMode,
-                projects: resolvedProjects,
-                projectCount: projectPage.summary.projects,
-                projectsLoading,
-                projectsError,
-                selectedProjectNavigationId,
-                bookmarkedSessions,
-                bookmarksLoading,
-                bookmarksError,
-                agentCatalog,
-              }}
-              actions={{
-                onOpenSearch: openSearchAndFocus,
-                onCloseSearch: closeSearch,
-                onRetryProjects: () => void retryProjects(),
-                onRetryBookmarks: () => void refreshBookmarks(),
-                onToggleBookmark: handleToggleBookmarkWithUndo,
-                onCopySessionAsMarkdown: (sessionHead) => void copySessionAsMarkdown(sessionHead),
-                onRenameBookmarkedSession: sessionAliases.openBookmark,
-              }}
-              quickNavOpen={quickNavOpen}
-              onCloseQuickNav={closeQuickNav}
-            />
-          ) : null}
-          {nodesPanelOpen ? (
-            <Suspense fallback={null}>
-              <NodePanel onClose={() => setNodesPanelOpen(false)} />
-            </Suspense>
-          ) : null}
-          {pricingDrawerMounted ? (
-            <Suspense fallback={null}>
-              <PricingDrawer
-                open={pricingDrawerOpen}
-                onOpenChange={setPricingDrawerOpen}
-                initialTab={pricingDrawerTab}
-                agentCatalog={agentCatalog}
-                pricing={modelPricing}
-                scopeLabel={formatTimeWindowLabel(timeWindow)}
-                sessionCount={sessionCount}
+          <Show when={isMobileViewport()}>
+            <Loading fallback={null}>
+              <MobileBottomNav
+                model={mobileBottomNavModel}
+                actions={mobileBottomNavActions}
+                sessionDock={sessionRouteActive() ? sessionDock() : null}
+                quickNavOpen={quickNavOpen()}
+                onCloseQuickNav={closeQuickNav}
               />
-            </Suspense>
-          ) : null}
-          {commandPaletteMounted ? (
-            <Suspense fallback={null}>
+            </Loading>
+          </Show>
+          <Show when={nodesPanelOpen()}>
+            <Loading fallback={null}>
+              <NodePanel onClose={() => setNodesPanelOpen(false)} />
+            </Loading>
+          </Show>
+          <Show when={pricingDrawerMounted()}>
+            <Loading fallback={null}>
+              <PricingDrawer
+                open={pricingDrawerOpen()}
+                onOpenChange={(open) => setPricingDrawerOpen(open)}
+                initialTab={pricingDrawerTab()}
+                agentCatalog={sessionStore.agentCatalog}
+                pricing={modelPricing}
+                scopeLabel={formatTimeWindowLabel(timeWindowController.timeWindow)}
+                sessionCount={sessionStore.sessionCount}
+              />
+            </Loading>
+          </Show>
+          <Show when={commandPaletteMounted()}>
+            <Loading fallback={null}>
               <CommandPalette
-                open={commandPaletteOpen}
+                open={commandPaletteOpen()}
                 onClose={closeCommandPalette}
                 onOpenFullSearch={openFullSearchFromPalette}
-                agentCatalog={agentCatalog}
-                projectDisplayNames={sessionIndexes.projectDisplayNames}
-                recentSessions={recentPaletteSessions}
-                bookmarkedSessions={bookmarkedSessions}
-                timeWindow={loadedWindow}
+                agentCatalog={sessionStore.agentCatalog}
+                projectDisplayNames={sessionIndexes().projectDisplayNames}
+                recentSessions={recentPaletteSessions()}
+                bookmarkedSessions={bookmarks.bookmarkedSessions}
+                timeWindow={sessionStore.window}
               />
-            </Suspense>
-          ) : null}
-          {shortcutHelpOpen ? (
-            <Suspense fallback={null}>
+            </Loading>
+          </Show>
+          <Show when={shortcutHelpOpen()}>
+            <Loading fallback={null}>
               <ShortcutHelpDialog
-                open={shortcutHelpOpen}
+                open={shortcutHelpOpen()}
                 onClose={() => setShortcutHelpOpen(false)}
-                singleKeyShortcutsEnabled={singleKeyShortcutsEnabled}
-                onChangeSingleKeyShortcutsEnabled={setSingleKeyShortcutsEnabled}
+                singleKeyShortcutsEnabled={uiPrefs.singleKeyShortcutsEnabled}
+                onChangeSingleKeyShortcutsEnabled={uiPrefs.setSingleKeyShortcutsEnabled}
               />
-            </Suspense>
-          ) : null}
-          {sessionAliases.target ? (
-            <Suspense fallback={null}>
-              <SessionAliasDialog
-                target={sessionAliases.target}
-                onClose={sessionAliases.close}
-                onSave={sessionAliases.save}
-                onRemove={sessionAliases.remove}
-              />
-            </Suspense>
-          ) : null}
+            </Loading>
+          </Show>
+          <Show when={sessionAliases.target}>
+            {(target) => (
+              <Loading fallback={null}>
+                <SessionAliasDialog
+                  target={target()}
+                  onClose={sessionAliases.close}
+                  onSave={sessionAliases.save}
+                  onRemove={sessionAliases.remove}
+                />
+              </Loading>
+            )}
+          </Show>
         </div>
-      </MobileSessionDockContext.Provider>
-    </ResolvedThemeContext.Provider>
+      </MobileSessionDockContext>
+    </ResolvedThemeContext>
   );
 }

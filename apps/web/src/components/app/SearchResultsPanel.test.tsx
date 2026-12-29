@@ -1,8 +1,9 @@
-import { createQueryWrapper } from "../../test/query-wrapper";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { createSignal, flush } from "solid-js";
+import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter } from "react-router-dom";
 import type { SearchResult, SessionHead } from "@codesesh/contract";
+import { createQueryWrapper } from "../../test/query-wrapper";
+import { MemoryRouter } from "../../test/router-helper";
 import { SearchResultsPanel } from "./SearchResultsPanel";
 
 afterEach(cleanup);
@@ -27,7 +28,7 @@ function renderPanel(
   state: Parameters<typeof SearchResultsPanel>[0]["state"],
   overrides: Partial<Parameters<typeof SearchResultsPanel>[0]> = {},
 ) {
-  const props = {
+  const initialProps: Parameters<typeof SearchResultsPanel>[0] = {
     query: "hello",
     state,
     agentNameMap: new Map<string, string>(),
@@ -41,15 +42,43 @@ function renderPanel(
     registerResultRef: vi.fn(),
     ...overrides,
   };
+  const [panelProps, setPanelProps] = createSignal(initialProps);
+  const { Wrapper } = createQueryWrapper();
+
+  const view = render(() => (
+    <Wrapper>
+      <MemoryRouter>
+        <SearchResultsPanel
+          query={panelProps().query}
+          state={panelProps().state}
+          agentNameMap={panelProps().agentNameMap}
+          agents={panelProps().agents}
+          projects={panelProps().projects}
+          projectDisplayNames={panelProps().projectDisplayNames}
+          filters={panelProps().filters}
+          filtersOpen={panelProps().filtersOpen}
+          filtersId={panelProps().filtersId}
+          onChangeFilters={panelProps().onChangeFilters}
+          onOpenResult={panelProps().onOpenResult}
+          onRetry={panelProps().onRetry}
+          selectedIndex={panelProps().selectedIndex}
+          selectionStore={panelProps().selectionStore}
+          onSelectIndex={panelProps().onSelectIndex}
+          scrollResultIntoView={panelProps().scrollResultIntoView}
+          registerResultRef={panelProps().registerResultRef}
+          singleKeyShortcutsEnabled={panelProps().singleKeyShortcutsEnabled}
+        />
+      </MemoryRouter>
+    </Wrapper>
+  ));
 
   return {
-    ...render(
-      <MemoryRouter>
-        <SearchResultsPanel {...props} />
-      </MemoryRouter>,
-      { wrapper: createQueryWrapper().Wrapper },
-    ),
-    props,
+    ...view,
+    props: initialProps,
+    update(nextOverrides: Partial<Parameters<typeof SearchResultsPanel>[0]>) {
+      setPanelProps((current) => ({ ...current, ...nextOverrides }));
+      flush();
+    },
   };
 }
 
@@ -114,6 +143,7 @@ describe("SearchResultsPanel", () => {
     expect(firstLink?.getAttribute("data-selected")).toBeNull();
     expect(selectedLink?.getAttribute("data-selected")).toBe("true");
     fireEvent.click(selectedLink!);
+    flush();
     expect(onOpenResult).toHaveBeenCalledOnce();
     expect(registerResultRef).toHaveBeenCalledWith("codex/s1", expect.any(HTMLAnchorElement));
     expect(registerResultRef).toHaveBeenCalledWith("other/s2", expect.any(HTMLAnchorElement));
@@ -212,7 +242,7 @@ it("updates preview selection when hovering or focusing another result", () => {
   ];
   const onSelectIndex = vi.fn();
 
-  const { rerender, props } = renderPanel(
+  const { update } = renderPanel(
     { status: "loaded", results },
     { selectedIndex: 0, onSelectIndex },
   );
@@ -231,11 +261,7 @@ it("updates preview selection when hovering or focusing another result", () => {
   fireEvent.focus(firstLink);
   expect(onSelectIndex).toHaveBeenLastCalledWith(0);
 
-  rerender(
-    <MemoryRouter>
-      <SearchResultsPanel {...props} selectedIndex={1} />
-    </MemoryRouter>,
-  );
+  update({ selectedIndex: 1 });
   expect(within(preview).getByRole("heading", { level: 3, name: "Session s2" })).toBeTruthy();
 });
 
@@ -244,6 +270,7 @@ it("applies quick filters from empty-state tactile stickers", () => {
   renderPanel({ status: "loaded", results: [] }, { query: "", onChangeFilters });
 
   fireEvent.click(screen.getByRole("button", { name: "File edits" }));
+  flush();
   expect(onChangeFilters).toHaveBeenCalledOnce();
   const updater = onChangeFilters.mock.calls[0]![0] as (
     current: Record<string, unknown>,

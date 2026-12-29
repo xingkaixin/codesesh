@@ -1,8 +1,8 @@
-import { StrictMode } from "react";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { createSignal, flush } from "solid-js";
+import { cleanup, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, expect, it, vi } from "vitest";
-import { createAgentCatalog } from "../lib/agents";
 import type { SessionDetail as Detail } from "@codesesh/contract";
+import { createAgentCatalog } from "../lib/agents";
 import { SessionDetail } from "./SessionDetail";
 import { VIRTUALIZED_MESSAGE_THRESHOLD } from "./session-detail/MessageList";
 
@@ -21,7 +21,7 @@ it("opens an offscreen match and keeps the reader position on append", async () 
   ) {
     scrolled.push(this.id);
   });
-  const session: Detail = {
+  const baseSession: Detail = {
     reference: { agentName: "codex", sessionId: "search-target" },
     title: "Search target",
     directory: "/repo",
@@ -36,30 +36,25 @@ it("opens an offscreen match and keeps the reader position on append", async () 
   };
   const target = VIRTUALIZED_MESSAGE_THRESHOLD + 5;
   const catalog = createAgentCatalog([]);
-  const view = render(
-    <StrictMode>
-      <SessionDetail session={session} agentCatalog={catalog} targetMessageIndex={target} />
-    </StrictMode>,
-  );
+  const [session, setSession] = createSignal<Detail>(baseSession);
+  const [targetIndex, setTargetIndex] = createSignal(target);
+
+  render(() => (
+    <SessionDetail session={session()} agentCatalog={catalog} targetMessageIndex={targetIndex()} />
+  ));
+
   await waitFor(() => expect(scrolled).toContain(`session-message-${target}`));
   const scrollCount = scrolled.length;
-  view.rerender(
-    <StrictMode>
-      <SessionDetail
-        session={{
-          ...session,
-          messages: [...session.messages, { ...session.messages[0]!, id: "appended" }],
-        }}
-        agentCatalog={catalog}
-        targetMessageIndex={target}
-      />
-    </StrictMode>,
-  );
+
+  setSession({
+    ...baseSession,
+    messages: [...baseSession.messages, { ...baseSession.messages[0]!, id: "appended" }],
+  });
+  flush();
   expect(scrolled).toHaveLength(scrollCount);
-  view.rerender(
-    <StrictMode>
-      <SessionDetail session={session} agentCatalog={catalog} targetMessageIndex={2} />
-    </StrictMode>,
-  );
+
+  setSession(baseSession);
+  setTargetIndex(2);
+  flush();
   await waitFor(() => expect(scrolled.at(-1)).toBe("session-message-2"));
 });

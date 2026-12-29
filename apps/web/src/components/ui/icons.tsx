@@ -1,6 +1,6 @@
 /**
- * Hugeicons 适配层：把图标数据包装成组件，保持调用点写 `<Star className="size-4" />`
- * 而不是 `<HugeiconsIcon icon={StarIcon} .../>`。图标选型集中在本文件，换图标只改这里。
+ * Hugeicons 适配层：把图标数据包装成 Solid 组件，保持调用点写 `<Star class="size-4" />`
+ * 而不是直接操作底层 SVG 元组。图标选型集中在本文件，换图标只改这里。
  */
 import {
   ArrowUpRight01Icon,
@@ -58,13 +58,58 @@ import {
   UserMultipleIcon,
   WrenchIcon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon, type HugeiconsIconProps, type IconSvgElement } from "@hugeicons/react";
+import { omit } from "solid-js";
+import type { JSX } from "@solidjs/web";
 
-export type IconProps = Omit<HugeiconsIconProps, "icon" | "altIcon" | "showAlt">;
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+export type IconSvgElement = readonly (readonly [
+  string,
+  Readonly<Record<string, string | number>>,
+])[];
+
+export interface IconProps extends Omit<JSX.SvgSVGAttributes<SVGSVGElement>, "children"> {
+  size?: number | string;
+  strokeWidth?: number | string;
+  color?: string;
+}
+
+function toKebabAttr(name: string): string {
+  return name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+}
+
+function buildSvgChildren(icon: IconSvgElement): SVGElement[] {
+  if (typeof document === "undefined") return [];
+  return icon.map(([tag, attrs]) => {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [key, value] of Object.entries(attrs)) {
+      if (key === "key") continue;
+      // Let outer <svg stroke-width> and Tailwind stroke-* classes cascade to paths.
+      if (key === "strokeWidth" && String(value) === "1.5") continue;
+      el.setAttribute(toKebabAttr(key), String(value));
+    }
+    return el;
+  });
+}
 
 function toIcon(icon: IconSvgElement) {
-  return function Icon(props: IconProps) {
-    return <HugeiconsIcon icon={icon} {...props} />;
+  return function Icon(props: IconProps): JSX.Element {
+    const rest = omit(props, "size", "strokeWidth", "color");
+    return (
+      <svg
+        xmlns={SVG_NS}
+        viewBox="0 0 24 24"
+        width={props.size ?? 24}
+        height={props.size ?? 24}
+        fill="none"
+        color={props.color}
+        stroke="currentColor"
+        stroke-width={props.strokeWidth ?? 1.5}
+        {...rest}
+      >
+        {buildSvgChildren(icon)}
+      </svg>
+    );
   };
 }
 

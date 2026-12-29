@@ -1,63 +1,61 @@
-import { useLocale } from "../../hooks/useLocale";
-import { t } from "../../i18n/translate";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { Loading, Show, createEffect, createMemo, createSignal, lazy, omit } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { formatSessionReference, type SessionDetail } from "@codesesh/contract";
-import { FileText, Funnel } from "../ui/icons";
-import { StableSwapLabel } from "../ui/stable-button-label";
 import type { SessionMessagePaging } from "../../hooks/useSessionDetail";
+import { t } from "../../i18n/translate";
+import { DrawerDialog } from "../DrawerDialog";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { RenderProfiler } from "../RenderProfiler";
-import { DrawerDialog } from "../DrawerDialog";
-import type { SessionDetailToc } from "./toc";
-import type { SessionFilterState } from "./filter-state";
-import type { FileChangeSummary } from "./file-change";
+import { FileText, Funnel } from "../ui/icons";
+import { StableSwapLabel } from "../ui/stable-button-label";
 import { FileChangeTracker, getFileTrackerItemCount } from "./FileChangeTracker";
-import type { SessionAnchorScrollHandler } from "./scroll-behavior";
-import { SessionFilterPanel, type SessionFilterPanelProps } from "./FilterPanel";
+import type { FileChangeSummary } from "./file-change";
 import { countActiveFilterChips } from "./FilterChips";
+import { SessionFilterPanel, type SessionFilterPanelProps } from "./FilterPanel";
+import type { SessionFilterState } from "./filter-state";
+import type { SessionAnchorScrollHandler } from "./scroll-behavior";
+import type { SessionDetailToc } from "./toc";
 
 // The receipt is only reachable from its drawer, so it downloads on open.
 const InteractiveReceipt = lazy(() =>
   import("../InteractiveReceipt").then((m) => ({ default: m.InteractiveReceipt })),
 );
 
-function ReceiptPlaceholder() {
-  useLocale();
-
+function ReceiptPlaceholder(): JSX.Element {
   return (
-    <div className="h-[calc(100dvh-5.5rem)] min-h-[420px] rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)]" />
+    <div class="h-[calc(100dvh-5.5rem)] min-h-[420px] rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)]" />
   );
 }
 
-export function DeferredInteractiveReceipt({
-  session,
-  messagePaging,
-  open: controlledOpen,
-  onOpenChange,
-}: {
+export function DeferredInteractiveReceipt(props: {
   session: SessionDetail;
   messagePaging?: SessionMessagePaging;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
-}) {
-  useLocale();
-
-  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
-  const open = controlledOpen ?? uncontrolledOpen;
+}): JSX.Element {
+  const [uncontrolledOpen, setUncontrolledOpen] = createSignal(false);
+  const open = () => props.open ?? uncontrolledOpen();
   const setOpen = (next: boolean) => {
-    if (onOpenChange) onOpenChange(next);
+    if (props.onOpenChange) props.onOpenChange(next);
     else setUncontrolledOpen(next);
   };
-  const [ready, setReady] = useState(false);
-  const loadMore = messagePaging?.loadMore;
-  const pageLoading = messagePaging?.loading ?? false;
-  const pageFailed = messagePaging?.failed ?? false;
-  useEffect(() => {
-    if (open && !pageLoading && !pageFailed) loadMore?.();
-  }, [open, pageLoading, pageFailed, loadMore, session.messages.length]);
+  const [ready, setReady] = createSignal(false);
 
-  useEffect(() => {
-    if (!open) return;
+  createEffect(
+    () => ({
+      open: open(),
+      loading: props.messagePaging?.loading ?? false,
+      failed: props.messagePaging?.failed ?? false,
+      loadMore: props.messagePaging?.loadMore,
+      messageCount: props.session.messages.length,
+    }),
+    ({ open: isOpen, loading, failed, loadMore }) => {
+      if (isOpen && !loading && !failed) loadMore?.();
+    },
+  );
+
+  createEffect(open, (isOpen) => {
+    if (!isOpen) return;
 
     let secondFrame = 0;
     const firstFrame = requestAnimationFrame(() => {
@@ -68,24 +66,24 @@ export function DeferredInteractiveReceipt({
       cancelAnimationFrame(firstFrame);
       if (secondFrame) cancelAnimationFrame(secondFrame);
     };
-  }, [open]);
+  });
 
   return (
     <>
       <button
         type="button"
-        aria-expanded={open}
+        aria-expanded={open() ? "true" : "false"}
         aria-label={t("Open session receipt")}
         onClick={() => {
           setReady(false);
           setOpen(true);
         }}
-        className="console-mono fixed top-1/2 right-0 z-40 hidden h-32 w-10 -translate-y-1/2 items-center justify-center rounded-l-sm border border-r-0 border-[var(--console-border)] bg-[var(--console-surface)] text-[10px] font-semibold tracking-[0.14em] text-[var(--console-text)] uppercase shadow-[var(--shadow-overlay)] motion-hover hover:bg-[var(--console-surface-muted)] min-[1025px]:flex"
+        class="console-mono fixed top-1/2 right-0 z-40 hidden h-32 w-10 -translate-y-1/2 items-center justify-center rounded-l-sm border border-r-0 border-[var(--console-border)] bg-[var(--console-surface)] text-[10px] font-semibold tracking-[0.14em] text-[var(--console-text)] uppercase shadow-[var(--shadow-overlay)] motion-hover hover:bg-[var(--console-surface-muted)] min-[1025px]:flex"
       >
-        <span className="[writing-mode:vertical-rl]">{t("Receipt")}</span>
+        <span class="[writing-mode:vertical-rl]">{t("Receipt")}</span>
       </button>
       <DrawerDialog
-        open={open}
+        open={open()}
         onOpenChange={(nextOpen) => {
           setOpen(nextOpen);
           if (!nextOpen) setReady(false);
@@ -93,37 +91,43 @@ export function DeferredInteractiveReceipt({
         title={t("Session Receipt")}
         variant="desktop"
       >
-        {messagePaging ? (
-          <div
-            className="p-4 text-sm text-[var(--console-muted)]"
-            role={pageFailed ? "alert" : "status"}
-          >
-            <p>{pageFailed ? t("Unable to load this session.") : t("Loading…")}</p>
-            {pageFailed && (
-              <button
-                type="button"
-                onClick={loadMore}
-                className="mt-3 rounded-sm border border-[var(--console-border)] px-3 py-1.5 text-[var(--console-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
-              >
-                {t("Retry")}
-              </button>
-            )}
-          </div>
-        ) : ready ? (
-          <RenderProfiler id="InteractiveReceipt">
-            <ErrorBoundary>
-              <Suspense fallback={<ReceiptPlaceholder />}>
-                <InteractiveReceipt
-                  key={formatSessionReference(session.reference)}
-                  session={session}
-                  minWidthQuery="(min-width: 0px)"
-                />
-              </Suspense>
-            </ErrorBoundary>
-          </RenderProfiler>
-        ) : (
-          <ReceiptPlaceholder />
-        )}
+        <Show
+          when={props.messagePaging}
+          fallback={
+            <Show when={ready()} fallback={<ReceiptPlaceholder />}>
+              <RenderProfiler id="InteractiveReceipt">
+                <ErrorBoundary>
+                  <Loading fallback={<ReceiptPlaceholder />}>
+                    <Show when={formatSessionReference(props.session.reference)} keyed>
+                      <InteractiveReceipt
+                        session={props.session}
+                        minWidthQuery="(min-width: 0px)"
+                      />
+                    </Show>
+                  </Loading>
+                </ErrorBoundary>
+              </RenderProfiler>
+            </Show>
+          }
+        >
+          {(paging) => (
+            <div
+              class="p-4 text-sm text-[var(--console-muted)]"
+              role={paging().failed ? "alert" : "status"}
+            >
+              <p>{paging().failed ? t("Unable to load this session.") : t("Loading…")}</p>
+              <Show when={paging().failed}>
+                <button
+                  type="button"
+                  onClick={() => paging().loadMore()}
+                  class="mt-3 rounded-sm border border-[var(--console-border)] px-3 py-1.5 text-[var(--console-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
+                >
+                  {t("Retry")}
+                </button>
+              </Show>
+            </div>
+          )}
+        </Show>
       </DrawerDialog>
     </>
   );
@@ -134,91 +138,94 @@ const AUX_BUTTON_CLASS =
 
 /** Below 1280px the filter chips collapse into this row: one button that opens
  *  the aside in a drawer, labelled with the number of active tool chips. */
-export function SessionDetailAuxControls({
-  toc,
-  state,
-  fileChangeSummary,
-  onOpen,
-}: {
+export function SessionDetailAuxControls(props: {
   toc: SessionDetailToc;
   state: SessionFilterState;
   fileChangeSummary: FileChangeSummary;
   onOpen: (panel: "toc" | "files") => void;
-}) {
-  useLocale();
-
-  const fileCount = getFileTrackerItemCount(fileChangeSummary);
-  const chipCount = countActiveFilterChips(toc, state);
+}): JSX.Element {
+  const fileCount = createMemo(() => getFileTrackerItemCount(props.fileChangeSummary));
+  const chipCount = createMemo(() => countActiveFilterChips(props.toc, props.state));
 
   return (
-    <div className="hidden flex-wrap gap-2 min-[1025px]:flex min-[1280px]:hidden">
-      <button type="button" onClick={() => onOpen("toc")} className={AUX_BUTTON_CLASS}>
-        <Funnel className="size-3.5 shrink-0 text-[var(--brand)]" />
+    <div class="hidden flex-wrap gap-2 min-[1025px]:flex min-[1280px]:hidden">
+      <button type="button" onClick={() => props.onOpen("toc")} class={AUX_BUTTON_CLASS}>
+        <Funnel class="size-3.5 shrink-0 text-[var(--brand)]" />
         <StableSwapLabel
-          active={chipCount > 0}
-          activeLabel={t("{0} filters", [chipCount])}
+          active={chipCount() > 0}
+          activeLabel={t("{0} filters", [chipCount()])}
           inactiveLabel={t("Content filters")}
         />
       </button>
-      {fileCount > 0 ? (
-        <button type="button" onClick={() => onOpen("files")} className={AUX_BUTTON_CLASS}>
-          <FileText className="size-3.5 shrink-0 text-[var(--console-accent)]" /> {t("Files")}{" "}
-          <span className="tabular-nums text-[var(--console-muted)]">{fileCount}</span>
+      <Show when={fileCount() > 0}>
+        <button type="button" onClick={() => props.onOpen("files")} class={AUX_BUTTON_CLASS}>
+          <FileText class="size-3.5 shrink-0 text-[var(--console-accent)]" /> {t("Files")}{" "}
+          <span class="tabular-nums text-[var(--console-muted)]">{fileCount()}</span>
         </button>
-      ) : null}
+      </Show>
     </div>
   );
 }
 
-export function SessionDetailAuxOverlay({
-  openPanel,
-  fileChangeSummary,
-  baseDirectory,
-  onClose,
-  onJumpToAnchor,
-  ...panelProps
-}: SessionFilterPanelProps & {
-  openPanel: "toc" | "files" | null;
-  fileChangeSummary: FileChangeSummary;
-  baseDirectory: string;
-  onClose: () => void;
-  onJumpToAnchor: SessionAnchorScrollHandler;
-}) {
-  useLocale();
+export function SessionDetailAuxOverlay(
+  props: SessionFilterPanelProps & {
+    openPanel: "toc" | "files" | null;
+    fileChangeSummary: FileChangeSummary;
+    baseDirectory: string;
+    onClose: () => void;
+    onJumpToAnchor: SessionAnchorScrollHandler;
+  },
+): JSX.Element {
+  const panelProps = omit(
+    props,
+    "openPanel",
+    "fileChangeSummary",
+    "baseDirectory",
+    "onClose",
+    "onJumpToAnchor",
+  );
 
-  useEffect(() => {
-    if (!openPanel) return;
-    const desktopQuery = window.matchMedia("(min-width: 1280px)");
-    const closeOnDesktop = () => {
-      if (desktopQuery.matches) onClose();
-    };
-    desktopQuery.addEventListener("change", closeOnDesktop);
-    closeOnDesktop();
-    return () => {
-      desktopQuery.removeEventListener("change", closeOnDesktop);
-    };
-  }, [onClose, openPanel]);
+  createEffect(
+    () => ({ openPanel: props.openPanel, onClose: props.onClose }),
+    ({ openPanel, onClose }) => {
+      if (!openPanel) return;
+      const desktopQuery = window.matchMedia("(min-width: 1280px)");
+      const closeOnDesktop = () => {
+        if (desktopQuery.matches) onClose();
+      };
+      desktopQuery.addEventListener("change", closeOnDesktop);
+      closeOnDesktop();
+      return () => {
+        desktopQuery.removeEventListener("change", closeOnDesktop);
+      };
+    },
+  );
 
   return (
     <DrawerDialog
-      open={openPanel !== null}
+      open={props.openPanel !== null}
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) props.onClose();
       }}
-      title={openPanel === "files" ? t("File Tracker") : t("Content filters")}
+      title={props.openPanel === "files" ? t("File Tracker") : t("Content filters")}
       variant="filters"
     >
-      {openPanel ? (
-        openPanel === "toc" ? (
-          <SessionFilterPanel {...panelProps} />
-        ) : (
-          <FileChangeTracker
-            summary={fileChangeSummary}
-            baseDirectory={baseDirectory}
-            onJumpToAnchor={onJumpToAnchor}
-          />
-        )
-      ) : null}
+      <Show when={props.openPanel}>
+        {(panel) => (
+          <Show
+            when={panel() === "toc"}
+            fallback={
+              <FileChangeTracker
+                summary={props.fileChangeSummary}
+                baseDirectory={props.baseDirectory}
+                onJumpToAnchor={props.onJumpToAnchor}
+              />
+            }
+          >
+            <SessionFilterPanel {...panelProps} />
+          </Show>
+        )}
+      </Show>
     </DrawerDialog>
   );
 }

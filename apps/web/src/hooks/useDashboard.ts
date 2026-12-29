@@ -1,41 +1,46 @@
-import { t } from "../i18n/translate";
-import { useQuery } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { createMemo, type Accessor } from "solid-js";
 import type { AppConfig, DashboardData } from "@codesesh/contract";
+import { t } from "../i18n/translate";
 import type { DashboardFilters } from "../lib/api";
 import { dashboardQueryOptions } from "../lib/dashboard-query";
+import { useQuery } from "../lib/solid-query";
 
 export type { DashboardFilters };
 
 export function useDashboard(
-  window: AppConfig["window"] | null,
-  filters: DashboardFilters,
+  window: Accessor<AppConfig["window"] | null>,
+  filters: Accessor<DashboardFilters>,
 ): {
-  dashboard: DashboardData | null;
-  loading: boolean;
-  error: string | null;
+  readonly dashboard: DashboardData | null;
+  readonly loading: boolean;
+  readonly error: string | null;
   retry: () => Promise<void>;
 } {
-  const isEnabled = window !== null;
+  const isEnabled = createMemo(() => window() !== null);
 
-  const query = useQuery({
-    ...dashboardQueryOptions(window ?? {}, filters),
-    enabled: isEnabled,
-  });
-  const refetch = query.refetch;
-  const retry = useCallback(async () => {
-    await refetch();
-  }, [refetch]);
+  const query = useQuery(() => ({
+    ...dashboardQueryOptions(window() ?? {}, filters()),
+    enabled: isEnabled(),
+  }));
+
+  const retry = async () => {
+    await query.refetch();
+  };
 
   return {
-    dashboard: isEnabled ? (query.data ?? null) : null,
-    loading: isEnabled && query.isPending,
-    error:
-      isEnabled && query.isError
+    get dashboard(): DashboardData | null {
+      return isEnabled() ? (query.data ?? null) : null;
+    },
+    get loading(): boolean {
+      return isEnabled() && query.isPending;
+    },
+    get error(): string | null {
+      return isEnabled() && query.isError
         ? query.error instanceof Error
           ? query.error.message
           : t("Unable to load dashboard.")
-        : null,
+        : null;
+    },
     retry,
   };
 }

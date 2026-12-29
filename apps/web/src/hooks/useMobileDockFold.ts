@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createEffect, createMemo, createSignal, type Accessor } from "solid-js";
 
 const FOLD_THRESHOLD_PX = 8;
 const TOP_UNFOLD_ZONE_PX = 48;
@@ -11,47 +11,44 @@ const SETTLE_LOCK_MS = 320;
  * and elastic overscroll bounce.
  */
 export function useMobileDockFold(
-  disabled: boolean,
-  routeKey: string,
+  disabled: Accessor<boolean>,
+  routeKey: Accessor<string>,
   shouldSuppressFold?: () => boolean,
-) {
-  const [folded, setFolded] = useState(false);
-  const foldedRef = useRef(false);
-  const lastYRef = useRef(0);
-  const accumDeltaRef = useRef(0);
-  const lockedUntilRef = useRef(0);
-  const pendingStateRef = useRef<boolean | null>(null);
-  const unlockTimerRef = useRef<number | null>(null);
-  const shouldSuppressFoldRef = useRef(shouldSuppressFold);
+): { readonly folded: boolean; unfold: () => void } {
+  const [folded, setFolded] = createSignal(false);
+  let foldedCurrent = false;
+  let lastY = 0;
+  let accumDelta = 0;
+  let lockedUntil = 0;
+  let pendingState: boolean | null = null;
+  let unlockTimer: number | null = null;
 
-  useEffect(() => {
-    shouldSuppressFoldRef.current = shouldSuppressFold;
-  }, [shouldSuppressFold]);
-
-  const applyFold = useCallback((next: boolean) => {
-    if (foldedRef.current === next) return;
-    foldedRef.current = next;
+  const applyFold = (next: boolean) => {
+    if (foldedCurrent === next) return;
+    foldedCurrent = next;
     setFolded(next);
-    accumDeltaRef.current = 0;
-    lockedUntilRef.current = performance.now() + SETTLE_LOCK_MS;
-    pendingStateRef.current = null;
-    if (unlockTimerRef.current !== null) {
-      window.clearTimeout(unlockTimerRef.current);
-      unlockTimerRef.current = null;
+    accumDelta = 0;
+    lockedUntil = performance.now() + SETTLE_LOCK_MS;
+    pendingState = null;
+    if (unlockTimer !== null) {
+      window.clearTimeout(unlockTimer);
+      unlockTimer = null;
     }
-  }, []);
+  };
 
-  const unfold = useCallback(() => {
+  const unfold = () => {
     applyFold(false);
-  }, [applyFold]);
+  };
 
-  useEffect(() => {
+  const currentRouteKey = createMemo(() => routeKey());
+  createEffect(currentRouteKey, () => {
     applyFold(false);
-    lastYRef.current = typeof window !== "undefined" ? window.scrollY : 0;
-  }, [routeKey, applyFold]);
+    lastY = typeof window !== "undefined" ? window.scrollY : 0;
+  });
 
-  useEffect(() => {
-    if (disabled) {
+  const isDisabled = createMemo(() => disabled());
+  createEffect(isDisabled, (currentlyDisabled) => {
+    if (currentlyDisabled) {
       applyFold(false);
       return;
     }
@@ -60,26 +57,26 @@ export function useMobileDockFold(
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-    lastYRef.current = window.scrollY;
-    accumDeltaRef.current = 0;
+    lastY = window.scrollY;
+    accumDelta = 0;
 
     const schedulePending = (next: boolean) => {
-      pendingStateRef.current = next;
-      if (unlockTimerRef.current !== null) return;
-      const wait = Math.max(0, lockedUntilRef.current - performance.now());
-      unlockTimerRef.current = window.setTimeout(() => {
-        unlockTimerRef.current = null;
-        const latest = pendingStateRef.current;
-        pendingStateRef.current = null;
-        if (latest !== null && latest !== foldedRef.current) {
+      pendingState = next;
+      if (unlockTimer !== null) return;
+      const wait = Math.max(0, lockedUntil - performance.now());
+      unlockTimer = window.setTimeout(() => {
+        unlockTimer = null;
+        const latest = pendingState;
+        pendingState = null;
+        if (latest !== null && latest !== foldedCurrent) {
           applyFold(latest);
         }
       }, wait);
     };
 
     const requestFold = (next: boolean) => {
-      if (foldedRef.current === next) return;
-      if (reducedMotion || performance.now() >= lockedUntilRef.current) {
+      if (foldedCurrent === next) return;
+      if (reducedMotion || performance.now() >= lockedUntil) {
         applyFold(next);
       } else {
         schedulePending(next);
@@ -91,36 +88,36 @@ export function useMobileDockFold(
       const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
       // Ignore elastic overscroll past top or bottom edges.
       if (y < 0 || (maxY > 0 && y > maxY)) {
-        lastYRef.current = Math.max(0, Math.min(y, maxY));
+        lastY = Math.max(0, Math.min(y, maxY));
         return;
       }
 
-      const delta = y - lastYRef.current;
-      lastYRef.current = y;
+      const delta = y - lastY;
+      lastY = y;
 
       if (y <= TOP_UNFOLD_ZONE_PX) {
-        accumDeltaRef.current = 0;
+        accumDelta = 0;
         requestFold(false);
         return;
       }
 
       // Ignore programmatic jumps larger than a viewport (e.g. anchor jump / restore).
       if (Math.abs(delta) > window.innerHeight) {
-        accumDeltaRef.current = 0;
+        accumDelta = 0;
         return;
       }
 
-      if ((delta > 0 && accumDeltaRef.current < 0) || (delta < 0 && accumDeltaRef.current > 0)) {
-        accumDeltaRef.current = delta;
+      if ((delta > 0 && accumDelta < 0) || (delta < 0 && accumDelta > 0)) {
+        accumDelta = delta;
       } else {
-        accumDeltaRef.current += delta;
+        accumDelta += delta;
       }
 
-      if (accumDeltaRef.current >= FOLD_THRESHOLD_PX) {
-        if (!shouldSuppressFoldRef.current?.()) {
+      if (accumDelta >= FOLD_THRESHOLD_PX) {
+        if (!shouldSuppressFold?.()) {
           requestFold(true);
         }
-      } else if (accumDeltaRef.current <= -FOLD_THRESHOLD_PX) {
+      } else if (accumDelta <= -FOLD_THRESHOLD_PX) {
         requestFold(false);
       }
     };
@@ -128,12 +125,17 @@ export function useMobileDockFold(
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       window.removeEventListener("scroll", onScroll);
-      if (unlockTimerRef.current !== null) {
-        window.clearTimeout(unlockTimerRef.current);
-        unlockTimerRef.current = null;
+      if (unlockTimer !== null) {
+        window.clearTimeout(unlockTimer);
+        unlockTimer = null;
       }
     };
-  }, [disabled, applyFold]);
+  });
 
-  return { folded: disabled ? false : folded, unfold };
+  return {
+    get folded() {
+      return isDisabled() ? false : folded();
+    },
+    unfold,
+  };
 }

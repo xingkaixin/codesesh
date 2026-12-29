@@ -1,24 +1,24 @@
-import { useLocale } from "../../hooks/useLocale";
-import { t } from "../../i18n/translate";
 /**
  * Where the tokens went, by model and by agent. Each card pairs a double ring —
  * token share outside, API value share inside — with the table it is drawn from,
  * so a model that is cheap per token reads as a thinner inner arc.
  */
-import type { ReactNode } from "react";
+import { For, Show, createMemo } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type {
   DashboardAgentStat,
   DashboardTotals,
   ModelCostEntry,
   ModelDistributionEntry,
 } from "@codesesh/contract";
+import { t } from "../../i18n/translate";
 import { formatCompact, formatInt, formatShare, formatUsd } from "../../lib/format";
 import { modelColor } from "../../lib/model-breakdown";
 import { cn } from "../../lib/utils";
 import { AgentIcon } from "../AgentIcon";
 import { AnimatedMetricValue, compactUnitKey } from "../ui/animated-number";
-import { Panel } from "../ui/panel";
 import { OverflowTooltip, OverflowTooltipGroup } from "../ui/overflow-tooltip";
+import { Panel } from "../ui/panel";
 import { SmartMiddleText } from "../ui/smart-middle-text";
 
 const MODEL_LIMIT = 5;
@@ -34,12 +34,18 @@ const AGENT_COLORS = [
 ];
 const RING_GAP_DEGREES = 1.2;
 
+interface BreakdownRowIcon {
+  src: string;
+  colored?: boolean;
+  alt: string;
+}
+
 interface BreakdownRow {
   key: string;
   label: string;
   mono?: boolean;
   sub?: string;
-  icon?: ReactNode;
+  icon?: BreakdownRowIcon;
   color: string;
   tokens: number;
   cost: number | null;
@@ -71,285 +77,311 @@ function ringMask(thickness: number): string {
   return `radial-gradient(farthest-side, transparent calc(100% - ${thickness}px), #000 calc(100% - ${thickness - 0.5}px))`;
 }
 
-function UsageRing({
-  rows,
-  centerValue,
-  centerLabel,
-}: {
+const OUTER_RING_MASK = ringMask(16);
+const INNER_RING_MASK = ringMask(7);
+
+function UsageRing(props: {
   rows: readonly BreakdownRow[];
-  centerValue: ReactNode;
+  centerValue: JSX.Element;
   centerLabel: string;
-}) {
-  const colors = rows.map((row) => row.color);
-  const hasCost = rows.some((row) => (row.cost ?? 0) > 0);
-  const outer = ringMask(16);
-  const inner = ringMask(7);
+}): JSX.Element {
+  const colors = createMemo(() => props.rows.map((row) => row.color));
+  const hasCost = createMemo(() => props.rows.some((row) => (row.cost ?? 0) > 0));
+
   return (
-    <div aria-hidden className="relative size-[148px] shrink-0">
+    <div aria-hidden="true" class="relative size-[148px] shrink-0">
       <span
-        className="absolute inset-0 rounded-full"
+        class="absolute inset-0 rounded-full"
         style={{
           background: conicGradient(
-            rows.map((row) => row.tokens),
-            colors,
+            props.rows.map((row) => row.tokens),
+            colors(),
           ),
-          mask: outer,
-          WebkitMask: outer,
+          mask: OUTER_RING_MASK,
+          "-webkit-mask": OUTER_RING_MASK,
         }}
       />
-      {hasCost ? (
+      <Show when={hasCost()}>
         <span
-          className="absolute inset-6 rounded-full"
+          class="absolute inset-6 rounded-full"
           style={{
             background: conicGradient(
-              rows.map((row) => row.cost ?? 0),
-              colors,
+              props.rows.map((row) => row.cost ?? 0),
+              colors(),
             ),
-            mask: inner,
-            WebkitMask: inner,
+            mask: INNER_RING_MASK,
+            "-webkit-mask": INNER_RING_MASK,
           }}
         />
-      ) : null}
-      <span className="absolute inset-0 flex flex-col items-center justify-center">
-        <span className="console-mono text-[17px] text-[var(--console-text)]">{centerValue}</span>
-        <span className="text-[10px] text-[var(--console-muted)]">{centerLabel}</span>
+      </Show>
+      <span class="absolute inset-0 flex flex-col items-center justify-center">
+        <span class="console-mono text-[17px] text-[var(--console-text)]">{props.centerValue}</span>
+        <span class="text-[10px] text-[var(--console-muted)]">{props.centerLabel}</span>
       </span>
     </div>
   );
 }
 
-function BreakdownCard({
-  title,
-  meta,
-  nameHeader,
-  rows,
-  centerValue,
-  centerLabel,
-  rowTestId,
-  emptyText,
-}: {
+function BreakdownCard(props: {
   title: string;
   meta: string;
   nameHeader: string;
   rows: readonly BreakdownRow[];
-  centerValue: ReactNode;
+  centerValue: JSX.Element;
   centerLabel: string;
   rowTestId?: string;
   emptyText: string;
-}) {
-  const totalTokens = rows.reduce((sum, row) => sum + row.tokens, 0);
-  const totalCost = rows.reduce((sum, row) => sum + (row.cost ?? 0), 0);
-  const hasCost = totalCost > 0;
+}): JSX.Element {
+  const totalTokens = createMemo(() => props.rows.reduce((sum, row) => sum + row.tokens, 0));
+  const totalCost = createMemo(() => props.rows.reduce((sum, row) => sum + (row.cost ?? 0), 0));
+  const hasCost = () => totalCost() > 0;
 
   return (
-    <Panel role="region" aria-label={title} className="relative flex flex-col">
-      <div className="flex min-h-12 items-center gap-3 border-b border-[var(--console-border)] px-[18px] py-2.5">
-        <h3 className="text-sm font-semibold text-[var(--console-text)]">{title}</h3>
-        <span className="ml-auto text-xs text-[var(--console-muted)]">{meta}</span>
+    <Panel role="region" aria-label={props.title} class="relative flex flex-col">
+      <div class="flex min-h-12 items-center gap-3 border-b border-[var(--console-border)] px-[18px] py-2.5">
+        <h3 class="text-sm font-semibold text-[var(--console-text)]">{props.title}</h3>
+        <span class="ml-auto text-xs text-[var(--console-muted)]">{props.meta}</span>
       </div>
-      {rows.length === 0 ? (
-        <p className="flex-1 px-[18px] py-10 text-center text-sm text-[var(--console-muted)]">
-          {emptyText}
-        </p>
-      ) : (
-        <div className="grid flex-1 items-start gap-6 p-[18px] sm:grid-cols-[148px_minmax(0,1fr)]">
-          <div className="flex flex-col items-center gap-3">
-            <UsageRing rows={rows} centerValue={centerValue} centerLabel={centerLabel} />
+      <Show
+        when={props.rows.length > 0}
+        fallback={
+          <p class="flex-1 px-[18px] py-10 text-center text-sm text-[var(--console-muted)]">
+            {props.emptyText}
+          </p>
+        }
+      >
+        <div class="grid flex-1 items-start gap-6 p-[18px] sm:grid-cols-[148px_minmax(0,1fr)]">
+          <div class="flex flex-col items-center gap-3">
+            <UsageRing
+              rows={props.rows}
+              centerValue={props.centerValue}
+              centerLabel={props.centerLabel}
+            />
             <div
-              aria-hidden
-              className="flex flex-col gap-1 text-[11px] whitespace-nowrap text-[var(--console-muted)]"
+              aria-hidden="true"
+              class="flex flex-col gap-1 text-[11px] whitespace-nowrap text-[var(--console-muted)]"
             >
-              <span className="flex items-center gap-1.5">
-                <span className="h-1.5 w-3 rounded-full bg-[var(--console-border-strong)]" />
+              <span class="flex items-center gap-1.5">
+                <span class="h-1.5 w-3 rounded-full bg-[var(--console-border-strong)]" />
                 {t("Outer: tokens")}
               </span>
-              {hasCost ? (
-                <span className="flex items-center gap-1.5">
-                  <span className="h-[3px] w-3 rounded-full bg-[var(--console-border-strong)]" />
+              <Show when={hasCost()}>
+                <span class="flex items-center gap-1.5">
+                  <span class="h-[3px] w-3 rounded-full bg-[var(--console-border-strong)]" />
                   {t("Inner: API value")}
                 </span>
-              ) : null}
+              </Show>
             </div>
           </div>
-          <table className="w-full table-fixed text-xs">
-            <caption className="sr-only">{title}</caption>
+          <table class="w-full table-fixed text-xs">
+            <caption class="sr-only">{props.title}</caption>
             <colgroup>
               <col />
-              <col className="w-16" />
-              <col className="w-24" />
+              <col class="w-16" />
+              <col class="w-24" />
             </colgroup>
             <thead>
-              <tr className="text-[11px] text-[var(--console-muted)]">
-                <th scope="col" className="pb-1.5 text-left font-normal">
-                  {nameHeader}
+              <tr class="text-[11px] text-[var(--console-muted)]">
+                <th scope="col" class="pb-1.5 text-left font-normal">
+                  {props.nameHeader}
                 </th>
-                <th scope="col" className="pb-1.5 text-right font-normal">
+                <th scope="col" class="pb-1.5 text-right font-normal">
                   {t("Tokens")}
                 </th>
-                <th scope="col" className="pb-1.5 text-right font-normal">
+                <th scope="col" class="pb-1.5 text-right font-normal">
                   {t("API value")}
                 </th>
               </tr>
             </thead>
             <OverflowTooltipGroup>
               <tbody>
-                {rows.map((row) => {
-                  const labelContent = (
-                    <>
-                      <span
-                        aria-hidden
-                        className="size-2 shrink-0 rounded-[2px]"
-                        style={{ background: row.color }}
-                      />
-                      {row.icon}
-                      <span className="min-w-0 flex-1">
-                        <OverflowTooltip text={row.label} className="block w-full">
-                          {row.mono ? (
-                            <SmartMiddleText
-                              value={row.label}
-                              mode="suffix"
-                              className="console-mono font-medium text-[var(--console-text)]"
+                <For each={props.rows} keyed={(row) => row.key}>
+                  {(row) => {
+                    const renderLabelContent = () => (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          class="size-2 shrink-0 rounded-[2px]"
+                          style={{ background: row().color }}
+                        />
+                        <Show when={row().icon}>
+                          {(icon) => (
+                            <AgentIcon
+                              icon={icon().src}
+                              iconColored={icon().colored}
+                              alt={icon().alt}
+                              class="size-3.5 shrink-0 text-[var(--console-text)]"
                             />
-                          ) : (
-                            <span className="block truncate font-medium text-[var(--console-text)]">
-                              {row.label}
-                            </span>
                           )}
-                        </OverflowTooltip>
-                        {row.sub ? (
-                          <OverflowTooltip
-                            text={row.sub}
-                            bindFocusOwner={false}
-                            className="block w-full"
-                          >
-                            <span className="block truncate text-[10px] text-[var(--console-muted)]">
-                              {row.sub}
-                            </span>
-                          </OverflowTooltip>
-                        ) : null}
-                      </span>
-                    </>
-                  );
-                  return (
-                    <tr
-                      key={row.key}
-                      data-testid={rowTestId}
-                      className={cn(
-                        "border-t border-[var(--console-border)]",
-                        row.onSelect
-                          ? "cursor-pointer motion-hover hover:bg-[var(--console-surface-muted)]"
-                          : null,
-                        row.active ? "bg-[var(--brand-soft)]" : null,
-                      )}
-                      onClick={
-                        row.onSelect
-                          ? (event) => {
-                              if (
-                                event.target instanceof Element &&
-                                event.target.closest("button")
-                              ) {
-                                return;
+                        </Show>
+                        <span class="min-w-0 flex-1">
+                          <OverflowTooltip text={row().label} class="block w-full">
+                            <Show
+                              when={row().mono}
+                              fallback={
+                                <span class="block truncate font-medium text-[var(--console-text)]">
+                                  {row().label}
+                                </span>
                               }
-                              row.onSelect?.();
-                            }
-                          : undefined
-                      }
-                    >
-                      <th scope="row" className="py-2 text-left font-normal">
-                        {row.onSelect ? (
-                          <button
-                            type="button"
-                            aria-pressed={row.active}
-                            aria-label={row.actionLabel}
-                            onClick={row.onSelect}
-                            className="flex w-full min-w-0 items-center gap-2 rounded-sm text-left focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
-                          >
-                            {labelContent}
-                          </button>
-                        ) : (
-                          <span className="flex min-w-0 items-center gap-2">{labelContent}</span>
-                        )}
-                      </th>
-                      <td className="console-mono py-2 text-right text-[var(--console-text)]">
-                        {formatCompact(row.tokens)}
-                        <span className="block text-[10px] text-[var(--console-muted)]">
-                          {formatShare(row.tokens / totalTokens)}
+                            >
+                              <SmartMiddleText
+                                value={row().label}
+                                mode="suffix"
+                                class="console-mono font-medium text-[var(--console-text)]"
+                              />
+                            </Show>
+                          </OverflowTooltip>
+                          <Show when={row().sub}>
+                            {(sub) => (
+                              <OverflowTooltip
+                                text={sub()}
+                                bindFocusOwner={false}
+                                class="block w-full"
+                              >
+                                <span class="block truncate text-[10px] text-[var(--console-muted)]">
+                                  {sub()}
+                                </span>
+                              </OverflowTooltip>
+                            )}
+                          </Show>
                         </span>
-                      </td>
-                      <td className="console-mono py-2 text-right text-[var(--console-text)]">
-                        {row.cost === null || !hasCost ? "—" : formatUsd(row.cost)}
-                        {row.cost === null || !hasCost ? null : (
-                          <span className="block text-[10px] text-[var(--console-muted)]">
-                            {formatShare(row.cost / totalCost)}
-                          </span>
+                      </>
+                    );
+
+                    const costValue = () => row().cost;
+
+                    return (
+                      <tr
+                        data-testid={props.rowTestId}
+                        class={cn(
+                          "border-t border-[var(--console-border)]",
+                          row().onSelect
+                            ? "cursor-pointer motion-hover hover:bg-[var(--console-surface-muted)]"
+                            : null,
+                          row().active ? "bg-[var(--brand-soft)]" : null,
                         )}
-                      </td>
-                    </tr>
-                  );
-                })}
+                        onClick={(event) => {
+                          const select = row().onSelect;
+                          if (!select) return;
+                          if (event.target instanceof Element && event.target.closest("button")) {
+                            return;
+                          }
+                          select();
+                        }}
+                      >
+                        <th scope="row" class="py-2 text-left font-normal">
+                          <Show
+                            when={row().onSelect}
+                            fallback={
+                              <span class="flex min-w-0 items-center gap-2">
+                                {renderLabelContent()}
+                              </span>
+                            }
+                          >
+                            <button
+                              type="button"
+                              aria-pressed={
+                                row().active === undefined
+                                  ? undefined
+                                  : row().active
+                                    ? "true"
+                                    : "false"
+                              }
+                              aria-label={row().actionLabel}
+                              onClick={() => row().onSelect?.()}
+                              class="flex w-full min-w-0 items-center gap-2 rounded-sm text-left focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+                            >
+                              {renderLabelContent()}
+                            </button>
+                          </Show>
+                        </th>
+                        <td class="console-mono py-2 text-right text-[var(--console-text)]">
+                          {formatCompact(row().tokens)}
+                          <span class="block text-[10px] text-[var(--console-muted)]">
+                            {formatShare(row().tokens / totalTokens())}
+                          </span>
+                        </td>
+                        <td class="console-mono py-2 text-right text-[var(--console-text)]">
+                          {costValue() === null || !hasCost() ? "—" : formatUsd(costValue()!)}
+                          <Show when={costValue() !== null && hasCost()}>
+                            <span class="block text-[10px] text-[var(--console-muted)]">
+                              {formatShare(costValue()! / totalCost())}
+                            </span>
+                          </Show>
+                        </td>
+                      </tr>
+                    );
+                  }}
+                </For>
               </tbody>
             </OverflowTooltipGroup>
           </table>
         </div>
-      )}
+      </Show>
     </Panel>
   );
 }
 
-export function OverviewModelBreakdown({
-  models,
-  modelCost,
-  totals,
-  onSelectModel,
-}: {
+export function OverviewModelBreakdown(props: {
   models: readonly ModelDistributionEntry[];
   modelCost: readonly ModelCostEntry[] | null;
   totals: DashboardTotals;
   onSelectModel?: (model: string) => void;
-}) {
-  useLocale();
+}): JSX.Element {
+  const ranked = createMemo(() =>
+    props.models.filter((entry) => entry.tokens > 0).toSorted((a, b) => b.tokens - a.tokens),
+  );
 
-  const costByModel = new Map(modelCost?.map((entry) => [entry.model, entry.cost]));
-  const ranked = models.filter((entry) => entry.tokens > 0).toSorted((a, b) => b.tokens - a.tokens);
-  const rows: BreakdownRow[] = ranked.slice(0, MODEL_LIMIT).map((entry) => ({
-    key: entry.model,
-    label: entry.model,
-    mono: true,
-    sub: t("{0} sessions", [formatInt(entry.sessions)]),
-    color: modelColor(entry.model),
-    tokens: entry.tokens,
-    cost: modelCost ? (costByModel.get(entry.model) ?? 0) : null,
-    actionLabel: onSelectModel ? t("Search sessions using {0}", [entry.model]) : undefined,
-    onSelect: onSelectModel ? () => onSelectModel(entry.model) : undefined,
-  }));
-  const rest = ranked.slice(MODEL_LIMIT);
-  const otherTokens = Math.max(totals.tokens - rows.reduce((sum, row) => sum + row.tokens, 0), 0);
-  const otherCost = modelCost
-    ? Math.max(totals.cost - rows.reduce((sum, row) => sum + (row.cost ?? 0), 0), 0)
-    : null;
-  if (otherTokens > 0 || (otherCost ?? 0) >= 0.005) {
-    rows.push({
-      key: "__other",
-      label: t("Other"),
-      mono: false,
-      sub: rest.length > 0 ? rest.map((entry) => entry.model).join(" · ") : undefined,
-      color: OTHER_COLOR,
-      tokens: otherTokens,
-      cost: otherCost,
-    });
-  }
+  const rows = createMemo<BreakdownRow[]>(() => {
+    const modelCost = props.modelCost;
+    const costByModel = new Map(modelCost?.map((entry) => [entry.model, entry.cost]));
+    const hasSelect = Boolean(props.onSelectModel);
+    const items: BreakdownRow[] = ranked()
+      .slice(0, MODEL_LIMIT)
+      .map((entry) => ({
+        key: entry.model,
+        label: entry.model,
+        mono: true,
+        sub: t("{0} sessions", [formatInt(entry.sessions)]),
+        color: modelColor(entry.model),
+        tokens: entry.tokens,
+        cost: modelCost ? (costByModel.get(entry.model) ?? 0) : null,
+        actionLabel: hasSelect ? t("Search sessions using {0}", [entry.model]) : undefined,
+        onSelect: hasSelect ? () => props.onSelectModel?.(entry.model) : undefined,
+      }));
+    const rest = ranked().slice(MODEL_LIMIT);
+    const otherTokens = Math.max(
+      props.totals.tokens - items.reduce((sum, row) => sum + row.tokens, 0),
+      0,
+    );
+    const otherCost = modelCost
+      ? Math.max(props.totals.cost - items.reduce((sum, row) => sum + (row.cost ?? 0), 0), 0)
+      : null;
+    if (otherTokens > 0 || (otherCost ?? 0) >= 0.005) {
+      items.push({
+        key: "__other",
+        label: t("Other"),
+        mono: false,
+        sub: rest.length > 0 ? rest.map((entry) => entry.model).join(" · ") : undefined,
+        color: OTHER_COLOR,
+        tokens: otherTokens,
+        cost: otherCost,
+      });
+    }
+    return items;
+  });
 
   return (
     <BreakdownCard
       title={t("By model")}
-      meta={`${t("{0} models", [ranked.length])} · ${t("by tokens")}`}
+      meta={`${t("{0} models", [ranked().length])} · ${t("by tokens")}`}
       nameHeader={t("Model")}
-      rows={rows}
+      rows={rows()}
       centerValue={
         <AnimatedMetricValue
-          value={totals.tokens}
+          value={props.totals.tokens}
           format={formatCompact}
-          unitKey={compactUnitKey(totals.tokens)}
+          unitKey={compactUnitKey(props.totals.tokens)}
         />
       }
       centerLabel={t("Tokens")}
@@ -359,62 +391,58 @@ export function OverviewModelBreakdown({
   );
 }
 
-export function OverviewAgentBreakdown({
-  perAgent,
-  totals,
-  activeAgent,
-  onSelectAgent,
-}: {
+export function OverviewAgentBreakdown(props: {
   perAgent: readonly DashboardAgentStat[];
   totals: DashboardTotals;
   activeAgent?: string;
   onSelectAgent?: (agent: string) => void;
-}) {
-  useLocale();
-
-  const hasCost = perAgent.some((agent) => agent.cost > 0);
-  const ranked = perAgent.toSorted((a, b) => b.tokens - a.tokens || b.sessions - a.sessions);
-  const rows: BreakdownRow[] = ranked.slice(0, AGENT_LIMIT).map((agent, index) => {
-    const agentKey = agent.name.toLowerCase();
-    return {
-      key: agent.name,
-      label: agent.displayName,
-      sub: t("{0} sessions", [formatInt(agent.sessions)]),
-      icon: (
-        <AgentIcon
-          icon={agent.icon}
-          iconColored={agent.iconColored}
-          alt={agent.displayName}
-          className="size-3.5 shrink-0 text-[var(--console-text)]"
-        />
-      ),
-      color: AGENT_COLORS[index] ?? OTHER_COLOR,
-      tokens: agent.tokens,
-      cost: hasCost ? agent.cost : null,
-      active: onSelectAgent ? activeAgent === agentKey : undefined,
-      actionLabel: onSelectAgent ? t("Filter by {0}", [agent.displayName]) : undefined,
-      onSelect: onSelectAgent ? () => onSelectAgent(agentKey) : undefined,
-    };
-  });
-  const rest = ranked.slice(AGENT_LIMIT);
-  if (rest.length > 0) {
-    rows.push({
-      key: "__other",
-      label: t("Other"),
-      sub: t("{0} sessions", [formatInt(rest.reduce((sum, agent) => sum + agent.sessions, 0))]),
-      color: OTHER_COLOR,
-      tokens: rest.reduce((sum, agent) => sum + agent.tokens, 0),
-      cost: hasCost ? rest.reduce((sum, agent) => sum + agent.cost, 0) : null,
+}): JSX.Element {
+  const rows = createMemo<BreakdownRow[]>(() => {
+    const hasCost = props.perAgent.some((agent) => agent.cost > 0);
+    const hasSelect = Boolean(props.onSelectAgent);
+    const ranked = props.perAgent.toSorted(
+      (a, b) => b.tokens - a.tokens || b.sessions - a.sessions,
+    );
+    const items: BreakdownRow[] = ranked.slice(0, AGENT_LIMIT).map((agent, index) => {
+      const agentKey = agent.name.toLowerCase();
+      return {
+        key: agent.name,
+        label: agent.displayName,
+        sub: t("{0} sessions", [formatInt(agent.sessions)]),
+        icon: {
+          src: agent.icon,
+          colored: agent.iconColored,
+          alt: agent.displayName,
+        },
+        color: AGENT_COLORS[index] ?? OTHER_COLOR,
+        tokens: agent.tokens,
+        cost: hasCost ? agent.cost : null,
+        active: hasSelect ? props.activeAgent === agentKey : undefined,
+        actionLabel: hasSelect ? t("Filter by {0}", [agent.displayName]) : undefined,
+        onSelect: hasSelect ? () => props.onSelectAgent?.(agentKey) : undefined,
+      };
     });
-  }
+    const rest = ranked.slice(AGENT_LIMIT);
+    if (rest.length > 0) {
+      items.push({
+        key: "__other",
+        label: t("Other"),
+        sub: t("{0} sessions", [formatInt(rest.reduce((sum, agent) => sum + agent.sessions, 0))]),
+        color: OTHER_COLOR,
+        tokens: rest.reduce((sum, agent) => sum + agent.tokens, 0),
+        cost: hasCost ? rest.reduce((sum, agent) => sum + agent.cost, 0) : null,
+      });
+    }
+    return items;
+  });
 
   return (
     <BreakdownCard
       title={t("By agent")}
-      meta={`${t("{0} agents", [perAgent.length])} · ${t("by tokens")}`}
+      meta={`${t("{0} agents", [props.perAgent.length])} · ${t("by tokens")}`}
       nameHeader={t("Agent")}
-      rows={rows}
-      centerValue={<AnimatedMetricValue value={totals.sessions} format={formatInt} />}
+      rows={rows()}
+      centerValue={<AnimatedMetricValue value={props.totals.sessions} format={formatInt} />}
       centerLabel={t("Sessions")}
       rowTestId="overview-agent-row"
       emptyText={t("No data")}

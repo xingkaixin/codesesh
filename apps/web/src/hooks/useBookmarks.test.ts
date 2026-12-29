@@ -1,4 +1,5 @@
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { cleanup, renderHook, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BookmarkRecord, BookmarkView, SessionHead } from "@codesesh/contract";
 import * as api from "../lib/api";
@@ -91,7 +92,7 @@ describe("useBookmarks", () => {
     vi.mocked(api.importBookmarks).mockResolvedValueOnce({ bookmarks: [available("legacy")] });
     const { result } = renderBookmarks();
 
-    await waitFor(() => expect(result.current.isSessionBookmarked("cc", "legacy")).toBe(true));
+    await waitFor(() => expect(result.isSessionBookmarked("cc", "legacy")).toBe(true));
     expect(vi.mocked(api.importBookmarks).mock.calls[0]?.[0]).toEqual([legacy]);
     expect(bookmarkUtils.clearLegacyBookmarks).toHaveBeenCalledOnce();
   });
@@ -132,22 +133,24 @@ describe("useBookmarks", () => {
     const { result } = renderBookmarks();
     await waitFor(() => expect(api.fetchBookmarks).toHaveBeenCalledOnce());
 
-    act(() => result.current.toggleBookmark(available("racy")));
-    await waitFor(() => expect(result.current.isSessionBookmarked("cc", "racy")).toBe(true));
-    act(() => result.current.toggleBookmark(available("racy")));
-    await waitFor(() => expect(result.current.isSessionBookmarked("cc", "racy")).toBe(false));
+    result.toggleBookmark(available("racy"));
+    flush();
+    await waitFor(() => expect(result.isSessionBookmarked("cc", "racy")).toBe(true));
+    result.toggleBookmark(available("racy"));
+    flush();
+    await waitFor(() => expect(result.isSessionBookmarked("cc", "racy")).toBe(false));
     expect(api.deleteBookmark).not.toHaveBeenCalled();
 
     addRequest.resolve();
     await addRequest.promise;
     await waitFor(() => expect(api.deleteBookmark).toHaveBeenCalledOnce());
-    expect(result.current.isSessionBookmarked("cc", "racy")).toBe(false);
+    expect(result.isSessionBookmarked("cc", "racy")).toBe(false);
 
     deleteRequest.resolve();
     await deleteRequest.promise;
     await waitFor(() => expect(completionOrder).toEqual(["add", "delete"]));
     expect(serverBookmarked).toBe(false);
-    expect(result.current.isSessionBookmarked("cc", "racy")).toBe(false);
+    expect(result.isSessionBookmarked("cc", "racy")).toBe(false);
   });
 
   it("keeps successful bookmarks confirmed while another write is pending", async () => {
@@ -172,17 +175,19 @@ describe("useBookmarks", () => {
     const { result } = renderBookmarks();
     await waitFor(() => expect(api.fetchBookmarks).toHaveBeenCalledOnce());
 
-    act(() => result.current.toggleBookmark(available("first")));
-    act(() => result.current.toggleBookmark(available("second")));
+    result.toggleBookmark(available("first"));
+    result.toggleBookmark(available("second"));
+    flush();
     await waitFor(() => expect(api.upsertBookmark).toHaveBeenCalledTimes(1));
 
     firstRequest.resolve();
     await waitFor(() => expect(api.upsertBookmark).toHaveBeenCalledTimes(2));
-    expect(result.current.isSessionBookmarked("cc", "first")).toBe(true);
-    expect(result.current.isSessionBookmarked("cc", "second")).toBe(true);
+    expect(result.isSessionBookmarked("cc", "first")).toBe(true);
+    expect(result.isSessionBookmarked("cc", "second")).toBe(true);
 
-    act(() => result.current.toggleBookmark(available("first")));
-    await waitFor(() => expect(result.current.isSessionBookmarked("cc", "first")).toBe(false));
+    result.toggleBookmark(available("first"));
+    flush();
+    await waitFor(() => expect(result.isSessionBookmarked("cc", "first")).toBe(false));
     secondRequest.resolve();
 
     await waitFor(() =>
@@ -191,7 +196,7 @@ describe("useBookmarks", () => {
         sessionId: "first",
       }),
     );
-    await waitFor(() => expect(result.current.bookmarkedSessions).toEqual([available("second")]));
+    await waitFor(() => expect(result.bookmarkedSessions).toEqual([available("second")]));
     expect(api.upsertBookmark).toHaveBeenCalledTimes(2);
   });
 
@@ -217,21 +222,23 @@ describe("useBookmarks", () => {
     const { result } = renderBookmarks();
     await waitFor(() => expect(api.fetchBookmarks).toHaveBeenCalledOnce());
 
-    act(() => result.current.toggleBookmark(available("first")));
-    await waitFor(() => expect(result.current.isSessionBookmarked("cc", "first")).toBe(true));
-    act(() => result.current.toggleBookmark(available("second")));
-    await waitFor(() => expect(result.current.isSessionBookmarked("cc", "second")).toBe(true));
+    result.toggleBookmark(available("first"));
+    flush();
+    await waitFor(() => expect(result.isSessionBookmarked("cc", "first")).toBe(true));
+    result.toggleBookmark(available("second"));
+    flush();
+    await waitFor(() => expect(result.isSessionBookmarked("cc", "second")).toBe(true));
     expect(api.upsertBookmark).toHaveBeenCalledTimes(1);
 
     failedRequest.reject(error);
     await failedRequest.promise.catch(() => undefined);
     await waitFor(() => expect(api.upsertBookmark).toHaveBeenCalledTimes(2));
-    expect(result.current.isSessionBookmarked("cc", "first")).toBe(false);
-    expect(result.current.isSessionBookmarked("cc", "second")).toBe(true);
+    expect(result.isSessionBookmarked("cc", "first")).toBe(false);
+    expect(result.isSessionBookmarked("cc", "second")).toBe(true);
 
     successfulRequest.resolve();
     await successfulRequest.promise;
-    await waitFor(() => expect(result.current.bookmarkedSessions).toEqual(serverBookmarks));
+    await waitFor(() => expect(result.bookmarkedSessions).toEqual(serverBookmarks));
     expect(consoleError).toHaveBeenCalledWith("Failed to toggle bookmark:", error);
   });
 });

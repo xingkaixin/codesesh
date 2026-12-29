@@ -1,41 +1,46 @@
-import { useEffect, useState } from "react";
+import { createEffect, createMemo, createSignal, type Accessor } from "solid-js";
 import type { SourceNode } from "@codesesh/contract";
-import { useQuery } from "@tanstack/react-query";
 import { fetchConfig, fetchNodes } from "../lib/api";
+import { useQuery } from "../lib/solid-query";
 
-function useHubEnabled(): boolean {
-  const { data: config } = useQuery({
+function useHubEnabled(): Accessor<boolean> {
+  const configQuery = useQuery(() => ({
     queryKey: ["config"],
     queryFn: () => fetchConfig(),
     enabled: false,
-  });
-  return config?.hubEnabled === true;
+  }));
+  return createMemo(() => configQuery.data?.hubEnabled === true);
 }
 
-export function useNodes(enabled = true) {
+export function useNodes(enabled: Accessor<boolean> = () => true) {
   const hubEnabled = useHubEnabled();
-  return useQuery({
+  return useQuery(() => ({
     queryKey: ["source-nodes"],
     queryFn: ({ signal }) => fetchNodes({ signal }),
-    enabled: enabled && hubEnabled,
+    enabled: enabled() && hubEnabled(),
     staleTime: 4000,
     refetchInterval: 5000,
     retry: false,
-  });
+  }));
 }
 
-export function useNodeClock(enabled = true) {
+export function useNodeClock(enabled: Accessor<boolean> = () => true): Accessor<number> {
   const hubEnabled = useHubEnabled();
-  const active = enabled && hubEnabled;
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 5000);
-    return () => window.clearInterval(timer);
-  }, [active]);
+  const active = createMemo(() => enabled() && hubEnabled());
+  const [now, setNow] = createSignal(Date.now());
+
+  createEffect(
+    () => active(),
+    (isActive) => {
+      if (!isActive) return;
+      const timer = window.setInterval(() => setNow(Date.now()), 5000);
+      return () => window.clearInterval(timer);
+    },
+  );
+
   return now;
 }
 
-export function isNodeOnline(node: SourceNode, now: number) {
+export function isNodeOnline(node: SourceNode, now: number): boolean {
   return !node.revoked && node.lastSeen != null && now - node.lastSeen <= 60000;
 }

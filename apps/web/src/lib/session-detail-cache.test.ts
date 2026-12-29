@@ -1,4 +1,4 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "./solid-query";
 import { afterEach, describe, expect, it } from "vitest";
 import { queryKeys } from "./query-keys";
 import { installSessionDetailCachePolicy, pruneSessionDetailCache } from "./session-detail-cache";

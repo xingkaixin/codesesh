@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createSignal, flush } from "solid-js";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, expect, it, vi } from "vitest";
 import { MessagePagingControls } from "./MessagePagingControls";
 
@@ -6,19 +7,27 @@ afterEach(cleanup);
 
 it("stops loading all messages after a page failure until the user restarts it", () => {
   const loadMore = vi.fn();
-  const controls = (loaded: number, failed: boolean) => (
+  const [loaded, setLoaded] = createSignal(1);
+  const [failed, setFailed] = createSignal(false);
+
+  render(() => (
     <MessagePagingControls
-      loaded={loaded}
+      loaded={loaded()}
       total={3}
-      paging={{ loading: false, failed, loadMore }}
+      paging={{ loading: false, failed: failed(), loadMore }}
       showLoadAll
     />
-  );
-  const { rerender } = render(controls(1, false));
+  ));
 
   fireEvent.click(screen.getByRole("button", { name: "Load all messages" }));
-  rerender(controls(1, true));
-  rerender(controls(2, false));
+  flush();
+
+  setFailed(true);
+  flush();
+
+  setLoaded(2);
+  setFailed(false);
+  flush();
 
   expect(loadMore).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("button", { name: "Load all messages" }).hasAttribute("disabled")).toBe(

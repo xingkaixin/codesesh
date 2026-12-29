@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
-import { createElement, type ReactNode } from "react";
+import { cleanup, renderHook, waitFor } from "@solidjs/testing-library";
+import type { JSX } from "@solidjs/web";
+import { createComponent, flush } from "solid-js";
 import type { ScanStatusEvent } from "@codesesh/contract";
 import * as api from "../lib/api";
 import { ScanStatusProvider, useScanStatus, useScanStatusPublisher } from "./useScanStatus";
@@ -28,8 +29,8 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function wrapper({ children }: { children: ReactNode }) {
-  return createElement(ScanStatusProvider, null, children);
+function wrapper(props: { children: JSX.Element }) {
+  return createComponent(ScanStatusProvider, props);
 }
 
 function useScanStatusSubject() {
@@ -43,7 +44,7 @@ describe("useScanStatus", () => {
   it("ignores events older than the current status", async () => {
     vi.mocked(api.fetchScanStatus).mockResolvedValue(sample);
     const { result } = renderHook(useScanStatusSubject, { wrapper });
-    await waitFor(() => expect(result.current.scanStatus).toEqual(sample));
+    await waitFor(() => expect(result.scanStatus()).toEqual(sample));
 
     const newer: ScanStatusEvent = {
       ...sample,
@@ -52,11 +53,13 @@ describe("useScanStatus", () => {
       scanningAgents: [],
       updatedAt: 456,
     };
-    result.current.setScanStatus(newer);
-    await waitFor(() => expect(result.current.scanStatus).toEqual(newer));
+    result.setScanStatus(newer);
+    flush();
+    await waitFor(() => expect(result.scanStatus()).toEqual(newer));
 
-    result.current.setScanStatus({ ...sample, updatedAt: 200 });
-    await waitFor(() => expect(result.current.scanStatus).toEqual(newer));
+    result.setScanStatus({ ...sample, updatedAt: 200 });
+    flush();
+    await waitFor(() => expect(result.scanStatus()).toEqual(newer));
   });
 
   it("applies a stale fetch snapshot only when no fresher event has arrived", async () => {
@@ -73,11 +76,14 @@ describe("useScanStatus", () => {
       scanningAgents: [],
       updatedAt: 456,
     };
-    result.current.setScanStatus(fresh);
-    await waitFor(() => expect(result.current.scanStatus).toEqual(fresh));
+    result.setScanStatus(fresh);
+    flush();
+    await waitFor(() => expect(result.scanStatus()).toEqual(fresh));
 
     resolveFetch(sample);
     await waitFor(() => expect(api.fetchScanStatus).toHaveBeenCalledTimes(1));
-    expect(result.current.scanStatus).toEqual(fresh);
+    await Promise.resolve();
+    flush();
+    expect(result.scanStatus()).toEqual(fresh);
   });
 });

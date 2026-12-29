@@ -4,7 +4,7 @@ import {
   type BookmarkView,
   type SessionsUpdatedEvent,
 } from "@codesesh/contract";
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "./solid-query";
 import { queryKeys } from "./query-keys";
 
 export class PendingSessionProjectionLoads {

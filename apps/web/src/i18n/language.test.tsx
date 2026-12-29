@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { flush } from "solid-js";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PreferencesMenu } from "../components/app/SidebarFooter";
 import { useLocale } from "../hooks/useLocale";
@@ -14,6 +15,7 @@ import { messages } from "./messages";
 beforeEach(() => {
   vi.spyOn(navigator, "languages", "get").mockReturnValue(["en-US"]);
   setLanguagePreference("system");
+  flush();
 });
 
 afterEach(() => {
@@ -21,6 +23,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   setLanguagePreference("system");
   localStorage.removeItem(LANGUAGE_STORAGE_KEY);
+  flush();
 });
 
 function Preview() {
@@ -37,7 +40,9 @@ function chooseLanguage(preferencesLabel: string, language: string) {
   fireEvent.click(
     screen.getByRole("button", { name: new RegExp(`^.+ · .+, ${preferencesLabel}$`) }),
   );
+  flush();
   fireEvent.click(screen.getByRole("menuitemradio", { name: language }));
+  flush();
 }
 
 describe("UI language", () => {
@@ -54,12 +59,14 @@ describe("UI language", () => {
   });
 
   it("synchronizes a saved choice from another tab and handles invalid stored values", () => {
-    render(<Preview />);
+    render(() => <Preview />);
     localStorage.setItem(LANGUAGE_STORAGE_KEY, "ja");
-    act(() => window.dispatchEvent(new StorageEvent("storage", { key: LANGUAGE_STORAGE_KEY })));
+    window.dispatchEvent(new StorageEvent("storage", { key: LANGUAGE_STORAGE_KEY }));
+    flush();
     expect(screen.getByRole("heading").textContent).toBe("ダッシュボード");
     localStorage.setItem(LANGUAGE_STORAGE_KEY, "invalid");
-    act(() => window.dispatchEvent(new StorageEvent("storage", { key: LANGUAGE_STORAGE_KEY })));
+    window.dispatchEvent(new StorageEvent("storage", { key: LANGUAGE_STORAGE_KEY }));
+    flush();
     expect(getLanguageSnapshot().preference).toBe("system");
     expect(screen.getByRole("heading").textContent).toBe("Dashboard");
   });
@@ -68,7 +75,7 @@ describe("UI language", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new Error("blocked");
     });
-    render(<Preview />);
+    render(() => <Preview />);
     chooseLanguage("Preferences", "简体中文");
     expect(screen.getByRole("heading").textContent).toBe("概览");
   });

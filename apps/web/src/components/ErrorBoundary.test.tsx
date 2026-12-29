@@ -1,10 +1,17 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { createSignal, flush } from "solid-js";
+import { cleanup, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorBoundary } from "./ErrorBoundary";
 
-function Surface({ failed }: { failed: boolean }) {
-  if (failed) throw new Error("broken surface");
-  return <p>Recovered surface</p>;
+function Surface(props: { failed: boolean }) {
+  return (
+    <p>
+      {(() => {
+        if (props.failed) throw new Error("broken surface");
+        return "Recovered surface";
+      })()}
+    </p>
+  );
 }
 
 afterEach(() => {
@@ -15,19 +22,20 @@ afterEach(() => {
 describe("ErrorBoundary", () => {
   it("recovers when its reset key changes", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const view = render(
-      <ErrorBoundary key="/broken">
-        <Surface failed />
-      </ErrorBoundary>,
-    );
+    const [route, setRoute] = createSignal("/broken");
+    const [failed, setFailed] = createSignal(true);
+
+    render(() => (
+      <ErrorBoundary resetKey={route()}>
+        <Surface failed={failed()} />
+      </ErrorBoundary>
+    ));
 
     expect(screen.getByText("Something went wrong")).toBeTruthy();
 
-    view.rerender(
-      <ErrorBoundary key="/healthy">
-        <Surface failed={false} />
-      </ErrorBoundary>,
-    );
+    setFailed(false);
+    setRoute("/healthy");
+    flush();
 
     expect(screen.getByText("Recovered surface")).toBeTruthy();
   });

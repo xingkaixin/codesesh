@@ -1,6 +1,6 @@
-import { useLocale } from "../../hooks/useLocale";
+import { createEffect, createSignal } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { t } from "../../i18n/translate";
-import { useImperativeHandle, useRef, useState, type FormEvent, type Ref } from "react";
 import { RenderProfiler } from "../RenderProfiler";
 import { Search } from "../ui/icons";
 
@@ -10,74 +10,86 @@ export interface SearchControlsHandle {
   getValue(): string;
 }
 
-export function SearchControls({
-  onSubmit,
-  initialQuery = "",
-  autoFocus = false,
-  ref,
-}: {
+export type SearchControlsHandleRef =
+  | { current: SearchControlsHandle | null }
+  | ((handle: SearchControlsHandle | null) => void);
+
+export function SearchControls(props: {
   onSubmit: (query: string) => void;
   initialQuery?: string;
   autoFocus?: boolean;
-  ref?: Ref<SearchControlsHandle>;
-}) {
-  useLocale();
+  handleRef?: SearchControlsHandleRef;
+  ref?: SearchControlsHandleRef;
+}): JSX.Element {
+  const [query, setQuery] = createSignal(() => props.initialQuery ?? "");
+  let inputEl: HTMLInputElement | undefined;
 
-  const [query, setQuery] = useState(initialQuery);
-  const [syncedQuery, setSyncedQuery] = useState(initialQuery);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const handle: SearchControlsHandle = {
+    clear() {
+      setQuery("");
+      if (inputEl) inputEl.value = "";
+    },
+    focusAndSelect() {
+      inputEl?.focus();
+      inputEl?.select();
+    },
+    getValue() {
+      return inputEl?.value ?? "";
+    },
+  };
 
-  if (syncedQuery !== initialQuery) {
-    setSyncedQuery(initialQuery);
-    setQuery(initialQuery);
-  }
-
-  useImperativeHandle(
-    ref,
-    () => ({
-      clear() {
-        setQuery("");
-      },
-      focusAndSelect() {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      },
-      getValue() {
-        return inputRef.current?.value ?? "";
-      },
-    }),
-    [],
+  createEffect(
+    () => props.handleRef ?? props.ref,
+    (handleRef) => {
+      if (!handleRef) return;
+      if (typeof handleRef === "function") handleRef(handle);
+      else handleRef.current = handle;
+      return () => {
+        if (typeof handleRef === "function") handleRef(null);
+        else if (handleRef.current === handle) handleRef.current = null;
+      };
+    },
   );
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  createEffect(
+    () => props.autoFocus,
+    (shouldFocus) => {
+      if (shouldFocus) inputEl?.focus();
+    },
+  );
+
+  const submit: JSX.EventHandler<HTMLFormElement, SubmitEvent> = (event) => {
     event.preventDefault();
-    onSubmit(query);
+    props.onSubmit(inputEl?.value ?? query());
   };
 
   return (
     <RenderProfiler id="SearchControls">
-      <form role="search" className="min-w-0 flex-[1_1_360px]" onSubmit={submit}>
-        <label className="flex h-11 min-w-0 items-center gap-2.5 rounded-full border border-[var(--console-border)] bg-[var(--console-surface)] pr-2 pl-3.5 shadow-[var(--shadow-raised)] motion-hover focus-within:border-[var(--brand)] focus-within:ring-3 focus-within:ring-[var(--brand)]/15">
-          <Search aria-hidden="true" className="size-4 shrink-0 text-[var(--console-muted)]" />
-          <span className="sr-only">{t("Search Sessions")}</span>
+      <form role="search" class="min-w-0 flex-[1_1_360px]" onSubmit={submit}>
+        <label class="flex h-11 min-w-0 items-center gap-2.5 rounded-full border border-[var(--console-border)] bg-[var(--console-surface)] pr-2 pl-3.5 shadow-[var(--shadow-raised)] motion-hover focus-within:border-[var(--brand)] focus-within:ring-3 focus-within:ring-[var(--brand)]/15">
+          <Search aria-hidden="true" class="size-4 shrink-0 text-[var(--console-muted)]" />
+          <span class="sr-only">{t("Search Sessions")}</span>
           <input
-            ref={inputRef}
+            ref={(el) => {
+              inputEl = el;
+            }}
             type="search"
-            enterKeyHint="search"
+            enterkeyhint="search"
             name="session-search"
-            autoComplete="off"
-            autoFocus={autoFocus}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            autocomplete="off"
+            autofocus={props.autoFocus}
+            value={query()}
+            onInput={(event) => setQuery(event.currentTarget.value)}
+            onChange={(event) => setQuery(event.currentTarget.value)}
             placeholder={t("Search titles, messages, tool output, and file paths")}
-            className="w-full min-w-0 bg-transparent text-sm text-[var(--console-text)] outline-none placeholder:text-[var(--console-muted)]"
+            class="w-full min-w-0 bg-transparent text-sm text-[var(--console-text)] outline-none placeholder:text-[var(--console-muted)]"
           />
           <button
             type="submit"
-            className="pointer-fine-only h-[22px] shrink-0 items-center rounded-[4px] border border-b-2 border-[var(--console-border)] bg-[var(--console-surface)] px-1.5 text-[10px] font-semibold text-[var(--console-muted)] motion-hover hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+            class="pointer-fine-only h-[22px] shrink-0 items-center rounded-[4px] border border-b-2 border-[var(--console-border)] bg-[var(--console-surface)] px-1.5 text-[10px] font-semibold text-[var(--console-muted)] motion-hover hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
           >
             <span aria-hidden="true">Enter</span>
-            <span className="sr-only">{t("Search")}</span>
+            <span class="sr-only">{t("Search")}</span>
           </button>
         </label>
       </form>

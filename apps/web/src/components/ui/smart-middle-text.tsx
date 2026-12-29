@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { Show, createEffect, createMemo, createSignal } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { cn } from "../../lib/utils";
 
 type SplitResult = { head: string; tail: string } | null;
@@ -37,73 +38,87 @@ function measureIntrinsicWidth(element: HTMLElement): number | null {
   return element.scrollWidth;
 }
 
-export function SmartMiddleText({
-  value,
-  mode = "path",
-  trailingSegments = 1,
-  emphasizeTail = false,
-  className,
-}: {
+export function SmartMiddleText(props: {
   value: string;
   mode?: "path" | "suffix";
   trailingSegments?: 1 | 2;
   emphasizeTail?: boolean;
-  className?: string;
-}) {
-  const split = mode === "path" ? splitPath(value, trailingSegments) : splitModelSuffix(value);
-  const headText = split?.head ?? null;
-  const headRef = useRef<HTMLSpanElement | null>(null);
-  const [headWidthPx, setHeadWidthPx] = useState<number | null>(null);
+  class?: string;
+}): JSX.Element {
+  const split = createMemo(() =>
+    (props.mode ?? "path") === "path"
+      ? splitPath(props.value, props.trailingSegments ?? 1)
+      : splitModelSuffix(props.value),
+  );
+  let headEl: HTMLSpanElement | undefined;
+  const [headWidthPx, setHeadWidthPx] = createSignal<number | null>(null);
 
-  useLayoutEffect(() => {
-    if (!headText) return;
-    const headEl = headRef.current;
-    if (!headEl) return;
+  createEffect(
+    () => ({ headText: split()?.head ?? null, className: props.class }),
+    ({ headText }) => {
+      if (!headText) return;
+      const el = headEl;
+      if (!el) return;
 
-    let active = true;
-    const measure = () => {
-      if (!active) return;
-      const width = measureIntrinsicWidth(headEl);
-      if (width !== null) {
-        setHeadWidthPx((current) => (current === width ? current : width));
-      }
-    };
+      let active = true;
+      const measure = () => {
+        if (!active) return;
+        const width = measureIntrinsicWidth(el);
+        if (width !== null) {
+          setHeadWidthPx((current) => (current === width ? current : width));
+        }
+      };
 
-    measure();
-    void document.fonts?.ready.then(measure);
-    return () => {
-      active = false;
-    };
-  }, [className, headText]);
+      measure();
+      void document.fonts?.ready.then(measure);
+      return () => {
+        active = false;
+      };
+    },
+  );
 
-  if (!split) {
-    return (
-      <span data-overflow-check="" className={cn("block min-w-0 truncate", className)}>
-        {value}
-      </span>
-    );
-  }
-
-  const tailMaxWidth =
-    headWidthPx !== null ? `calc(100% - min(${headWidthPx}px, 2.5ch))` : "calc(100% - 2.5ch)";
+  const tailMaxWidth = () => {
+    const width = headWidthPx();
+    return width !== null ? `calc(100% - min(${width}px, 2.5ch))` : "calc(100% - 2.5ch)";
+  };
 
   return (
-    <span
-      className={cn("flex w-full max-w-full min-w-0 overflow-hidden whitespace-nowrap", className)}
+    <Show
+      when={split()}
+      fallback={
+        <span data-overflow-check="" class={cn("block min-w-0 truncate", props.class)}>
+          {props.value}
+        </span>
+      }
     >
-      <span ref={headRef} data-overflow-check="" className="min-w-0 flex-initial truncate">
-        {split.head}
-      </span>
-      <span
-        data-overflow-check=""
-        style={{ maxWidth: tailMaxWidth }}
-        className={cn(
-          "min-w-0 shrink-0 truncate whitespace-nowrap",
-          emphasizeTail && "font-medium text-[var(--console-text)]",
-        )}
-      >
-        {split.tail}
-      </span>
-    </span>
+      {(parts) => (
+        <span
+          class={cn(
+            "flex w-full max-w-full min-w-0 overflow-hidden whitespace-nowrap",
+            props.class,
+          )}
+        >
+          <span
+            ref={(el) => {
+              headEl = el;
+            }}
+            data-overflow-check=""
+            class="min-w-0 flex-initial truncate"
+          >
+            {parts().head}
+          </span>
+          <span
+            data-overflow-check=""
+            style={{ "max-width": tailMaxWidth() }}
+            class={cn(
+              "min-w-0 shrink-0 truncate whitespace-nowrap",
+              props.emphasizeTail && "font-medium text-[var(--console-text)]",
+            )}
+          >
+            {parts().tail}
+          </span>
+        </span>
+      )}
+    </Show>
   );
 }

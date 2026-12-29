@@ -1,9 +1,13 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { createSignal, flush } from "solid-js";
+import { cleanup, renderHook } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSessionIdentity, type SessionHead } from "@codesesh/contract";
 import { buildSidebarSessionLookup, getSessionHeadReferenceKey } from "../lib/session-indexes";
 import type { ViewState } from "../lib/view-state";
-import { useSidebarKeyboardNavigation } from "./useSidebarKeyboardNavigation";
+import {
+  useSidebarKeyboardNavigation,
+  type SidebarKeyboardNavigationOptions,
+} from "./useSidebarKeyboardNavigation";
 
 afterEach(cleanup);
 
@@ -24,7 +28,9 @@ function makeSession(id: string, agentName = "codex"): SessionHead {
 
 const sessions = [makeSession("s1"), makeSession("s2"), makeSession("s3")];
 
-function makeDeps(overrides: Record<string, unknown> = {}) {
+function makeDeps(
+  overrides: Partial<SidebarKeyboardNavigationOptions> = {},
+): SidebarKeyboardNavigationOptions {
   return {
     viewState: {
       mode: "root",
@@ -42,7 +48,8 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
 
 function dispatchKey(key: string, init: KeyboardEventInit = {}) {
   const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
-  act(() => window.dispatchEvent(event));
+  window.dispatchEvent(event);
+  flush();
   return event;
 }
 
@@ -62,7 +69,7 @@ describe("useSidebarKeyboardNavigation", () => {
     });
     const { result } = renderHook(() => useSidebarKeyboardNavigation(deps));
 
-    expect(result.current.selectedSessionReference).toBe(getSessionHeadReferenceKey(claude));
+    expect(result.selectedSessionReference).toBe(getSessionHeadReferenceKey(claude));
     dispatchKey("Enter");
     expect(deps.onOpenSession).toHaveBeenCalledWith(claude);
   });
@@ -86,7 +93,8 @@ describe("useSidebarKeyboardNavigation", () => {
 
     for (const target of [button, link, menuItem]) {
       const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
-      act(() => target.dispatchEvent(event));
+      target.dispatchEvent(event);
+      flush();
       expect(event.defaultPrevented).toBe(false);
     }
 
@@ -98,32 +106,35 @@ describe("useSidebarKeyboardNavigation", () => {
   });
 
   it("moves selection with j/k/g/G when enabled and ignores them when singleKeyShortcutsEnabled is false while keeping Enter active", () => {
-    const enabledDeps = makeDeps({ singleKeyShortcutsEnabled: true });
-    const { result, rerender } = renderHook(
-      (props: Parameters<typeof useSidebarKeyboardNavigation>[0]) =>
-        useSidebarKeyboardNavigation(props),
-      { initialProps: enabledDeps },
-    );
+    const [singleKeyShortcutsEnabled, setSingleKeyShortcutsEnabled] = createSignal(true);
+    const baseDeps = makeDeps();
+    const deps: SidebarKeyboardNavigationOptions = {
+      ...baseDeps,
+      get singleKeyShortcutsEnabled() {
+        return singleKeyShortcutsEnabled();
+      },
+    };
+    const { result } = renderHook(() => useSidebarKeyboardNavigation(deps));
 
     expect(dispatchKey("j").defaultPrevented).toBe(true);
-    expect(result.current.selectedSessionReference).toBe(getSessionHeadReferenceKey(sessions[0]!));
+    expect(result.selectedSessionReference).toBe(getSessionHeadReferenceKey(sessions[0]!));
     expect(dispatchKey("G").defaultPrevented).toBe(true);
-    expect(result.current.selectedSessionReference).toBe(getSessionHeadReferenceKey(sessions[2]!));
+    expect(result.selectedSessionReference).toBe(getSessionHeadReferenceKey(sessions[2]!));
     expect(dispatchKey("k").defaultPrevented).toBe(true);
-    expect(result.current.selectedSessionReference).toBe(getSessionHeadReferenceKey(sessions[1]!));
+    expect(result.selectedSessionReference).toBe(getSessionHeadReferenceKey(sessions[1]!));
     expect(dispatchKey("g").defaultPrevented).toBe(true);
-    expect(result.current.selectedSessionReference).toBe(getSessionHeadReferenceKey(sessions[0]!));
+    expect(result.selectedSessionReference).toBe(getSessionHeadReferenceKey(sessions[0]!));
 
-    const disabledDeps = { ...enabledDeps, singleKeyShortcutsEnabled: false };
-    rerender(disabledDeps);
+    setSingleKeyShortcutsEnabled(false);
+    flush();
 
     for (const key of ["j", "k", "g", "G"]) {
       expect(dispatchKey(key).defaultPrevented).toBe(false);
     }
-    expect(result.current.selectedSessionReference).toBe(getSessionHeadReferenceKey(sessions[0]!));
+    expect(result.selectedSessionReference).toBe(getSessionHeadReferenceKey(sessions[0]!));
 
     // Enter still opens the selected session when single-key shortcuts are disabled.
     expect(dispatchKey("Enter").defaultPrevented).toBe(true);
-    expect(enabledDeps.onOpenSession).toHaveBeenCalledWith(sessions[0]);
+    expect(baseDeps.onOpenSession).toHaveBeenCalledWith(sessions[0]);
   });
 });

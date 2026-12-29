@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { flush } from "solid-js";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MarkdownContent } from "./MarkdownContent";
 
@@ -19,7 +20,9 @@ describe("MarkdownContent search highlighting", () => {
       "```",
     ].join("\n");
 
-    const { container } = render(<MarkdownContent text={markdown} highlightQuery="panicHandler" />);
+    const { container } = render(() => (
+      <MarkdownContent text={markdown} highlightQuery="panicHandler" />
+    ));
 
     const inlineMarks = container.querySelectorAll("p code mark");
     const fencedMarks = container.querySelectorAll("pre code mark");
@@ -38,7 +41,7 @@ describe("MarkdownContent safe links", () => {
       "See [the PR](https://github.com/org/repo/pull/42) and [local docs](http://localhost:8080/guide).",
     ].join("\n");
 
-    const { getByRole } = render(<MarkdownContent text={markdown} />);
+    const { getByRole } = render(() => <MarkdownContent text={markdown} />);
 
     const prLink = getByRole("link", { name: "the PR" });
     expect(prLink.getAttribute("href")).toBe("https://github.com/org/repo/pull/42");
@@ -57,9 +60,10 @@ describe("MarkdownContent safe links", () => {
       const url = new URL("https://example.com/releases/v" + suffix).href;
       const partial = "\n[release]: https://example.com/releases/v";
       const markdown = "[version][release]\n\n".padEnd(24_000 - partial.length) + partial + suffix;
-      const { queryByRole, getByRole } = render(<MarkdownContent text={markdown} />);
+      const { queryByRole, getByRole } = render(() => <MarkdownContent text={markdown} />);
       expect(queryByRole("link")).toBeNull();
       fireEvent.click(getByRole("button", { name: "Render more content" }));
+      flush();
       expect(getByRole("link", { name: "version" }).getAttribute("href")).toBe(url);
     },
   );
@@ -72,7 +76,7 @@ describe("MarkdownContent safe links", () => {
       "![tracker](https://tracker.example.com/pixel.png)",
     ].join("\n\n");
 
-    const { container, queryByRole } = render(<MarkdownContent text={markdown} />);
+    const { container, queryByRole } = render(() => <MarkdownContent text={markdown} />);
 
     expect(queryByRole("link")).toBeNull();
     const downgraded = Array.from(
@@ -88,12 +92,14 @@ describe("MarkdownContent safe links", () => {
 describe("MarkdownContent fenced code blocks", () => {
   it("offers block copy only after the full block is visible", () => {
     const markdown = ["\uFEFF> ```js", ...Array<string>(899).fill("> line"), "> ```"].join("\n");
-    const { getByRole, queryByRole } = render(<MarkdownContent text={markdown} />);
+    const { getByRole, queryByRole } = render(() => <MarkdownContent text={markdown} />);
     expect(queryByRole("button", { name: "Copy code" })).toBeNull();
     fireEvent.click(getByRole("button", { name: "Render more content" }));
+    flush();
     expect(queryByRole("button", { name: "Copy code" })).toBeNull();
     expect(getByRole("button", { name: "Copy full content" })).toBeTruthy();
     fireEvent.click(getByRole("button", { name: "Render more content" }));
+    flush();
     expect(getByRole("button", { name: "Copy code" })).toBeTruthy();
   });
 
@@ -106,7 +112,7 @@ describe("MarkdownContent fenced code blocks", () => {
 
     const markdown = ["```rust", "fn main() {", '    println!("hello");', "}", "```"].join("\n");
 
-    const { getByRole, getByText } = render(<MarkdownContent text={markdown} />);
+    const { getByRole, getByText } = render(() => <MarkdownContent text={markdown} />);
 
     expect(getByText("rust")).toBeTruthy();
 

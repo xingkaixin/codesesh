@@ -9,7 +9,7 @@
  * The bound here is a count, not a shorter timeout: the active detail plus a
  * couple of recent ones, so going back one session is still instant.
  */
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "./solid-query";
 import { queryKeys } from "./query-keys";
 
 export const RETAINED_INACTIVE_SESSION_DETAILS = 2;

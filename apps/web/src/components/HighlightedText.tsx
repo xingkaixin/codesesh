@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
+import type { JSX } from "@solidjs/web";
 import { getCachedHighlightPattern } from "../lib/search-highlight";
 
-export function renderHighlightedText(text: string, query?: string): ReactNode {
+export function renderHighlightedText(text: string, query?: string): JSX.Element {
   if (!text || !query) return text;
   const pattern = getCachedHighlightPattern(query);
   if (!pattern) return text;
@@ -10,7 +10,7 @@ export function renderHighlightedText(text: string, query?: string): ReactNode {
   let match = pattern.exec(text);
   if (!match) return text;
 
-  const nodes: ReactNode[] = [];
+  const nodes: JSX.Element[] = [];
   let lastIndex = 0;
 
   while (match !== null) {
@@ -22,7 +22,7 @@ export function renderHighlightedText(text: string, query?: string): ReactNode {
       continue;
     }
     if (start > lastIndex) nodes.push(text.slice(lastIndex, start));
-    nodes.push(<mark key={`${start}-${matched.length}`}>{matched}</mark>);
+    nodes.push(<mark>{matched}</mark>);
     lastIndex = start + matched.length;
     match = pattern.exec(text);
   }

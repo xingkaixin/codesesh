@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import type { SessionDetail } from "@codesesh/contract";
 import { SAMPLE_SESSION_HEAD } from "@codesesh/contract/test-fixtures";
 import { afterEach, expect, it, vi } from "vitest";
@@ -38,7 +38,7 @@ it("triggers a .md download from SessionMarkdownActions without requiring an ext
     downloadedName = this.download;
   });
 
-  const { getByRole } = render(<SessionMarkdownActions session={session} />);
+  const { getByRole } = render(() => <SessionMarkdownActions session={session} />);
   fireEvent.click(getByRole("button", { name: "Download .md" }));
 
   await waitFor(() => {

@@ -1,9 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { cleanup, renderHook, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApiProjectGroup, ApiProjectPage } from "@codesesh/contract";
 import { fetchProjects } from "../lib/api";
 import { queryKeys } from "../lib/query-keys";
+import { useQuery } from "../lib/solid-query";
 import { createQueryWrapper } from "../test/query-wrapper";
 import { useProjectLookup, useProjectPagination } from "./useProjects";
 
@@ -59,11 +60,16 @@ describe("useProjectLookup", () => {
     const { Wrapper } = createQueryWrapper();
 
     const { result } = renderHook(
-      () => useProjectLookup({ from: 1, to: 2 }, { kind: "path", key: project.identityKey }, []),
+      () =>
+        useProjectLookup(
+          () => ({ from: 1, to: 2 }),
+          () => ({ kind: "path", key: project.identityKey }),
+          () => [],
+        ),
       { wrapper: Wrapper },
     );
 
-    await waitFor(() => expect(result.current.project).toEqual(project));
+    await waitFor(() => expect(result.project).toEqual(project));
     const requestUrl = String(fetchMock.mock.calls[0]?.[0]);
     expect(requestUrl).toContain("limit=1");
     expect(requestUrl).toContain("projectKind=path");
@@ -103,39 +109,40 @@ describe("useProjectPagination", () => {
       const { client, Wrapper } = createQueryWrapper();
       const { result } = renderHook(
         () => {
-          useQuery({
+          useQuery(() => ({
             queryKey: queryKeys.projectPage(window),
             queryFn: ({ signal }) => fetchProjects(window, { signal }),
             initialData: firstPage,
             enabled: firstPageActive,
             staleTime: Infinity,
-          });
-          return useProjectPagination(window);
+          }));
+          return useProjectPagination(() => window);
         },
         { wrapper: Wrapper },
       );
 
-      act(() => result.current.next());
-      await waitFor(() => expect(result.current.page?.projects).toEqual(secondPage.projects));
-      expect(result.current.pageNumber).toBe(2);
+      result.next();
+      flush();
+      await waitFor(() => expect(result.page?.projects).toEqual(secondPage.projects));
+      expect(result.pageNumber).toBe(2);
 
       snapshotChanged = true;
-      await act(() =>
-        client.invalidateQueries({
-          queryKey: queryKeys.projectWindow(window),
-          refetchType: "active",
-        }),
-      );
+      await client.invalidateQueries({
+        queryKey: queryKeys.projectWindow(window),
+        refetchType: "active",
+      });
+      flush();
 
-      await waitFor(() => expect(result.current.page?.nextCursor).toBe("new-cursor"));
-      expect(result.current.pageNumber).toBe(1);
-      expect(result.current.error).toBeNull();
+      await waitFor(() => expect(result.page?.nextCursor).toBe("new-cursor"));
+      expect(result.pageNumber).toBe(1);
+      expect(result.error).toBeNull();
 
-      act(() => result.current.next());
-      await waitFor(() => expect(result.current.pageNumber).toBe(2));
-      await waitFor(() => expect(result.current.loading).toBe(false));
+      result.next();
+      flush();
+      await waitFor(() => expect(result.pageNumber).toBe(2));
+      await waitFor(() => expect(result.loading).toBe(false));
       expect(requestCursors.at(-1)).toBe("new-cursor");
-      expect(result.current.page?.projects).toEqual(secondPage.projects);
+      expect(result.page?.projects).toEqual(secondPage.projects);
     },
   );
 
@@ -177,48 +184,48 @@ describe("useProjectPagination", () => {
       }),
     );
     const { client, Wrapper } = createQueryWrapper();
-    const { result, rerender } = renderHook(
-      ({ window }) => {
-        useQuery({
+    const [windowRange, setWindowRange] = createSignal(firstWindow);
+    const { result } = renderHook(
+      () => {
+        useQuery(() => ({
           queryKey: queryKeys.projectPage(firstWindow),
           queryFn: ({ signal }) => fetchProjects(firstWindow, { signal }),
           initialData: firstPage,
           staleTime: Infinity,
-        });
-        return useProjectPagination(window);
+        }));
+        return useProjectPagination(windowRange);
       },
-      { initialProps: { window: firstWindow }, wrapper: Wrapper },
+      { wrapper: Wrapper },
     );
 
-    act(() => result.current.next());
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.pageNumber).toBe(2);
+    result.next();
+    flush();
+    await waitFor(() => expect(result.loading).toBe(false));
+    expect(result.pageNumber).toBe(2);
     expired = true;
-    await act(() =>
-      client.invalidateQueries({
-        queryKey: queryKeys.projectPage(firstWindow, "old-cursor"),
-        exact: true,
-      }),
-    );
+    await client.invalidateQueries({
+      queryKey: queryKeys.projectPage(firstWindow, "old-cursor"),
+      exact: true,
+    });
+    flush();
     await waitFor(() => expect(recoveryStarted).toBe(true));
 
-    rerender({ window: secondWindow });
-    await waitFor(() => expect(result.current.page).toEqual(secondWindowFirstPage));
-    act(() => result.current.next());
-    await waitFor(() =>
-      expect(result.current.page?.projects).toEqual(secondWindowSecondPage.projects),
-    );
-    expect(result.current.pageNumber).toBe(2);
+    setWindowRange(secondWindow);
+    flush();
+    await waitFor(() => expect(result.page).toEqual(secondWindowFirstPage));
+    result.next();
+    flush();
+    await waitFor(() => expect(result.page?.projects).toEqual(secondWindowSecondPage.projects));
+    expect(result.pageNumber).toBe(2);
 
-    await act(async () =>
-      finishRecovery(jsonResponse({ ...firstPage, nextCursor: "fresh-cursor" })),
-    );
+    finishRecovery(jsonResponse({ ...firstPage, nextCursor: "fresh-cursor" }));
     await waitFor(() =>
       expect(
         client.getQueryData<ApiProjectPage>(queryKeys.projectPage(firstWindow))?.nextCursor,
       ).toBe("fresh-cursor"),
     );
-    expect(result.current.pageNumber).toBe(2);
-    expect(result.current.page?.projects).toEqual(secondWindowSecondPage.projects);
+    flush();
+    expect(result.pageNumber).toBe(2);
+    expect(result.page?.projects).toEqual(secondWindowSecondPage.projects);
   });
 });

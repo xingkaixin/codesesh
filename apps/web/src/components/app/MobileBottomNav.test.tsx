@@ -1,9 +1,10 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { flush } from "solid-js";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter } from "react-router-dom";
 import type { AgentInfo, ApiProjectGroup, BookmarkView } from "@codesesh/contract";
 import { createAgentCatalog } from "../../lib/agents";
 import { getProjectGroupIdentity, getProjectIdentityKey } from "../../lib/projects";
+import { MemoryRouter } from "../../test/router-helper";
 import {
   MobileBottomNav,
   type MobileBottomNavActions,
@@ -49,7 +50,7 @@ function renderNav(
   model: Partial<MobileBottomNavModel> = {},
   actions: MobileBottomNavActions = createActions(),
 ) {
-  return render(
+  return render(() => (
     <MemoryRouter>
       <MobileBottomNav
         model={{
@@ -68,8 +69,8 @@ function renderNav(
         }}
         actions={actions}
       />
-    </MemoryRouter>,
-  );
+    </MemoryRouter>
+  ));
 }
 
 describe("MobileBottomNav", () => {
@@ -90,6 +91,7 @@ describe("MobileBottomNav", () => {
     expect(projectTab.getAttribute("aria-expanded")).toBe("false");
 
     fireEvent.click(projectTab);
+    flush();
     expect(projectTab.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("link", { name: /All projects/ })).toBeTruthy();
     expect(screen.getByRole("link", { name: /borderflow/ })).toBeTruthy();
@@ -109,10 +111,12 @@ describe("MobileBottomNav", () => {
 
     const bookmarksTab = screen.getByRole("button", { name: /Bookmarks/ });
     fireEvent.click(bookmarksTab);
+    flush();
     expect(screen.getByRole("dialog", { name: "Bookmarks" })).toBeTruthy();
     expect(screen.getByText("Pinned review")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Search", hidden: true }));
+    flush();
     await waitFor(() => {
       expect(screen.queryByText("Pinned review")).toBeNull();
     });
@@ -125,6 +129,7 @@ describe("MobileBottomNav", () => {
 
     const projectTab = screen.getByRole("button", { name: "Projects" });
     fireEvent.click(projectTab);
+    flush();
 
     const dialog = screen.getByRole("dialog", { name: "Switch project" });
     expect(dialog).toBeTruthy();
@@ -134,6 +139,7 @@ describe("MobileBottomNav", () => {
     });
 
     fireEvent.keyDown(document.activeElement ?? dialog, { key: "Escape" });
+    flush();
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Switch project" })).toBeNull();
@@ -141,8 +147,10 @@ describe("MobileBottomNav", () => {
     });
 
     fireEvent.click(projectTab);
+    flush();
     const reopenedDialog = screen.getByRole("dialog", { name: "Switch project" });
     fireEvent.click(within(reopenedDialog).getByRole("button", { name: "Close" }));
+    flush();
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Switch project" })).toBeNull();
@@ -157,9 +165,11 @@ describe("MobileBottomNav", () => {
     const bookmarksTab = screen.getByRole("button", { name: /Bookmarks/ });
 
     fireEvent.click(projectTab);
+    flush();
     expect(screen.getByRole("dialog", { name: "Switch project" })).toBeTruthy();
 
     fireEvent.click(bookmarksTab);
+    flush();
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Switch project" })).toBeNull();
@@ -181,13 +191,16 @@ describe("MobileBottomNav", () => {
     renderNav({ bookmarkedSessions }, createActions({ onToggleBookmark }));
 
     fireEvent.click(screen.getByRole("button", { name: /Bookmarks/ }));
+    flush();
     const dialog = screen.getByRole("dialog", { name: "Bookmarks" });
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Session options" }));
+    flush();
     const removeItem = await screen.findByRole("menuitem", { name: "Remove bookmark" });
     expect(screen.getByRole("dialog", { name: "Bookmarks" })).toBeTruthy();
 
     fireEvent.click(removeItem);
+    flush();
     expect(onToggleBookmark).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("dialog", { name: "Bookmarks" })).toBeTruthy();
   });
@@ -200,11 +213,11 @@ describe("MobileBottomNav", () => {
     Object.defineProperty(window, "innerHeight", { value: 800, configurable: true });
 
     renderNav();
+    flush();
 
-    act(() => {
-      Object.defineProperty(window, "scrollY", { value: 120, configurable: true, writable: true });
-      window.dispatchEvent(new Event("scroll"));
-    });
+    Object.defineProperty(window, "scrollY", { value: 120, configurable: true, writable: true });
+    window.dispatchEvent(new Event("scroll"));
+    flush();
 
     const foldedButton = await screen.findByRole("button", { name: /^Dashboard/ });
     expect(foldedButton.getAttribute("aria-expanded")).toBe("false");

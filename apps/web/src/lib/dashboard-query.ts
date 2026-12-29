@@ -1,4 +1,4 @@
-import { queryOptions } from "@tanstack/react-query";
+import { queryOptions } from "./solid-query";
 import type { AppConfig } from "@codesesh/contract";
 import { type DashboardFilters, fetchDashboard } from "./api";
 import { queryKeys } from "./query-keys";

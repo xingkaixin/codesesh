@@ -1,80 +1,83 @@
 import {
   createContext,
+  createMemo,
+  createSignal,
+  onSettled,
+  untrack,
   useContext,
-  useEffect,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+  type Accessor,
+} from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { ScanStatusEvent } from "@codesesh/contract";
 import { fetchScanStatus } from "../lib/api";
 import { hasScanStatusIssue } from "../lib/scan-format";
 
-class ScanStatusStore {
-  private status: ScanStatusEvent | null;
-  private readonly listeners = new Set<() => void>();
-  private loadPromise: Promise<void> | null = null;
+interface ScanStatusStore {
+  readonly status: Accessor<ScanStatusEvent | null>;
+  readonly hasIssue: Accessor<boolean>;
+  readonly publish: (next: ScanStatusEvent) => void;
+  readonly load: () => void;
+}
 
-  constructor(
-    initialStatus: ScanStatusEvent | null,
-    private readonly loadStatus: () => Promise<ScanStatusEvent>,
-  ) {
-    this.status = initialStatus;
-  }
+function createScanStatusStore(
+  initialStatus: ScanStatusEvent | null,
+  loadStatus: () => Promise<ScanStatusEvent>,
+): ScanStatusStore {
+  const [status, setStatus] = createSignal<ScanStatusEvent | null>(initialStatus);
+  const hasIssue = createMemo(() => hasScanStatusIssue(status()));
+  // Track the latest accepted snapshot synchronously so back-to-back publish()
+  // calls within the same microtask compare against the newest updatedAt.
+  let latestStatus = initialStatus;
+  let loadPromise: Promise<void> | null = null;
 
-  readonly getSnapshot = (): ScanStatusEvent | null => this.status;
-
-  readonly subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+  const publish = (next: ScanStatusEvent): void => {
+    if (latestStatus && next.updatedAt < latestStatus.updatedAt) return;
+    latestStatus = next;
+    setStatus(next);
   };
 
-  readonly publish = (next: ScanStatusEvent): void => {
-    if (this.status && next.updatedAt < this.status.updatedAt) return;
-    this.status = next;
-    for (const listener of this.listeners) listener();
-  };
-
-  load(): void {
-    if (this.status || this.loadPromise) return;
-    this.loadPromise = this.loadStatus()
-      .then(this.publish)
+  const load = (): void => {
+    if (latestStatus || loadPromise) return;
+    loadPromise = loadStatus()
+      .then(publish)
       .catch((error) => {
         console.error("Failed to load scan status:", error);
       })
       .finally(() => {
-        this.loadPromise = null;
+        loadPromise = null;
       });
-  }
+  };
+
+  return { status, hasIssue, publish, load };
 }
 
 const ScanStatusContext = createContext<ScanStatusStore | null>(null);
 
-export function ScanStatusProvider({
-  children,
-  initialStatus = null,
-  loadStatus = fetchScanStatus,
-}: {
-  children?: ReactNode;
+export interface ScanStatusProviderProps {
+  children?: JSX.Element;
   initialStatus?: ScanStatusEvent | null;
   loadStatus?: () => Promise<ScanStatusEvent>;
-}) {
-  const [store] = useState(() => new ScanStatusStore(initialStatus, loadStatus));
-
-  useEffect(() => store.load(), [store]);
-
-  return <ScanStatusContext.Provider value={store}>{children}</ScanStatusContext.Provider>;
 }
 
-export function useScanStatus(): ScanStatusEvent | null {
-  const store = useScanStatusStore();
-  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+export function ScanStatusProvider(props: ScanStatusProviderProps): JSX.Element {
+  const store = createScanStatusStore(
+    untrack(() => props.initialStatus ?? null),
+    untrack(() => props.loadStatus ?? fetchScanStatus),
+  );
+
+  onSettled(() => {
+    store.load();
+  });
+
+  return <ScanStatusContext value={store}>{props.children}</ScanStatusContext>;
 }
 
-export function useHasScanStatusIssue(): boolean {
-  const store = useScanStatusStore();
-  const getSnapshot = () => hasScanStatusIssue(store.getSnapshot());
-  return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
+export function useScanStatus(): Accessor<ScanStatusEvent | null> {
+  return useScanStatusStore().status;
+}
+
+export function useHasScanStatusIssue(): Accessor<boolean> {
+  return useScanStatusStore().hasIssue;
 }
 
 export function useScanStatusPublisher(): (status: ScanStatusEvent) => void {

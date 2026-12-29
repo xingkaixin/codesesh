@@ -1,5 +1,5 @@
 import { SAMPLE_SESSIONS_UPDATED_EVENT } from "@codesesh/contract/test-fixtures";
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "./solid-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BookmarkView, SessionsUpdatedEvent } from "@codesesh/contract";
 import { queryKeys } from "./query-keys";

@@ -1,5 +1,5 @@
-import { useMemo, useState, type ReactNode } from "react";
-import { useLocale } from "../../hooks/useLocale";
+import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { t } from "../../i18n/translate";
 import { INITIAL_CONTENT_RENDER_BUDGETS } from "../../lib/content-render-budget";
 import { renderHighlightedText } from "../HighlightedText";
@@ -18,120 +18,145 @@ function displayScalar(value: unknown) {
   return null;
 }
 
-function NestedJson({
-  value,
-  highlightQuery,
-  children,
-}: {
+function NestedJson(props: {
   value: unknown;
   highlightQuery?: string;
-  children: ReactNode;
-}) {
-  const matches = useMemo(
-    () => valueMatchesHighlight(value, buildHighlightPattern(highlightQuery)),
-    [value, highlightQuery],
+  children: JSX.Element;
+}): JSX.Element {
+  const matches = createMemo(() =>
+    valueMatchesHighlight(props.value, buildHighlightPattern(props.highlightQuery)),
   );
-  const [toggle, setToggle] = useState<{ query?: string; open: boolean } | null>(null);
-  const open = toggle && toggle.query === highlightQuery ? toggle.open : matches;
+  const [toggle, setToggle] = createSignal<{ query?: string; open: boolean } | null>(null);
+  const open = createMemo(() => {
+    const current = toggle();
+    return current && current.query === props.highlightQuery ? current.open : matches();
+  });
+
   return (
     <details
-      open={open}
+      open={open()}
       onToggle={(event) => {
-        if (event.currentTarget.open !== open)
-          setToggle({ query: highlightQuery, open: event.currentTarget.open });
+        const nextOpen = event.currentTarget.open;
+        if (nextOpen !== open()) {
+          setToggle({ query: props.highlightQuery, open: nextOpen });
+        }
       }}
-      className="min-w-0"
+      class="min-w-0"
     >
-      <summary className="cursor-pointer rounded-sm text-[var(--console-muted)] hover:text-[var(--console-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]">
-        {children}
+      <summary class="cursor-pointer rounded-sm text-[var(--console-muted)] hover:text-[var(--console-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]">
+        {props.children}
       </summary>
-      {open ? (
+      <Show when={open()}>
         <ProgressiveText
-          text={toDisplayText(value)}
-          highlightQuery={highlightQuery}
+          text={toDisplayText(props.value)}
+          highlightQuery={props.highlightQuery}
           initialBudget={INITIAL_CONTENT_RENDER_BUDGETS.plain}
         >
           {(text) => (
             <ScrollArea
               as="pre"
               capThumb
-              className="mt-1"
+              class="mt-1"
               viewportClassName="console-mono max-h-[420px] overflow-auto whitespace-pre-wrap break-words"
             >
-              {renderHighlightedText(text, highlightQuery)}
+              {renderHighlightedText(text, props.highlightQuery)}
             </ScrollArea>
           )}
         </ProgressiveText>
-      ) : null}
+      </Show>
     </details>
   );
 }
 
-function PropertyValue({
-  value,
-  depth = 0,
-  highlightQuery,
-}: {
+function PropertyValue(props: {
   value: unknown;
   depth?: number;
   highlightQuery?: string;
-}) {
-  useLocale();
+}): JSX.Element {
+  const depth = () => props.depth ?? 0;
+  const scalar = createMemo(() => displayScalar(props.value));
+  const arrayValue = createMemo<unknown[] | null>(() =>
+    Array.isArray(props.value) ? props.value : null,
+  );
+  const objectEntries = createMemo<[string, unknown][] | null>(() =>
+    scalar() === null &&
+    !Array.isArray(props.value) &&
+    typeof props.value === "object" &&
+    props.value !== null
+      ? Object.entries(props.value)
+      : null,
+  );
 
-  const scalar = displayScalar(value);
-  if (scalar != null) {
-    return (
-      <span className="whitespace-pre-wrap break-words">
-        {renderHighlightedText(scalar, highlightQuery)}
-      </span>
-    );
-  }
-
-  if (Array.isArray(value)) {
-    if (depth >= 2)
-      return (
-        <NestedJson value={value} highlightQuery={highlightQuery}>
-          {value.length} {t("items")}
-        </NestedJson>
-      );
-    return (
-      <div className="flex flex-wrap gap-1.5">
-        {value.map((item, index) => (
-          <span
-            key={index}
-            className="rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] px-1.5 py-0.5"
-          >
-            <PropertyValue value={item} depth={depth + 1} highlightQuery={highlightQuery} />
+  return (
+    <Switch
+      fallback={<span>{renderHighlightedText(String(props.value), props.highlightQuery)}</span>}
+    >
+      <Match when={scalar()}>
+        {(text) => (
+          <span class="whitespace-pre-wrap break-words">
+            {renderHighlightedText(text(), props.highlightQuery)}
           </span>
-        ))}
-      </div>
-    );
-  }
-
-  if (typeof value === "object") {
-    if (depth >= 2)
-      return (
-        <NestedJson value={value} highlightQuery={highlightQuery}>
-          {Object.keys(value as object).length} {t("fields")}
-        </NestedJson>
-      );
-    return (
-      <dl className="space-y-1.5">
-        {Object.entries(value as Record<string, unknown>).map(([key, nested]) => (
-          <div key={key} className="grid grid-cols-[minmax(80px,auto)_1fr] gap-2">
-            <dt className="text-[var(--console-muted)]">
-              {renderHighlightedText(key, highlightQuery)}
-            </dt>
-            <dd className="min-w-0">
-              <PropertyValue value={nested} depth={depth + 1} highlightQuery={highlightQuery} />
-            </dd>
-          </div>
-        ))}
-      </dl>
-    );
-  }
-
-  return <span>{renderHighlightedText(String(value), highlightQuery)}</span>;
+        )}
+      </Match>
+      <Match when={arrayValue()}>
+        {(items) => (
+          <Show
+            when={depth() < 2}
+            fallback={
+              <NestedJson value={items()} highlightQuery={props.highlightQuery}>
+                {items().length} {t("items")}
+              </NestedJson>
+            }
+          >
+            <div class="flex flex-wrap gap-1.5">
+              <For each={items()} keyed={false}>
+                {(item) => (
+                  <span class="rounded-sm border border-[var(--console-border)] bg-[var(--console-surface)] px-1.5 py-0.5">
+                    <PropertyValue
+                      value={item()}
+                      depth={depth() + 1}
+                      highlightQuery={props.highlightQuery}
+                    />
+                  </span>
+                )}
+              </For>
+            </div>
+          </Show>
+        )}
+      </Match>
+      <Match when={objectEntries()}>
+        {(entries) => (
+          <Show
+            when={depth() < 2}
+            fallback={
+              <NestedJson value={props.value} highlightQuery={props.highlightQuery}>
+                {entries().length} {t("fields")}
+              </NestedJson>
+            }
+          >
+            <dl class="space-y-1.5">
+              <For each={entries()}>
+                {(entry) => (
+                  <div class="grid grid-cols-[minmax(80px,auto)_1fr] gap-2">
+                    <dt class="text-[var(--console-muted)]">
+                      {renderHighlightedText(entry[0], props.highlightQuery)}
+                    </dt>
+                    <dd class="min-w-0">
+                      <PropertyValue
+                        value={entry[1]}
+                        depth={depth() + 1}
+                        highlightQuery={props.highlightQuery}
+                      />
+                    </dd>
+                  </div>
+                )}
+              </For>
+            </dl>
+          </Show>
+        )}
+      </Match>
+    </Switch>
+  );
 }
 
 const COMPACT_SCALAR_MAX_LENGTH = 24;
@@ -172,52 +197,49 @@ function partitionPropertyItems(items: PropertyItem[]): PropertySegment[] {
   return segments;
 }
 
-export function PropertyListOutput({
-  items,
-  highlightQuery,
-}: {
+export function PropertyListOutput(props: {
   items: PropertyItem[];
   highlightQuery?: string;
-}) {
-  useLocale();
-
-  const segments = partitionPropertyItems(items);
+}): JSX.Element {
+  const segments = createMemo(() => partitionPropertyItems(props.items));
 
   return (
-    <div className="@container/props overflow-hidden rounded-md border border-[var(--console-border)] bg-[var(--console-surface)]">
-      {segments.map((segment, index) =>
-        segment.kind === "compact" ? (
-          <dl
-            key={`compact:${segment.items.map((item) => item.label).join("|")}:${index}`}
-            data-property-layout="compact-grid"
-            className="grid grid-cols-1 gap-x-4 gap-y-2.5 border-b border-[var(--console-border)] bg-[var(--console-surface-muted)] px-3.5 py-3 last:border-b-0 @[260px]/props:grid-cols-2 @[420px]/props:grid-cols-3"
-          >
-            {segment.items.map((item) => (
-              <div key={item.label} className="min-w-0">
-                <dt className="console-mono text-[10px] font-semibold tracking-wide text-[var(--console-muted)] uppercase">
-                  {renderHighlightedText(item.label, highlightQuery)}
-                </dt>
-                <dd className="console-mono mt-0.5 min-w-0 text-xs leading-snug font-medium text-[var(--console-text)]">
-                  <PropertyValue value={item.value} highlightQuery={highlightQuery} />
-                </dd>
-              </div>
-            ))}
-          </dl>
-        ) : (
-          <dl
-            key={`${segment.item.label}:${index}`}
-            data-property-layout="full-row"
-            className="border-b border-[var(--console-border)] px-3.5 py-2.5 last:border-b-0"
-          >
-            <dt className="console-mono text-[10px] font-semibold tracking-wide text-[var(--console-muted)] uppercase">
-              {renderHighlightedText(segment.item.label, highlightQuery)}
-            </dt>
-            <dd className="console-mono mt-1 min-w-0 text-xs leading-relaxed text-[var(--console-text)]">
-              <PropertyValue value={segment.item.value} highlightQuery={highlightQuery} />
-            </dd>
-          </dl>
-        ),
-      )}
+    <div class="@container/props overflow-hidden rounded-md border border-[var(--console-border)] bg-[var(--console-surface)]">
+      <For each={segments()}>
+        {(segment) =>
+          segment.kind === "compact" ? (
+            <dl
+              data-property-layout="compact-grid"
+              class="grid grid-cols-1 gap-x-4 gap-y-2.5 border-b border-[var(--console-border)] bg-[var(--console-surface-muted)] px-3.5 py-3 last:border-b-0 @[260px]/props:grid-cols-2 @[420px]/props:grid-cols-3"
+            >
+              <For each={segment.items}>
+                {(item) => (
+                  <div class="min-w-0">
+                    <dt class="console-mono text-[10px] font-semibold tracking-wide text-[var(--console-muted)] uppercase">
+                      {renderHighlightedText(item.label, props.highlightQuery)}
+                    </dt>
+                    <dd class="console-mono mt-0.5 min-w-0 text-xs leading-snug font-medium text-[var(--console-text)]">
+                      <PropertyValue value={item.value} highlightQuery={props.highlightQuery} />
+                    </dd>
+                  </div>
+                )}
+              </For>
+            </dl>
+          ) : (
+            <dl
+              data-property-layout="full-row"
+              class="border-b border-[var(--console-border)] px-3.5 py-2.5 last:border-b-0"
+            >
+              <dt class="console-mono text-[10px] font-semibold tracking-wide text-[var(--console-muted)] uppercase">
+                {renderHighlightedText(segment.item.label, props.highlightQuery)}
+              </dt>
+              <dd class="console-mono mt-1 min-w-0 text-xs leading-relaxed text-[var(--console-text)]">
+                <PropertyValue value={segment.item.value} highlightQuery={props.highlightQuery} />
+              </dd>
+            </dl>
+          )
+        }
+      </For>
     </div>
   );
 }

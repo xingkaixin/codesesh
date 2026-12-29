@@ -1,16 +1,7 @@
 import { getSessionReferenceKey, type AppConfig, type SearchResult } from "@codesesh/contract";
+import { createEffect, createMemo, createSignal, type Accessor } from "solid-js";
+import { useLocation, useNavigate } from "@solidjs/router";
 import { t } from "../i18n/translate";
-import { useQuery } from "@tanstack/react-query";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type Dispatch,
-  type SetStateAction,
-} from "react";
-import { useLocation, useNavigate } from "react-router-dom";
 import { type SearchRequestOptions, fetchSearchResults, logClientEvent } from "../lib/api";
 import type { SessionIndexes } from "../lib/session-indexes";
 import type {
@@ -29,30 +20,37 @@ import {
   type SearchUrlState,
 } from "../lib/search";
 import { queryKeys } from "../lib/query-keys";
+import { useQuery } from "../lib/solid-query";
 
 const EMPTY_SEARCH_RESULTS: SearchResult[] = [];
 const EMPTY_PROJECT_OPTIONS: SearchProjectOption[] = [];
 
+export type SearchStateUpdater<T> = T | ((prev: T) => T);
+
 export interface SearchSelectionStore {
+  readonly selectedIndex: Accessor<number>;
   getSnapshot: () => number;
   subscribe: (listener: () => void) => () => void;
-  set: (next: SetStateAction<number>, shouldScroll: boolean) => void;
+  set: (next: SearchStateUpdater<number>, shouldScroll: boolean) => void;
   consumeShouldScroll: () => boolean;
   setMaxIndex: (maxIndex: number) => void;
 }
 
 function createSearchSelectionStore(): SearchSelectionStore {
+  const [selectedIndex, setSelectedIndex] = createSignal(0);
   let requested = 0;
   let maxIndex = 0;
   let shouldScroll = false;
   const listeners = new Set<() => void>();
 
   const clamp = (value: number) => Math.max(0, Math.min(value, maxIndex));
-  const notify = () => {
+  const notify = (nextValue: number) => {
+    setSelectedIndex(nextValue);
     listeners.forEach((listener) => listener());
   };
 
   return {
+    selectedIndex,
     getSnapshot: () => clamp(requested),
     subscribe: (listener) => {
       listeners.add(listener);
@@ -64,7 +62,7 @@ function createSearchSelectionStore(): SearchSelectionStore {
       shouldScroll = scroll;
       if (resolved === requested && resolved === current) return;
       requested = resolved;
-      notify();
+      notify(resolved);
     },
     consumeShouldScroll: () => {
       const current = shouldScroll;
@@ -75,7 +73,7 @@ function createSearchSelectionStore(): SearchSelectionStore {
       const prevClamped = clamp(requested);
       maxIndex = Math.max(0, nextMax);
       const nextClamped = clamp(requested);
-      if (prevClamped !== nextClamped) notify();
+      if (prevClamped !== nextClamped) notify(nextClamped);
     },
   };
 }
@@ -99,96 +97,93 @@ function areProjectOptionsEqual(
  * behaviour. The search control owns its uncommitted input text.
  */
 export function useSessionSearch(
-  sessionIndexes: SessionIndexes,
-  timeWindow: AppConfig["window"] | null = null,
-  localSessionsPending = false,
+  sessionIndexes: Accessor<SessionIndexes>,
+  timeWindow: Accessor<AppConfig["window"] | null> = () => null,
+  localSessionsPending: Accessor<boolean> = () => false,
 ) {
   const location = useLocation();
   const navigate = useNavigate();
-  const urlSearchState = useMemo(
-    () => readSearchUrlState(new URLSearchParams(location.search)),
-    [location.search],
+  const urlSearchState = createMemo(() => readSearchUrlState(new URLSearchParams(location.search)));
+  const searchMode = createMemo(() => urlSearchState().active);
+  const activeSearchQuery = createMemo(() => urlSearchState().query);
+  const searchFilters = createMemo(() => urlSearchState().filters);
+  const selectionStore = createSearchSelectionStore();
+  const [preservedProjectOptions, setPreservedProjectOptions] = createSignal<SearchProjectOption[]>(
+    [],
   );
-  const { active: searchMode, query: activeSearchQuery, filters: searchFilters } = urlSearchState;
-  const [selectionStore] = useState(createSearchSelectionStore);
-  const [preservedProjectOptions, setPreservedProjectOptions] = useState<SearchProjectOption[]>([]);
-  const searchResultRefs = useRef(new Map<string, HTMLAnchorElement>());
+  const searchResultRefs = new Map<string, HTMLAnchorElement>();
 
-  const writeSearchUrl = useCallback(
-    (nextState: SearchUrlState, { replace }: { replace: boolean }) => {
-      const nextParams = writeSearchUrlState(new URLSearchParams(location.search), nextState);
-      const nextSearch = nextParams.toString();
-      const currentSearch = location.search.startsWith("?")
-        ? location.search.slice(1)
-        : location.search;
-      if (nextSearch === currentSearch) return;
-      navigate(
-        {
-          pathname: location.pathname,
-          search: nextSearch ? `?${nextSearch}` : "",
-          hash: location.hash,
-        },
-        { replace, state: location.state },
-      );
-    },
-    [location.hash, location.pathname, location.search, location.state, navigate],
+  const writeSearchUrl = (nextState: SearchUrlState, { replace }: { replace: boolean }) => {
+    const nextParams = writeSearchUrlState(new URLSearchParams(location.search), nextState);
+    const nextSearch = nextParams.toString();
+    const currentSearch = location.search.startsWith("?")
+      ? location.search.slice(1)
+      : location.search;
+    if (nextSearch === currentSearch) return;
+    const target = `${location.pathname}${nextSearch ? `?${nextSearch}` : ""}${location.hash}`;
+    navigate(target, { replace, state: location.state });
+  };
+
+  const costMin = createMemo(
+    () => COST_RANGE_OPTIONS.find((option) => option.id === searchFilters().costRange)?.costMin,
   );
 
-  const costMin = useMemo(
-    () => COST_RANGE_OPTIONS.find((option) => option.id === searchFilters.costRange)?.costMin,
-    [searchFilters.costRange],
-  );
-
-  const searchRequestOptions = useMemo<SearchRequestOptions>(
-    () => ({
-      ...buildSearchRequestOptions(searchFilters, costMin),
-      from: timeWindow?.from,
-      to: timeWindow?.to,
-      ...(timeWindow?.days === 0 ? { days: 0 } : {}),
-    }),
-    [searchFilters, costMin, timeWindow],
-  );
-
-  const usesServerSearch = computeUsesServerSearch(activeSearchQuery, searchFilters);
-
-  const recentSearchResults = useMemo<SearchResult[]>(
-    () =>
-      searchMode && !usesServerSearch
-        ? buildLocalRecentResults(sessionIndexes, searchFilters, costMin)
-        : EMPTY_SEARCH_RESULTS,
-    [searchMode, usesServerSearch, sessionIndexes, searchFilters, costMin],
-  );
-  const serverSearchQuery = useQuery({
-    queryKey: queryKeys.search(activeSearchQuery, searchRequestOptions),
-    enabled: searchMode && usesServerSearch,
-    queryFn: async ({ signal }) => {
-      const startedAt = performance.now();
-      logClientEvent("search.start", { query_length: activeSearchQuery.length });
-      try {
-        const data = await fetchSearchResults(activeSearchQuery, searchRequestOptions, { signal });
-        logClientEvent("search.done", {
-          duration_ms: Math.round(performance.now() - startedAt),
-          results: data.results.length,
-        });
-        return data.results;
-      } catch (error) {
-        if (!signal.aborted) {
-          console.error("Failed to load search results:", error);
-          logClientEvent("search.error", {
-            duration_ms: Math.round(performance.now() - startedAt),
-            error_name: error instanceof Error ? error.name : "UnknownError",
-          });
-        }
-        throw error;
-      }
-    },
+  const searchRequestOptions = createMemo<SearchRequestOptions>(() => {
+    const currentWindow = timeWindow();
+    return {
+      ...buildSearchRequestOptions(searchFilters(), costMin()),
+      from: currentWindow?.from,
+      to: currentWindow?.to,
+      ...(currentWindow?.days === 0 ? { days: 0 } : {}),
+    };
   });
-  const searchState = useMemo<SearchLoadState>(() => {
-    if (!searchMode) return { status: "idle" };
-    if (!usesServerSearch) {
-      return localSessionsPending
+
+  const usesServerSearch = createMemo(() =>
+    computeUsesServerSearch(activeSearchQuery(), searchFilters()),
+  );
+
+  const recentSearchResults = createMemo<SearchResult[]>(() =>
+    searchMode() && !usesServerSearch()
+      ? buildLocalRecentResults(sessionIndexes(), searchFilters(), costMin())
+      : EMPTY_SEARCH_RESULTS,
+  );
+
+  const serverSearchQuery = useQuery(() => {
+    const query = activeSearchQuery();
+    const options = searchRequestOptions();
+    return {
+      queryKey: queryKeys.search(query, options),
+      enabled: searchMode() && usesServerSearch(),
+      queryFn: async ({ signal }) => {
+        const startedAt = performance.now();
+        logClientEvent("search.start", { query_length: query.length });
+        try {
+          const data = await fetchSearchResults(query, options, { signal });
+          logClientEvent("search.done", {
+            duration_ms: Math.round(performance.now() - startedAt),
+            results: data.results.length,
+          });
+          return data.results;
+        } catch (error) {
+          if (!signal.aborted) {
+            console.error("Failed to load search results:", error);
+            logClientEvent("search.error", {
+              duration_ms: Math.round(performance.now() - startedAt),
+              error_name: error instanceof Error ? error.name : "UnknownError",
+            });
+          }
+          throw error;
+        }
+      },
+    };
+  });
+
+  const searchState = createMemo<SearchLoadState>(() => {
+    if (!searchMode()) return { status: "idle" };
+    if (!usesServerSearch()) {
+      return localSessionsPending()
         ? { status: "loading" }
-        : { status: "loaded", results: recentSearchResults };
+        : { status: "loaded", results: recentSearchResults() };
     }
     if (serverSearchQuery.isPending) return { status: "loading" };
     if (serverSearchQuery.isError) {
@@ -200,133 +195,156 @@ export function useSessionSearch(
             : t("Search request failed"),
       };
     }
-    return { status: "loaded", results: serverSearchQuery.data };
-  }, [localSessionsPending, recentSearchResults, searchMode, serverSearchQuery, usesServerSearch]);
-  const searchResults = useMemo(
-    () => (searchState.status === "loaded" ? searchState.results : EMPTY_SEARCH_RESULTS),
-    [searchState],
-  );
-  const maxSearchIndex = Math.max(0, searchResults.length - 1);
-  useEffect(() => {
-    selectionStore.setMaxIndex(maxSearchIndex);
-  }, [maxSearchIndex, selectionStore]);
+    return { status: "loaded", results: serverSearchQuery.data ?? EMPTY_SEARCH_RESULTS };
+  });
 
-  const setSelectedSearchIndex = useCallback<Dispatch<SetStateAction<number>>>(
-    (next) => {
-      selectionStore.set(next, true);
+  const searchResults = createMemo(() => {
+    const state = searchState();
+    return state.status === "loaded" ? state.results : EMPTY_SEARCH_RESULTS;
+  });
+
+  const maxSearchIndex = createMemo(() => Math.max(0, searchResults().length - 1));
+  createEffect(
+    () => maxSearchIndex(),
+    (nextMax) => {
+      selectionStore.setMaxIndex(nextMax);
     },
-    [selectionStore],
   );
-  const selectSearchIndex = useCallback(
-    (index: number) => {
-      selectionStore.set(index, false);
-    },
-    [selectionStore],
-  );
-  const getSelectedSearchIndex = useCallback(() => selectionStore.getSnapshot(), [selectionStore]);
-  const scrollResultIntoView = useCallback((result: SearchResult | undefined) => {
+
+  const setSelectedSearchIndex = (next: SearchStateUpdater<number>) => {
+    selectionStore.set(next, true);
+  };
+  const selectSearchIndex = (index: number) => {
+    selectionStore.set(index, false);
+  };
+  const getSelectedSearchIndex = () => selectionStore.getSnapshot();
+  const scrollResultIntoView = (result: SearchResult | undefined) => {
     if (!result) return;
     const key = getSessionReferenceKey(result.reference);
-    searchResultRefs.current.get(key)?.scrollIntoView({ block: "nearest" });
-  }, []);
+    searchResultRefs.get(key)?.scrollIntoView({ block: "nearest" });
+  };
 
-  const searchLoading = searchState.status === "loading";
-  const projectOptions = useMemo(
-    () =>
-      searchMode
-        ? buildSearchProjectOptions({
-            usesServerSearch,
-            isLoading: searchLoading,
-            results: searchResults,
-            selectedProject: searchFilters.project,
-            recentProjectOptions: sessionIndexes.projectOptions,
-            preservedProjectOptions,
-            projectDisplayNames: sessionIndexes.projectDisplayNames,
-          })
-        : EMPTY_PROJECT_OPTIONS,
-    [
-      preservedProjectOptions,
-      searchFilters.project,
-      searchLoading,
-      searchMode,
-      searchResults,
-      sessionIndexes.projectDisplayNames,
-      sessionIndexes.projectOptions,
-      usesServerSearch,
-    ],
+  const searchLoading = createMemo(() => searchState().status === "loading");
+  const projectOptions = createMemo(() => {
+    if (!searchMode()) return EMPTY_PROJECT_OPTIONS;
+    const indexes = sessionIndexes();
+    return buildSearchProjectOptions({
+      usesServerSearch: usesServerSearch(),
+      isLoading: searchLoading(),
+      results: searchResults(),
+      selectedProject: searchFilters().project,
+      recentProjectOptions: indexes.projectOptions,
+      preservedProjectOptions: preservedProjectOptions(),
+      projectDisplayNames: indexes.projectDisplayNames,
+    });
+  });
+
+  const nextPreservedProjectOptions = createMemo(
+    () => {
+      if (
+        searchMode() &&
+        usesServerSearch() &&
+        !searchLoading() &&
+        !searchFilters().project &&
+        searchResults().length > 0
+      ) {
+        return projectOptions();
+      }
+      return null;
+    },
+    {
+      equals: (prev, next) =>
+        prev === next || (prev !== null && next !== null && areProjectOptionsEqual(prev, next)),
+    },
   );
 
-  if (
-    searchMode &&
-    usesServerSearch &&
-    !searchLoading &&
-    !searchFilters.project &&
-    searchResults.length > 0 &&
-    !areProjectOptionsEqual(preservedProjectOptions, projectOptions)
-  ) {
-    setPreservedProjectOptions(projectOptions);
-  }
+  createEffect(
+    () => nextPreservedProjectOptions(),
+    (nextOptions) => {
+      if (!nextOptions) return;
+      setPreservedProjectOptions((prev) =>
+        areProjectOptionsEqual(prev, nextOptions) ? prev : nextOptions,
+      );
+    },
+  );
 
-  const openSearch = useCallback(() => {
-    if (searchMode) return;
+  const openSearch = () => {
+    if (searchMode()) return;
     writeSearchUrl({ active: true, query: "", filters: {} }, { replace: false });
-  }, [searchMode, writeSearchUrl]);
+  };
 
-  const submitSearch = useCallback(
-    (query: string) => {
-      writeSearchUrl(
-        { active: true, query: query.trim(), filters: searchFilters },
-        { replace: searchMode },
-      );
-      selectionStore.set(0, false);
-    },
-    [searchFilters, searchMode, selectionStore, writeSearchUrl],
-  );
+  const submitSearch = (query: string) => {
+    writeSearchUrl(
+      { active: true, query: query.trim(), filters: searchFilters() },
+      { replace: searchMode() },
+    );
+    selectionStore.set(0, false);
+  };
 
-  const setSearchFilters = useCallback(
-    (next: SetStateAction<SearchFilterState>, draftQuery?: string) => {
-      const nextFilters = typeof next === "function" ? next(searchFilters) : next;
-      if (nextFilters.project !== searchFilters.project) setPreservedProjectOptions(projectOptions);
-      const nextQuery = draftQuery !== undefined ? draftQuery.trim() : activeSearchQuery;
-      writeSearchUrl(
-        { active: true, query: nextQuery, filters: nextFilters },
-        { replace: searchMode },
-      );
-      selectionStore.set(0, false);
-    },
-    [activeSearchQuery, projectOptions, searchFilters, searchMode, selectionStore, writeSearchUrl],
-  );
+  const setSearchFilters = (next: SearchStateUpdater<SearchFilterState>, draftQuery?: string) => {
+    const currentFilters = searchFilters();
+    const nextFilters = typeof next === "function" ? next(currentFilters) : next;
+    if (nextFilters.project !== currentFilters.project) {
+      setPreservedProjectOptions(projectOptions());
+    }
+    const nextQuery = draftQuery !== undefined ? draftQuery.trim() : activeSearchQuery();
+    writeSearchUrl(
+      { active: true, query: nextQuery, filters: nextFilters },
+      { replace: searchMode() },
+    );
+    selectionStore.set(0, false);
+  };
 
-  const closeSearch = useCallback(() => {
-    if (!searchMode) return;
+  const closeSearch = () => {
+    if (!searchMode()) return;
     writeSearchUrl({ active: false, query: "", filters: {} }, { replace: false });
-  }, [searchMode, writeSearchUrl]);
+  };
 
-  const retrySearch = useCallback(() => {
+  const retrySearch = () => {
     void serverSearchQuery.refetch();
-  }, [serverSearchQuery]);
+  };
 
-  const registerResultRef = useCallback((key: string, node: HTMLAnchorElement | null) => {
-    if (node) searchResultRefs.current.set(key, node);
-    else searchResultRefs.current.delete(key);
-  }, []);
+  const registerResultRef = (key: string, node: HTMLAnchorElement | null) => {
+    if (node) searchResultRefs.set(key, node);
+    else searchResultRefs.delete(key);
+  };
 
-  const refresh = useCallback(async () => {
-    if (!(searchMode && usesServerSearch)) return;
+  const refresh = async () => {
+    if (!(searchMode() && usesServerSearch())) return;
     await serverSearchQuery.refetch();
-  }, [searchMode, serverSearchQuery, usesServerSearch]);
+  };
 
   return {
-    activeSearchQuery,
-    searchMode,
-    searchFilters,
-    searchState,
-    searchResults,
-    searchLoading,
-    projectOptions,
-    projectDisplayNames: sessionIndexes.projectDisplayNames,
-    usesServerSearch,
-    selectedSearchIndex: 0,
+    get activeSearchQuery(): string {
+      return activeSearchQuery();
+    },
+    get searchMode(): boolean {
+      return searchMode();
+    },
+    get searchFilters(): SearchFilterState {
+      return searchFilters();
+    },
+    get searchState(): SearchLoadState {
+      return searchState();
+    },
+    get searchResults(): SearchResult[] {
+      return searchResults();
+    },
+    get searchLoading(): boolean {
+      return searchLoading();
+    },
+    get projectOptions(): SearchProjectOption[] {
+      return projectOptions();
+    },
+    get projectDisplayNames(): ReadonlyMap<string, string> {
+      return sessionIndexes().projectDisplayNames;
+    },
+    get usesServerSearch(): boolean {
+      return usesServerSearch();
+    },
+    get selectedSearchIndex(): number {
+      return selectionStore.selectedIndex();
+    },
     selectionStore,
     getSelectedSearchIndex,
     scrollResultIntoView,

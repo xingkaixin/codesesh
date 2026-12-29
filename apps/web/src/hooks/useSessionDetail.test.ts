@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { cleanup, renderHook, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
 import type { SessionDetail } from "@codesesh/contract";
 import type { ViewState } from "../lib/view-state";
 import * as api from "../lib/api";
@@ -60,10 +61,15 @@ function pagingOf({ phase }: SessionDetailResult) {
 
 function renderSessionDetail(view: ViewState = sessionView) {
   const { client, Wrapper } = createQueryWrapper();
+  const [currentView, setCurrentView] = createSignal(view);
+  const setView = (next: ViewState) => {
+    setCurrentView(next);
+    flush();
+  };
   return {
     client,
-    ...renderHook(({ currentView }) => useSessionDetail(currentView), {
-      initialProps: { currentView: view },
+    setView,
+    ...renderHook(() => useSessionDetail(currentView), {
       wrapper: Wrapper,
     }),
   };
@@ -80,7 +86,7 @@ describe("useSessionDetail", () => {
     vi.mocked(api.fetchSessionData).mockRejectedValue(new api.ApiRequestError("not found", 404));
     const { result } = renderSessionDetail();
 
-    await waitFor(() => expect(result.current.phase).toEqual({ kind: "missing" }));
+    await waitFor(() => expect(result.phase).toEqual({ kind: "missing" }));
   });
 
   it.each([500, 503])("recovers from a %i detail response with a local retry", async (status) => {
@@ -90,14 +96,15 @@ describe("useSessionDetail", () => {
     const { result } = renderSessionDetail();
 
     await waitFor(() =>
-      expect(result.current.phase).toEqual({
+      expect(result.phase).toEqual({
         kind: "load-failed",
         message: "server unavailable",
       }),
     );
-    await act(() => result.current.refresh());
+    await result.refresh();
+    flush();
 
-    await waitFor(() => expect(result.current.phase).toEqual({ kind: "ready", session: sample }));
+    await waitFor(() => expect(result.phase).toEqual({ kind: "ready", session: sample }));
   });
 
   it("keeps a loaded session on screen when a background refresh fails", async () => {
@@ -105,16 +112,15 @@ describe("useSessionDetail", () => {
       .mockResolvedValueOnce(sample)
       .mockRejectedValueOnce(new api.ApiRequestError("server unavailable", 503));
     const { client, result } = renderSessionDetail();
-    await waitFor(() => expect(sessionOf(result.current)).toEqual(sample));
+    await waitFor(() => expect(sessionOf(result)).toEqual(sample));
 
-    await act(() =>
-      client.invalidateQueries({
-        queryKey: queryKeys.sessionDetail("claudecode", "claudecode/abc"),
-      }),
-    );
+    await client.invalidateQueries({
+      queryKey: queryKeys.sessionDetail("claudecode", "claudecode/abc"),
+    });
+    flush();
 
     expect(api.fetchSessionData).toHaveBeenCalledTimes(2);
-    expect(result.current.phase).toEqual({ kind: "ready", session: sample });
+    expect(result.phase).toEqual({ kind: "ready", session: sample });
   });
 
   it("keeps paging state out of a background refresh of a partial session", async () => {
@@ -129,23 +135,20 @@ describe("useSessionDetail", () => {
       .mockResolvedValueOnce(partial)
       .mockReturnValueOnce(refreshRequest.promise);
     const { client, result } = renderSessionDetail();
-    await waitFor(() => expect(sessionOf(result.current)).toEqual(partial));
+    await waitFor(() => expect(sessionOf(result)).toEqual(partial));
 
-    let refresh!: Promise<void>;
-    act(() => {
-      refresh = client.invalidateQueries({
-        queryKey: queryKeys.sessionDetail("claudecode", "claudecode/abc"),
-      });
+    const refresh = client.invalidateQueries({
+      queryKey: queryKeys.sessionDetail("claudecode", "claudecode/abc"),
     });
+    flush();
     await waitFor(() => expect(api.fetchSessionData).toHaveBeenCalledTimes(2));
-    expect(pagingOf(result.current)).toMatchObject({ loading: false, failed: false });
+    expect(pagingOf(result)).toMatchObject({ loading: false, failed: false });
 
-    await act(async () => {
-      refreshRequest.reject(new Error("refresh unavailable"));
-      await refresh;
-    });
-    expect(sessionOf(result.current)).toEqual(partial);
-    expect(pagingOf(result.current)).toMatchObject({ loading: false, failed: false });
+    refreshRequest.reject(new Error("refresh unavailable"));
+    await refresh;
+    flush();
+    expect(sessionOf(result)).toEqual(partial);
+    expect(pagingOf(result)).toMatchObject({ loading: false, failed: false });
   });
 
   it("requests and merges only messages appended by a live update", async () => {
@@ -163,18 +166,15 @@ describe("useSessionDetail", () => {
     });
     vi.mocked(api.fetchSessionData).mockResolvedValueOnce(initial).mockResolvedValueOnce(appended);
     const { client, result } = renderSessionDetail();
-    await waitFor(() => expect(sessionOf(result.current)).toEqual(initial));
+    await waitFor(() => expect(sessionOf(result)).toEqual(initial));
 
-    await act(() =>
-      client.invalidateQueries({
-        queryKey: queryKeys.sessionDetail("claudecode", "claudecode/abc"),
-        exact: true,
-      }),
-    );
+    await client.invalidateQueries({
+      queryKey: queryKeys.sessionDetail("claudecode", "claudecode/abc"),
+      exact: true,
+    });
+    flush();
 
-    await waitFor(() =>
-      expect(sessionOf(result.current)?.messages).toEqual([firstMessage, nextMessage]),
-    );
+    await waitFor(() => expect(sessionOf(result)?.messages).toEqual([firstMessage, nextMessage]));
     expect(api.fetchSessionData).toHaveBeenLastCalledWith(
       "claudecode",
       "claudecode/abc",
@@ -196,17 +196,19 @@ describe("useSessionDetail", () => {
     vi.mocked(api.fetchSessionData).mockImplementation((_agent, sessionId) =>
       sessionId === viewA.activeSessionId ? requestA.promise : requestB.promise,
     );
-    const { result, rerender } = renderSessionDetail(viewA);
+    const { result, setView } = renderSessionDetail(viewA);
     await waitFor(() => expect(api.fetchSessionData).toHaveBeenCalledTimes(1));
 
-    rerender({ currentView: viewB });
+    setView(viewB);
     await waitFor(() => expect(api.fetchSessionData).toHaveBeenCalledTimes(2));
-    await act(async () => requestB.resolve(sessionB));
-    await waitFor(() => expect(sessionOf(result.current)).toEqual(sessionB));
-    await act(async () => requestA.resolve(sessionA));
+    requestB.resolve(sessionB);
+    await waitFor(() => expect(sessionOf(result)).toEqual(sessionB));
+    requestA.resolve(sessionA);
+    await Promise.resolve();
+    flush();
 
     expect({
-      sessionId: sessionOf(result.current)?.reference.sessionId,
+      sessionId: sessionOf(result)?.reference.sessionId,
       lifecycle: vi
         .mocked(api.logClientEvent)
         .mock.calls.map(([event, fields]) => `${event}:${fields?.request_key}`),
@@ -234,20 +236,19 @@ describe("useSessionDetail", () => {
       .mockResolvedValueOnce(sample)
       .mockReturnValueOnce(refreshRequest.promise)
       .mockResolvedValueOnce(sessionB);
-    const { result, rerender } = renderSessionDetail();
-    await waitFor(() => expect(sessionOf(result.current)).toEqual(sample));
+    const { result, setView } = renderSessionDetail();
+    await waitFor(() => expect(sessionOf(result)).toEqual(sample));
 
-    let refreshPromise!: Promise<void>;
-    act(() => {
-      refreshPromise = result.current.refresh();
-    });
+    const refreshPromise = result.refresh();
+    flush();
     await waitFor(() => expect(api.fetchSessionData).toHaveBeenCalledTimes(2));
-    rerender({ currentView: viewB });
-    await waitFor(() => expect(sessionOf(result.current)).toEqual(sessionB));
-    await act(async () => refreshRequest.resolve(refreshedA));
+    setView(viewB);
+    await waitFor(() => expect(sessionOf(result)).toEqual(sessionB));
+    refreshRequest.resolve(refreshedA);
     await refreshPromise;
+    flush();
 
-    expect(result.current.phase).toEqual({ kind: "ready", session: sessionB });
+    expect(result.phase).toEqual({ kind: "ready", session: sessionB });
   });
 });
 
@@ -277,27 +278,28 @@ it("retains loaded messages on a page failure, retries the prefix and resets rew
     })
     .mockResolvedValueOnce(rewritten);
   const { result } = renderSessionDetail();
-  await waitFor(() => expect(sessionOf(result.current)).toEqual(initial));
+  await waitFor(() => expect(sessionOf(result)).toEqual(initial));
   expect(api.fetchSessionData).toHaveBeenCalledTimes(1);
   expect(api.fetchSessionData).toHaveBeenLastCalledWith(
     "claudecode",
     "claudecode/abc",
     expect.objectContaining({ messageLimit: 200 }),
   );
-  act(() => pagingOf(result.current)?.loadMore());
-  await waitFor(() => expect(pagingOf(result.current)?.failed).toBe(true));
-  expect(sessionOf(result.current)).toEqual(initial);
-  act(() => pagingOf(result.current)?.loadMore());
-  await waitFor(() =>
-    expect(sessionOf(result.current)?.messages).toEqual([firstMessage, secondMessage]),
-  );
-  expect(pagingOf(result.current)).toBeUndefined();
+  pagingOf(result)?.loadMore();
+  flush();
+  await waitFor(() => expect(pagingOf(result)?.failed).toBe(true));
+  expect(sessionOf(result)).toEqual(initial);
+  pagingOf(result)?.loadMore();
+  flush();
+  await waitFor(() => expect(sessionOf(result)?.messages).toEqual([firstMessage, secondMessage]));
+  expect(pagingOf(result)).toBeUndefined();
   expect(api.fetchSessionData).toHaveBeenLastCalledWith(
     "claudecode",
     "claudecode/abc",
     expect.objectContaining({ messageCursor: "first", messageLimit: 200 }),
   );
-  await act(() => result.current.refresh());
-  await waitFor(() => expect(sessionOf(result.current)).toEqual(rewritten));
-  expect(pagingOf(result.current)?.failed).toBe(false);
+  await result.refresh();
+  flush();
+  await waitFor(() => expect(sessionOf(result)).toEqual(rewritten));
+  expect(pagingOf(result)?.failed).toBe(false);
 });

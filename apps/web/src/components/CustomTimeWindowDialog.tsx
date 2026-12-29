@@ -1,8 +1,8 @@
-import { useLocale } from "../hooks/useLocale";
+import { Show, createEffect, createSignal } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { t } from "../i18n/translate";
 import { playSound } from "../lib/sound";
-import { Dialog } from "@base-ui/react/dialog";
-import { useEffect, useRef, useState } from "react";
+import { Dialog } from "./ui/dialog";
 import { formatIsoDate } from "../lib/scan-format";
 import type { TimeWindow } from "../lib/time-window";
 import {
@@ -18,109 +18,101 @@ import {
   INPUT_CLASS,
 } from "./ui/dialog-styles";
 
-export function CustomTimeWindowDialog({
-  open,
-  onOpenChange,
-  window,
-  customFrom,
-  customTo,
-  onSelectCustom,
-}: {
+export function CustomTimeWindowDialog(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   window: TimeWindow | null;
   customFrom?: string;
   customTo?: string;
   onSelectCustom: (from: string, to: string) => void;
-}) {
-  useLocale();
-  const prevOpenRef = useRef(false);
+}): JSX.Element {
+  let prevOpen = false;
 
-  useEffect(() => {
-    if (open === prevOpenRef.current) return;
-    prevOpenRef.current = open;
-    playSound(open ? "overlay.open" : "overlay.close");
-  }, [open]);
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (open === prevOpen) return;
+      prevOpen = open;
+      playSound(open ? "overlay.open" : "overlay.close");
+    },
+  );
 
-  const initialFrom = customFrom ?? (window?.from != null ? formatIsoDate(window.from) : "");
-  const initialTo = customTo ?? (window?.to != null ? formatIsoDate(window.to) : null);
+  const initialFrom = () =>
+    props.customFrom ?? (props.window?.from != null ? formatIsoDate(props.window.from) : "");
+  const initialTo = () =>
+    props.customTo ?? (props.window?.to != null ? formatIsoDate(props.window.to) : null);
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      {open ? (
+    <Dialog.Root open={props.open} onOpenChange={(next) => props.onOpenChange(next)}>
+      <Show when={props.open}>
         <CustomTimeWindowDialogContent
-          initialFrom={initialFrom}
-          initialTo={initialTo}
-          onOpenChange={onOpenChange}
-          onSelectCustom={onSelectCustom}
+          initialFrom={initialFrom()}
+          initialTo={initialTo()}
+          onOpenChange={(next) => props.onOpenChange(next)}
+          onSelectCustom={(from, to) => props.onSelectCustom(from, to)}
         />
-      ) : null}
+      </Show>
     </Dialog.Root>
   );
 }
 
-function CustomTimeWindowDialogContent({
-  initialFrom,
-  initialTo,
-  onOpenChange,
-  onSelectCustom,
-}: {
+function CustomTimeWindowDialogContent(props: {
   initialFrom: string;
   initialTo: string | null;
   onOpenChange: (open: boolean) => void;
   onSelectCustom: (from: string, to: string) => void;
-}) {
-  useLocale();
-
-  const [from, setFrom] = useState(initialFrom);
-  const [to, setTo] = useState(() => initialTo ?? formatIsoDate(Date.now()));
+}): JSX.Element {
+  const [from, setFrom] = createSignal(props.initialFrom);
+  const [to, setTo] = createSignal(props.initialTo ?? formatIsoDate(Date.now()));
 
   return (
     <Dialog.Portal>
-      <Dialog.Backdrop className="motion-backdrop fixed inset-0 z-50 bg-[var(--scrim)]" />
-      <Dialog.Popup className={`${DIALOG_POPUP_CLASS} max-w-[440px]`}>
-        <div className={DIALOG_HEADER_CLASS}>
+      <Dialog.Backdrop class="motion-backdrop fixed inset-0 z-50 bg-[var(--scrim)]" />
+      <Dialog.Popup class={`${DIALOG_POPUP_CLASS} max-w-[440px]`}>
+        <div class={DIALOG_HEADER_CLASS}>
           <div>
-            <Dialog.Title className={DIALOG_TITLE_CLASS}>{t("Custom time range")}</Dialog.Title>
-            <Dialog.Description className={DIALOG_DESCRIPTION_CLASS}>
+            <Dialog.Title class={DIALOG_TITLE_CLASS}>{t("Custom time range")}</Dialog.Title>
+            <Dialog.Description class={DIALOG_DESCRIPTION_CLASS}>
               {t("Both dates are included.")}
             </Dialog.Description>
           </div>
         </div>
-        <div className={DIALOG_BODY_CLASS}>
-          <div className="grid grid-cols-2 gap-3">
-            <label className={FIELD_LABEL_CLASS}>
+        <div class={DIALOG_BODY_CLASS}>
+          <div class="grid grid-cols-2 gap-3">
+            <label class={FIELD_LABEL_CLASS}>
               {t("From")}
               <input
                 type="date"
-                value={from}
-                max={to || undefined}
-                onChange={(event) => setFrom(event.target.value)}
-                className={`${INPUT_CLASS} console-mono`}
+                value={from()}
+                max={to() || undefined}
+                onInput={(event) => setFrom(event.currentTarget.value)}
+                onChange={(event) => setFrom(event.currentTarget.value)}
+                class={`${INPUT_CLASS} console-mono`}
               />
             </label>
-            <label className={FIELD_LABEL_CLASS}>
+            <label class={FIELD_LABEL_CLASS}>
               {t("To")}
               <input
                 type="date"
-                value={to}
-                min={from || undefined}
-                onChange={(event) => setTo(event.target.value)}
-                className={`${INPUT_CLASS} console-mono`}
+                value={to()}
+                min={from() || undefined}
+                onInput={(event) => setTo(event.currentTarget.value)}
+                onChange={(event) => setTo(event.currentTarget.value)}
+                class={`${INPUT_CLASS} console-mono`}
               />
             </label>
           </div>
         </div>
-        <div className={DIALOG_FOOTER_CLASS}>
-          <Dialog.Close className={BUTTON_OUTLINE_CLASS}>{t("Cancel")}</Dialog.Close>
+        <div class={DIALOG_FOOTER_CLASS}>
+          <Dialog.Close class={BUTTON_OUTLINE_CLASS}>{t("Cancel")}</Dialog.Close>
           <button
             type="button"
-            disabled={!from || !to || from > to}
+            disabled={!from() || !to() || from() > to()}
             onClick={() => {
-              onSelectCustom(from, to);
-              onOpenChange(false);
+              props.onSelectCustom(from(), to());
+              props.onOpenChange(false);
             }}
-            className={BUTTON_PRIMARY_CLASS}
+            class={BUTTON_PRIMARY_CLASS}
           >
             {t("Apply range")}
           </button>

@@ -1,8 +1,9 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { cleanup, renderHook } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSessionIdentity, type SearchResult } from "@codesesh/contract";
 import type { ViewState } from "../lib/view-state";
-import { useKeyboardShortcuts } from "./useKeyboardShortcuts";
+import { useKeyboardShortcuts, type KeyboardShortcutsDeps } from "./useKeyboardShortcuts";
 
 afterEach(cleanup);
 
@@ -28,12 +29,12 @@ function makeSearchResult(sessionId: string): SearchResult {
   };
 }
 
-function makeDeps(overrides: Partial<Parameters<typeof useKeyboardShortcuts>[0]> = {}) {
+function makeDeps(overrides: Partial<KeyboardShortcutsDeps> = {}) {
   let selectedIndex = overrides.selectedSearchIndex ?? 0;
   const setSelectedSearchIndex = vi.fn((next: number | ((prev: number) => number)) => {
     selectedIndex = typeof next === "function" ? next(selectedIndex) : next;
   });
-  const deps: Parameters<typeof useKeyboardShortcuts>[0] = {
+  const initial: KeyboardShortcutsDeps = {
     viewState: {
       mode: "root",
       activeAgentKey: null,
@@ -57,25 +58,85 @@ function makeDeps(overrides: Partial<Parameters<typeof useKeyboardShortcuts>[0]>
     singleKeyShortcutsEnabled: true,
     ...overrides,
   };
+  const [current, setCurrent] = createSignal<KeyboardShortcutsDeps>(initial);
+  const deps: KeyboardShortcutsDeps = {
+    get viewState() {
+      return current().viewState;
+    },
+    get navigate() {
+      return current().navigate;
+    },
+    get selectedProjectNavigationIdentity() {
+      return current().selectedProjectNavigationIdentity;
+    },
+    get parentSessionPath() {
+      return current().parentSessionPath;
+    },
+    get shortcutHelpOpen() {
+      return current().shortcutHelpOpen;
+    },
+    get setShortcutHelpOpen() {
+      return current().setShortcutHelpOpen;
+    },
+    get commandPaletteOpen() {
+      return current().commandPaletteOpen;
+    },
+    get onToggleCommandPalette() {
+      return current().onToggleCommandPalette;
+    },
+    get isSearchMode() {
+      return current().isSearchMode;
+    },
+    get activeSearchQuery() {
+      return current().activeSearchQuery;
+    },
+    get searchResults() {
+      return current().searchResults;
+    },
+    get selectedSearchIndex() {
+      return current().selectedSearchIndex;
+    },
+    get getSelectedSearchIndex() {
+      return current().getSelectedSearchIndex;
+    },
+    get setSelectedSearchIndex() {
+      return current().setSelectedSearchIndex;
+    },
+    get clearSearchInput() {
+      return current().clearSearchInput;
+    },
+    get openSearch() {
+      return current().openSearch;
+    },
+    get closeSearch() {
+      return current().closeSearch;
+    },
+    get singleKeyShortcutsEnabled() {
+      return current().singleKeyShortcutsEnabled;
+    },
+  };
+  const update = (patch: Partial<KeyboardShortcutsDeps>) => {
+    setCurrent((prev) => ({ ...prev, ...patch }));
+    flush();
+  };
   return {
     deps,
+    update,
     getSelectedIndex: () => selectedIndex,
   };
 }
 
 function dispatchKey(key: string, init: KeyboardEventInit = {}) {
   const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
-  act(() => window.dispatchEvent(event));
+  window.dispatchEvent(event);
+  flush();
   return event;
 }
 
 describe("useKeyboardShortcuts", () => {
   it("handles ?, /, and search-mode j/k/g/G when singleKeyShortcutsEnabled is true", () => {
-    const { deps, getSelectedIndex } = makeDeps({ singleKeyShortcutsEnabled: true });
-    const { rerender } = renderHook(
-      (props: Parameters<typeof useKeyboardShortcuts>[0]) => useKeyboardShortcuts(props),
-      { initialProps: deps },
-    );
+    const { deps, update, getSelectedIndex } = makeDeps({ singleKeyShortcutsEnabled: true });
+    renderHook(() => useKeyboardShortcuts(deps));
 
     expect(dispatchKey("?").defaultPrevented).toBe(true);
     expect(deps.setShortcutHelpOpen).toHaveBeenCalledWith(true);
@@ -83,7 +144,7 @@ describe("useKeyboardShortcuts", () => {
     expect(dispatchKey("/").defaultPrevented).toBe(true);
     expect(deps.openSearch).toHaveBeenCalledTimes(1);
 
-    rerender({ ...deps, isSearchMode: true });
+    update({ isSearchMode: true });
     expect(dispatchKey("j").defaultPrevented).toBe(true);
     expect(getSelectedIndex()).toBe(1);
     expect(dispatchKey("G").defaultPrevented).toBe(true);
@@ -95,11 +156,8 @@ describe("useKeyboardShortcuts", () => {
   });
 
   it("ignores ?, /, j, k, g, and G when singleKeyShortcutsEnabled is false while keeping Cmd/Ctrl+K, Escape, and Enter active", () => {
-    const { deps } = makeDeps({ singleKeyShortcutsEnabled: false });
-    const { rerender } = renderHook(
-      (props: Parameters<typeof useKeyboardShortcuts>[0]) => useKeyboardShortcuts(props),
-      { initialProps: deps },
-    );
+    const { deps, update } = makeDeps({ singleKeyShortcutsEnabled: false });
+    renderHook(() => useKeyboardShortcuts(deps));
 
     expect(dispatchKey("?").defaultPrevented).toBe(false);
     expect(deps.setShortcutHelpOpen).not.toHaveBeenCalled();
@@ -113,7 +171,7 @@ describe("useKeyboardShortcuts", () => {
     expect(deps.onToggleCommandPalette).toHaveBeenCalledTimes(2);
 
     // Search mode: j, k, g, G do not fire, but Enter and Escape still work
-    rerender({ ...deps, isSearchMode: true, selectedSearchIndex: 1 });
+    update({ isSearchMode: true, selectedSearchIndex: 1 });
     for (const key of ["j", "k", "g", "G"]) {
       expect(dispatchKey(key).defaultPrevented).toBe(false);
     }
@@ -129,7 +187,7 @@ describe("useKeyboardShortcuts", () => {
     expect(deps.clearSearchInput).toHaveBeenCalledTimes(1);
 
     // Escape still closes shortcut help dialog
-    rerender({ ...deps, shortcutHelpOpen: true });
+    update({ isSearchMode: false, shortcutHelpOpen: true });
     expect(dispatchKey("Escape").defaultPrevented).toBe(true);
     expect(deps.setShortcutHelpOpen).toHaveBeenCalledWith(false);
   });

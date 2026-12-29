@@ -1,4 +1,4 @@
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it } from "vitest";
 import { ToolOutputRenderer } from "./ToolOutputRenderer";
 import type { ToolOutputContent } from "./types";
@@ -6,9 +6,9 @@ import type { ToolOutputContent } from "./types";
 afterEach(cleanup);
 
 function renderOutput(outputContent: ToolOutputContent, highlightQuery?: string) {
-  return render(
-    <ToolOutputRenderer outputContent={outputContent} highlightQuery={highlightQuery} />,
-  );
+  return render(() => (
+    <ToolOutputRenderer outputContent={outputContent} highlightQuery={highlightQuery} />
+  ));
 }
 
 describe("ToolOutputRenderer", () => {

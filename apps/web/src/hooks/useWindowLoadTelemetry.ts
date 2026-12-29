@@ -1,43 +1,46 @@
-import { useEffect, useRef } from "react";
+import { createEffect, createMemo } from "solid-js";
 import type { AppConfig } from "@codesesh/contract";
 import { logClientEvent } from "../lib/api";
 
-interface WindowLoadTelemetry {
-  window: AppConfig["window"] | null;
-  pending: boolean;
-  error: string | null;
-  agentCount: number;
-  sessionCount: number;
+export interface WindowLoadTelemetry {
+  readonly window: AppConfig["window"] | null;
+  readonly pending: boolean;
+  readonly error: string | null;
+  readonly agentCount: number;
+  readonly sessionCount: number;
 }
 
-export function useWindowLoadTelemetry({
-  window,
-  pending,
-  error,
-  agentCount,
-  sessionCount,
-}: WindowLoadTelemetry): void {
-  const startedAtRef = useRef<number | null>(null);
+export function useWindowLoadTelemetry(telemetry: WindowLoadTelemetry): void {
+  let startedAt: number | null = null;
+  const currentWindow = createMemo(() => telemetry.window);
 
-  useEffect(() => {
-    startedAtRef.current = window ? performance.now() : null;
+  createEffect(currentWindow, (window) => {
+    startedAt = window ? performance.now() : null;
     if (window) logClientEvent("app.load.start");
-  }, [window]);
+  });
 
-  useEffect(() => {
-    const startedAt = startedAtRef.current;
-    if (startedAt === null || pending) return;
-    const duration_ms = Math.round(performance.now() - startedAt);
-    startedAtRef.current = null;
-    if (error) {
-      console.error("Failed to load data:", error);
-      logClientEvent("app.load.error", { duration_ms });
-      return;
-    }
-    logClientEvent("app.load.done", {
-      duration_ms,
-      agents: agentCount,
-      sessions: sessionCount,
-    });
-  }, [agentCount, error, pending, sessionCount, window]);
+  createEffect(
+    () => ({
+      window: currentWindow(),
+      pending: telemetry.pending,
+      error: telemetry.error,
+      agentCount: telemetry.agentCount,
+      sessionCount: telemetry.sessionCount,
+    }),
+    ({ pending, error, agentCount, sessionCount }) => {
+      if (startedAt === null || pending) return;
+      const duration_ms = Math.round(performance.now() - startedAt);
+      startedAt = null;
+      if (error) {
+        console.error("Failed to load data:", error);
+        logClientEvent("app.load.error", { duration_ms });
+        return;
+      }
+      logClientEvent("app.load.done", {
+        duration_ms,
+        agents: agentCount,
+        sessions: sessionCount,
+      });
+    },
+  );
 }

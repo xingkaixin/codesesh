@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { createMemo } from "solid-js";
 import type { AgentInfo, ApiProjectGroup, SessionDetail, SessionHead } from "@codesesh/contract";
 import {
   getProjectGroupIdentity,
@@ -14,14 +14,18 @@ import {
 } from "../lib/session-indexes";
 import type { ViewState } from "../lib/view-state";
 
-interface UseSidebarModelOptions {
-  viewState: ViewState;
-  sessionIndexes: SessionIndexes;
-  session: SessionDetail | null;
-  agents: AgentInfo[];
-  projects: ApiProjectGroup[];
-  selectedProjectAgent?: string;
-  isSessionBookmarked: (agentKey: string, sessionId: string, sourceNodeId?: string) => boolean;
+export interface UseSidebarModelOptions {
+  readonly viewState: ViewState;
+  readonly sessionIndexes: SessionIndexes;
+  readonly session: SessionDetail | null;
+  readonly agents: AgentInfo[];
+  readonly projects: ApiProjectGroup[];
+  readonly selectedProjectAgent?: string;
+  readonly isSessionBookmarked: (
+    agentKey: string,
+    sessionId: string,
+    sourceNodeId?: string,
+  ) => boolean;
 }
 
 export interface ProjectNavigationModel {
@@ -55,27 +59,54 @@ function getProjectSessions(
   );
 }
 
-export function useSidebarModel({
-  viewState,
-  sessionIndexes,
-  session,
-  agents,
-  projects,
-  selectedProjectAgent,
-  isSessionBookmarked,
-}: UseSidebarModelOptions) {
-  const openedSessionData =
-    viewState.mode === "session" &&
-    session?.reference.agentName === viewState.activeAgentKey &&
-    session.reference.sessionId === viewState.activeSessionId &&
-    (session.reference.sourceNodeId ?? "local") === (viewState.sourceNodeId ?? "local")
-      ? session
-      : null;
-  const openedSessionProjectKind = openedSessionData?.project_identity?.kind;
-  const openedSessionProjectKey = openedSessionData?.project_identity?.key;
-  const openedSessionProjectDisplayName = openedSessionData?.project_identity?.displayName;
+export function useSidebarModel(options: UseSidebarModelOptions) {
+  // Narrow to project identity fields so streaming message appends on the active
+  // session do not invalidate sidebarSessions or sidebarSessionLookup.
+  const openedSessionDataProjectIdentity = createMemo(
+    () => {
+      const viewState = options.viewState;
+      const session = options.session;
+      if (
+        viewState.mode !== "session" ||
+        !session ||
+        session.reference.agentName !== viewState.activeAgentKey ||
+        session.reference.sessionId !== viewState.activeSessionId ||
+        (session.reference.sourceNodeId ?? "local") !== (viewState.sourceNodeId ?? "local")
+      ) {
+        return null;
+      }
+      const identity = session.project_identity;
+      if (
+        identity?.kind === undefined ||
+        identity.key === undefined ||
+        identity.displayName === undefined
+      ) {
+        return null;
+      }
+      return {
+        kind: identity.kind,
+        key: identity.key,
+        displayName: identity.displayName,
+      };
+    },
+    {
+      equals: (prev, next) =>
+        prev === next ||
+        (prev !== null &&
+          next !== null &&
+          prev.kind === next.kind &&
+          prev.key === next.key &&
+          prev.displayName === next.displayName),
+    },
+  );
 
-  const model = useMemo(() => {
+  const model = createMemo(() => {
+    const viewState = options.viewState;
+    const agents = options.agents;
+    const projects = options.projects;
+    const sessionIndexes = options.sessionIndexes;
+    const selectedProjectAgent = options.selectedProjectAgent;
+
     const activeAgentKey = viewState.activeAgentKey;
     const activeAgent = agents.find((agent) => agent.name.toLowerCase() === activeAgentKey) ?? null;
     const activeProjectIdentity: ProjectRouteIdentity | null =
@@ -107,18 +138,8 @@ export function useSidebarModel({
             }),
           ) ?? null)
         : null;
-    const openedSessionDataProjectIdentity =
-      openedSessionProjectKind !== undefined &&
-      openedSessionProjectKey !== undefined &&
-      openedSessionProjectDisplayName !== undefined
-        ? {
-            kind: openedSessionProjectKind,
-            key: openedSessionProjectKey,
-            displayName: openedSessionProjectDisplayName,
-          }
-        : null;
     const openedSessionProjectIdentity =
-      openedSessionDataProjectIdentity ?? openedSessionHead?.project_identity ?? null;
+      openedSessionDataProjectIdentity() ?? openedSessionHead?.project_identity ?? null;
     const selectedProjectIdentity =
       viewState.mode === "project"
         ? activeProjectIdentity
@@ -155,32 +176,50 @@ export function useSidebarModel({
       sidebarSessions,
       sidebarSessionLookup,
     };
-  }, [
-    agents,
-    openedSessionProjectDisplayName,
-    openedSessionProjectKey,
-    openedSessionProjectKind,
-    projects,
-    selectedProjectAgent,
-    sessionIndexes,
-    viewState,
-  ]);
+  });
 
-  const bookmarkedSidebarSessionReferences = useMemo(
-    () =>
-      new Set(
-        model.sidebarSessions
-          .filter((sessionItem) =>
-            isSessionBookmarked(
-              sessionItem.reference.agentName,
-              sessionItem.reference.sessionId,
-              sessionItem.reference.sourceNodeId,
-            ),
-          )
-          .map(getSessionHeadReferenceKey),
-      ),
-    [isSessionBookmarked, model.sidebarSessions],
-  );
+  const bookmarkedSidebarSessionReferences = createMemo(() => {
+    const isSessionBookmarked = options.isSessionBookmarked;
+    return new Set(
+      model()
+        .sidebarSessions.filter((sessionItem) =>
+          isSessionBookmarked(
+            sessionItem.reference.agentName,
+            sessionItem.reference.sessionId,
+            sessionItem.reference.sourceNodeId,
+          ),
+        )
+        .map(getSessionHeadReferenceKey),
+    );
+  });
 
-  return { ...model, bookmarkedSidebarSessionReferences };
+  return {
+    get activeAgentKey() {
+      return model().activeAgentKey;
+    },
+    get activeAgent() {
+      return model().activeAgent;
+    },
+    get activeProject() {
+      return model().activeProject;
+    },
+    get activeProjectSessions() {
+      return model().activeProjectSessions;
+    },
+    get openedSessionProjectIdentity() {
+      return model().openedSessionProjectIdentity;
+    },
+    get selectedProjectNavigation() {
+      return model().selectedProjectNavigation;
+    },
+    get sidebarSessions() {
+      return model().sidebarSessions;
+    },
+    get sidebarSessionLookup() {
+      return model().sidebarSessionLookup;
+    },
+    get bookmarkedSidebarSessionReferences() {
+      return bookmarkedSidebarSessionReferences();
+    },
+  };
 }

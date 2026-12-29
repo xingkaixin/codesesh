@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import tailwindcss from "@tailwindcss/vite";
-import react from "@vitejs/plugin-react";
+import solid from "@solidjs/vite-plugin";
 import { defineConfig, type Plugin } from "vite";
 
 // Read version from package.json
@@ -124,7 +124,7 @@ function precompressAssets(): Plugin {
   };
 }
 
-// react-markdown only parses markdown; stripping gfmToMarkdown drops the
+// MarkdownContent only parses markdown; stripping gfmToMarkdown drops the
 // unused mdast-util-to-markdown serializer (~72 KB raw) from SessionDetail.
 function stripRemarkGfmStringify(): Plugin {
   return {
@@ -147,7 +147,7 @@ function stripRemarkGfmStringify(): Plugin {
 
 export default defineConfig({
   plugins: [
-    react(),
+    solid(),
     tailwindcss(),
     splitI18nCatalogs(),
     stripRemarkGfmStringify(),

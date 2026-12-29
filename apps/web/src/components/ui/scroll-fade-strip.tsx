@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Show, createEffect, createSignal, onSettled } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { t } from "../../i18n/translate";
 import { cn } from "../../lib/utils";
 import { ChevronLeft, ChevronRight } from "./icons";
@@ -11,24 +12,19 @@ function scrollBehavior(): ScrollBehavior {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
 }
 
-export function ScrollFadeStrip({
-  ariaLabel,
-  activeKey,
-  fadeBg = "var(--console-bg)",
-  className,
-  children,
-}: {
+export function ScrollFadeStrip(props: {
   ariaLabel?: string;
   activeKey?: string;
   fadeBg?: string;
-  className?: string;
-  children: ReactNode;
-}) {
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [edges, setEdges] = useState({ left: false, right: false });
+  class?: string;
+  children: JSX.Element;
+}): JSX.Element {
+  let scrollEl: HTMLDivElement | undefined;
+  const [edges, setEdges] = createSignal({ left: false, right: false });
+  const fadeBg = () => props.fadeBg ?? "var(--console-bg)";
 
-  const updateEdges = useCallback(() => {
-    const el = scrollRef.current;
+  const updateEdges = () => {
+    const el = scrollEl;
     if (!el) return;
     const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
     const nextLeft = el.scrollLeft > EDGE_TOLERANCE_PX;
@@ -38,42 +34,80 @@ export function ScrollFadeStrip({
         ? current
         : { left: nextLeft, right: nextRight },
     );
-  }, []);
+  };
 
-  useLayoutEffect(() => {
+  onSettled(() => {
     updateEdges();
-    const el = scrollRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(updateEdges);
-    observer.observe(el);
-    if (el.firstElementChild) observer.observe(el.firstElementChild);
-    return () => observer.disconnect();
-  }, [children, updateEdges]);
+    const el = scrollEl;
+    if (!el) return;
 
-  useEffect(() => {
-    if (activeKey === undefined) return;
-    const el = scrollRef.current;
-    if (!el || el.scrollWidth <= el.clientWidth + EDGE_TOLERANCE_PX) return;
-    const active = el.querySelector<HTMLElement>('[aria-pressed="true"], [data-active="true"]');
-    if (!active) return;
-
-    const itemLeft = active.offsetLeft;
-    const itemRight = itemLeft + active.offsetWidth;
-    if (itemLeft < el.scrollLeft + ACTIVE_SAFE_INSET_PX) {
-      el.scrollTo?.({
-        left: Math.max(0, itemLeft - ACTIVE_SAFE_INSET_PX),
-        behavior: scrollBehavior(),
-      });
-    } else if (itemRight > el.scrollLeft + el.clientWidth - ACTIVE_SAFE_INSET_PX) {
-      el.scrollTo?.({
-        left: itemRight - el.clientWidth + ACTIVE_SAFE_INSET_PX,
-        behavior: scrollBehavior(),
-      });
+    const observed = new Set<Element>();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(updateEdges);
+      ro.observe(el);
     }
-  }, [activeKey]);
+
+    const syncObserved = () => {
+      if (!ro) return;
+      const current = new Set(Array.from(el.children));
+      for (const child of observed) {
+        if (!current.has(child)) {
+          ro.unobserve(child);
+          observed.delete(child);
+        }
+      }
+      for (const child of current) {
+        if (!observed.has(child)) {
+          ro.observe(child);
+          observed.add(child);
+        }
+      }
+    };
+    syncObserved();
+
+    let mo: MutationObserver | null = null;
+    if (typeof MutationObserver !== "undefined") {
+      mo = new MutationObserver(() => {
+        syncObserved();
+        updateEdges();
+      });
+      mo.observe(el, { childList: true });
+    }
+
+    return () => {
+      ro?.disconnect();
+      mo?.disconnect();
+    };
+  });
+
+  createEffect(
+    () => props.activeKey,
+    (activeKey) => {
+      if (activeKey === undefined) return;
+      const el = scrollEl;
+      if (!el || el.scrollWidth <= el.clientWidth + EDGE_TOLERANCE_PX) return;
+      const active = el.querySelector<HTMLElement>('[aria-pressed="true"], [data-active="true"]');
+      if (!active) return;
+
+      const itemLeft = active.offsetLeft;
+      const itemRight = itemLeft + active.offsetWidth;
+      if (itemLeft < el.scrollLeft + ACTIVE_SAFE_INSET_PX) {
+        el.scrollTo?.({
+          left: Math.max(0, itemLeft - ACTIVE_SAFE_INSET_PX),
+          behavior: scrollBehavior(),
+        });
+      } else if (itemRight > el.scrollLeft + el.clientWidth - ACTIVE_SAFE_INSET_PX) {
+        el.scrollTo?.({
+          left: itemRight - el.clientWidth + ACTIVE_SAFE_INSET_PX,
+          behavior: scrollBehavior(),
+        });
+      }
+    },
+  );
 
   const scrollByStep = (direction: -1 | 1) => {
-    const el = scrollRef.current;
+    const el = scrollEl;
     if (!el) return;
     const step = Math.max(140, Math.round(el.clientWidth * 0.65));
     if (typeof el.scrollBy === "function") {
@@ -84,52 +118,54 @@ export function ScrollFadeStrip({
   };
 
   return (
-    <div className={cn("relative min-w-0 max-w-full", className)}>
+    <div class={cn("relative min-w-0 max-w-full", props.class)}>
       <div
-        ref={scrollRef}
-        role={ariaLabel ? "group" : undefined}
-        aria-label={ariaLabel}
+        ref={(el) => {
+          scrollEl = el;
+        }}
+        role={props.ariaLabel ? "group" : undefined}
+        aria-label={props.ariaLabel}
         onScroll={updateEdges}
-        className="session-timeline-viewport flex max-w-full items-center gap-1.5 overflow-x-auto overscroll-x-contain py-0.5"
+        class="session-timeline-viewport flex max-w-full items-center gap-1.5 overflow-x-auto overscroll-x-contain py-0.5"
       >
-        {children}
+        {props.children}
       </div>
 
-      {edges.left ? (
+      <Show when={edges().left}>
         <div
           style={{
-            background: `linear-gradient(to right, ${fadeBg} 48%, transparent)`,
+            background: `linear-gradient(to right, ${fadeBg()} 48%, transparent)`,
           }}
-          className="pointer-events-none absolute inset-y-0 left-0 z-10 flex w-10 items-center justify-start"
+          class="pointer-events-none absolute inset-y-0 left-0 z-10 flex w-10 items-center justify-start"
         >
           <button
             type="button"
             aria-label={t("Scroll left")}
             onClick={() => scrollByStep(-1)}
-            className="pointer-fine-only pointer-events-auto size-6 items-center justify-center rounded-full border border-[var(--console-border-strong)] bg-[var(--console-surface)] text-[var(--console-text-secondary)] shadow-[var(--shadow-raised)] motion-hover hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+            class="pointer-fine-only pointer-events-auto size-6 items-center justify-center rounded-full border border-[var(--console-border-strong)] bg-[var(--console-surface)] text-[var(--console-text-secondary)] shadow-[var(--shadow-raised)] motion-hover hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
           >
-            <ChevronLeft className="size-3.5" aria-hidden="true" />
+            <ChevronLeft class="size-3.5" aria-hidden="true" />
           </button>
         </div>
-      ) : null}
+      </Show>
 
-      {edges.right ? (
+      <Show when={edges().right}>
         <div
           style={{
-            background: `linear-gradient(to left, ${fadeBg} 48%, transparent)`,
+            background: `linear-gradient(to left, ${fadeBg()} 48%, transparent)`,
           }}
-          className="pointer-events-none absolute inset-y-0 right-0 z-10 flex w-10 items-center justify-end"
+          class="pointer-events-none absolute inset-y-0 right-0 z-10 flex w-10 items-center justify-end"
         >
           <button
             type="button"
             aria-label={t("Scroll right")}
             onClick={() => scrollByStep(1)}
-            className="pointer-fine-only pointer-events-auto size-6 items-center justify-center rounded-full border border-[var(--console-border-strong)] bg-[var(--console-surface)] text-[var(--console-text-secondary)] shadow-[var(--shadow-raised)] motion-hover hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+            class="pointer-fine-only pointer-events-auto size-6 items-center justify-center rounded-full border border-[var(--console-border-strong)] bg-[var(--console-surface)] text-[var(--console-text-secondary)] shadow-[var(--shadow-raised)] motion-hover hover:text-[var(--console-text)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
           >
-            <ChevronRight className="size-3.5" aria-hidden="true" />
+            <ChevronRight class="size-3.5" aria-hidden="true" />
           </button>
         </div>
-      ) : null}
+      </Show>
     </div>
   );
 }

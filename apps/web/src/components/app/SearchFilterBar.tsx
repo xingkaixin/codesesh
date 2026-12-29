@@ -1,16 +1,17 @@
-import { SourceFilter } from "../nodes/SourceFilter";
-import { useLocale } from "../../hooks/useLocale";
-import { useNodes } from "../../hooks/useNodes";
-import { t } from "../../i18n/translate";
-import type { Dispatch, ReactNode, SetStateAction } from "react";
+import { For, Show, createMemo } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { AgentInfo, FileActivityKind } from "@codesesh/contract";
 import { SMART_TAGS } from "@codesesh/contract";
+import { useNodes } from "../../hooks/useNodes";
+import type { SearchStateUpdater } from "../../hooks/useSessionSearch";
+import { t } from "../../i18n/translate";
 import { getProjectIdentityKey } from "../../lib/projects";
+import { COST_RANGE_OPTIONS } from "../../lib/search";
 import { AgentIcon } from "../AgentIcon";
+import { SourceFilter } from "../nodes/SourceFilter";
 import { Panel } from "../ui/panel";
 import { ScrollFadeStrip } from "../ui/scroll-fade-strip";
 import { FilterChip } from "./FilterChip";
-import { COST_RANGE_OPTIONS } from "../../lib/search";
 import type { SearchFilterState, SearchProjectOption } from "./types";
 
 export const SEARCH_TOOL_OPTIONS = ["apply_patch", "bash", "read", "edit", "grep"] as const;
@@ -22,190 +23,186 @@ export const FILE_ACTIVITY_OPTIONS: Array<{ kind: FileActivityKind; label: strin
   { kind: "delete", label: "Delete" },
 ];
 
-function FilterRow({
-  label,
-  scroll = false,
-  activeKey,
-  children,
-}: {
+function FilterRow(props: {
   label: string;
   scroll?: boolean;
   activeKey?: string;
-  children: ReactNode;
-}) {
+  children: JSX.Element;
+}): JSX.Element {
   return (
-    <div className="grid grid-cols-[64px_minmax(0,1fr)] items-start gap-x-3 gap-y-2">
-      <span className="pt-[5px] text-[11px] text-[var(--console-muted)]">{label}</span>
-      {scroll ? (
-        <ScrollFadeStrip fadeBg="var(--console-surface)" activeKey={activeKey}>
-          {children}
+    <div class="grid grid-cols-[64px_minmax(0,1fr)] items-start gap-x-3 gap-y-2">
+      <span class="pt-[5px] text-[11px] text-[var(--console-muted)]">{props.label}</span>
+      <Show
+        when={props.scroll}
+        fallback={<div class="flex flex-wrap gap-1.5">{props.children}</div>}
+      >
+        <ScrollFadeStrip fadeBg="var(--console-surface)" activeKey={props.activeKey}>
+          {props.children}
         </ScrollFadeStrip>
-      ) : (
-        <div className="flex flex-wrap gap-1.5">{children}</div>
-      )}
+      </Show>
     </div>
   );
 }
 
-export function SearchFilterBar({
-  id,
-  agents,
-  projects,
-  filters,
-  onChangeFilters,
-}: {
+export function SearchFilterBar(props: {
   id?: string;
   agents: AgentInfo[];
   projects: SearchProjectOption[];
   filters: SearchFilterState;
-  onChangeFilters: Dispatch<SetStateAction<SearchFilterState>>;
-}) {
-  useLocale();
+  onChangeFilters: (next: SearchStateUpdater<SearchFilterState>) => void;
+}): JSX.Element {
   const nodes = useNodes();
 
-  const activeCount = Object.values(filters).filter(Boolean).length;
-  const selectedProjectKey = filters.project ? getProjectIdentityKey(filters.project) : undefined;
+  const activeCount = createMemo(() => Object.values(props.filters).filter(Boolean).length);
+  const selectedProjectKey = createMemo(() =>
+    props.filters.project ? getProjectIdentityKey(props.filters.project) : undefined,
+  );
   const setFilter = <K extends keyof SearchFilterState>(key: K, value: SearchFilterState[K]) => {
-    onChangeFilters((current) => ({
+    props.onChangeFilters((current) => ({
       ...current,
       [key]: current[key] === value ? undefined : value,
     }));
   };
 
   return (
-    <Panel id={id} aria-label={t("Search filters")} className="overflow-hidden">
-      <div className="flex flex-col gap-2.5 px-[18px] py-4">
-        {nodes.data ? (
+    <Panel id={props.id} aria-label={t("Search filters")} class="overflow-hidden">
+      <div class="flex flex-col gap-2.5 px-[18px] py-4">
+        <Show when={nodes.data}>
           <FilterRow label={t("Source")}>
             <SourceFilter
-              value={filters.sourceNodeId}
+              value={props.filters.sourceNodeId}
               onChange={(sourceNodeId) =>
-                onChangeFilters((current) => ({ ...current, sourceNodeId }))
+                props.onChangeFilters((current) => ({ ...current, sourceNodeId }))
               }
             />
           </FilterRow>
-        ) : null}
-        <FilterRow label={t("Project")} scroll activeKey={selectedProjectKey ?? "__all__"}>
+        </Show>
+        <FilterRow label={t("Project")} scroll activeKey={selectedProjectKey() ?? "__all__"}>
           <FilterChip
-            active={!filters.project}
-            onClick={() => onChangeFilters((current) => ({ ...current, project: undefined }))}
+            active={!props.filters.project}
+            onClick={() => props.onChangeFilters((current) => ({ ...current, project: undefined }))}
           >
             {t("All")}
           </FilterChip>
-          {projects.map((project) => (
-            <FilterChip
-              key={project.key}
-              active={selectedProjectKey === project.key}
-              mono
-              onClick={() =>
-                onChangeFilters((current) => ({
-                  ...current,
-                  project:
-                    selectedProjectKey === project.key
-                      ? undefined
-                      : { kind: project.identityKind, key: project.identityKey },
-                }))
-              }
-            >
-              {project.label}
-              {project.showCount === false ? null : (
-                <span className="opacity-70">{project.count}</span>
-              )}
-            </FilterChip>
-          ))}
+          <For each={props.projects}>
+            {(project) => (
+              <FilterChip
+                active={selectedProjectKey() === project.key}
+                mono
+                onClick={() =>
+                  props.onChangeFilters((current) => ({
+                    ...current,
+                    project:
+                      selectedProjectKey() === project.key
+                        ? undefined
+                        : { kind: project.identityKind, key: project.identityKey },
+                  }))
+                }
+              >
+                {project.label}
+                <Show when={project.showCount !== false}>
+                  <span class="opacity-70">{project.count}</span>
+                </Show>
+              </FilterChip>
+            )}
+          </For>
         </FilterRow>
         <FilterRow label={t("Agent")}>
           <FilterChip
-            active={!filters.agent}
-            onClick={() => onChangeFilters((current) => ({ ...current, agent: undefined }))}
+            active={!props.filters.agent}
+            onClick={() => props.onChangeFilters((current) => ({ ...current, agent: undefined }))}
           >
             {t("All Agents")}
           </FilterChip>
-          {agents.map((agent) => (
-            <FilterChip
-              key={agent.name}
-              active={filters.agent === agent.name}
-              onClick={() => setFilter("agent", agent.name)}
-            >
-              {agent.icon ? (
-                <AgentIcon
-                  icon={agent.icon}
-                  iconColored={agent.iconColored}
-                  alt=""
-                  className="size-3.5 shrink-0 object-contain"
-                />
-              ) : null}
-              {agent.displayName}
-            </FilterChip>
-          ))}
+          <For each={props.agents}>
+            {(agent) => (
+              <FilterChip
+                active={props.filters.agent === agent.name}
+                onClick={() => setFilter("agent", agent.name)}
+              >
+                <Show when={agent.icon}>
+                  {(icon) => (
+                    <AgentIcon
+                      icon={icon()}
+                      iconColored={agent.iconColored}
+                      alt=""
+                      class="size-3.5 shrink-0 object-contain"
+                    />
+                  )}
+                </Show>
+                {agent.displayName}
+              </FilterChip>
+            )}
+          </For>
         </FilterRow>
         <FilterRow label={t("Tag")}>
-          {SMART_TAGS.map((tag) => (
-            <FilterChip
-              key={tag}
-              active={filters.tag === tag}
-              onClick={() => setFilter("tag", tag)}
-            >
-              {t(tag)}
-            </FilterChip>
-          ))}
+          <For each={SMART_TAGS}>
+            {(tag) => (
+              <FilterChip active={props.filters.tag === tag} onClick={() => setFilter("tag", tag)}>
+                {t(tag)}
+              </FilterChip>
+            )}
+          </For>
         </FilterRow>
         <FilterRow label={t("Signal")}>
-          {SEARCH_TOOL_OPTIONS.map((tool) => (
-            <FilterChip
-              key={tool}
-              active={filters.tool === tool}
-              mono
-              onClick={() => setFilter("tool", tool)}
-            >
-              tool:{tool}
-            </FilterChip>
-          ))}
+          <For each={SEARCH_TOOL_OPTIONS}>
+            {(tool) => (
+              <FilterChip
+                active={props.filters.tool === tool}
+                mono
+                onClick={() => setFilter("tool", tool)}
+              >
+                tool:{tool}
+              </FilterChip>
+            )}
+          </For>
         </FilterRow>
         <FilterRow label={t("File Activity")}>
-          {FILE_ACTIVITY_OPTIONS.map((option) => (
-            <FilterChip
-              key={option.kind}
-              active={filters.fileKind === option.kind}
-              onClick={() => setFilter("fileKind", option.kind)}
-            >
-              {t(option.label)}
-            </FilterChip>
-          ))}
+          <For each={FILE_ACTIVITY_OPTIONS}>
+            {(option) => (
+              <FilterChip
+                active={props.filters.fileKind === option.kind}
+                onClick={() => setFilter("fileKind", option.kind)}
+              >
+                {t(option.label)}
+              </FilterChip>
+            )}
+          </For>
         </FilterRow>
         <FilterRow label={t("Cost Range")}>
           <FilterChip
-            active={!filters.costRange}
-            onClick={() => onChangeFilters((current) => ({ ...current, costRange: undefined }))}
+            active={!props.filters.costRange}
+            onClick={() =>
+              props.onChangeFilters((current) => ({ ...current, costRange: undefined }))
+            }
           >
             {t("Any Cost")}
           </FilterChip>
-          {COST_RANGE_OPTIONS.map((option) => (
-            <FilterChip
-              key={option.id}
-              active={filters.costRange === option.id}
-              onClick={() => setFilter("costRange", option.id)}
-            >
-              {t(option.label)}
-            </FilterChip>
-          ))}
+          <For each={COST_RANGE_OPTIONS}>
+            {(option) => (
+              <FilterChip
+                active={props.filters.costRange === option.id}
+                onClick={() => setFilter("costRange", option.id)}
+              >
+                {t(option.label)}
+              </FilterChip>
+            )}
+          </For>
         </FilterRow>
       </div>
-      <div className="flex min-h-[49px] items-center justify-between gap-2 border-t border-[var(--console-border)] px-[18px] py-3">
-        <span className="text-xs text-[var(--console-muted)] tabular-nums">
-          {activeCount > 0 ? t("{0} filters", [activeCount]) : "\u00a0"}
+      <div class="flex min-h-[49px] items-center justify-between gap-2 border-t border-[var(--console-border)] px-[18px] py-3">
+        <span class="text-xs text-[var(--console-muted)] tabular-nums">
+          {activeCount() > 0 ? t("{0} filters", [activeCount()]) : "\u00a0"}
         </span>
-        {activeCount > 0 ? (
+        <Show when={activeCount() > 0} fallback={<span aria-hidden="true" class="h-6" />}>
           <button
             type="button"
-            onClick={() => onChangeFilters({})}
-            className="inline-flex h-6 items-center rounded-md px-2 text-xs text-[var(--console-text)] motion-hover hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
+            onClick={() => props.onChangeFilters({})}
+            class="inline-flex h-6 items-center rounded-md px-2 text-xs text-[var(--console-text)] motion-hover hover:bg-[var(--console-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none"
           >
             {t("Clear")}
           </button>
-        ) : (
-          <span aria-hidden="true" className="h-6" />
-        )}
+        </Show>
       </div>
     </Panel>
   );

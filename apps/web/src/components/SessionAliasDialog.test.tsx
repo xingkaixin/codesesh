@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { flush } from "solid-js";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionAliasDialog } from "./SessionAliasDialog";
 
@@ -8,7 +9,7 @@ describe("SessionAliasDialog", () => {
   it("removes the alias when saving the source title", async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     const onRemove = vi.fn().mockResolvedValue(undefined);
-    render(
+    render(() => (
       <SessionAliasDialog
         target={{
           agentKey: "codex",
@@ -19,12 +20,13 @@ describe("SessionAliasDialog", () => {
         onClose={vi.fn()}
         onSave={onSave}
         onRemove={onRemove}
-      />,
-    );
+      />
+    ));
 
-    fireEvent.change(screen.getByRole("textbox", { name: "Session title" }), {
+    fireEvent.input(screen.getByRole("textbox", { name: "Session title" }), {
       target: { value: "Source title" },
     });
+    flush();
     fireEvent.click(screen.getByRole("button", { name: "Save title" }));
 
     await waitFor(() => expect(onRemove).toHaveBeenCalledOnce());

@@ -1,5 +1,6 @@
 import { SAMPLE_SESSIONS_UPDATED_EVENT } from "@codesesh/contract/test-fixtures";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { cleanup, renderHook } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionsUpdatedEvent } from "@codesesh/contract";
 import { useLiveSync } from "./useLiveSync";
@@ -54,18 +55,16 @@ describe("useLiveSync", () => {
     const deps = makeDeps();
     renderHook(() => useLiveSync(deps));
 
-    await act(async () => {
-      sessionsCallback?.(SAMPLE_SESSIONS_UPDATED_EVENT);
-      sessionsCallback?.(SAMPLE_SESSIONS_UPDATED_EVENT);
-      await vi.advanceTimersByTimeAsync(5_000);
-    });
+    sessionsCallback?.(SAMPLE_SESSIONS_UPDATED_EVENT);
+    sessionsCallback?.(SAMPLE_SESSIONS_UPDATED_EVENT);
+    await vi.advanceTimersByTimeAsync(5_000);
+    flush();
     expect(deps.applyLiveEvent).not.toHaveBeenCalled();
 
     visibility.mockReturnValue("visible");
-    await act(async () => {
-      document.dispatchEvent(new Event("visibilitychange"));
-      await vi.advanceTimersByTimeAsync(500);
-    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(500);
+    flush();
     expect(deps.applyLiveEvent).toHaveBeenCalledOnce();
   });
 
@@ -75,23 +74,21 @@ describe("useLiveSync", () => {
     const deps = makeDeps();
     renderHook(() => useLiveSync(deps));
 
-    await act(async () => {
-      for (let i = 0; i < 25; i += 1) {
-        sessionsCallback?.({
-          ...SAMPLE_SESSIONS_UPDATED_EVENT,
-          timestamp: SAMPLE_SESSIONS_UPDATED_EVENT.timestamp + i,
-        });
-      }
-      await vi.advanceTimersByTimeAsync(5_000);
-    });
+    for (let i = 0; i < 25; i += 1) {
+      sessionsCallback?.({
+        ...SAMPLE_SESSIONS_UPDATED_EVENT,
+        timestamp: SAMPLE_SESSIONS_UPDATED_EVENT.timestamp + i,
+      });
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    flush();
     expect(deps.applyLiveEvent).not.toHaveBeenCalled();
     expect(deps.resyncLiveState).not.toHaveBeenCalled();
 
     visibility.mockReturnValue("visible");
-    await act(async () => {
-      document.dispatchEvent(new Event("visibilitychange"));
-      await Promise.resolve();
-    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
     expect(deps.applyLiveEvent).not.toHaveBeenCalled();
     expect(deps.resyncLiveState).toHaveBeenCalledOnce();
   });
@@ -113,22 +110,20 @@ describe("useLiveSync", () => {
     }));
 
     for (const [index, reference] of refs.entries()) {
-      await act(async () => {
-        sessionsCallback?.({
-          ...SAMPLE_SESSIONS_UPDATED_EVENT,
-          newSessionRefs: [reference],
-          changedSessionHeads: [],
-          timestamp: SAMPLE_SESSIONS_UPDATED_EVENT.timestamp + index,
-        });
-        await vi.advanceTimersByTimeAsync(500);
+      sessionsCallback?.({
+        ...SAMPLE_SESSIONS_UPDATED_EVENT,
+        newSessionRefs: [reference],
+        changedSessionHeads: [],
+        timestamp: SAMPLE_SESSIONS_UPDATED_EVENT.timestamp + index,
       });
+      await vi.advanceTimersByTimeAsync(500);
+      flush();
     }
     expect(deps.applyLiveEvent).toHaveBeenCalledOnce();
 
-    await act(async () => {
-      finishUpdate();
-      await vi.advanceTimersByTimeAsync(500);
-    });
+    finishUpdate();
+    await vi.advanceTimersByTimeAsync(500);
+    flush();
     expect(deps.applyLiveEvent).toHaveBeenCalledTimes(2);
     expect(deps.applyLiveEvent).toHaveBeenLastCalledWith(
       expect.objectContaining({ newSessionRefs: refs.slice(1) }),
@@ -138,14 +133,16 @@ describe("useLiveSync", () => {
   it("clears the notice and explicitly resyncs the store on reconnect", async () => {
     const deps = makeDeps();
     const { result } = renderHook(() => useLiveSync(deps));
-    act(() => disconnectCallback?.());
+    disconnectCallback?.();
+    flush();
 
-    await act(async () => {
-      reconnectCallback?.();
-      await Promise.resolve();
-    });
+    reconnectCallback?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
 
-    expect(result.current.liveNotice).toBeNull();
+    expect(result.liveNotice).toBeNull();
     expect(deps.resyncLiveState).toHaveBeenCalledOnce();
     expect(deps.applyLiveEvent).not.toHaveBeenCalled();
   });
@@ -166,27 +163,28 @@ describe("useLiveSync", () => {
         );
       const { result } = renderHook(() => useLiveSync(deps));
 
-      await act(async () => {
-        if (trigger === "reconnect") reconnectCallback?.();
-        else {
-          deps.applyLiveEvent.mockRejectedValueOnce(new Error("Event apply failed"));
-          sessionsCallback?.(SAMPLE_SESSIONS_UPDATED_EVENT);
-          await vi.advanceTimersByTimeAsync(500);
-        }
-      });
-      expect(result.current.liveNotice).toBe("Live data may be out of date; synchronizing…");
+      if (trigger === "reconnect") {
+        reconnectCallback?.();
+        await vi.advanceTimersByTimeAsync(0);
+      } else {
+        deps.applyLiveEvent.mockRejectedValueOnce(new Error("Event apply failed"));
+        sessionsCallback?.(SAMPLE_SESSIONS_UPDATED_EVENT);
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      flush();
+      expect(result.liveNotice).toBe("Live data may be out of date; synchronizing…");
 
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(5_000);
-      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      flush();
       expect(deps.resyncLiveState).toHaveBeenCalledTimes(2);
-      expect(result.current.liveNotice).toBe("Live data may be out of date; synchronizing…");
+      expect(result.liveNotice).toBe("Live data may be out of date; synchronizing…");
 
-      await act(async () => finishRecovery());
-      expect(result.current.liveNotice).toBeNull();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(15_000);
-      });
+      finishRecovery();
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(result.liveNotice).toBeNull();
+      await vi.advanceTimersByTimeAsync(15_000);
+      flush();
       expect(deps.resyncLiveState).toHaveBeenCalledTimes(2);
     },
   );

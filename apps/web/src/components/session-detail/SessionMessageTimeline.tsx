@@ -1,6 +1,6 @@
-import { useLocale } from "../../hooks/useLocale";
+import { For, Show, createMemo, createSignal } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { t } from "../../i18n/translate";
-import { memo, useCallback, useMemo, useRef } from "react";
 import { Collapsible } from "../ui/collapsible";
 import { ChevronLeft, ChevronRight } from "../ui/icons";
 import type { SessionAnchorScrollBehavior } from "./scroll-behavior";
@@ -23,7 +23,7 @@ import { useSessionMessageTimelineViewport } from "./useSessionMessageTimelineVi
 
 export { VIRTUALIZED_TIMELINE_THRESHOLD } from "./session-message-timeline-layout";
 
-interface SessionMessageTimelineProps {
+export interface SessionMessageTimelineProps {
   entries: SessionTimelineEntry[];
   anchorRegistry: TimelineAnchorRegistry;
   onNavigate: (entry: SessionTimelineEntry, behavior: SessionAnchorScrollBehavior) => void;
@@ -53,186 +53,163 @@ interface TimelineSegmentProps {
   onHideTooltip: (entryId: string) => void;
 }
 
-const TimelineSegment = memo(function TimelineSegment({
-  entry,
-  index,
-  isActive,
-  isTooltipVisible,
-  virtualized,
-  entryCount,
-  gapWidth,
-  onShowTooltip,
-  onHideTooltip,
-}: TimelineSegmentProps) {
-  useLocale();
+function TimelineSegment(props: TimelineSegmentProps): JSX.Element {
+  const tooltipId = () => `timeline-tooltip-${props.entry.id}`;
 
-  const tooltipId = `timeline-tooltip-${entry.id}`;
   return (
     <span
-      className="session-timeline-item min-w-0"
-      style={virtualized ? getVirtualizedSegmentStyle(index, entryCount, gapWidth) : undefined}
+      class="session-timeline-item min-w-0"
+      style={
+        props.virtualized
+          ? getVirtualizedSegmentStyle(props.index, props.entryCount, props.gapWidth)
+          : undefined
+      }
     >
       <button
         type="button"
-        data-timeline-index={index}
-        data-timeline-kind={entry.kind}
-        aria-current={isActive ? "location" : undefined}
-        aria-describedby={isTooltipVisible ? tooltipId : undefined}
-        aria-label={t("Go to {0}", [entry.tooltip])}
-        className={`t-tt-trigger session-timeline-segment h-full w-full rounded-[2px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] ${KIND_CLASS[entry.kind]}`}
-        onPointerEnter={(event) => onShowTooltip(entry, event.currentTarget, "pointer")}
-        onPointerLeave={() => onHideTooltip(entry.id)}
-        onFocus={(event) => onShowTooltip(entry, event.currentTarget, "focus")}
-        onBlur={() => onHideTooltip(entry.id)}
+        data-timeline-index={props.index}
+        data-timeline-kind={props.entry.kind}
+        aria-current={props.isActive ? "location" : undefined}
+        aria-describedby={props.isTooltipVisible ? tooltipId() : undefined}
+        aria-label={t("Go to {0}", [props.entry.tooltip])}
+        class={[
+          "t-tt-trigger session-timeline-segment h-full w-full rounded-[2px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)]",
+          KIND_CLASS[props.entry.kind],
+        ]}
+        onPointerEnter={(event) => props.onShowTooltip(props.entry, event.currentTarget, "pointer")}
+        onPointerLeave={() => props.onHideTooltip(props.entry.id)}
+        onFocus={(event) => props.onShowTooltip(props.entry, event.currentTarget, "focus")}
+        onBlur={() => props.onHideTooltip(props.entry.id)}
       />
     </span>
   );
-});
+}
 
-export const SessionMessageTimeline = memo(function SessionMessageTimeline({
-  entries,
-  anchorRegistry,
-  onNavigate,
-}: SessionMessageTimelineProps) {
-  useLocale();
-
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const activeIndex = useActiveTimelineIndex({ rootRef, entries, anchorRegistry });
-  const trackLayout = getTrackLayout(entries.length);
-  const {
-    scrollRef,
-    trackRef,
-    virtualized,
-    renderStart,
-    renderEnd,
-    scrollAvailability,
-    minimapWindow,
-    update: updateViewport,
-    scrollByPage,
-    focusIndex,
-  } = useSessionMessageTimelineViewport({
+export function SessionMessageTimeline(props: SessionMessageTimelineProps): JSX.Element {
+  const [rootEl, setRootEl] = createSignal<HTMLDivElement | null>(null, { ownedWrite: true });
+  const activeIndex = useActiveTimelineIndex({
+    root: rootEl,
+    entries: () => props.entries,
+    anchorRegistry: () => props.anchorRegistry,
+  });
+  const trackLayout = createMemo(() => getTrackLayout(props.entries.length));
+  const viewport = useSessionMessageTimelineViewport({
     activeIndex,
-    entryCount: entries.length,
-    gapWidth: trackLayout.gapWidth,
+    entryCount: () => props.entries.length,
+    gapWidth: () => trackLayout().gapWidth,
   });
-  const {
-    tooltip,
-    tooltipRef,
-    show: showTooltip,
-    hide: hideTooltip,
-    handleScroll: handleTooltipScroll,
-  } = useSessionMessageTimelineTooltip();
-  const {
-    handleKeyDown,
-    handlePointerDown,
-    handlePointerMove,
-    handlePointerUp,
-    handlePointerCancel,
-    handleClick,
-  } = useSessionMessageTimelineNavigation({
-    entries,
-    trackRef,
-    focusIndex,
-    onNavigate,
+  const tooltipController = useSessionMessageTimelineTooltip();
+  const navigation = useSessionMessageTimelineNavigation({
+    entries: () => props.entries,
+    track: viewport.trackEl,
+    focusIndex: viewport.focusIndex,
+    onNavigate: (entry, behavior) => props.onNavigate(entry, behavior),
   });
-  const renderedEntries = useMemo(
-    () =>
-      entries
-        .slice(renderStart, renderEnd)
-        .map((entry, offset) => ({ entry, index: renderStart + offset })),
-    [entries, renderEnd, renderStart],
+  const renderedEntries = createMemo(() =>
+    props.entries
+      .slice(viewport.renderStart, viewport.renderEnd)
+      .map((entry, offset) => ({ entry, index: viewport.renderStart + offset })),
   );
 
-  const handleTimelineScroll = useCallback(() => {
-    updateViewport();
-    handleTooltipScroll();
-  }, [handleTooltipScroll, updateViewport]);
+  const handleTimelineScroll = () => {
+    viewport.update();
+    tooltipController.handleScroll();
+  };
 
   return (
-    <>
-      <div
-        ref={rootRef}
-        className="session-message-timeline relative rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2.5 shadow-[var(--shadow-raised)]"
-      >
-        <div className="relative">
+    <div
+      ref={(el) => setRootEl(el)}
+      class="session-message-timeline relative rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2.5 shadow-[var(--shadow-raised)]"
+    >
+      <div class="relative">
+        <div
+          ref={viewport.scrollRef}
+          id="session-timeline-viewport"
+          role="navigation"
+          aria-label={t("Session message timeline")}
+          tabindex={0}
+          class="session-timeline-viewport overflow-x-auto overflow-y-hidden overscroll-x-contain py-1"
+          onScroll={handleTimelineScroll}
+        >
           <div
-            ref={scrollRef}
-            id="session-timeline-viewport"
-            role="navigation"
-            aria-label={t("Session message timeline")}
-            tabIndex={0}
-            className="session-timeline-viewport overflow-x-auto overflow-y-hidden overscroll-x-contain py-1"
-            onScroll={handleTimelineScroll}
+            ref={viewport.trackRef}
+            data-testid="session-timeline-track"
+            class={[
+              viewport.virtualized
+                ? "relative"
+                : ["grid items-stretch", trackLayout().gapClassName],
+              "h-5 w-full select-none",
+            ]}
+            style={
+              viewport.virtualized
+                ? { "min-width": `${trackLayout().minWidth}px` }
+                : {
+                    "grid-template-columns": `repeat(${props.entries.length}, minmax(${TIMELINE_SEGMENT_MIN_WIDTH}px, 1fr))`,
+                    "min-width": `${trackLayout().minWidth}px`,
+                  }
+            }
+            onKeyDown={navigation.handleKeyDown}
+            onPointerDown={navigation.handlePointerDown}
+            onPointerMove={navigation.handlePointerMove}
+            onPointerUp={navigation.handlePointerUp}
+            onPointerCancel={navigation.handlePointerCancel}
+            onClick={navigation.handleClick}
           >
-            <div
-              ref={trackRef}
-              data-testid="session-timeline-track"
-              className={`${virtualized ? "relative" : `grid items-stretch ${trackLayout.gapClassName}`} h-5 w-full select-none`}
-              style={
-                virtualized
-                  ? { minWidth: `${trackLayout.minWidth}px` }
-                  : {
-                      gridTemplateColumns: `repeat(${entries.length}, minmax(${TIMELINE_SEGMENT_MIN_WIDTH}px, 1fr))`,
-                      minWidth: `${trackLayout.minWidth}px`,
-                    }
-              }
-              onKeyDown={handleKeyDown}
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerCancel={handlePointerCancel}
-              onClick={handleClick}
-            >
-              {renderedEntries.map(({ entry, index }) => (
+            <For each={renderedEntries()} keyed={(item) => item.entry.id}>
+              {(item) => (
                 <TimelineSegment
-                  key={entry.id}
-                  entry={entry}
-                  index={index}
-                  isActive={index === activeIndex}
-                  isTooltipVisible={tooltip?.entryId === entry.id}
-                  virtualized={virtualized}
-                  entryCount={entries.length}
-                  gapWidth={trackLayout.gapWidth}
-                  onShowTooltip={showTooltip}
-                  onHideTooltip={hideTooltip}
+                  entry={item().entry}
+                  index={item().index}
+                  isActive={item().index === activeIndex()}
+                  isTooltipVisible={tooltipController.tooltip?.entryId === item().entry.id}
+                  virtualized={viewport.virtualized}
+                  entryCount={props.entries.length}
+                  gapWidth={trackLayout().gapWidth}
+                  onShowTooltip={tooltipController.show}
+                  onHideTooltip={tooltipController.hide}
                 />
-              ))}
-            </div>
+              )}
+            </For>
           </div>
-          {scrollAvailability.left && (
-            <button
-              type="button"
-              aria-label={t("Scroll timeline left")}
-              className="absolute inset-y-0 left-0 z-10 flex w-8 items-center justify-start bg-[linear-gradient(to_right,var(--console-surface)_55%,transparent)] pl-0.5 text-[var(--console-muted)] hover:text-[var(--console-text)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
-              onClick={() => scrollByPage(-1)}
-            >
-              <ChevronLeft size={14} aria-hidden="true" />
-            </button>
-          )}
-          {scrollAvailability.right && (
-            <button
-              type="button"
-              aria-label={t("Scroll timeline right")}
-              className="absolute inset-y-0 right-0 z-10 flex w-8 items-center justify-end bg-[linear-gradient(to_left,var(--console-surface)_55%,transparent)] pr-0.5 text-[var(--console-muted)] hover:text-[var(--console-text)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
-              onClick={() => scrollByPage(1)}
-            >
-              <ChevronRight size={14} aria-hidden="true" />
-            </button>
-          )}
         </div>
-        <Collapsible open={Boolean(minimapWindow)}>
-          {() =>
-            minimapWindow ? (
-              <SessionMessageTimelineMinimap
-                entries={entries}
-                viewportRef={scrollRef}
-                visibleWindow={minimapWindow}
-              />
-            ) : null
-          }
-        </Collapsible>
-        <SessionMessageTimelineTooltip tooltip={tooltip} tooltipRef={tooltipRef} />
+        <Show when={viewport.scrollAvailability.left}>
+          <button
+            type="button"
+            aria-label={t("Scroll timeline left")}
+            class="absolute inset-y-0 left-0 z-10 flex w-8 items-center justify-start bg-[linear-gradient(to_right,var(--console-surface)_55%,transparent)] pl-0.5 text-[var(--console-muted)] hover:text-[var(--console-text)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
+            onClick={() => viewport.scrollByPage(-1)}
+          >
+            <ChevronLeft size={14} aria-hidden="true" />
+          </button>
+        </Show>
+        <Show when={viewport.scrollAvailability.right}>
+          <button
+            type="button"
+            aria-label={t("Scroll timeline right")}
+            class="absolute inset-y-0 right-0 z-10 flex w-8 items-center justify-end bg-[linear-gradient(to_left,var(--console-surface)_55%,transparent)] pr-0.5 text-[var(--console-muted)] hover:text-[var(--console-text)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
+            onClick={() => viewport.scrollByPage(1)}
+          >
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        </Show>
       </div>
-    </>
+      <Collapsible open={Boolean(viewport.minimapWindow)}>
+        {() => (
+          <Show when={viewport.minimapWindow}>
+            {(visibleWindow) => (
+              <SessionMessageTimelineMinimap
+                entries={props.entries}
+                viewport={viewport.scrollEl}
+                visibleWindow={visibleWindow()}
+              />
+            )}
+          </Show>
+        )}
+      </Collapsible>
+      <SessionMessageTimelineTooltip
+        tooltip={tooltipController.tooltip}
+        tooltipRef={tooltipController.tooltipRef}
+      />
+    </div>
   );
-});
+}

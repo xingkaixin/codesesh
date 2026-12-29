@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Show, createEffect, createSignal, untrack } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { cn } from "../../lib/utils";
 
 function parseCssDurationMs(raw: string): number {
@@ -25,54 +26,71 @@ function getCollapsibleDurationMs(): number {
  * collapsed content unmounted after the closing transition finishes (or
  * immediately when reduced motion / zero transition duration applies).
  */
-export function Collapsible({
-  open,
-  children,
-  className,
-}: {
+export function Collapsible(props: {
   open: boolean;
-  children: () => ReactNode;
-  className?: string;
-}) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [prevOpen, setPrevOpen] = useState(open);
-  const [closing, setClosing] = useState(false);
+  children: () => JSX.Element;
+  class?: string;
+}): JSX.Element {
+  let containerEl: HTMLDivElement | undefined;
+  let isMounted = untrack(() => props.open);
+  const [mounted, setMountedSignal] = createSignal(isMounted);
+  const setMounted = (next: boolean) => {
+    isMounted = next;
+    setMountedSignal(next);
+  };
 
-  if (open !== prevOpen) {
-    setPrevOpen(open);
-    setClosing(!open && getCollapsibleDurationMs() > 0);
-  }
-
-  useEffect(() => {
-    if (!closing) return;
-    const el = containerRef.current;
-    const computedMs = el ? parseCssDurationMs(window.getComputedStyle(el).transitionDuration) : 0;
-    const durationMs = computedMs || getCollapsibleDurationMs();
-    const finish = () => setClosing(false);
-    const onTransitionEnd = (event: TransitionEvent) => {
-      if (event.target === el && event.propertyName === "grid-template-rows") {
-        finish();
+  createEffect(
+    () => props.open,
+    (isOpen) => {
+      if (isOpen) {
+        setMounted(true);
+        return;
       }
-    };
-    el?.addEventListener("transitionend", onTransitionEnd);
-    const timer = window.setTimeout(finish, durationMs + 60);
-    return () => {
-      el?.removeEventListener("transitionend", onTransitionEnd);
-      window.clearTimeout(timer);
-    };
-  }, [closing]);
+      if (!isMounted) return;
 
-  const mounted = open || closing;
+      const el = containerEl;
+      const computedMs = el
+        ? parseCssDurationMs(window.getComputedStyle(el).transitionDuration)
+        : 0;
+      const durationMs = computedMs || getCollapsibleDurationMs();
+      if (durationMs <= 0) {
+        setMounted(false);
+        return;
+      }
+
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        setMounted(false);
+      };
+      const onTransitionEnd = (event: TransitionEvent) => {
+        if (event.target === el && event.propertyName === "grid-template-rows") {
+          finish();
+        }
+      };
+      el?.addEventListener("transitionend", onTransitionEnd);
+      const timer = window.setTimeout(finish, durationMs + 60);
+      return () => {
+        el?.removeEventListener("transitionend", onTransitionEnd);
+        window.clearTimeout(timer);
+      };
+    },
+  );
 
   return (
     <div
-      ref={containerRef}
-      className={cn("motion-collapsible", className)}
-      data-open={open || undefined}
-      aria-hidden={!open || undefined}
-      inert={!open}
+      ref={(el) => {
+        containerEl = el;
+      }}
+      class={cn("motion-collapsible", props.class)}
+      data-open={props.open ? "" : undefined}
+      aria-hidden={!props.open ? "true" : undefined}
+      inert={!props.open}
     >
-      <div className="motion-collapsible-inner">{mounted ? children() : null}</div>
+      <div class="motion-collapsible-inner">
+        <Show when={props.open || mounted()}>{props.children()}</Show>
+      </div>
     </div>
   );
 }

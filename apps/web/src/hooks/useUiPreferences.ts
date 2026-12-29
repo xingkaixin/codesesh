@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createEffect, createMemo, createSignal } from "solid-js";
 import { setSoundEnabled as setSoundEngineEnabled } from "../lib/sound";
 
 export type Theme = "light" | "dark" | "system";
@@ -10,6 +10,13 @@ export interface UiPreferences {
   theme: Theme;
   soundEnabled: boolean;
   singleKeyShortcutsEnabled: boolean;
+}
+
+export interface UiPreferencesController extends Readonly<UiPreferences> {
+  setSidebarCollapsed: (sidebarCollapsed: boolean) => void;
+  setTheme: (theme: Theme) => void;
+  setSoundEnabled: (soundEnabled: boolean) => void;
+  setSingleKeyShortcutsEnabled: (singleKeyShortcutsEnabled: boolean) => void;
 }
 
 interface StoredUiPreferences {
@@ -115,51 +122,55 @@ function persistUiPreferences(
   }
 }
 
-export function useUiPreferences() {
-  const [preferences, setPreferences] = useState(loadUiPreferences);
-  const preferencesRef = useRef(preferences);
+export function useUiPreferences(): UiPreferencesController {
+  const initialPreferences = loadUiPreferences();
+  const [preferences, setPreferences] = createSignal<UiPreferences>(initialPreferences);
+  // Solid 2 signal reads lag behind writes until flush, so back-to-back setter
+  // calls in the same tick compose against this synchronous mirror.
+  let currentPreferences = initialPreferences;
 
-  useEffect(() => {
-    setSoundEngineEnabled(preferences.soundEnabled);
-  }, [preferences.soundEnabled]);
+  const soundEnabled = createMemo(() => preferences().soundEnabled);
 
-  const updatePreferences = useCallback((next: UiPreferences) => {
-    preferencesRef.current = next;
+  createEffect(soundEnabled, (enabled) => {
+    setSoundEngineEnabled(enabled);
+  });
+
+  const updatePreferences = (next: UiPreferences) => {
+    currentPreferences = next;
     setPreferences(next);
     setSoundEngineEnabled(next.soundEnabled);
     persistUiPreferences(next);
-  }, []);
+  };
 
-  const setSidebarCollapsed = useCallback(
-    (sidebarCollapsed: boolean) => {
-      updatePreferences({ ...preferencesRef.current, sidebarCollapsed });
-    },
-    [updatePreferences],
-  );
+  const setSidebarCollapsed = (sidebarCollapsed: boolean) => {
+    updatePreferences({ ...currentPreferences, sidebarCollapsed });
+  };
 
-  const setTheme = useCallback(
-    (theme: Theme) => {
-      updatePreferences({ ...preferencesRef.current, theme });
-    },
-    [updatePreferences],
-  );
+  const setTheme = (theme: Theme) => {
+    updatePreferences({ ...currentPreferences, theme });
+  };
 
-  const setSoundEnabled = useCallback(
-    (soundEnabled: boolean) => {
-      updatePreferences({ ...preferencesRef.current, soundEnabled });
-    },
-    [updatePreferences],
-  );
+  const setSoundEnabled = (soundEnabledValue: boolean) => {
+    updatePreferences({ ...currentPreferences, soundEnabled: soundEnabledValue });
+  };
 
-  const setSingleKeyShortcutsEnabled = useCallback(
-    (singleKeyShortcutsEnabled: boolean) => {
-      updatePreferences({ ...preferencesRef.current, singleKeyShortcutsEnabled });
-    },
-    [updatePreferences],
-  );
+  const setSingleKeyShortcutsEnabled = (singleKeyShortcutsEnabled: boolean) => {
+    updatePreferences({ ...currentPreferences, singleKeyShortcutsEnabled });
+  };
 
   return {
-    ...preferences,
+    get sidebarCollapsed() {
+      return preferences().sidebarCollapsed;
+    },
+    get theme() {
+      return preferences().theme;
+    },
+    get soundEnabled() {
+      return preferences().soundEnabled;
+    },
+    get singleKeyShortcutsEnabled() {
+      return preferences().singleKeyShortcutsEnabled;
+    },
     setSidebarCollapsed,
     setTheme,
     setSoundEnabled,

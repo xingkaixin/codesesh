@@ -1,10 +1,5 @@
-import {
-  Profiler,
-  useLayoutEffect,
-  useRef,
-  type ProfilerOnRenderCallback,
-  type ReactNode,
-} from "react";
+import { onSettled } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { logClientEvent } from "../lib/api";
 
 const PROFILER_STORAGE_KEY = "codeseshProfiler";
@@ -27,7 +22,7 @@ const RENDER_PROFILER_LOG_ENABLED =
 
 interface RenderProfileEntry {
   id: string;
-  source: "react-profiler" | "commit-latency" | "custom-timing";
+  source: "solid-profiler" | "commit-latency" | "custom-timing";
   phase: "mount" | "update" | "nested-update" | "measure";
   actualDuration: number;
   baseDuration: number;
@@ -82,41 +77,34 @@ function roundDuration(value: number) {
   return Math.round(value * 100) / 100;
 }
 
-export function RenderProfiler({
-  id,
-  detail,
-  children,
-}: {
+export function RenderProfiler(props: {
   id: string;
   detail?: Record<string, unknown>;
-  children: ReactNode;
-}) {
-  if (!isRenderProfilerEnabled()) return children;
+  children: JSX.Element;
+}): JSX.Element {
+  if (!isRenderProfilerEnabled()) return props.children;
 
-  const onRender: ProfilerOnRenderCallback = (
-    profilerId,
-    phase,
-    actualDuration,
-    baseDuration,
-    startTime,
-    commitTime,
-  ) => {
+  const renderStartedAt = performance.now();
+
+  onSettled(() => {
+    const commitTime = performance.now();
+    const actualDuration = roundDuration(commitTime - renderStartedAt);
     const entry: RenderProfileEntry = {
-      id: profilerId,
-      source: "react-profiler",
-      phase,
-      actualDuration: roundDuration(actualDuration),
-      baseDuration: roundDuration(baseDuration),
-      startTime: roundDuration(startTime),
+      id: props.id,
+      source: "solid-profiler",
+      phase: "mount",
+      actualDuration,
+      baseDuration: actualDuration,
+      startTime: roundDuration(renderStartedAt),
       commitTime: roundDuration(commitTime),
       route: window.location.pathname,
-      ...(detail ? { detail } : {}),
+      ...(props.detail ? { detail: props.detail } : {}),
     };
 
     pushProfileEntry(entry);
 
     if (entry.actualDuration >= PROFILER_SLOW_COMMIT_MS && shouldLogRenderProfilerEntries()) {
-      logClientEvent("react.profiler.commit", {
+      logClientEvent("solid.profiler.commit", {
         profiler_id: entry.id,
         source: entry.source,
         phase: entry.phase,
@@ -126,47 +114,7 @@ export function RenderProfiler({
         commit_time_ms: entry.commitTime,
       });
     }
-  };
-
-  return (
-    <Profiler id={id} onRender={onRender}>
-      <CommitLatencyProfiler id={id} detail={detail}>
-        {children}
-      </CommitLatencyProfiler>
-    </Profiler>
-  );
-}
-
-function CommitLatencyProfiler({
-  id,
-  detail,
-  children,
-}: {
-  id: string;
-  detail?: Record<string, unknown>;
-  children: ReactNode;
-}) {
-  // oxlint-disable-next-line react/purity -- Profiling intentionally samples the render boundary.
-  const renderStartedAt = performance.now();
-  const commitCountRef = useRef(0);
-
-  useLayoutEffect(() => {
-    commitCountRef.current += 1;
-    const commitTime = performance.now();
-    const entry: RenderProfileEntry = {
-      id,
-      source: "commit-latency",
-      phase: commitCountRef.current === 1 ? "mount" : "update",
-      actualDuration: roundDuration(commitTime - renderStartedAt),
-      baseDuration: 0,
-      startTime: roundDuration(renderStartedAt),
-      commitTime: roundDuration(commitTime),
-      route: window.location.pathname,
-      ...(detail ? { detail } : {}),
-    };
-
-    pushProfileEntry(entry);
   });
 
-  return children;
+  return props.children;
 }

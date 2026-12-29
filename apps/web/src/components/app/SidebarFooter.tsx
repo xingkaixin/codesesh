@@ -1,6 +1,15 @@
-import { Menu } from "../ui/popup-menu";
-import { lazy, Suspense, useContext, useRef, useState, useSyncExternalStore } from "react";
-import { useLocale } from "../../hooks/useLocale";
+import {
+  For,
+  Loading,
+  Match,
+  Show,
+  Switch,
+  createMemo,
+  createSignal,
+  lazy,
+  useContext,
+} from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { useNodeClock, useNodes } from "../../hooks/useNodes";
 import { useScanStatus } from "../../hooks/useScanStatus";
 import { ResolvedThemeContext } from "../../hooks/useTheme";
@@ -8,7 +17,6 @@ import type { Theme } from "../../hooks/useUiPreferences";
 import {
   getLanguageSnapshot,
   setLanguagePreference,
-  subscribeLanguage,
   type LanguagePreference,
 } from "../../i18n/language";
 import { t } from "../../i18n/translate";
@@ -20,6 +28,7 @@ import { summarizeHubNodes, type HubNodesHealth } from "../nodes/node-status";
 import { OdometerNumber } from "../ui/animated-number";
 import { ChevronsUpDown, Globe } from "../ui/icons";
 import { Kbd } from "../ui/kbd";
+import { Menu } from "../ui/popup-menu";
 
 declare const __APP_VERSION__: string;
 
@@ -57,121 +66,115 @@ function playThemeFeedback(nextTheme: Theme): void {
 const MENU_ITEM_CLASS =
   "focus-ring-inset flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs text-[var(--console-text)] hover:bg-[var(--brand-soft)] focus-visible:bg-[var(--brand-soft)]";
 
-export function PricingTriggerButton({
-  pricingAttentionCount = 0,
-  pricingError = false,
-  onOpenPricing,
-  className,
-}: {
+export function PricingTriggerButton(props: {
   pricingAttentionCount?: number | null;
   pricingError?: boolean;
   onOpenPricing: () => void;
-  className?: string;
-}) {
-  useLocale();
+  class?: string;
+}): JSX.Element {
+  const attentionCount = () =>
+    props.pricingAttentionCount === undefined ? 0 : props.pricingAttentionCount;
+  const pricingError = () => props.pricingError ?? false;
 
   return (
     <button
       type="button"
-      onClick={onOpenPricing}
+      onClick={() => props.onOpenPricing()}
       aria-haspopup="dialog"
       title={
-        pricingError
+        pricingError()
           ? t("Pricing status unavailable")
-          : pricingAttentionCount === null
+          : attentionCount() === null
             ? t("Counting unmatched models")
             : undefined
       }
-      className={cn(
+      class={cn(
         "motion-hover focus-ring inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-2.5 text-xs font-medium text-[var(--console-text)] shadow-[var(--shadow-raised)] hover:bg-[var(--console-bg)]",
-        className,
+        props.class,
       )}
     >
       <span>{t("Pricing")}</span>
-      {pricingError ? (
-        <span
-          role="img"
-          aria-label={t("Pricing status unavailable")}
-          className="console-mono inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-[var(--console-error-border)] bg-[var(--console-error-bg)] px-1 text-[10px] font-bold text-[var(--console-error)]"
-        >
-          !
-        </span>
-      ) : pricingAttentionCount === null ? (
-        <span
-          role="img"
-          aria-label={t("Counting unmatched models")}
-          className="size-2 animate-pulse rounded-full border-[1.5px] border-[var(--console-muted)] motion-reduce:animate-none"
-        />
-      ) : pricingAttentionCount > 0 ? (
-        <span className="console-mono inline-flex h-4 min-w-4 items-center justify-center gap-1 rounded-full bg-[var(--brand-soft)] px-1.5 text-[10px] font-semibold text-[var(--brand-ink)]">
-          <span aria-hidden="true" className="size-1.5 rounded-full bg-[var(--brand)]" />
-          {formatInt(pricingAttentionCount)}
-        </span>
-      ) : null}
+      <Switch>
+        <Match when={pricingError()}>
+          <span
+            role="img"
+            aria-label={t("Pricing status unavailable")}
+            class="console-mono inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-[var(--console-error-border)] bg-[var(--console-error-bg)] px-1 text-[10px] font-bold text-[var(--console-error)]"
+          >
+            !
+          </span>
+        </Match>
+        <Match when={attentionCount() === null}>
+          <span
+            role="img"
+            aria-label={t("Counting unmatched models")}
+            class="size-2 animate-pulse rounded-full border-[1.5px] border-[var(--console-muted)] motion-reduce:animate-none"
+          />
+        </Match>
+        <Match when={(attentionCount() ?? 0) > 0}>
+          <span class="console-mono inline-flex h-4 min-w-4 items-center justify-center gap-1 rounded-full bg-[var(--brand-soft)] px-1.5 text-[10px] font-semibold text-[var(--brand-ink)]">
+            <span aria-hidden="true" class="size-1.5 rounded-full bg-[var(--brand)]" />
+            {formatInt(attentionCount()!)}
+          </span>
+        </Match>
+      </Switch>
     </button>
   );
 }
 
-function SessionRangeCount({
-  template,
-  count,
-  disabled = false,
-}: {
+function SessionRangeCount(props: {
   template: string;
   count: number;
   disabled?: boolean;
-}) {
-  const [before = "", after = ""] = t(template, ["\0"]).split("\0");
+}): JSX.Element {
+  const parts = createMemo(() => t(props.template, ["\0"]).split("\0"));
   return (
     <>
-      {before}
-      <OdometerNumber value={count} disabled={disabled} />
-      {after}
+      {parts()[0] ?? ""}
+      <OdometerNumber value={props.count} disabled={props.disabled ?? false} />
+      {parts()[1] ?? ""}
     </>
   );
 }
 
-export function NodeSummary({
-  onManage,
-  sessionCount,
-}: {
-  onManage: () => void;
-  sessionCount?: number;
-}) {
-  useLocale();
+export function NodeSummary(props: { onManage: () => void; sessionCount?: number }): JSX.Element {
   const nodes = useNodes();
   const now = useNodeClock();
-  const summary = summarizeHubNodes(nodes.data?.nodes, now, nodes.isError);
-  const title =
-    summary.health === "error"
+  const summary = createMemo(() => summarizeHubNodes(nodes.data?.nodes, now(), nodes.isError));
+  const title = createMemo(() =>
+    summary().health === "error"
       ? t("Node status unavailable")
-      : t("Source nodes {0}/{1} online", [summary.onlineCount, summary.activeCount]);
-  const showAttention = summary.attentionCount > 0;
+      : t("Source nodes {0}/{1} online", [summary().onlineCount, summary().activeCount]),
+  );
+
   return (
     <>
-      <div className="flex items-center gap-2">
-        <StatusDot status={summary.health} />
-        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold tabular-nums">
-          {title}
+      <div class="flex items-center gap-2">
+        <StatusDot status={summary().health} />
+        <span class="min-w-0 flex-1 truncate text-[13px] font-semibold tabular-nums">
+          {title()}
         </span>
         <button
           type="button"
-          onClick={onManage}
+          onClick={() => props.onManage()}
           aria-haspopup="dialog"
-          className="motion-hover shrink-0 rounded-full bg-[var(--ember-glass)] px-2.5 py-0.5 text-xs font-medium hover:bg-[var(--ember-glass-hover)] focus-visible:ring-2 focus-visible:ring-[var(--ember-fg)] focus-visible:outline-none"
+          class="motion-hover shrink-0 rounded-full bg-[var(--ember-glass)] px-2.5 py-0.5 text-xs font-medium hover:bg-[var(--ember-glass-hover)] focus-visible:ring-2 focus-visible:ring-[var(--ember-fg)] focus-visible:outline-none"
         >
           {t("Manage")}
         </button>
       </div>
-      {showAttention ? (
-        <p className="min-w-0 truncate text-[11px] leading-snug text-[var(--ember-muted)] tabular-nums">
-          {t("{0} need attention", [summary.attentionCount])}
-        </p>
-      ) : sessionCount !== undefined ? (
-        <p className="min-w-0 truncate text-[11px] leading-snug text-[var(--ember-muted)] tabular-nums">
-          <SessionRangeCount template="{0} sessions in range" count={sessionCount} />
-        </p>
-      ) : null}
+      <Switch>
+        <Match when={summary().attentionCount > 0}>
+          <p class="min-w-0 truncate text-[11px] leading-snug text-[var(--ember-muted)] tabular-nums">
+            {t("{0} need attention", [summary().attentionCount])}
+          </p>
+        </Match>
+        <Match when={props.sessionCount !== undefined}>
+          <p class="min-w-0 truncate text-[11px] leading-snug text-[var(--ember-muted)] tabular-nums">
+            <SessionRangeCount template="{0} sessions in range" count={props.sessionCount!} />
+          </p>
+        </Match>
+      </Switch>
     </>
   );
 }
@@ -188,178 +191,172 @@ export const STATUS_DOT_CLASS: Record<HubNodesHealth, string> = {
   loading: "bg-[var(--ember-offline)]",
 };
 
-function StatusDot({ status }: { status: HubNodesHealth }) {
+function StatusDot(props: { status: HubNodesHealth }): JSX.Element {
   return (
     <span
       aria-hidden="true"
-      data-status={status}
-      className={cn("size-2 shrink-0 rounded-full", STATUS_DOT_CLASS[status])}
+      data-status={props.status}
+      class={cn("size-2 shrink-0 rounded-full", STATUS_DOT_CLASS[props.status])}
     />
   );
 }
 
-export function LocalSummary({ sessionCount }: { sessionCount: number }) {
-  useLocale();
+export function LocalSummary(props: { sessionCount: number }): JSX.Element {
   const scanStatus = useScanStatus();
-  const status: HubNodesHealth = hasScanStatusIssue(scanStatus) ? "degraded" : "healthy";
+  const status = createMemo<HubNodesHealth>(() =>
+    hasScanStatusIssue(scanStatus()) ? "degraded" : "healthy",
+  );
+
   return (
     <>
-      <div className="flex items-center gap-2">
-        <StatusDot status={status} />
-        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">
-          {t("Local source")}
-        </span>
+      <div class="flex items-center gap-2">
+        <StatusDot status={status()} />
+        <span class="min-w-0 flex-1 truncate text-[13px] font-semibold">{t("Local source")}</span>
       </div>
-      <p className="text-[11px] leading-snug text-[var(--ember-muted)] tabular-nums">
-        {scanStatus?.active ? (
-          t("Scanning · {0} sessions so far", [formatInt(sessionCount)])
-        ) : (
-          <SessionRangeCount template="{0} sessions in range" count={sessionCount} />
-        )}
+      <p class="text-[11px] leading-snug text-[var(--ember-muted)] tabular-nums">
+        <Show
+          when={scanStatus()?.active}
+          fallback={
+            <SessionRangeCount template="{0} sessions in range" count={props.sessionCount} />
+          }
+        >
+          {t("Scanning · {0} sessions so far", [formatInt(props.sessionCount)])}
+        </Show>
       </p>
     </>
   );
 }
 
-export function PreferencesMenu({
-  theme,
-  onChangeTheme,
-  soundEnabled = true,
-  onChangeSoundEnabled,
-  singleKeyShortcutsEnabled = true,
-  onShowShortcuts,
-}: {
+export function PreferencesMenu(props: {
   theme: Theme;
   onChangeTheme: (theme: Theme) => void;
   soundEnabled?: boolean;
   onChangeSoundEnabled?: (enabled: boolean) => void;
   singleKeyShortcutsEnabled?: boolean;
   onShowShortcuts: () => void;
-}) {
-  useLocale();
-  const { preference, locale } = useSyncExternalStore(
-    subscribeLanguage,
-    getLanguageSnapshot,
-    getLanguageSnapshot,
-  );
+}): JSX.Element {
+  const languageSnapshot = createMemo(() => getLanguageSnapshot());
   const resolvedTheme = useContext(ResolvedThemeContext);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const languageLabel = LANGUAGE_OPTIONS.find((option) => option.value === locale)?.label;
+  let triggerEl: HTMLButtonElement | undefined;
+  const languageLabel = createMemo(
+    () => LANGUAGE_OPTIONS.find((option) => option.value === languageSnapshot().locale)?.label,
+  );
+  const soundEnabled = () => props.soundEnabled ?? true;
+  const singleKeyShortcutsEnabled = () => props.singleKeyShortcutsEnabled ?? true;
 
   return (
     <Menu.Root modal={false}>
       <Menu.Trigger
-        ref={triggerRef}
-        className="motion-hover focus-ring flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-2 text-left text-[var(--console-text)] shadow-[var(--shadow-raised)] hover:bg-[var(--console-bg)] data-[popup-open]:ring-2 data-[popup-open]:ring-[var(--brand-line)]"
+        ref={(el) => {
+          triggerEl = el;
+        }}
+        class="motion-hover focus-ring flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-[var(--console-border)] bg-[var(--console-surface)] px-2 text-left text-[var(--console-text)] shadow-[var(--shadow-raised)] hover:bg-[var(--console-bg)] data-[popup-open]:ring-2 data-[popup-open]:ring-[var(--brand-line)]"
       >
-        <Globe aria-hidden="true" className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate text-xs">
-          {languageLabel} · {t(resolvedTheme === "dark" ? "Dark" : "Light")}
+        <Globe aria-hidden="true" class="size-3.5 shrink-0" />
+        <span class="min-w-0 flex-1 truncate text-xs">
+          {languageLabel()} · {t(resolvedTheme() === "dark" ? "Dark" : "Light")}
         </span>
-        <span className="sr-only">, {t("Preferences")}</span>
-        <ChevronsUpDown
-          aria-hidden="true"
-          className="size-3.5 shrink-0 text-[var(--console-muted)]"
-        />
+        <span class="sr-only">, {t("Preferences")}</span>
+        <ChevronsUpDown aria-hidden="true" class="size-3.5 shrink-0 text-[var(--console-muted)]" />
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Positioner side="top" align="start" sideOffset={8} className="z-[60]">
+        <Menu.Positioner side="top" align="start" sideOffset={8} class="z-[60]">
           <Menu.Popup
-            finalFocus={triggerRef}
-            className="motion-menu w-60 rounded-lg border border-[var(--console-border)] bg-[var(--console-bg)] p-1.5 shadow-[var(--shadow-overlay)] focus-visible:outline-none"
+            finalFocus={() => triggerEl}
+            class="motion-menu w-60 rounded-lg border border-[var(--console-border)] bg-[var(--console-bg)] p-1.5 shadow-[var(--shadow-overlay)] focus-visible:outline-none"
           >
             <Menu.RadioGroup
-              value={preference}
+              value={languageSnapshot().preference}
               onValueChange={(value: LanguagePreference) => setLanguagePreference(value)}
             >
-              <Menu.GroupLabel className="px-2 pt-1.5 pb-1 text-[11px] text-[var(--console-muted)]">
+              <Menu.GroupLabel class="px-2 pt-1.5 pb-1 text-[11px] text-[var(--console-muted)]">
                 {t("Language")}
               </Menu.GroupLabel>
-              {LANGUAGE_OPTIONS.map((option) => (
-                <Menu.RadioItem
-                  key={option.value}
-                  value={option.value}
-                  closeOnClick
-                  className={MENU_ITEM_CLASS}
-                >
-                  <RadioMark checked={preference === option.value} />
-                  {option.value === "system" ? t(option.label) : option.label}
-                </Menu.RadioItem>
-              ))}
+              <For each={LANGUAGE_OPTIONS}>
+                {(option) => (
+                  <Menu.RadioItem value={option.value} closeOnClick class={MENU_ITEM_CLASS}>
+                    <RadioMark checked={languageSnapshot().preference === option.value} />
+                    {option.value === "system" ? t(option.label) : option.label}
+                  </Menu.RadioItem>
+                )}
+              </For>
             </Menu.RadioGroup>
-            <div role="separator" className="mx-0.5 my-1 h-px bg-[var(--console-border)]" />
+            <div role="separator" class="mx-0.5 my-1 h-px bg-[var(--console-border)]" />
             <Menu.RadioGroup
-              value={theme}
+              value={props.theme}
               onValueChange={(value: Theme) => {
-                onChangeTheme(value);
+                props.onChangeTheme(value);
                 playThemeFeedback(value);
               }}
             >
-              <Menu.GroupLabel className="px-2 pt-1.5 pb-1 text-[11px] text-[var(--console-muted)]">
+              <Menu.GroupLabel class="px-2 pt-1.5 pb-1 text-[11px] text-[var(--console-muted)]">
                 {t("Theme")}
               </Menu.GroupLabel>
-              <div className="mx-1 mt-0.5 mb-1 flex gap-0.5 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]">
-                {THEME_OPTIONS.map((option) => (
-                  <Menu.RadioItem
-                    key={option.value}
-                    value={option.value}
-                    className={cn(
-                      "focus-ring-inset flex h-[26px] flex-1 items-center justify-center rounded-[7px] text-xs font-medium hover:text-[var(--console-text)] focus-visible:text-[var(--console-text)]",
-                      theme === option.value
-                        ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
-                        : "text-[var(--console-muted)]",
-                    )}
-                  >
-                    {t(option.label)}
-                  </Menu.RadioItem>
-                ))}
+              <div class="mx-1 mt-0.5 mb-1 flex gap-0.5 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]">
+                <For each={THEME_OPTIONS}>
+                  {(option) => (
+                    <Menu.RadioItem
+                      value={option.value}
+                      class={cn(
+                        "focus-ring-inset flex h-[26px] flex-1 items-center justify-center rounded-[7px] text-xs font-medium hover:text-[var(--console-text)] focus-visible:text-[var(--console-text)]",
+                        props.theme === option.value
+                          ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
+                          : "text-[var(--console-muted)]",
+                      )}
+                    >
+                      {t(option.label)}
+                    </Menu.RadioItem>
+                  )}
+                </For>
               </div>
             </Menu.RadioGroup>
-            {onChangeSoundEnabled ? (
-              <>
-                <div role="separator" className="mx-0.5 my-1 h-px bg-[var(--console-border)]" />
-                <Menu.RadioGroup
-                  aria-label={t("Sound")}
-                  value={soundEnabled ? "on" : "off"}
-                  onValueChange={(value: "on" | "off") => {
-                    const next = value === "on";
-                    onChangeSoundEnabled(next);
-                    if (next) playSound("toggle.on", { force: true });
-                  }}
-                >
-                  <Menu.GroupLabel className="px-2 pt-1.5 pb-1 text-[11px] text-[var(--console-muted)]">
-                    {t("Sound")}
-                  </Menu.GroupLabel>
-                  <div className="mx-1 mt-0.5 mb-1 flex gap-0.5 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]">
-                    {ON_OFF_OPTIONS.map((option) => {
-                      const selected = option.value === (soundEnabled ? "on" : "off");
-                      return (
-                        <Menu.RadioItem
-                          key={option.value}
-                          value={option.value}
-                          className={cn(
-                            "focus-ring-inset flex h-[26px] flex-1 items-center justify-center rounded-[7px] text-xs font-medium hover:text-[var(--console-text)] focus-visible:text-[var(--console-text)]",
-                            selected
-                              ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
-                              : "text-[var(--console-muted)]",
-                          )}
-                        >
-                          {t(option.label)}
-                        </Menu.RadioItem>
-                      );
-                    })}
-                  </div>
-                </Menu.RadioGroup>
-              </>
-            ) : null}
-            <div role="separator" className="mx-0.5 my-1 h-px bg-[var(--console-border)]" />
-            <Menu.Item onClick={onShowShortcuts} className={MENU_ITEM_CLASS}>
-              {singleKeyShortcutsEnabled ? <Kbd>?</Kbd> : null}
+            <Show when={props.onChangeSoundEnabled}>
+              {(onChangeSound) => (
+                <>
+                  <div role="separator" class="mx-0.5 my-1 h-px bg-[var(--console-border)]" />
+                  <Menu.RadioGroup
+                    aria-label={t("Sound")}
+                    value={soundEnabled() ? "on" : "off"}
+                    onValueChange={(value: "on" | "off") => {
+                      const next = value === "on";
+                      onChangeSound()(next);
+                      if (next) playSound("toggle.on", { force: true });
+                    }}
+                  >
+                    <Menu.GroupLabel class="px-2 pt-1.5 pb-1 text-[11px] text-[var(--console-muted)]">
+                      {t("Sound")}
+                    </Menu.GroupLabel>
+                    <div class="mx-1 mt-0.5 mb-1 flex gap-0.5 rounded-[10px] bg-[var(--console-sidebar-bg)] p-[3px]">
+                      <For each={ON_OFF_OPTIONS}>
+                        {(option) => (
+                          <Menu.RadioItem
+                            value={option.value}
+                            class={cn(
+                              "focus-ring-inset flex h-[26px] flex-1 items-center justify-center rounded-[7px] text-xs font-medium hover:text-[var(--console-text)] focus-visible:text-[var(--console-text)]",
+                              option.value === (soundEnabled() ? "on" : "off")
+                                ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"
+                                : "text-[var(--console-muted)]",
+                            )}
+                          >
+                            {t(option.label)}
+                          </Menu.RadioItem>
+                        )}
+                      </For>
+                    </div>
+                  </Menu.RadioGroup>
+                </>
+              )}
+            </Show>
+            <div role="separator" class="mx-0.5 my-1 h-px bg-[var(--console-border)]" />
+            <Menu.Item onClick={() => props.onShowShortcuts()} class={MENU_ITEM_CLASS}>
+              <Show when={singleKeyShortcutsEnabled()}>
+                <Kbd>?</Kbd>
+              </Show>
               {t("Shortcuts")}
             </Menu.Item>
-            <div className="flex items-center justify-between gap-2 px-2 pt-2 pb-1 text-[11px] text-[var(--console-muted)]">
+            <div class="flex items-center justify-between gap-2 px-2 pt-2 pb-1 text-[11px] text-[var(--console-muted)]">
               <span>CodeSesh</span>
-              <span className="console-mono rounded-[6px] bg-[var(--console-surface-muted)] px-1.5 py-0.5 text-[10px]">
+              <span class="console-mono rounded-[6px] bg-[var(--console-surface-muted)] px-1.5 py-0.5 text-[10px]">
                 v{__APP_VERSION__}
               </span>
             </div>
@@ -370,36 +367,25 @@ export function PreferencesMenu({
   );
 }
 
-function RadioMark({ checked }: { checked: boolean }) {
+function RadioMark(props: { checked: boolean }): JSX.Element {
   return (
     <span
       aria-hidden="true"
-      className={cn(
+      class={cn(
         "inline-flex size-3.5 shrink-0 items-center justify-center rounded-full border",
-        checked
+        props.checked
           ? "border-[var(--brand)] bg-[var(--brand)]"
           : "border-[var(--console-border-strong)] bg-[var(--console-surface)]",
       )}
     >
-      {checked ? <span className="size-1.5 rounded-full bg-[var(--brand-fg)]" /> : null}
+      <Show when={props.checked}>
+        <span class="size-1.5 rounded-full bg-[var(--brand-fg)]" />
+      </Show>
     </span>
   );
 }
 
-export function SidebarFooter({
-  hubEnabled,
-  sessionCount,
-  pricingAttentionCount,
-  pricingError,
-  onOpenPricing,
-  onManageNodes,
-  theme,
-  onChangeTheme,
-  soundEnabled,
-  onChangeSoundEnabled,
-  singleKeyShortcutsEnabled,
-  onShowShortcuts,
-}: {
+export function SidebarFooter(props: {
   hubEnabled: boolean;
   sessionCount: number;
   pricingAttentionCount?: number | null;
@@ -412,42 +398,49 @@ export function SidebarFooter({
   onChangeSoundEnabled?: (enabled: boolean) => void;
   singleKeyShortcutsEnabled?: boolean;
   onShowShortcuts: () => void;
-}) {
-  const [nodesOpen, setNodesOpen] = useState(false);
-  const handleManageNodes = onManageNodes ?? (() => setNodesOpen(true));
+}): JSX.Element {
+  const [nodesOpen, setNodesOpen] = createSignal(false);
+  const handleManageNodes = () => {
+    if (props.onManageNodes) props.onManageNodes();
+    else setNodesOpen(true);
+  };
+
   return (
-    <div className="mt-2 mr-2 flex shrink-0 flex-col gap-1.5">
-      <div className="console-superellipse relative overflow-hidden rounded-2xl bg-[linear-gradient(90deg,var(--ember-from),var(--ember-to))] text-[var(--ember-fg)] shadow-[var(--shadow-overlay)]">
-        <div className="flex flex-col gap-1.5 px-3 py-2.5">
-          {hubEnabled ? (
-            <NodeSummary onManage={handleManageNodes} sessionCount={sessionCount} />
-          ) : (
-            <LocalSummary sessionCount={sessionCount} />
-          )}
+    <div class="mt-2 mr-2 flex shrink-0 flex-col gap-1.5">
+      <div class="console-superellipse relative overflow-hidden rounded-2xl bg-[linear-gradient(90deg,var(--ember-from),var(--ember-to))] text-[var(--ember-fg)] shadow-[var(--shadow-overlay)]">
+        <div class="flex flex-col gap-1.5 px-3 py-2.5">
+          <Show
+            when={props.hubEnabled}
+            fallback={<LocalSummary sessionCount={props.sessionCount} />}
+          >
+            <NodeSummary onManage={handleManageNodes} sessionCount={props.sessionCount} />
+          </Show>
         </div>
       </div>
-      <div className="flex items-center gap-1.5">
+      <div class="flex items-center gap-1.5">
         <PreferencesMenu
-          theme={theme}
-          onChangeTheme={onChangeTheme}
-          soundEnabled={soundEnabled}
-          onChangeSoundEnabled={onChangeSoundEnabled}
-          singleKeyShortcutsEnabled={singleKeyShortcutsEnabled}
-          onShowShortcuts={onShowShortcuts}
+          theme={props.theme}
+          onChangeTheme={(theme) => props.onChangeTheme(theme)}
+          soundEnabled={props.soundEnabled}
+          onChangeSoundEnabled={props.onChangeSoundEnabled}
+          singleKeyShortcutsEnabled={props.singleKeyShortcutsEnabled}
+          onShowShortcuts={() => props.onShowShortcuts()}
         />
-        {onOpenPricing ? (
-          <PricingTriggerButton
-            pricingAttentionCount={pricingAttentionCount}
-            pricingError={pricingError}
-            onOpenPricing={onOpenPricing}
-          />
-        ) : null}
+        <Show when={props.onOpenPricing}>
+          {(openPricing) => (
+            <PricingTriggerButton
+              pricingAttentionCount={props.pricingAttentionCount}
+              pricingError={props.pricingError}
+              onOpenPricing={() => openPricing()()}
+            />
+          )}
+        </Show>
       </div>
-      {!onManageNodes && nodesOpen ? (
-        <Suspense fallback={null}>
+      <Show when={!props.onManageNodes && nodesOpen()}>
+        <Loading fallback={null}>
           <NodePanel onClose={() => setNodesOpen(false)} />
-        </Suspense>
-      ) : null}
+        </Loading>
+      </Show>
     </div>
   );
 }

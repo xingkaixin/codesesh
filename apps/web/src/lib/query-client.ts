@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient } from "./solid-query";
 import { installSessionDetailCachePolicy } from "./session-detail-cache";
 
 export function createQueryClient(): QueryClient {

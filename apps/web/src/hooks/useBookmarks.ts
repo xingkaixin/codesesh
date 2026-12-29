@@ -1,13 +1,6 @@
-import { t } from "../i18n/translate";
-import {
-  type QueryClient,
-  useMutation,
-  useMutationState,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo } from "react";
+import { createMemo, onSettled } from "solid-js";
 import type { BookmarkView } from "@codesesh/contract";
+import { t } from "../i18n/translate";
 import {
   deleteBookmark,
   fetchBookmarks,
@@ -17,6 +10,13 @@ import {
 } from "../lib/api";
 import { clearLegacyBookmarks, getSessionBookmarkKey, loadLegacyBookmarks } from "../lib/bookmarks";
 import { queryKeys } from "../lib/query-keys";
+import {
+  type QueryClient,
+  useMutation,
+  useMutationState,
+  useQuery,
+  useQueryClient,
+} from "../lib/solid-query";
 import { playSound } from "../lib/sound";
 
 interface ToggleBookmarkVariables {
@@ -63,7 +63,7 @@ function getPendingBookmarkToggles(queryClient: QueryClient): ToggleBookmarkVari
 
 export function useBookmarks() {
   const queryClient = useQueryClient();
-  const bookmarksQuery = useQuery({
+  const bookmarksQuery = useQuery(() => ({
     queryKey: queryKeys.bookmarks,
     queryFn: async ({ signal }) => {
       try {
@@ -73,29 +73,26 @@ export function useBookmarks() {
         throw error;
       }
     },
-  });
-  const confirmedBookmarks = bookmarksQuery.data?.bookmarks ?? EMPTY_BOOKMARKS;
-  const pendingToggles = useMutationState<ToggleBookmarkVariables>({
+  }));
+
+  const pendingToggles = useMutationState<ToggleBookmarkVariables>(() => ({
     filters: {
       mutationKey: BOOKMARK_TOGGLE_MUTATION_KEY,
       exact: true,
       status: "pending",
     },
     select: (mutation) => mutation.state.variables as ToggleBookmarkVariables,
-  });
-  const bookmarks = useMemo(
-    () => applyBookmarkToggles(confirmedBookmarks, pendingToggles),
-    [confirmedBookmarks, pendingToggles],
+  }));
+
+  const bookmarks = createMemo(() =>
+    applyBookmarkToggles(bookmarksQuery.data?.bookmarks ?? EMPTY_BOOKMARKS, pendingToggles()),
   );
 
-  const setBookmarks = useCallback(
-    (next: BookmarkView[]) => {
-      queryClient.setQueryData(queryKeys.bookmarks, { bookmarks: next });
-    },
-    [queryClient],
-  );
+  const setBookmarks = (next: BookmarkView[]) => {
+    queryClient.setQueryData(queryKeys.bookmarks, { bookmarks: next });
+  };
 
-  const { mutate: mutateBookmark } = useMutation({
+  const toggleMutation = useMutation(() => ({
     mutationKey: BOOKMARK_TOGGLE_MUTATION_KEY,
     scope: BOOKMARK_WRITE_SCOPE,
     mutationFn: async ({ bookmark, isBookmarked }: ToggleBookmarkVariables) => {
@@ -136,69 +133,74 @@ export function useBookmarks() {
       }
       return queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks });
     },
-  });
+  }));
 
-  const { mutate: migrateBookmarks } = useMutation({
+  const migrateMutation = useMutation(() => ({
     scope: BOOKMARK_WRITE_SCOPE,
     mutationFn: importBookmarks,
-  });
+  }));
 
-  useEffect(() => {
+  onSettled(() => {
     const legacy = loadLegacyBookmarks();
     if (legacy.length === 0) return;
     void queryClient.cancelQueries({ queryKey: queryKeys.bookmarks });
-    migrateBookmarks(legacy, {
-      onSuccess: (data) => {
-        setBookmarks(data.bookmarks);
-        clearLegacyBookmarks();
-      },
-      onError: (error) => console.error("Failed to migrate legacy bookmarks:", error),
-    });
-  }, [migrateBookmarks, queryClient, setBookmarks]);
+    void migrateMutation
+      .mutate(legacy, {
+        onSuccess: (data) => {
+          setBookmarks(data.bookmarks);
+          clearLegacyBookmarks();
+        },
+        onError: (error) => console.error("Failed to migrate legacy bookmarks:", error),
+      })
+      .catch(() => undefined);
+  });
 
-  const bookmarkKeySet = useMemo(
-    () => new Set(bookmarks.map((bookmark) => getSessionBookmarkKey(bookmark.reference))),
-    [bookmarks],
+  const bookmarkKeySet = createMemo(
+    () => new Set(bookmarks().map((bookmark) => getSessionBookmarkKey(bookmark.reference))),
   );
 
-  const isSessionBookmarked = useCallback(
-    (agentKey: string, sessionId: string, sourceNodeId?: string): boolean =>
-      bookmarkKeySet.has(getSessionBookmarkKey({ agentName: agentKey, sessionId, sourceNodeId })),
-    [bookmarkKeySet],
-  );
+  const isSessionBookmarked = (
+    agentKey: string,
+    sessionId: string,
+    sourceNodeId?: string,
+  ): boolean =>
+    bookmarkKeySet().has(getSessionBookmarkKey({ agentName: agentKey, sessionId, sourceNodeId }));
 
-  const toggleBookmark = useCallback(
-    (bookmark: BookmarkView, options?: { onError?: () => void }) => {
-      const confirmed =
-        queryClient.getQueryData<{ bookmarks: BookmarkView[] }>(queryKeys.bookmarks)?.bookmarks ??
-        EMPTY_BOOKMARKS;
-      const current = applyBookmarkToggles(confirmed, getPendingBookmarkToggles(queryClient));
-      const key = getSessionBookmarkKey(bookmark.reference);
-      mutateBookmark(
+  const toggleBookmark = (bookmark: BookmarkView, options?: { onError?: () => void }) => {
+    const confirmed =
+      queryClient.getQueryData<{ bookmarks: BookmarkView[] }>(queryKeys.bookmarks)?.bookmarks ??
+      EMPTY_BOOKMARKS;
+    const current = applyBookmarkToggles(confirmed, getPendingBookmarkToggles(queryClient));
+    const key = getSessionBookmarkKey(bookmark.reference);
+    void toggleMutation
+      .mutate(
         {
           bookmark,
           isBookmarked: current.some((item) => getSessionBookmarkKey(item.reference) === key),
         },
         options?.onError ? { onError: () => options.onError?.() } : undefined,
-      );
-    },
-    [mutateBookmark, queryClient],
-  );
+      )
+      .catch(() => undefined);
+  };
 
-  const refreshBookmarks = bookmarksQuery.refetch;
-  const refresh = useCallback(async () => {
-    await refreshBookmarks();
-  }, [refreshBookmarks]);
-  const error = bookmarksQuery.isError
-    ? bookmarksQuery.error instanceof Error
-      ? bookmarksQuery.error.message
-      : t("Unable to load bookmarks.")
-    : null;
+  const refresh = async () => {
+    await bookmarksQuery.refetch();
+  };
 
   return {
-    bookmarkedSessions: bookmarks,
-    loading: bookmarksQuery.isPending,
-    error,
+    get bookmarkedSessions(): BookmarkView[] {
+      return bookmarks();
+    },
+    get loading(): boolean {
+      return bookmarksQuery.isPending;
+    },
+    get error(): string | null {
+      return bookmarksQuery.isError
+        ? bookmarksQuery.error instanceof Error
+          ? bookmarksQuery.error.message
+          : t("Unable to load bookmarks.")
+        : null;
+    },
     isSessionBookmarked,
     toggleBookmark,
     refresh,
