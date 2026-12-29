@@ -1592,6 +1592,22 @@ export function guideRoutes(slug = ""): Record<Locale, string> {
   };
 }
 
+const guideOgLocales: Partial<Record<string, readonly Locale[]>> = {
+  "session-history": ["en", "zh", "ja"],
+  "claude-code-session-history": ["en", "zh", "ja"],
+  "claude-code-session-replay": ["en"],
+  "claude-code-token-cost": ["en"],
+  "codex-session-history": ["en", "zh", "ja"],
+  "cursor-session-history": ["en", "zh", "ja"],
+  "opencode-session-history": ["en", "zh", "ja"],
+  "gemini-cli-session-history": ["en"],
+  "antigravity-session-history": ["en"],
+  "pi-session-history": ["en"],
+  "droid-session-history": ["en"],
+  "kimi-session-history": ["en"],
+  "usage-and-costs": ["en", "zh", "ja"],
+};
+
 export function guidePageConfig(locale: Locale, guide?: Guide) {
   const t = guideCopy[locale];
   const content = guide?.copy[locale];
@@ -1618,6 +1634,10 @@ export function guidePageConfig(locale: Locale, guide?: Guide) {
     route: routes[locale],
     alternateRoutes: routes,
     ogType: guide ? "article" : "website",
+    ogImage:
+      guide && guideOgLocales[guide.slug]?.includes(locale)
+        ? `/og/${locale === "en" ? guide.slug : `${locale}-${guide.slug}`}.png`
+        : undefined,
     schema: [
       {
         "@type": guide ? "WebPage" : "CollectionPage",
