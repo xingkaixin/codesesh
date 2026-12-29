@@ -524,9 +524,18 @@ async fn collection_status_distinguishes_absent_empty_and_disappeared_sources() 
     runtime.refresh("codex").unwrap();
     until(|| runtime.status().sources["codex"].presence == SourcePresence::Available).await;
     assert!(runtime.snapshot().is_empty());
-    fs::remove_file(file).unwrap();
+    fs::remove_file(&file).unwrap();
+    runtime.refresh("codex").unwrap();
+    until(|| runtime.status().sources["codex"].presence == SourcePresence::NotFound).await;
+
+    write_source(&file, "Keep this session");
+    runtime.refresh("codex").unwrap();
+    until(|| runtime.status().sources["codex"].presence == SourcePresence::Available).await;
+    assert_eq!(runtime.snapshot().len(), 1);
+    fs::remove_dir_all(root).unwrap();
     runtime.refresh("codex").unwrap();
     until(|| runtime.status().sources["codex"].presence == SourcePresence::Missing).await;
+    assert_eq!(runtime.snapshot().len(), 1);
     runtime.shutdown().await.unwrap();
 }
 

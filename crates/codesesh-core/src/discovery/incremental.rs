@@ -318,6 +318,7 @@ pub struct AgentScanner {
     previous_identities:
         HashMap<crate::model::SessionReference, (crate::model::ProjectIdentity, Option<String>)>,
     durable_references: HashSet<crate::model::SessionReference>,
+    retained_worker_sessions: bool,
     initialized: bool,
     identities_verified: bool,
     #[cfg(test)]
@@ -359,6 +360,7 @@ impl AgentScanner {
             previous: Vec::new(),
             previous_identities: HashMap::new(),
             durable_references: HashSet::new(),
+            retained_worker_sessions: false,
             initialized: false,
             identities_verified: false,
             #[cfg(test)]
@@ -724,6 +726,10 @@ impl AgentScanner {
             );
         }
         self.durable_references = self.baseline.keys().cloned().collect();
+        // WorkerStore retains uploaded sessions across source deletions; track that separately from baseline.
+        if self.worker && !self.durable_references.is_empty() {
+            self.retained_worker_sessions = true;
+        }
         self.initialized = true;
         if self.fingerprints.retain_empty_in_files() {
             self.source_state_dirty = true;
@@ -785,7 +791,7 @@ impl AgentScanner {
             source_presence: self.source_available.map(|available| {
                 if available {
                     super::SourcePresence::Available
-                } else if !self.durable_references.is_empty() {
+                } else if !self.durable_references.is_empty() || self.retained_worker_sessions {
                     super::SourcePresence::Missing
                 } else {
                     super::SourcePresence::NotFound
@@ -1841,6 +1847,7 @@ impl AgentScanner {
         self.previous.clear();
         self.previous_identities.clear();
         self.durable_references.clear();
+        self.retained_worker_sessions = false;
         self.baseline.clear();
         self.identities_verified = false;
         self.fingerprints.discard_and_mark_reset();
@@ -1861,6 +1868,7 @@ impl AgentScanner {
                 Some(baseline.fingerprints),
                 baseline.complete,
             );
+            self.retained_worker_sessions = !baseline.sessions.is_empty();
             for record in baseline.sessions {
                 self.durable_references
                     .insert(record.head.reference.clone());
