@@ -26,64 +26,102 @@ const messages = {
   "Confirm remove": ["确认移除", "削除を確定"],
 
   Connection: ["连接方式", "接続方法"],
-  "This machine": ["本机", "このマシン"],
-  "Local / private network (LAN, Tailscale)": [
-    "局域网 / 私网（含 Tailscale）",
-    "LAN / プライベートネットワーク（Tailscale 含む）",
+  "Only changes Hub address and network setup": [
+    "仅影响 Hub 地址与网络要求",
+    "Hub アドレスとネットワーク要件のみ異なります",
   ],
-  "Public network": ["公网", "パブリックネットワーク"],
+  "This machine": ["本机", "このマシン"],
+  "LAN / Private": ["局域网 / 私网", "LAN / 私網"],
+  "Public HTTPS": ["公网 HTTPS", "公網 HTTPS"],
+  "Same machine": ["同一台机器", "同じマシン"],
+  "Same LAN / Tailscale network": [
+    "同一局域网 / Tailscale 私网",
+    "同じ LAN / Tailscale ネットワーク",
+  ],
+  "Worker host": ["Worker 机器", "Worker マシン"],
+  "Hub host": ["Hub 机器", "Hub マシン"],
+  "HTTP · Private IP": ["HTTP · 私网 IP", "HTTP · 私網 IP"],
+  Internet: ["公网", "インターネット"],
+  "Proxy / TLS": ["反代 / TLS", "プロキシ / TLS"],
+  "Trusted cert": ["受信任证书", "信頼済み証明書"],
+  "Same machine diagram: Worker connects to Hub via 127.0.0.1": [
+    "本机连接示意：Worker 与 Hub 在同一台机器，通过 127.0.0.1 直连",
+    "ローカル接続図: 同じマシン上で Worker が 127.0.0.1 経由で Hub に接続",
+  ],
+  "Private network diagram: Worker machine connects to Hub over LAN or Tailscale": [
+    "局域网或 Tailscale 连接示意：Worker 机器经私网连接启用 --remote-access 的 Hub",
+    "LAN / Tailscale 接続図: Worker マシンがプライベートネットワーク経由で Hub に接続",
+  ],
+  "Public HTTPS diagram: Worker connects to Hub through an HTTPS reverse proxy": [
+    "公网 HTTPS 连接示意：Worker 经受信任证书的 HTTPS 反向代理连接 Hub",
+    "パブリック HTTPS 接続図: Worker が信頼できる証明書の HTTPS プロキシ経由で Hub に接続",
+  ],
+  "Connects over loopback on this machine. No --remote-access or firewall rule needed.": [
+    "回环直连本机，无需开启 --remote-access 或放行防火墙。",
+    "ループバックで直接接続します。--remote-access やファイアウォール設定は不要です。",
+  ],
+  "Cross-machine sync over LAN or Tailscale. Hub needs --remote-access and an open port; HTTP stays on private or 100.64.0.0/10 addresses.":
+    [
+      "跨机同步（含 Tailscale）。Hub 需启用 --remote-access 并放行端口；HTTP 仅限私网或 100.64.0.0/10。",
+      "LAN や Tailscale 経由の同期です。Hub に --remote-access とポート開放が必要で、HTTP はプライベートまたは 100.64.0.0/10 に限られます。",
+    ],
+  "Public connections require HTTPS with a trusted certificate (typically via a reverse proxy).": [
+    "跨公网接入必须使用受信任证书的 HTTPS（通常经反向代理暴露 Hub）。",
+    "パブリック接続には信頼できる証明書の HTTPS（通常はリバースプロキシ経由）が必要です。",
+  ],
   "Hub address reachable from the Worker": [
     "Worker 可访问的 Hub 地址",
     "Worker から接続できる Hub アドレス",
   ],
-  "Loopback addresses work only on the Hub machine.": [
-    "回环地址仅适用于 Hub 所在机器。",
-    "ループバックアドレスは Hub と同じマシンでのみ利用できます。",
+  "Use local default": ["填入本机默认", "ローカル既定値を入力"],
+  "Enter only scheme, host, and port (no path, query, or credentials).": [
+    "仅填写协议、主机和端口，不要包含路径、查询参数或凭据。",
+    "スキーム・ホスト・ポートのみを入力してください（パス・クエリ・認証情報は不可）。",
   ],
-  "Use a LAN or Tailscale IP or hostname (with port). Worker verifies that resolved addresses stay on a private or Tailscale network.":
-    [
-      "使用局域网或 Tailscale 的 IP / 域名（含端口）。Worker 会校验解析结果仅落在私网或 Tailscale 地址段。",
-      "LAN または Tailscale の IP・ホスト名（ポート含む）を入力してください。Worker は名前解決後のアドレスがプライベート範囲または Tailscale 範囲であることを検証します。",
-    ],
-  "Public connections require HTTPS with a trusted certificate.": [
-    "公网连接需要 HTTPS 和受信任的证书。",
-    "パブリック接続には信頼できる証明書を使った HTTPS が必要です。",
+  "Public addresses require HTTPS. Worker rejects plain HTTP on public IPs.": [
+    "公网地址仅支持 HTTPS，明文 HTTP 会被 Worker 拒绝。",
+    "パブリックアドレスには HTTPS が必要です。Worker はパブリック IP への HTTP を拒否します。",
   ],
-  "Hub must run with --remote-access and listen on a reachable address. Allow its port through the firewall.":
-    [
-      "Hub 需启用 --remote-access 并监听对应地址，同时允许该端口通过防火墙。",
-      "Hub は --remote-access を指定して到達可能なアドレスで待受し、ファイアウォールでポートを許可してください。",
-    ],
   "Run mode": ["运行方式", "実行方法"],
-  "Foreground \u2014 try the connection": ["前台运行：验证连接", "フォアグラウンド：接続を確認"],
-  "Background service \u2014 keep collecting": [
-    "后台服务：持续采集",
-    "バックグラウンド：収集を継続",
-  ],
+  "Background service": ["后台服务", "バックグラウンド"],
+  "Keep collecting": ["持续采集", "収集を継続"],
+  Foreground: ["前台运行", "フォアグラウンド"],
+  "Try connection": ["验证连接", "接続を確認"],
   "Continues after closing the terminal. Manage it with codesesh worker status, stop, or restart. Autostart is not enabled.":
     [
       "关闭终端后继续运行。通过 codesesh worker status、stop 或 restart 管理，不启用自启动。",
       "ターミナルを閉じても実行を続けます。codesesh worker status、stop、restart で管理します。自動起動は有効になりません。",
     ],
   "Runs in this terminal. Press Ctrl+C to stop.": [
-    "在当前终端运行，按 Ctrl+C 停止。",
+    "在当前终端前台运行，按 Ctrl+C 停止。",
     "このターミナルで実行します。Ctrl+C で停止します。",
   ],
-  "Enter a valid Hub origin for the selected connection type.": [
-    "请输入符合所选连接方式的 Hub 地址，不包含路径或凭据。",
-    "選択した接続方法に合う Hub アドレスを入力してください。パスや認証情報は含めないでください。",
+  "Contains placeholder address. Fill in above or replace before running.": [
+    "含占位地址，填写上方地址或执行前替换",
+    "プレースホルダを含みます。上で入力するか実行前に置換してください",
   ],
+  "Expires at {0}": ["{0} 过期", "{0} まで有効"],
+  Expired: ["已过期", "期限切れ"],
+  "Show full token": ["查看完整令牌", "トークンを表示"],
+  "Hide token": ["隐藏令牌明文", "トークンを隠す"],
+  "Refresh pairing token": ["刷新配对令牌", "トークンを更新"],
+  Copy: ["复制", "コピー"],
+  "Paste into the Worker prompt. Copy always uses the full token; refresh invalidates the previous one.":
+    [
+      "粘贴到 Worker 的输入提示中。复制始终为完整明文，刷新会作废当前令牌。",
+      "Worker の入力プロンプトに貼り付けてください。コピーは常に全文で、更新すると以前のトークンは無効になります。",
+    ],
   "Worker paired successfully": ["Worker 配对成功", "Worker のペアリングに成功しました"],
   "Source node: {0}": ["来源节点：{0}", "ソースノード: {0}"],
   "Check collection and upload progress in Source nodes.": [
     "可在来源节点中查看采集和上传进度。",
     "ソースノードで収集とアップロードの進捗を確認できます。",
   ],
-  "Pairing token expired. Generate a new token below.": [
-    "配对码已过期，可在下方重新生成。",
-    "トークンの期限が切れました。下から再発行してください。",
+  "Pairing token expired. Generate a new token to continue.": [
+    "配对码已过期，重新生成后获得新的 10 分钟有效期。",
+    "トークンの期限が切れました。再発行すると新たに 10 分間有効になります。",
   ],
-  "Generate new token": ["重新生成配对码", "トークンを再発行"],
+  "Generate new token": ["重新生成", "再発行"],
   "Pairing status unavailable. Check the Worker terminal or retry.": [
     "配对状态暂不可用，请查看 Worker 终端或重试。",
     "ペアリング状態を確認できません。Worker のターミナルを確認するか再試行してください。",

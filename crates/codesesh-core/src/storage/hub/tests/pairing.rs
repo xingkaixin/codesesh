@@ -38,6 +38,46 @@ fn pairing_is_one_time_and_revocation_keeps_history() {
 }
 
 #[test]
+fn refreshing_pairing_token_revokes_previous_ordinary_token_only() {
+    let mut cache = Cache::open(None).unwrap();
+    cache.initialize_hub("hub-fixture").unwrap();
+    let first = cache.create_pairing_token().unwrap();
+    let untouched = cache.create_pairing_token().unwrap();
+    let refreshed = cache.replace_pairing_token(&first).unwrap();
+    assert_ne!(refreshed, first);
+
+    let stream = uuid::Uuid::new_v4().to_string();
+    assert!(cache.pair_worker(&first, "Old", "1.1.1", &stream).is_err());
+    let grant = cache
+        .pair_worker(&refreshed, "Fresh", "1.1.1", &stream)
+        .unwrap();
+    let replacement = cache.create_replacement_token(&grant.node_id).unwrap();
+
+    // Ordinary refresh never revokes a node's replacement token.
+    let _ = cache.replace_pairing_token(&replacement).unwrap();
+    assert!(
+        cache
+            .pair_worker(
+                &replacement,
+                "Fresh",
+                "1.1.1",
+                &uuid::Uuid::new_v4().to_string()
+            )
+            .is_ok()
+    );
+    assert!(
+        cache
+            .pair_worker(
+                &untouched,
+                "Other",
+                "1.1.1",
+                &uuid::Uuid::new_v4().to_string()
+            )
+            .is_ok()
+    );
+}
+
+#[test]
 fn cloned_worker_instances_cannot_share_an_active_node() {
     let mut cache = Cache::open(None).unwrap();
     cache.initialize_hub("hub").unwrap();

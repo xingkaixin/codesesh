@@ -25,6 +25,8 @@ import {
   DashboardSquare01Icon,
   Delete02Icon,
   Download01Icon,
+  EyeIcon,
+  EyeOffIcon,
   File01Icon,
   FileAddIcon,
   FileEditIcon,
@@ -130,6 +132,8 @@ export const CircleHelp = /*#__PURE__*/ toIcon(HelpCircleIcon);
 export const Clock3 = /*#__PURE__*/ toIcon(Clock01Icon);
 export const Copy = /*#__PURE__*/ toIcon(CopyIcon);
 export const Download = /*#__PURE__*/ toIcon(Download01Icon);
+export const Eye = /*#__PURE__*/ toIcon(EyeIcon);
+export const EyeOff = /*#__PURE__*/ toIcon(EyeOffIcon);
 export const LayoutDashboard = /*#__PURE__*/ toIcon(DashboardSquare01Icon);
 export const FilePenLine = /*#__PURE__*/ toIcon(FileEditIcon);
 export const FilePlus2 = /*#__PURE__*/ toIcon(FileAddIcon);

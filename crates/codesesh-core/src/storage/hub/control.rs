@@ -102,20 +102,33 @@ impl Cache {
     }
 
     pub fn create_pairing_token(&mut self) -> Result<String> {
-        self.create_node_pairing_token(None)
+        self.create_node_pairing_token(None, None)
+    }
+
+    pub fn replace_pairing_token(&mut self, previous: &str) -> Result<String> {
+        self.create_node_pairing_token(None, Some(previous))
     }
 
     pub fn create_replacement_token(&mut self, node: &str) -> Result<String> {
-        self.create_node_pairing_token(Some(node))
+        self.create_node_pairing_token(Some(node), None)
     }
 
-    fn create_node_pairing_token(&mut self, node: Option<&str>) -> Result<String> {
+    fn create_node_pairing_token(
+        &mut self,
+        node: Option<&str>,
+        previous: Option<&str>,
+    ) -> Result<String> {
         let token = secret();
         let now = chrono::Utc::now().timestamp_millis();
         let tx = self.connection.transaction()?;
         if let Some(node) = node {
             ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM hub_nodes WHERE id=? AND id IN (SELECT id FROM hub_control.nodes))", [node], |r| r.get::<_,bool>(0))?, "Unknown node");
             tx.execute("DELETE FROM hub_pairing WHERE token_hash IN (SELECT token_hash FROM hub_replacements WHERE node_id=?)", [node])?;
+        } else if let Some(previous) = previous {
+            tx.execute(
+                "DELETE FROM hub_pairing WHERE token_hash=? AND token_hash NOT IN (SELECT token_hash FROM hub_replacements)",
+                [digest(previous.as_bytes())],
+            )?;
         }
         tx.execute("DELETE FROM hub_pairing WHERE expires_at<=?", [now])?;
         tx.execute("DELETE FROM hub_pairing_results WHERE expires_at<=?", [now])?;

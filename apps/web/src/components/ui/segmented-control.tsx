@@ -25,6 +25,7 @@ export function SegmentedControl<T extends string>(props: {
   value: T;
   onChange: (value: T) => void;
   size?: "sm" | "md";
+  fullWidth?: boolean;
   ariaLabel: string;
 }): JSX.Element {
   let groupEl: HTMLDivElement | undefined;
@@ -58,7 +59,15 @@ export function SegmentedControl<T extends string>(props: {
       data-fluid-hover="x"
       role="radiogroup"
       aria-label={props.ariaLabel}
-      class="inline-flex gap-0.5 rounded-[10px] border border-[var(--console-border)] bg-[var(--console-surface-muted)] p-[3px]"
+      style={
+        props.fullWidth
+          ? { "grid-template-columns": `repeat(${props.options.length}, minmax(0, 1fr))` }
+          : undefined
+      }
+      class={cn(
+        "gap-0.5 rounded-[10px] border border-[var(--console-border)] bg-[var(--console-surface-muted)] p-[3px]",
+        props.fullWidth ? "grid w-full" : "inline-flex",
+      )}
     >
       <For each={props.options}>
         {(option, index) => {
@@ -82,6 +91,7 @@ export function SegmentedControl<T extends string>(props: {
               }}
               class={cn(
                 "motion-hover rounded-[7px] font-medium whitespace-nowrap focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:outline-none",
+                props.fullWidth && "inline-flex min-h-8 w-full items-center justify-center gap-1.5",
                 SIZE_CLASS[size()],
                 selected()
                   ? "bg-[var(--console-surface)] text-[var(--console-text)] shadow-[var(--shadow-raised)]"

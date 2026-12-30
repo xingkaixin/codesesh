@@ -247,6 +247,7 @@ export function createApiClient(access: RemoteAccess) {
 
   async function createPairingToken(
     nodeId?: string,
+    replaceToken?: string,
   ): Promise<{ token: string; expiresInSeconds: number }> {
     return fetchJson(
       nodeId
@@ -255,7 +256,7 @@ export function createApiClient(access: RemoteAccess) {
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: "{}",
+        body: JSON.stringify(!nodeId && replaceToken ? { replaceToken } : {}),
       },
     );
   }
