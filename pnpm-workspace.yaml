@@ -3,7 +3,7 @@ packages:
   - "apps/*"
 
 catalog:
-  "@fontsource/ibm-plex-mono": ^5.3.2
+  "@fontsource/ibm-plex-mono": ^6.0.1
   "@fontsource-variable/montserrat": ^5.3.1
   "@hugeicons/core-free-icons": ^4.5.0
   "@tailwindcss/vite": ^4.3.5
