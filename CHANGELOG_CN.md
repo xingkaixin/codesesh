@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.6.2] - 2026-12-30
+
+本版重构了 Hub/Worker 配对体验（新增内联拓扑图、默认遮罩一次性令牌、刷新旧令牌自动撤销、失效配对文件清理与已撤销空节点移除），完成 Web 应用从 React 到 Solid 2 的完整迁移，修复瞬时空白来源误报“来源缺失”告警的问题并保持 Worker 留存跟踪，同时在产品站新增 Antigravity、Pi、Factory Droid 与 Kimi CLI 三语指南、分语言/分指南 OG 预览图、移动端首屏加载优化及静态 `301` 重定向。（#1069–#1073）
+
+### 功能
+
+- 重构 Worker 配对弹窗（`NodePairing` / `PairingTopology`）：将连接方式与运行模式下拉框替换为全宽分段切换栏（`SegmentedControl`），为「本机」「局域网 / 私网」与「公网 HTTPS」提供内联网络拓扑图，取消编辑 Hub 地址时的人为范围锁定（留空时以高亮占位符继续展示命令），默认遮罩一次性配对令牌（支持行内显隐、遮罩状态下直接复制完整令牌与手动刷新），并在 `POST /api/nodes/pairing-token` 中支持可选的 `replaceToken` 字段，在刷新时原子撤销前一个未消费的普通配对令牌。（#1073）
+- 支持移除已撤销且无归档历史的远端空 Worker 节点：新增 `Cache::remove_worker` 与 `DELETE /api/nodes/{node}`（活跃节点、`local` 与保留历史的已撤销节点均受 `409 Conflict` 保护）；在 Web 端「来源节点」中将已撤销节点独立分组展示并提供二次确认的「移除节点」操作，同时在 `SourceFilter` 中隐藏无会话的已撤销节点，并在配对弹窗与 `docs/guides/hub-worker.md` 中明确局域网与 Tailscale 私网 HTTP 配对说明。（#1069）
+
+### 修复
+
+- 在 `codesesh worker stop`、无令牌 `codesesh worker start` 以及前台/后台 Worker 配对成功后清理遗留的 `~/.codesesh/services/worker.pairing` 文件（`codesesh worker restart` 仍保留待消费令牌直到绑定完成），避免此前失败的后台启动残留未消费令牌导致后续静默创建重复节点。（#1069）
+- 修复瞬时空白来源在零留存会话消失时误报 `Missing` 告警的问题：在单机运行时与 Worker 扫描状态中直接采用扫描器的留存会话结果，并在 Worker 模式中将 `WorkerStore` 已上传留存会话与活跃扫描基线分开跟踪，确保删除最后一个已采集会话文件后在 `reset()` 前后均立即报告 `Missing`，来源恢复后回归 `Available`。（#1072）
+
+### 重构
+
+- 完成 `apps/web` 从 React 到 Solid 2（`solid-js`、`@solidjs/web`、`@solidjs/router`、`@solidjs/vite-plugin`）的全面迁移并移除所有 React 生态依赖：基于 `@tanstack/query-core` 实现 `solid-query.tsx` 适配层，提供自维护 `Dialog` 原语、直接 SVG 图标渲染、HAST-to-Solid `MarkdownContent` 与 `refractor` 代码高亮（`PrismHighlighter`）；在 Solid `render()` 前清理预水合 `#root` 启动壳层，缓存 `SessionDetail` 会话切片以避免分页加载重建视图模型，并刷新 `useTranscriptScroll` 的钳位滚动锚点。（#1070）
+
+### 文档与产品站
+
+- 在产品站新增 **Antigravity**、**Pi**、**Factory Droid** 与 **Kimi CLI** 的英/中/日三语指南（含 `GuidePreview`、页脚与总览互链、`index.md`、`llms.txt` 与 `llms-full.txt`，站点地图从 51 页扩展至 63 页）；深化 **OpenCode** 与 **Codex** 指南，将 `/guides/session-history/` 收敛为跨 Agent 路径总览，为 `/guides/usage-and-costs/` 补充 `codesesh usage`、Agent 遥测与成本对比表及 `FAQPage` 结构化数据，并在 `README.md` 与 `README_CN.md` 补充指南直达链接。（#1071）
+- 优化移动端落地页首屏加载：在窄视口（`<= 760px`）跳过桌面 WebGL 与遮罩资源直接渲染静态图；将 `GuidePreview` 提前至速查块下方，在页脚保留多语言路由，通过 `assets/_redirects` 为 Cloudflare Workers Static Assets 生成静态 `301` 尾部斜杠重定向，并新增 `scripts/www-og.mjs` 与 28 张优化后的英/中/日 OG 预览卡片（同步 `/og-image.png` 至 21 款 Agent）。（#1071）
+- 在 `README.md`、`README_CN.md`、`apps/www/public/llms-full.txt` 与 `docs/engineering/performance.md` 中将 Web UI 技术栈说明由 React 更新为 Solid。（#1070）
+
 ## [1.6.1] - 2026-12-26
 
 本版新增 Pi Roam 会话接入与 Widget 可视化（受支持 Agent 增至 21 款），从 SQLite 查询与检索、CLI/MCP 增量发现、文件监听启动、Zstd 压缩批量 Worker-Hub 同步、HTTP ETag/深链分页到 Web 界面查找与滚动全链路大幅提速；同时带来克制的数值过渡动效、带搜索命中标记的自定义悬浮滚动条和纸张/回形针触感音效，将远程定价目录解析移出 Tokio 工作线程，并精简产品站资源体积、新增 Claude Code 回放与成本指南。（#1053–#1057、#1059–#1067）

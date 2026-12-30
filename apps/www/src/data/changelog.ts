@@ -101,6 +101,37 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.6.2",
+        date: "2026-12-30",
+        title: "Clearer Worker pairing, Solid 2 web console, cleaner alerts, and expanded guides",
+        summary:
+          "CodeSesh 1.6.2 streamlines multi-machine Hub/Worker pairing with topology guides, masked refreshable tokens, stale-token cleanup, and empty revoked node removal, migrates the local Web UI to Solid 2 for leaner client delivery, stops false missing-source alerts for transient empty sources, and expands the product site with four new agent guides and faster mobile hero loading.",
+        direction:
+          "Keep multi-machine collection predictable and safe to maintain while making the local console lighter to run and the documentation easier to act on across every supported agent.",
+        highlights: [
+          {
+            title: "Redesigned Worker pairing with safer token handling",
+            description:
+              "Segmented connection and run-mode tabs, inline topology diagrams for local, LAN/Tailscale private networks, and public HTTPS, and unrestricted Hub address editing make setup clearer at a glance. One-time pairing tokens stay masked by default with inline reveal, copy, and refresh actions that revoke the previous unused token, while leftover pairing files are cleared automatically to prevent duplicate nodes.",
+          },
+          {
+            title: "Remove revoked empty nodes and stop false missing-source alerts",
+            description:
+              "Revoked remote nodes with no archived history are now grouped separately and can be removed cleanly without putting active nodes or saved sessions at risk. Local and Worker scans also stop raising missing-source warnings when transient empty files disappear, while keeping immediate alerts when real collected history goes missing.",
+          },
+          {
+            title: "Web console migrated to Solid 2",
+            description:
+              "The local Web UI now runs on Solid 2 instead of React, dropping React runtime dependencies, keeping session detail views steady during paginated loading, and preserving accessible keyboard focus and scroll anchoring across long transcripts.",
+          },
+          {
+            title: "Four new agent guides, localized share cards, and faster mobile pages",
+            description:
+              "Added English, Chinese, and Japanese guides for Antigravity, Pi, Factory Droid, and Kimi CLI, deepened the OpenCode, Codex, and usage-cost guides, skipped heavy desktop hero effects on small screens so mobile pages paint faster, and added localized social preview images with permanent 301 trailing-slash redirects.",
+          },
+        ],
+      },
+      {
         version: "1.6.1",
         date: "2026-12-26",
         title: "Pi Roam support, end-to-end scale speedups, and calmer navigation",
@@ -1315,6 +1346,37 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.6.2",
+        date: "2026-12-30",
+        title: "更直观的 Worker 配对、Solid 2 控制台、更准确的来源告警与新指南",
+        summary:
+          "CodeSesh 1.6.2 重塑了多机 Hub/Worker 配对与节点清理流程，默认遮罩一次性令牌并在刷新时撤销旧令牌，完成本地 Web 控制台向 Solid 2 的迁移以进一步精简前端体积，消除瞬时空白来源触发的误报警告，并为产品站新增四款 Agent 指南与移动端首屏加载优化。",
+        direction:
+          "让多机历史汇聚的配对与维护更省心、更安全，同时保持本地控制台轻快克制，并持续补齐各款 Agent 的实用检索与成本指南。",
+        highlights: [
+          {
+            title: "重构 Worker 配对体验，强化一次性令牌与私网指引",
+            description:
+              "连接方式与运行模式改为一目了然的分段切换，搭配本机、局域网/Tailscale 私网与公网 HTTPS 拓扑图，自由编辑 Hub 地址即可实时生成命令；一次性配对令牌默认遮罩并支持直接复制与刷新撤销旧令牌，同时自动清理失效配对文件，避免重复建节点。",
+          },
+          {
+            title: "支持清理已撤销空节点，消除空白来源误报",
+            description:
+              "没有归档历史的已撤销远端节点现在独立分组并支持二次确认移除，同时保护活跃节点与已有历史；本地与 Worker 扫描也不再把瞬时空白目录或空文件误报为“来源缺失”，而真正失去已采集历史时仍会立刻提醒。",
+          },
+          {
+            title: "本地 Web 控制台全面迁移至 Solid 2",
+            description:
+              "Web 控制台由 React 完整迁移至 Solid 2 并移除全部 React 运行时依赖，在保持长会话键盘焦点、对话框无障碍行为与滚动锚点稳定的同时，避免分页加载重建会话视图模型，前端打包与运行更加轻快。",
+          },
+          {
+            title: "新增四款 Agent 三语指南，优化移动端首屏与分享卡片",
+            description:
+              "新增 Antigravity、Pi、Factory Droid 与 Kimi CLI 的中、英、日三语指南，深化 OpenCode、Codex 与成本追踪文档；移动端首屏跳过桌面端重型特效以加快展示，同时上线分语言、分指南的分享预览图与静态 301 路径重定向。",
+          },
+        ],
+      },
+      {
         version: "1.6.1",
         date: "2026-12-26",
         title: "支持 Pi Roam、全链路大规模提速与更顺手的滚动查找体验",
@@ -2502,6 +2564,37 @@ export const changelogCopy = {
       itemsOne: "{count} 件",
     },
     releases: [
+      {
+        version: "1.6.2",
+        date: "2026-12-30",
+        title: "見通しのよい Worker ペアリング、Solid 2 移行、誤検知解消とガイド拡充",
+        summary:
+          "CodeSesh 1.6.2 では、接続トポロジー図やマスク表示・更新時失効を備えた Worker ペアリング刷新と不要な失効ノードの削除に対応しました。Web コンソールを React から Solid 2 へ全面移行してクライアントをスリム化し、一時的な空ソースによる誤警告を解消するとともに、4 つのエージェント向け新ガイドとモバイル初期表示の高速化を届けています。",
+        direction:
+          "複数マシン間の同期設定を迷わず安全に運用できるようにしつつ、ローカルコンソールの軽快さと各エージェント向け実用ガイドの充実を続けていきます。",
+        highlights: [
+          {
+            title: "Worker ペアリング画面を刷新し、トークン管理を安全に",
+            description:
+              "接続方式と起動モードを一覧できるセグメント切替へ改め、ローカル・LAN/Tailscale プライベート網・公開 HTTPS の構成図を画面内に表示します。ワンタイムトークンは既定でマスクされ、そのままコピーや更新時の旧トークン自動失効が行え、古いペアリングファイルの自動整理で重複ノード作成も防ぎます。",
+          },
+          {
+            title: "履歴のない失効ノードを削除可能にし、空ソースの誤警告を解消",
+            description:
+              "アーカイブ履歴を持たない失効済みリモートノードを分けて表示し、アクティブなノードや保存済み履歴を守りながら安全に削除できるようになりました。また、履歴が空のまま消えた一時ソースで欠落警告を出さないようにし、実際に収集済み履歴が失われたときだけ即座に通知します。",
+          },
+          {
+            title: "ローカル Web コンソールを Solid 2 へ全面移行",
+            description:
+              "Web UI を React から Solid 2 へ移行して React 関連の実行時依存を取り除きました。ページ追加読み込み時の表示モデル再構築を抑えながら、長い会話でのスクロール位置維持やダイアログのフォーカス制御もそのまま保っています。",
+          },
+          {
+            title: "4 つのエージェントガイドを追加し、モバイル表示と OGP を改善",
+            description:
+              "Antigravity、Pi、Factory Droid、Kimi CLI の日・英・中ガイドを新設し、OpenCode・Codex・コスト管理ガイドも掘り下げました。モバイルではデスクトップ向けエフェクトを省いて初期描画を早め、各言語・各ガイド別の OGP 画像と 301 リダイレクトも整えています。",
+          },
+        ],
+      },
       {
         version: "1.6.1",
         date: "2026-12-26",

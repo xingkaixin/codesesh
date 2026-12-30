@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.6.2] - 2026-12-30
+
+This release redesigns the Hub/Worker pairing workflow with inline topology guides, masked one-time tokens, token refresh revocation, stale pairing-file cleanup, and empty revoked node removal, completes the Web UI migration from React to Solid 2, fixes false missing-source warnings for transient empty sources while preserving Worker retention tracking, and expands the product site with new Antigravity, Pi, Factory Droid, and Kimi CLI guides, localized per-guide OG cards, mobile hero optimizations, and static 301 redirects. (#1069–#1073)
+
+### Features
+
+- Redesign the Worker pairing dialog (`NodePairing` / `PairingTopology`): replace Connection and Run mode dropdowns with full-width `SegmentedControl` tabs, add inline network topology diagrams for `This machine`, `LAN / Private`, and `Public HTTPS`, remove artificial scope lockouts when editing Hub origins (keeping commands visible with highlighted placeholders when empty), mask one-time pairing tokens by default with inline reveal/hide, full-token copy, and manual refresh actions, and accept `replaceToken` in `POST /api/nodes/pairing-token` to atomically revoke the previous unconsumed pairing token on refresh. (#1073)
+- Support removing revoked empty remote Worker nodes via `Cache::remove_worker` and `DELETE /api/nodes/{node}` (protecting active nodes, `local`, and revoked nodes with archived history with `409 Conflict`), group revoked nodes separately beneath active nodes in `Source nodes` with a confirmed `Remove node` action, omit revoked zero-session nodes from `SourceFilter`, and clarify LAN / Tailscale private-network HTTP pairing in the pairing modal and `docs/guides/hub-worker.md`. (#1069)
+
+### Bug Fixes
+
+- Clear leftover `~/.codesesh/services/worker.pairing` files on `codesesh worker stop`, tokenless `codesesh worker start`, and after successful foreground/background Worker binds (while keeping pending tokens across `codesesh worker restart`), preventing unconsumed tokens from earlier failed background starts from silently creating duplicate nodes. (#1069)
+- Skip false `Missing` source alerts when transient empty sources disappear with zero retained sessions across local runtime and Worker scanning, while tracking `WorkerStore` retained uploaded sessions separately from the active scanner baseline so removing the last collected session file still reports `Missing` immediately (both before and after `reset()`) and restores to `Available` when sessions return. (#1072)
+
+### Refactor
+
+- Migrate `apps/web` completely from React to Solid 2 (`solid-js`, `@solidjs/web`, `@solidjs/router`, `@solidjs/vite-plugin`) and remove all React ecosystem dependencies: introduce Solid 2 bindings over `@tanstack/query-core` (`solid-query.tsx`), self-owned `Dialog` and direct SVG icon primitives, HAST-to-Solid `MarkdownContent`, and `refractor` syntax highlighting (`PrismHighlighter`); clear the pre-hydration `#root` boot shell before Solid `render()`, memoize `SessionDetail` session slices during pagination loads, and refresh clamped scroll anchors in `useTranscriptScroll`. (#1070)
+
+### Documentation & Product Site
+
+- Add English, Chinese, and Japanese guides (plus `GuidePreview` entries, footer/hub links, `index.md`, `llms.txt`, and `llms-full.txt`) for **Antigravity**, **Pi**, **Factory Droid**, and **Kimi CLI** (growing the sitemap from 51 to 63 URLs), deepen the **OpenCode** and **Codex** guides, narrow `/guides/session-history/` into a cross-agent path hub, expand `/guides/usage-and-costs/` with `codesesh usage`, an agent telemetry/cost comparison table, and `FAQPage` structured data, and add direct guide links in `README.md` and `README_CN.md`. (#1071)
+- Optimize mobile landing-page hero loading by skipping desktop WebGL/mask assets on narrow viewports (`<= 760px`), move `GuidePreview` directly beneath Quick Reference, preserve localized routes in footer navigation, generate static `301` trailing-slash rules in `assets/_redirects` for Cloudflare Workers Static Assets, and ship `scripts/www-og.mjs` with 28 optimized OG preview cards across English, Chinese, and Japanese (updating `/og-image.png` to 21 agents). (#1071)
+- Update Web UI stack references from React to Solid across `README.md`, `README_CN.md`, `apps/www/public/llms-full.txt`, and `docs/engineering/performance.md`. (#1070)
+
 ## [1.6.1] - 2026-12-26
 
 This release adds Pi Roam session support and widget visualization (bringing supported agents to 21), delivers broad end-to-end performance improvements across SQLite search, CLI/MCP incremental discovery, watcher startup, Zstd-compressed batched Worker-to-Hub sync, HTTP ETag/deep-link reads, and Web UI rendering/find/scrolling, introduces restrained number transitions, custom overlay scrollbars with track search marks, and paper/clip audio cues, offloads remote pricing catalog parsing off Tokio workers, and streamlines the product site with new Claude Code replay and token cost guides. (#1053–#1057, #1059–#1067)
