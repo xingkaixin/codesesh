@@ -425,13 +425,34 @@ pub async fn nodes(AxumState(state): AxumState<Arc<State>>) -> Response {
     }
 }
 
-pub async fn pairing_token(AxumState(state): AxumState<Arc<State>>) -> Response {
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PairingTokenRequest {
+    #[serde(default)]
+    replace_token: Option<String>,
+}
+
+pub async fn pairing_token(AxumState(state): AxumState<Arc<State>>, body: Bytes) -> Response {
     if !state.hub_enabled {
         return error(StatusCode::NOT_FOUND, "Hub mode is not enabled");
     }
+    let request = if body.is_empty() {
+        PairingTokenRequest::default()
+    } else {
+        match serde_json::from_slice::<PairingTokenRequest>(&body) {
+            Ok(request) => request,
+            Err(_) => return error(StatusCode::BAD_REQUEST, "Invalid pairing token request"),
+        }
+    };
+    let replace_token = request
+        .replace_token
+        .filter(|token| !token.trim().is_empty());
     match state
         .runtime
-        .hub_control(|cache| cache.create_pairing_token())
+        .hub_control(move |cache| match replace_token.as_deref() {
+            Some(previous) => cache.replace_pairing_token(previous),
+            None => cache.create_pairing_token(),
+        })
         .await
     {
         Ok(token) => Json(json!({"token":token,"expiresInSeconds":600})).into_response(),

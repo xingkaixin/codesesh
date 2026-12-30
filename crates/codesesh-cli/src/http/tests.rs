@@ -2900,3 +2900,53 @@ async fn delete_node_removes_only_revoked_empty_nodes() {
 
     runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn pairing_token_refresh_revokes_previous_token_over_http() {
+    let (app, runtime, _dir) = app_mode(true).await;
+    let admin = [
+        ("authorization", "Bearer secret"),
+        ("content-type", "application/json"),
+    ];
+    let (status, first) =
+        request(&app, Method::POST, "/api/nodes/pairing-token", &admin, "{}").await;
+    assert_eq!(status, StatusCode::OK);
+    let first_token = first["token"].as_str().unwrap();
+
+    let (status, refreshed) = request(
+        &app,
+        Method::POST,
+        "/api/nodes/pairing-token",
+        &admin,
+        &json!({"replaceToken": first_token}).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let refreshed_token = refreshed["token"].as_str().unwrap();
+    assert_ne!(refreshed_token, first_token);
+
+    let hello = json!({"version":env!("CARGO_PKG_VERSION"),"protocolVersion":1,"payloadVersion":1,"streamId":uuid::Uuid::new_v4().to_string(),"queue":{"batches":0,"bytes":0,"oldestAt":null}});
+    let old_pair = json!({"token":first_token,"name":"Old","hello":hello});
+    let (status, _) = request(
+        &app,
+        Method::POST,
+        "/api/worker/pair",
+        &[("content-type", "application/json")],
+        &old_pair.to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let fresh_pair = json!({"token":refreshed_token,"name":"Fresh","hello":hello});
+    let (status, _) = request(
+        &app,
+        Method::POST,
+        "/api/worker/pair",
+        &[("content-type", "application/json")],
+        &fresh_pair.to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    runtime.shutdown().await.unwrap();
+}
