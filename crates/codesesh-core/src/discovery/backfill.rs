@@ -245,7 +245,6 @@ pub(crate) fn inventory_with_antigravity_summaries(
                 .collect(),
         );
     }
-    let root = crate::agents::session_root(&source.agent, &source.scan_path);
     let keys = match source.agent.as_str() {
         "opencode" | "zcode" => {
             let path = if source.agent == "opencode" {
@@ -289,7 +288,14 @@ pub(crate) fn inventory_with_antigravity_summaries(
             })
             .collect());
     }
-    if !root.try_exists()? {
+    let mut roots = Vec::new();
+    for scan_path in source.scan_roots()? {
+        let root = crate::agents::session_root(&source.agent, &scan_path);
+        if root.try_exists()? {
+            roots.push(root);
+        }
+    }
+    if roots.is_empty() {
         return Ok(Vec::new());
     }
     let mut items = Vec::new();
@@ -332,107 +338,114 @@ pub(crate) fn inventory_with_antigravity_summaries(
             }
         }
     }
-    let entries = walkdir::WalkDir::new(&root)
-        .follow_links(false)
-        .into_iter()
-        .collect::<std::result::Result<Vec<_>, walkdir::Error>>()?;
     // Claude Code checks two optional companions per transcript; the walk already lists them.
     let claude_layout = matches!(source.agent.as_str(), "claudecode" | "qoder" | "qoder-cn");
-    let files: std::collections::HashSet<&Path> = if claude_layout {
-        entries
-            .iter()
-            .filter(|entry| entry.file_type().is_file())
-            .map(walkdir::DirEntry::path)
-            .collect()
-    } else {
-        Default::default()
-    };
     let mut index_summaries = HashMap::new();
-    for entry in &entries {
-        if !entry.file_type().is_file()
-            || !crate::agents::is_session_file(&source.agent, &root, entry)?
-        {
-            continue;
-        }
-        let metadata = std::fs::metadata(entry.path())?;
-        let (mut activity, mut fingerprint) = file_stamp(&metadata)?;
-        let mut bytes = metadata.len();
-        if source.agent == "pi" {
-            fingerprint.push(':');
-            fingerprint.push_str(&crate::agents::pi::parent_fingerprint(entry.path(), &root)?);
-        }
-        if let Some(antigravity_context) = &antigravity_context {
-            let id = entry
-                .path()
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy();
-            fingerprint.push(':');
-            fingerprint.push_str(
-                &antigravity_context
-                    .fingerprint(entry.path().parent().unwrap_or(&source.scan_path), &id)?,
-            );
-        }
-        if claude_layout {
-            append_claude_companions(
-                &source.agent,
-                entry.path(),
-                |candidate| Ok(files.contains(candidate)),
-                &mut index_summaries,
-                &mut fingerprint,
-            )?;
-        }
-        let path = if matches!(source.agent.as_str(), "kimi" | "kimi-code") {
-            crate::agents::kimi::helpers::session_directory(&root, entry.path()).unwrap()
+    for root in &roots {
+        let walk = if source.agent == "droid" {
+            walkdir::WalkDir::new(root).max_depth(2)
         } else {
-            entry.path().to_owned()
+            walkdir::WalkDir::new(root)
         };
-        if source.agent == "grok" {
-            if let Ok(value) =
-                serde_json::from_slice::<serde_json::Value>(&std::fs::read(entry.path())?)
+        let entries = walk
+            .follow_links(false)
+            .into_iter()
+            .collect::<std::result::Result<Vec<_>, walkdir::Error>>()?;
+        let files: std::collections::HashSet<&Path> = if claude_layout {
+            entries
+                .iter()
+                .filter(|entry| entry.file_type().is_file())
+                .map(walkdir::DirEntry::path)
+                .collect()
+        } else {
+            Default::default()
+        };
+        for entry in &entries {
+            if !entry.file_type().is_file()
+                || !crate::agents::is_session_file(&source.agent, root, entry)?
             {
-                activity = ["last_active_at", "updated_at", "created_at"]
-                    .iter()
-                    .find_map(|key| {
-                        value[*key]
-                            .as_str()
-                            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-                            .map(|value| value.timestamp_millis() as f64)
-                    })
-                    .unwrap_or(activity);
+                continue;
             }
-            let updates = path.with_file_name("updates.jsonl");
-            if updates.try_exists()? {
-                fingerprint.push_str(&stamp(&updates)?.1);
-                bytes = bytes.saturating_add(std::fs::metadata(&updates)?.len());
+            let metadata = std::fs::metadata(entry.path())?;
+            let (mut activity, mut fingerprint) = file_stamp(&metadata)?;
+            let mut bytes = metadata.len();
+            if source.agent == "pi" {
+                fingerprint.push(':');
+                fingerprint.push_str(&crate::agents::pi::parent_fingerprint(entry.path(), root)?);
             }
-        }
-        if source.agent == "droid" {
-            let settings = path.with_extension("settings.json");
-            if settings.try_exists()? {
-                fingerprint.push_str(&stamp(&settings)?.1);
+            if let Some(antigravity_context) = &antigravity_context {
+                let id = entry
+                    .path()
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                fingerprint.push(':');
+                fingerprint.push_str(
+                    &antigravity_context
+                        .fingerprint(entry.path().parent().unwrap_or(&source.scan_path), &id)?,
+                );
             }
-        }
-        if matches!(source.agent.as_str(), "kimi" | "kimi-code") {
-            for suffix in ["context.jsonl", "wire.jsonl", "agents/main/wire.jsonl"] {
-                let transcript = path.join(suffix);
-                if transcript.try_exists()? {
-                    let (time, stamp) = stamp(&transcript)?;
-                    activity = activity.max(time);
-                    fingerprint.push_str(&stamp);
-                    bytes = bytes.saturating_add(std::fs::metadata(&transcript)?.len());
+            if claude_layout {
+                append_claude_companions(
+                    &source.agent,
+                    entry.path(),
+                    |candidate| Ok(files.contains(candidate)),
+                    &mut index_summaries,
+                    &mut fingerprint,
+                )?;
+            }
+            let path = if matches!(source.agent.as_str(), "kimi" | "kimi-code") {
+                crate::agents::kimi::helpers::session_directory(root, entry.path()).unwrap()
+            } else {
+                entry.path().to_owned()
+            };
+            if source.agent == "grok" {
+                if let Ok(value) =
+                    serde_json::from_slice::<serde_json::Value>(&std::fs::read(entry.path())?)
+                {
+                    activity = ["last_active_at", "updated_at", "created_at"]
+                        .iter()
+                        .find_map(|key| {
+                            value[*key]
+                                .as_str()
+                                .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+                                .map(|value| value.timestamp_millis() as f64)
+                        })
+                        .unwrap_or(activity);
+                }
+                let updates = path.with_file_name("updates.jsonl");
+                if updates.try_exists()? {
+                    fingerprint.push_str(&stamp(&updates)?.1);
+                    bytes = bytes.saturating_add(std::fs::metadata(&updates)?.len());
                 }
             }
+            if source.agent == "droid" {
+                let settings = path.with_extension("settings.json");
+                if settings.try_exists()? {
+                    fingerprint.push_str(&stamp(&settings)?.1);
+                }
+            }
+            if matches!(source.agent.as_str(), "kimi" | "kimi-code") {
+                for suffix in ["context.jsonl", "wire.jsonl", "agents/main/wire.jsonl"] {
+                    let transcript = path.join(suffix);
+                    if transcript.try_exists()? {
+                        let (time, stamp) = stamp(&transcript)?;
+                        activity = activity.max(time);
+                        fingerprint.push_str(&stamp);
+                        bytes = bytes.saturating_add(std::fs::metadata(&transcript)?.len());
+                    }
+                }
+            }
+            items.push(Item {
+                cursor_composer_key: None,
+                key: path.to_string_lossy().into_owned(),
+                path: Some(path),
+                activity,
+                fingerprint,
+                target: false,
+                bytes,
+            });
         }
-        items.push(Item {
-            cursor_composer_key: None,
-            key: path.to_string_lossy().into_owned(),
-            path: Some(path),
-            activity,
-            fingerprint,
-            target: false,
-            bytes,
-        });
     }
     context_stamps.sort();
     let context = crate::hash::hex(&Sha256::digest(serde_json::to_vec(&context_stamps)?));
