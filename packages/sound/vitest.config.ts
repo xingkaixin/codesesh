@@ -5,5 +5,6 @@ export default defineConfig({
     name: "sound",
     include: ["src/**/*.test.ts"],
     environment: "happy-dom",
+    isolate: false,
   },
 });
