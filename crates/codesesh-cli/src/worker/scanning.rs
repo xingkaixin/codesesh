@@ -515,6 +515,7 @@ mod tests {
         let sources = ["codex", "claudecode"]
             .map(|agent| AgentSource {
                 antigravity_profiles: None,
+                claude_roots: None,
                 agent: agent.into(),
                 data_root: agents.clone(),
                 scan_path: agents.join(agent),
@@ -645,6 +646,7 @@ mod tests {
         );
         let source = AgentSource {
             antigravity_profiles: None,
+            claude_roots: None,
             agent: "codex".into(),
             data_root: codex_root,
             scan_path: sessions.clone(),
@@ -708,6 +710,7 @@ mod tests {
             data_root: dir.path().into(),
             scan_path: path.clone(),
             antigravity_profiles: None,
+            claude_roots: None,
         };
         let mut scanning = Scanning::new(vec![source], dir.path().join("worker.db"));
         scanning.changes = Arc::new([Mutex::new(PendingChange::Paths(BTreeSet::from([path])))]);
@@ -932,6 +935,7 @@ mod tests {
         std::fs::create_dir_all(&sessions).unwrap();
         let source = AgentSource {
             antigravity_profiles: None,
+            claude_roots: None,
             agent: "codex".into(),
             data_root: codex_root,
             scan_path: sessions.clone(),

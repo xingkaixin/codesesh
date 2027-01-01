@@ -20,6 +20,7 @@ fn fixture() -> (tempfile::TempDir, AgentSource, PathBuf) {
         temp,
         AgentSource {
             antigravity_profiles: None,
+            claude_roots: None,
             agent: "codex".into(),
             scan_path: root.join("sessions"),
             data_root: root,

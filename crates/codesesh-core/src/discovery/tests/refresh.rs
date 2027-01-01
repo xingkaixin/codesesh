@@ -135,6 +135,7 @@ fn missing_sources_are_empty_but_corrupt_databases_report_failures() {
     write_pi(&pi, "Survives another agent failure");
     let deep = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "deepchat".into(),
         data_root: temporary.path().join("deep"),
         scan_path: temporary.path().join("deep"),
@@ -258,6 +259,7 @@ fn targeted_live_refresh_matches_inventory_fingerprints_and_falls_back_on_compan
     .unwrap();
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "claudecode".into(),
         data_root: root.clone(),
         scan_path: root.join("projects"),
@@ -407,6 +409,7 @@ fn unchanged_live_refresh_omits_source_state_until_files_change() {
     write_rollout("Initial");
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "codex".into(),
         data_root: root,
         scan_path: sessions,
@@ -511,6 +514,7 @@ fn claude_sessions_index_summary_change_only_refreshes_affected_session() {
     .unwrap();
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "claudecode".into(),
         data_root: root.clone(),
         scan_path: root.join("projects"),

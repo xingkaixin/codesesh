@@ -15,6 +15,7 @@ fn codex_title_index_refresh_only_parses_the_renamed_session() {
     }
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "codex".into(),
         data_root: root.clone(),
         scan_path: sessions,
@@ -95,6 +96,7 @@ fn codex_compression_resume_and_archive_keep_cached_identity() {
     let original = std::fs::read(&path).unwrap();
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "codex".into(),
         scan_path: root.join("sessions"),
         data_root: root.clone(),
@@ -183,6 +185,7 @@ fn codex_archived_only_store_is_discovered_and_watched() {
     compress_codex_rollout(&path);
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "codex".into(),
         scan_path: root.join("sessions"),
         data_root: root.to_owned(),
@@ -213,6 +216,7 @@ fn codex_compression_during_backfill_does_not_remove_prior_batches() {
     }
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "codex".into(),
         scan_path: root.join("sessions"),
         data_root: root.to_owned(),
@@ -270,7 +274,7 @@ fn parser_version_upgrade_restarts_nonzero_checkpoint_and_recovers_deleted_workt
     assert_eq!(crate::agents::parser_version("opencode"), "rust-parser-v9");
     assert_eq!(
         crate::agents::parser_version("claudecode"),
-        "rust-parser-v7"
+        "rust-parser-v8"
     );
     assert_eq!(crate::agents::parser_version("deepchat"), "rust-parser-v7");
     assert_eq!(
@@ -315,6 +319,7 @@ fn parser_version_upgrade_restarts_nonzero_checkpoint_and_recovers_deleted_workt
 
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "codex".into(),
         data_root: root.clone(),
         scan_path: sessions,
@@ -497,6 +502,7 @@ fn worktree_lifecycle_keeps_identity_and_display_name_after_deletion_without_cac
 
     let codex_source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "codex".into(),
         data_root: codex_root,
         scan_path: codex_sessions,

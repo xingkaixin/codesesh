@@ -9,11 +9,11 @@ pub(crate) fn parser_version(agent: &str) -> &'static str {
         "rust-parser-v11"
     } else if agent == "opencode" {
         "rust-parser-v9"
-    } else if agent == "omp" {
+    } else if matches!(agent, "omp" | "claudecode") {
         "rust-parser-v8"
     } else if matches!(
         agent,
-        "kimi" | "kimi-code" | "pi-roam" | "cursor" | "claudecode" | "deepchat" | "dsh"
+        "kimi" | "kimi-code" | "pi-roam" | "cursor" | "deepchat" | "dsh"
     ) {
         "rust-parser-v7"
     } else {
@@ -198,6 +198,7 @@ pub(crate) fn is_session_file(
     Ok(match agent {
         "claudecode" | "qoder" | "qoder-cn" => {
             name.ends_with(".jsonl")
+                && name != "journal.jsonl"
                 && (entry.depth() == 2 || claudecode::subagents_dir(path).is_some())
         }
         "pi" | "omp" => name.ends_with(".jsonl"),

@@ -231,26 +231,49 @@ impl Transcript {
                         self.messages.len() - 1
                     });
                     self.requests.insert(key.into(), i);
-                    let tokens = usage_tokens(&raw["usage"]);
+                    let primary_tokens = usage_tokens(&raw["usage"]);
+                    let advisors = advisor_usages(&raw["usage"]);
+                    let mut total_tokens = primary_tokens.clone();
                     let m = &mut self.messages[i];
                     m.model = model;
                     m.cost_inputs.clear();
-                    let estimate =
-                        if !is_synthetic_model(m.model.as_deref()) && has_usage_tokens(&tokens) {
+                    let mut total_cost = 0.0;
+                    let mut any_estimated = false;
+                    if !is_synthetic_model(m.model.as_deref()) && has_usage_tokens(&primary_tokens)
+                    {
+                        let priced =
+                            priced_model(m.model.as_deref(), raw["usage"]["speed"].as_str());
+                        if let Some(cost) = pricing.estimate_tracked(
+                            priced.as_deref(),
+                            &primary_tokens,
+                            0.0,
+                            &mut m.cost_inputs,
+                        ) {
+                            total_cost += cost;
+                            any_estimated = true;
+                        }
+                    }
+                    for advisor in &advisors {
+                        add_usage_tokens(&mut total_tokens, &advisor.tokens);
+                        if !is_synthetic_model(advisor.model.as_deref())
+                            && has_usage_tokens(&advisor.tokens)
+                        {
                             let priced =
-                                priced_model(m.model.as_deref(), raw["usage"]["speed"].as_str());
-                            pricing.estimate_tracked(
+                                priced_model(advisor.model.as_deref(), advisor.speed.as_deref());
+                            if let Some(cost) = pricing.estimate_tracked(
                                 priced.as_deref(),
-                                &tokens,
+                                &advisor.tokens,
                                 0.0,
                                 &mut m.cost_inputs,
-                            )
-                        } else {
-                            None
-                        };
-                    m.cost = Some(estimate.unwrap_or(0.0));
-                    m.cost_source = estimate.map(|_| CostSource::Estimated);
-                    m.tokens = Some(tokens);
+                            ) {
+                                total_cost += cost;
+                                any_estimated = true;
+                            }
+                        }
+                    }
+                    m.cost = Some(total_cost);
+                    m.cost_source = any_estimated.then_some(CostSource::Estimated);
+                    m.tokens = Some(total_tokens);
                     m.time_completed = Some(time);
                 }
             }

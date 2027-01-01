@@ -35,9 +35,16 @@ struct Child {
     project: PathBuf,
 }
 
+pub(crate) fn is_journal_file(path: &Path) -> bool {
+    path.file_name() == Some(std::ffi::OsStr::new("journal.jsonl"))
+}
+
 /// The session's `subagents` directory for `<session>/subagents/*.jsonl` and for workflow agents
 /// in `<session>/subagents/workflows/<run>/agent-*.jsonl`, whose runs also keep a `journal.jsonl`.
 pub fn subagents_dir(path: &Path) -> Option<&Path> {
+    if is_journal_file(path) {
+        return None;
+    }
     let dir = path.parent()?;
     if dir.file_name()? == "subagents" {
         return Some(dir);
@@ -48,6 +55,42 @@ pub fn subagents_dir(path: &Path) -> Option<&Path> {
         && subagents.file_name()? == "subagents"
         && path.file_name()?.to_string_lossy().starts_with("agent-"))
     .then_some(subagents)
+}
+
+pub(crate) fn desktop_sidecar_path(path: &Path) -> Option<PathBuf> {
+    if subagents_dir(path).is_some() {
+        return None;
+    }
+    let project = path.parent()?;
+    let projects = project.parent()?;
+    if projects.file_name() != Some(std::ffi::OsStr::new("projects")) {
+        return None;
+    }
+    let dot_claude = projects.parent()?;
+    if dot_claude.file_name() != Some(std::ffi::OsStr::new(".claude")) {
+        return None;
+    }
+    let local_dir = dot_claude.parent()?;
+    let local_name = local_dir.file_name()?.to_str()?;
+    if !local_name.starts_with("local_") {
+        return None;
+    }
+    Some(local_dir.with_file_name(format!("{local_name}.json")))
+}
+
+pub(crate) fn desktop_sidecar_title(path: &Path) -> Option<String> {
+    let sidecar = desktop_sidecar_path(path)?;
+    let local_name = sidecar.file_stem()?.to_str()?;
+    let stem = path.file_stem()?.to_str()?;
+    let value: Value = fs::read(&sidecar)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())?;
+    if value["sessionId"].as_str() != Some(local_name)
+        || value["cliSessionId"].as_str() != Some(stem)
+    {
+        return None;
+    }
+    value["title"].as_str().and_then(title)
 }
 
 pub(crate) fn session_id(path: &Path) -> String {
@@ -112,7 +155,10 @@ pub(super) fn scan_as(root: &Path, agent: &str, pricing: &Pricing) -> Result<Vec
     let mut tool_children = HashMap::new();
     for entry in WalkDir::new(root).follow_links(false) {
         let entry = entry.context("enumerating Claude sources")?;
-        if !entry.file_type().is_file() || entry.path().extension().is_none_or(|e| e != "jsonl") {
+        if !entry.file_type().is_file()
+            || entry.path().extension().is_none_or(|e| e != "jsonl")
+            || is_journal_file(entry.path())
+        {
             continue;
         }
         let child = child(entry.path());
@@ -698,6 +744,14 @@ fn parse(
     parser.finish(path, child, project, index, pricing)
 }
 
+#[derive(Clone)]
+struct RequestUsage {
+    model: Option<String>,
+    speed: Option<String>,
+    tokens: MessageTokens,
+    advisors: Vec<AdvisorUsage>,
+}
+
 /// Line-by-line state of one transcript, so an appended transcript can resume where it stopped.
 #[derive(Clone)]
 struct Parser {
@@ -710,9 +764,8 @@ struct Parser {
     ai_title: Option<String>,
     prompt_title: Option<String>,
     visible_count: usize,
-    usage_by_request: HashMap<String, (Option<String>, MessageTokens)>,
+    usage_by_request: HashMap<String, RequestUsage>,
     usage_order: Vec<String>,
-    fast_requests: HashSet<String>,
     line_index: usize,
 }
 
@@ -735,7 +788,6 @@ impl Parser {
             visible_count: 0,
             usage_by_request: HashMap::new(),
             usage_order: Vec::new(),
-            fast_requests: HashSet::new(),
             line_index: 0,
         }
     }
@@ -851,18 +903,21 @@ impl Parser {
                 }
                 self.usage_by_request.insert(
                     key.into(),
-                    (
-                        raw["model"]
+                    RequestUsage {
+                        model: raw["model"]
                             .as_str()
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(str::to_owned),
-                        usage_tokens(&raw["usage"]),
-                    ),
+                        speed: raw["usage"]["speed"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned),
+                        tokens: usage_tokens(&raw["usage"]),
+                        advisors: advisor_usages(&raw["usage"]),
+                    },
                 );
-                if raw["usage"]["speed"] == "fast" {
-                    self.fast_requests.insert(key.into());
-                }
             }
         }
         self.transcript.convert(record, children, pricing);
@@ -908,7 +963,6 @@ impl Parser {
             self.prompt_title,
             &self.usage_order,
             &self.usage_by_request,
-            &self.fast_requests,
             messages,
             path,
             child,
@@ -939,7 +993,6 @@ impl Parser {
             self.prompt_title.clone(),
             &self.usage_order,
             &self.usage_by_request,
-            &self.fast_requests,
             messages,
             path,
             child,
@@ -962,8 +1015,7 @@ fn finish_claude_session(
     ai_title: Option<String>,
     prompt_title: Option<String>,
     usage_order: &[String],
-    usage_by_request: &HashMap<String, (Option<String>, MessageTokens)>,
-    fast_requests: &HashSet<String>,
+    usage_by_request: &HashMap<String, RequestUsage>,
     mut messages: Vec<Message>,
     path: &Path,
     child: Option<&Child>,
@@ -983,6 +1035,9 @@ fn finish_claude_session(
             .to_string_lossy()
             .into_owned()
     });
+    let desktop_title = (agent == "claudecode" && child.is_none())
+        .then(|| desktop_sidecar_title(path))
+        .flatten();
     let explicit = child
         .and_then(|c| c.title.as_deref())
         .map(str::to_owned)
@@ -1003,6 +1058,7 @@ fn finish_claude_session(
     let updated = created.max(latest_time);
     let directory = cwd.unwrap_or_else(|| project.to_string_lossy().into_owned());
     let title = custom_title
+        .or(desktop_title)
         .or(ai_title)
         .or_else(|| explicit.as_deref().and_then(title))
         .or(prompt_title)
@@ -1025,27 +1081,42 @@ fn finish_claude_session(
     let mut models = BTreeMap::<String, f64>::new();
     let mut head_estimated = false;
     for key in usage_order {
-        let (model, tokens) = &usage_by_request[key];
-        head_stats.total_input_tokens += tokens.input.unwrap_or(0.0);
-        head_stats.total_output_tokens += tokens.output.unwrap_or(0.0);
-        *head_stats.total_cache_read_tokens.as_mut().unwrap() += tokens.cache_read.unwrap_or(0.0);
-        *head_stats.total_cache_create_tokens.as_mut().unwrap() +=
-            tokens.cache_create.unwrap_or(0.0);
-        if !is_synthetic_model(model.as_deref()) && has_usage_tokens(tokens) {
-            let speed = fast_requests.contains(key).then_some("fast");
-            if let Some(cost) = pricing.estimate_tracked(
-                priced_model(model.as_deref(), speed).as_deref(),
-                tokens,
-                0.0,
-                &mut head_stats.cost_inputs,
-            ) {
-                head_stats.total_cost += cost;
-                head_estimated = true;
-            }
-            if let Some(model) = model {
-                *models.entry(model.clone()).or_default() +=
-                    tokens.input.unwrap_or(0.0) + tokens.output.unwrap_or(0.0);
-            }
+        let usage = &usage_by_request[key];
+        let mut record_entry =
+            |model: Option<&str>, speed: Option<&str>, tokens: &MessageTokens| {
+                head_stats.total_input_tokens += tokens.input.unwrap_or(0.0);
+                head_stats.total_output_tokens += tokens.output.unwrap_or(0.0);
+                *head_stats.total_cache_read_tokens.as_mut().unwrap() +=
+                    tokens.cache_read.unwrap_or(0.0);
+                *head_stats.total_cache_create_tokens.as_mut().unwrap() +=
+                    tokens.cache_create.unwrap_or(0.0);
+                if !is_synthetic_model(model) && has_usage_tokens(tokens) {
+                    if let Some(cost) = pricing.estimate_tracked(
+                        priced_model(model, speed).as_deref(),
+                        tokens,
+                        0.0,
+                        &mut head_stats.cost_inputs,
+                    ) {
+                        head_stats.total_cost += cost;
+                        head_estimated = true;
+                    }
+                    if let Some(model) = model {
+                        *models.entry(model.to_owned()).or_default() +=
+                            tokens.input.unwrap_or(0.0) + tokens.output.unwrap_or(0.0);
+                    }
+                }
+            };
+        record_entry(
+            usage.model.as_deref(),
+            usage.speed.as_deref(),
+            &usage.tokens,
+        );
+        for advisor in &usage.advisors {
+            record_entry(
+                advisor.model.as_deref(),
+                advisor.speed.as_deref(),
+                &advisor.tokens,
+            );
         }
     }
     finish_messages(&mut messages);
@@ -1593,6 +1664,186 @@ mod tests {
         assert!(only.head.stats.cost_inputs.is_empty());
         assert_eq!(only.head.stats.cost_source, None);
         assert_eq!(only.head.model_usage, None);
+
+        crate::pricing::assert_cached_repricing(|pricing| scan(root.path(), pricing).unwrap());
+    }
+
+    #[test]
+    fn cache_creation_tiers_fallback_when_top_level_counter_is_absent() {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            &root.path().join("project/session.jsonl"),
+            &[
+                json!({"type":"user","uuid":"u1","cwd":"/tmp/project","timestamp":"2026-04-20T10:00:00Z","message":{"role":"user","content":"Check cache tiers"}}),
+                json!({"type":"assistant","uuid":"a1","requestId":"r1","timestamp":"2026-04-20T10:00:01Z","message":{"role":"assistant","model":"claude-sonnet-4-5","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":20,"cache_creation":{"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":300}},"content":[{"type":"text","text":"Both tiers"}]}}),
+                json!({"type":"assistant","uuid":"a2","requestId":"r2","timestamp":"2026-04-20T10:00:02Z","message":{"role":"assistant","model":"claude-sonnet-4-5","usage":{"input_tokens":10,"output_tokens":2,"cache_creation_input_tokens":null,"cache_creation":{"ephemeral_5m_input_tokens":80}},"content":[{"type":"text","text":"Only 5m"}]}}),
+                json!({"type":"assistant","uuid":"a3","requestId":"r3","timestamp":"2026-04-20T10:00:03Z","message":{"role":"assistant","model":"claude-sonnet-4-5","usage":{"input_tokens":10,"output_tokens":3,"cache_creation_input_tokens":250,"cache_creation":{"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":150}},"content":[{"type":"text","text":"Explicit top-level"}]}}),
+            ],
+        );
+        let pricing = Pricing::bundled();
+        let price = pricing.resolve("claude-sonnet-4-5").unwrap();
+        let sessions = scan(root.path(), &pricing).unwrap();
+        let session = &sessions[0];
+
+        let m1 = &session.detail.messages[1];
+        let t1 = m1.tokens.as_ref().unwrap();
+        assert_eq!(t1.cache_create, Some(400.0));
+        assert_eq!(t1.cache_create_1h, Some(300.0));
+        assert_eq!(t1.input, Some(430.0));
+        let expected_1 = 10.0 * price.input_cost_per_token
+            + 5.0 * price.output_cost_per_token
+            + 20.0 * price.cache_read_cost_per_token
+            + 100.0 * price.cache_create_cost_per_token
+            + 300.0 * 2.0 * price.input_cost_per_token;
+        assert!((m1.cost.unwrap() - expected_1).abs() < 1e-8);
+
+        let m2 = &session.detail.messages[2];
+        let t2 = m2.tokens.as_ref().unwrap();
+        assert_eq!(t2.cache_create, Some(80.0));
+        assert_eq!(t2.cache_create_1h, None);
+        assert_eq!(t2.input, Some(90.0));
+
+        let m3 = &session.detail.messages[3];
+        let t3 = m3.tokens.as_ref().unwrap();
+        assert_eq!(t3.cache_create, Some(250.0));
+        assert_eq!(t3.cache_create_1h, Some(150.0));
+        assert_eq!(t3.input, Some(260.0));
+
+        assert_eq!(session.head.stats.total_cache_create_tokens, Some(730.0));
+        assert_eq!(session.head.stats.total_input_tokens, 780.0);
+        assert_eq!(
+            session.detail.head.stats.total_cache_create_tokens,
+            Some(730.0)
+        );
+        crate::pricing::assert_cached_repricing(|pricing| scan(root.path(), pricing).unwrap());
+    }
+
+    #[test]
+    fn advisor_message_iterations_track_tokens_model_usage_and_repricing() {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            &root.path().join("project/session.jsonl"),
+            &[
+                json!({"type":"user","uuid":"u1","cwd":"/tmp/project","timestamp":"2026-04-20T10:00:00Z","message":{"role":"user","content":"Review architecture"}}),
+                json!({
+                    "type":"assistant","uuid":"a1","requestId":"r1","timestamp":"2026-04-20T10:00:01Z",
+                    "message":{
+                        "role":"assistant","model":"claude-sonnet-4-5",
+                        "usage":{
+                            "input_tokens":100,"output_tokens":20,"cache_read_input_tokens":50,
+                            "iterations":[
+                                {"type":"message","input_tokens":100,"output_tokens":20,"cache_read_input_tokens":50},
+                                {
+                                    "type":"advisor_message","model":"claude-opus-4-6",
+                                    "input_tokens":200,"output_tokens":40,"cache_read_input_tokens":100,
+                                    "cache_creation":{"ephemeral_5m_input_tokens":30,"ephemeral_1h_input_tokens":70}
+                                },
+                                {"type":"advisor_message","model":"<synthetic>","input_tokens":0,"output_tokens":0}
+                            ]
+                        },
+                        "content":[{"type":"text","text":"Reviewed"}]
+                    }
+                }),
+                json!({
+                    "type":"assistant","uuid":"a2","requestId":"r2","timestamp":"2026-04-20T10:00:02Z",
+                    "message":{
+                        "role":"assistant","model":"claude-sonnet-4-5",
+                        "usage":{
+                            "input_tokens":50,"output_tokens":10,"speed":"fast",
+                            "iterations":[
+                                {"type":"advisor_message","model":"claude-opus-4-6","input_tokens":100,"output_tokens":10},
+                                {"type":"advisor_message","model":"acme/unpriced-advisor","input_tokens":400,"output_tokens":50}
+                            ]
+                        },
+                        "content":[{"type":"text","text":"Fast follow-up"}]
+                    }
+                }),
+            ],
+        );
+
+        let pricing = Pricing::bundled();
+        let mut sessions = scan(root.path(), &pricing).unwrap();
+        let session = &sessions[0];
+
+        // Request 1: primary (150 in, 20 out, 50 read) + advisor opus (400 in, 40 out, 100 read, 100 create, 70 1h).
+        let m1 = &session.detail.messages[1];
+        let t1 = m1.tokens.as_ref().unwrap();
+        assert_eq!(t1.input, Some(550.0));
+        assert_eq!(t1.output, Some(60.0));
+        assert_eq!(t1.cache_read, Some(150.0));
+        assert_eq!(t1.cache_create, Some(100.0));
+        assert_eq!(t1.cache_create_1h, Some(70.0));
+        let expected_m1 = pricing
+            .estimate(
+                Some("claude-sonnet-4-5"),
+                &serde_json::from_value(json!({"input":150,"output":20,"cache_read":50})).unwrap(),
+                0.0,
+            )
+            .unwrap()
+            + pricing
+                .estimate(
+                    Some("claude-opus-4-6"),
+                    &serde_json::from_value(json!({"input":400,"output":40,"cache_read":100,"cache_create":100,"cache_create_1h":70})).unwrap(),
+                    0.0,
+                )
+                .unwrap();
+        assert!((m1.cost.unwrap() - expected_m1).abs() < 1e-8);
+        assert_eq!(m1.cost_source, Some(CostSource::Estimated));
+        assert_eq!(m1.cost_inputs.len(), 2);
+        assert!(pricing.message_cost_breakdown(m1).is_none());
+
+        // Request 2: fast primary sonnet + fast advisor opus + unpriced advisor.
+        let m2 = &session.detail.messages[2];
+        let expected_m2 = pricing
+            .estimate(
+                Some("claude-sonnet-4-5@fast"),
+                &serde_json::from_value(json!({"input":50,"output":10})).unwrap(),
+                0.0,
+            )
+            .unwrap()
+            + pricing
+                .estimate(
+                    Some("claude-opus-4-6@fast"),
+                    &serde_json::from_value(json!({"input":100,"output":10})).unwrap(),
+                    0.0,
+                )
+                .unwrap();
+        assert!((m2.cost.unwrap() - expected_m2).abs() < 1e-8);
+        assert_eq!(m2.cost_inputs.len(), 3);
+
+        // Session head & detail stats agree and attribute model_usage per model.
+        let expected_total_cost = expected_m1 + expected_m2;
+        assert!((session.head.stats.total_cost - expected_total_cost).abs() < 1e-8);
+        assert!((session.detail.head.stats.total_cost - expected_total_cost).abs() < 1e-8);
+        assert_eq!(session.head.stats.total_input_tokens, 1100.0);
+        assert_eq!(session.head.stats.total_output_tokens, 130.0);
+        assert_eq!(session.detail.head.stats.total_input_tokens, 1100.0);
+        assert_eq!(session.detail.head.stats.total_output_tokens, 130.0);
+        assert_eq!(
+            session.head.model_usage,
+            Some(BTreeMap::from([
+                ("acme/unpriced-advisor".to_owned(), 450.0),
+                ("claude-opus-4-6".to_owned(), 550.0),
+                ("claude-sonnet-4-5".to_owned(), 230.0),
+            ]))
+        );
+
+        // Verify unmatched model analytics sees the unpriced advisor accurately via merged pricing models.
+        let mut cache = crate::storage::Cache::open(None).unwrap();
+        cache.publish(&mut sessions).unwrap();
+        let unmatched = crate::analytics::query_unmatched_models(
+            cache.connection(),
+            &crate::search::QueryScope::default(),
+            None,
+            None,
+            &pricing,
+        )
+        .unwrap();
+        assert_eq!(unmatched.len(), 1);
+        assert_eq!(unmatched[0].model_key, "acme/unpriced-advisor");
+        assert_eq!(unmatched[0].input_tokens, 400.0);
+        assert_eq!(unmatched[0].output_tokens, 50.0);
+        assert_eq!(unmatched[0].total_tokens, 450.0);
 
         crate::pricing::assert_cached_repricing(|pricing| scan(root.path(), pricing).unwrap());
     }

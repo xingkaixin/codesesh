@@ -247,6 +247,9 @@ fn load_agent_meta(
                     parser_version: value["parserVersion"].as_str().map(str::to_owned),
                     root: value["root"].as_str().map(str::to_owned),
                     antigravity_profiles: value["antigravityProfiles"].as_str().map(str::to_owned),
+                    claude_roots: serde_json::from_value(value["claudeRoots"].clone())
+                        .ok()
+                        .flatten(),
                     node: value["node"].as_str().map(str::to_owned),
                     has_item_fingerprints: value["hasItemFingerprints"].as_bool().unwrap_or(false),
                 },
@@ -284,6 +287,9 @@ fn load_agent_meta(
                 parser_version: parser_version.to_owned(),
                 root: root.to_owned(),
                 antigravity_profiles: value["antigravityProfiles"].as_str().map(str::to_owned),
+                claude_roots: serde_json::from_value(value["claudeRoots"].clone())
+                    .ok()
+                    .flatten(),
                 database_stamp: value["databaseStamp"]
                     .as_str()
                     .filter(|s| !s.is_empty())
@@ -354,6 +360,7 @@ impl Publication<'_> {
                 "parserVersion": update.parser_version,
                 "root": update.root,
                 "antigravityProfiles": update.antigravity_profiles,
+                "claudeRoots": update.claude_roots,
                 "hasItemFingerprints": update.has_item_fingerprints,
             });
             connection

@@ -206,17 +206,20 @@ pub(crate) fn inventory_with_antigravity_summaries(
     source: &AgentSource,
     mut summaries: Option<&mut HashMap<PathBuf, HashMap<String, String>>>,
 ) -> Result<Vec<Item>> {
-    if source.antigravity_profiles.is_some() {
+    if source.antigravity_profiles.is_some() || source.claude_roots.is_some() {
         let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for root in source.scan_roots()? {
             let mut store = source.clone();
             store.antigravity_profiles = None;
+            store.claude_roots = None;
             store.data_root = root.parent().unwrap_or(&root).to_owned();
             store.scan_path = root;
-            items.extend(inventory_with_antigravity_summaries(
-                &store,
-                summaries.as_deref_mut(),
-            )?);
+            for item in inventory_with_antigravity_summaries(&store, summaries.as_deref_mut())? {
+                if seen.insert(item.key.clone()) {
+                    items.push(item);
+                }
+            }
         }
         return Ok(items);
     }
@@ -372,6 +375,7 @@ pub(crate) fn inventory_with_antigravity_summaries(
         }
         if claude_layout {
             append_claude_companions(
+                &source.agent,
                 entry.path(),
                 |candidate| Ok(files.contains(candidate)),
                 &mut index_summaries,
@@ -469,6 +473,7 @@ fn claude_index_summaries(path: &Path) -> HashMap<String, Option<serde_json::Val
 }
 
 fn append_claude_companions(
+    agent: &str,
     path: &Path,
     exists: impl Fn(&Path) -> Result<bool>,
     index_summaries: &mut HashMap<PathBuf, HashMap<String, Option<serde_json::Value>>>,
@@ -492,6 +497,20 @@ fn append_claude_companions(
     let meta = path.with_extension("meta.json");
     if exists(&meta)? {
         fingerprint.push_str(&stamp(&meta)?.1);
+    }
+    if agent == "claudecode"
+        && let Some(sidecar) = crate::agents::claudecode::desktop_sidecar_path(path)
+    {
+        // Sidecar lives outside the projects root walk, so check the filesystem directly.
+        let desktop_title = if sidecar.try_exists()? {
+            crate::agents::claudecode::desktop_sidecar_title(path)
+        } else {
+            None
+        };
+        fingerprint.push(':');
+        fingerprint.push_str(&crate::hash::hex(&Sha256::digest(serde_json::to_vec(
+            &desktop_title,
+        )?)));
     }
     Ok(())
 }
@@ -602,10 +621,13 @@ pub fn targeted_items(
     let mut items = Vec::with_capacity(paths.len());
     match source.agent.as_str() {
         "claudecode" | "qoder" | "qoder-cn" => {
-            let root = crate::agents::session_root(&source.agent, &source.scan_path);
+            let scan_roots = source.scan_roots()?;
             let mut index_summaries = HashMap::new();
             for path in paths {
-                let Some(path) = path_under_root(&root, path) else {
+                let Some((root, path)) = scan_roots
+                    .iter()
+                    .find_map(|root| path_under_root(root, path).map(|joined| (root, joined)))
+                else {
                     return Ok(None);
                 };
                 let Ok(metadata) = std::fs::symlink_metadata(&path) else {
@@ -617,7 +639,7 @@ pub fn targeted_items(
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
                 let direct = path.parent().and_then(Path::parent) == Some(root.as_path());
                 let subagent = crate::agents::claudecode::subagents_dir(&path).is_some();
-                if !name.ends_with(".jsonl") || !(direct || subagent) {
+                if !name.ends_with(".jsonl") || name == "journal.jsonl" || !(direct || subagent) {
                     return Ok(None);
                 }
                 let key = path.to_string_lossy().into_owned();
@@ -626,6 +648,7 @@ pub fn targeted_items(
                 }
                 let (activity, mut fingerprint) = file_stamp(&metadata)?;
                 append_claude_companions(
+                    &source.agent,
                     &path,
                     |candidate| Ok(candidate.try_exists()?),
                     &mut index_summaries,

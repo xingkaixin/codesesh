@@ -1,4 +1,4 @@
-use super::{Child, Parser, child, common::changed_sources, parse, subagents_dir};
+use super::{Child, Parser, child, common::changed_sources, is_journal_file, parse, subagents_dir};
 use crate::{
     agents::{ParsedSession, ScanDelta, parallel},
     pricing::Pricing,
@@ -211,9 +211,28 @@ pub fn scan_changed_as(
             );
         }
     }
+    if let Some(local_dir) = root
+        .parent()
+        .filter(|p| p.file_name() == Some(std::ffi::OsStr::new(".claude")))
+        .and_then(Path::parent)
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("local_"))
+        })
+    {
+        let sidecar = local_dir.with_file_name(format!(
+            "{}.json",
+            local_dir.file_name().unwrap().to_string_lossy()
+        ));
+        if changed_paths.iter().any(|p| p == &sidecar) {
+            changed.push(root.to_owned());
+        }
+    }
     let mut sources = changed_sources(root, &changed, previous)?;
     sources.retain(|path| {
-        path.parent().and_then(Path::parent) == Some(root) || subagents_dir(path).is_some()
+        !is_journal_file(path)
+            && (path.parent().and_then(Path::parent) == Some(root) || subagents_dir(path).is_some())
     });
     let previous_by_source: HashMap<_, _> =
         previous.iter().map(|s| (s.source.as_path(), s)).collect();
@@ -241,6 +260,7 @@ pub fn scan_changed_as(
             let entry = entry?;
             if !entry.file_type()?.is_file()
                 || entry.path().extension().is_none_or(|e| e != "jsonl")
+                || is_journal_file(&entry.path())
             {
                 continue;
             }

@@ -107,6 +107,25 @@ impl AgentSource {
                 runtime::WatchRoot::recursive(self.data_root.join("kimi.json")),
                 runtime::WatchRoot::recursive(self.data_root.join("config.toml")),
             ],
+            "claudecode" => {
+                let mut roots = vec![runtime::WatchRoot::recursive(root.clone())];
+                if let Ok(scan_roots) = self.scan_roots() {
+                    for scan_root in scan_roots {
+                        roots.push(runtime::WatchRoot::recursive(scan_root));
+                    }
+                }
+                if let Some(desktop) = self
+                    .claude_roots
+                    .as_ref()
+                    .and_then(|claude| claude.desktop_sessions.as_ref())
+                    && let Ok(layout) = super::paths::claude_desktop_layout(desktop)
+                {
+                    for container in layout.containers {
+                        roots.push(runtime::WatchRoot::shallow(container));
+                    }
+                }
+                roots
+            }
             "pi-roam" => {
                 let mut roots = vec![runtime::WatchRoot::shallow(root.clone())];
                 if let Ok(instances) = agents::pi_roam::instance_dirs(root) {
@@ -133,7 +152,12 @@ impl AgentSource {
     }
 
     pub fn watch_spec(&self) -> runtime::WatchRoots {
-        if self.antigravity_profiles.is_some() || self.agent == "pi-roam" {
+        if self.antigravity_profiles.is_some()
+            || self.claude_roots.as_ref().is_some_and(|roots| {
+                roots.sibling_home.is_some() || roots.desktop_sessions.is_some()
+            })
+            || self.agent == "pi-roam"
+        {
             let source = self.clone();
             runtime::WatchRoots::Dynamic(Arc::new(move || source.watch_roots()))
         } else {
@@ -754,6 +778,7 @@ impl AgentScanner {
                 "priceDependencies": self.price_dependencies,
                 "root": self.source.scan_path,
                 "antigravityProfiles": self.source.antigravity_profiles,
+                "claudeRoots": self.source.claude_roots,
                 "databaseStamp": self.persisted_database_stamp,
             });
             self.source_state_dirty = false;
@@ -1402,10 +1427,7 @@ impl AgentScanner {
         }
         let current = self.inventory()?;
         self.source_available = Some(!current.is_empty() || has_sources(&self.source)?);
-        if current.is_empty()
-            && !self.source.scan_path.try_exists()?
-            && !self.durable_references.is_empty()
-        {
+        if current.is_empty() && !self.source.is_present()? && !self.durable_references.is_empty() {
             return Ok((ScanDelta::default(), None, true));
         }
         let changed: Vec<_> = current
@@ -2017,6 +2039,11 @@ impl AgentScanner {
                         .antigravity_profiles
                         .as_deref()
                         .and_then(|path| path.to_str())
+                && serde_json::from_value::<Option<super::ClaudeRoots>>(
+                    state["claudeRoots"].clone(),
+                )
+                .ok()
+                    == Some(self.source.claude_roots.clone())
         })
     }
     fn restore_source_state(
@@ -2158,14 +2185,26 @@ impl AgentScanner {
                 &mut self.codex,
             ),
             "claudecode" | "qoder" | "qoder-cn" if paths.is_some() => {
-                agents::claudecode::scan_changed_as(
-                    root,
-                    &self.source.agent,
-                    pricing,
-                    paths.unwrap(),
-                    &self.previous,
-                    &mut self.claude,
-                )
+                let paths = paths.unwrap();
+                let mut merged = ScanDelta::default();
+                let mut removed = HashSet::new();
+                for scan_root in self.source.scan_roots()? {
+                    let delta = agents::claudecode::scan_changed_as(
+                        &scan_root,
+                        &self.source.agent,
+                        pricing,
+                        paths,
+                        &self.previous,
+                        &mut self.claude,
+                    )?;
+                    merged.upserts.extend(delta.upserts);
+                    removed.extend(delta.removed);
+                }
+                merged.removed = removed.into_iter().collect();
+                merged
+                    .removed
+                    .sort_by(|a, b| a.session_id.cmp(&b.session_id));
+                Ok(merged)
             }
             "pi" if paths.is_some() => {
                 agents::pi::scan_changed(root, pricing, paths.unwrap(), &self.previous)
@@ -2377,6 +2416,7 @@ mod restore_memory_tests {
         }
         let source = AgentSource {
             antigravity_profiles: None,
+            claude_roots: None,
             agent: "claudecode".into(),
             data_root: root,
             scan_path: project.parent().unwrap().to_path_buf(),

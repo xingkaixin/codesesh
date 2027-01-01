@@ -11,6 +11,7 @@ fn removed_zcode_database_retains_sessions_and_resumes_after_restore() {
     drop(database);
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "zcode".into(),
         data_root: root.clone(),
         scan_path: root,
@@ -87,6 +88,7 @@ fn reused_database_inventory_still_lists_new_sessions() {
     database.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY,parent_id TEXT,title TEXT,time_created INTEGER,time_updated INTEGER,directory TEXT,version TEXT,summary_files TEXT,slug TEXT); INSERT INTO session(id,title,time_created,time_updated,directory) VALUES('first','First',1000,2000,'/project');").unwrap();
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "zcode".into(),
         data_root: root.clone(),
         scan_path: root,
@@ -108,6 +110,7 @@ fn child_session_changes_refresh_their_database_root() {
     database.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY,parent_id TEXT,title TEXT,time_created INTEGER,time_updated INTEGER,directory TEXT,version TEXT,summary_files TEXT,slug TEXT); INSERT INTO session(id,parent_id,title,time_created,time_updated,directory) VALUES('root',NULL,'Root',1000,2000,'/project'),('child','root','Child',1000,2000,'/project');").unwrap();
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "zcode".into(),
         data_root: root.clone(),
         scan_path: root,
@@ -165,6 +168,7 @@ fn cursor_warm_restart_reuses_unchanged_sessions_and_tracks_updates_and_deletion
     }
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "cursor".into(),
         data_root: root.clone(),
         scan_path: root,
@@ -323,6 +327,7 @@ fn paged_cursor_backfill_uses_the_refreshed_storage_key() {
         data_root: root.clone(),
         scan_path: root,
         antigravity_profiles: None,
+        claude_roots: None,
     };
     let (mut warm, mut cache) = database_scanner(temp.path(), source.clone());
     assert_eq!(refreshed_ids(&mut warm, &mut cache, "cursor").len(), 32);
@@ -375,6 +380,7 @@ fn unchanged_database_stamp_skips_opening_sqlite_on_warm_restart_and_live_refres
         .unwrap();
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "zcode".into(),
         data_root: root.clone(),
         scan_path: root,
@@ -530,6 +536,7 @@ fn mid_backfill_database_write_does_not_persist_new_stamp_and_partial_warm_snaps
     }
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "zcode".into(),
         data_root: root.clone(),
         scan_path: root,
@@ -657,6 +664,7 @@ fn mid_backfill_database_write_does_not_persist_new_stamp_and_partial_warm_snaps
     let mut vanish_scanner = AgentScanner::new(
         AgentSource {
             antigravity_profiles: None,
+            claude_roots: None,
             agent: "zcode".into(),
             data_root: file
                 .parent()
@@ -724,6 +732,7 @@ fn deepchat_image_recovery_invalidates_stamp_across_warm_restart_and_live_refres
 
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "deepchat".into(),
         data_root: root.clone(),
         scan_path: root.clone(),
@@ -835,6 +844,7 @@ fn deepchat_paged_backfill_preserves_cross_page_parent_child_sessions() {
 
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "deepchat".into(),
         data_root: root.clone(),
         scan_path: root.clone(),

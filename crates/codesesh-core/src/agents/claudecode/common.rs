@@ -41,11 +41,25 @@ pub fn message(id: String, role: Role, time: f64, parts: Vec<MessagePart>) -> Me
     }
 }
 
+fn non_negative_number(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|v| v.is_finite() && *v >= 0.0)
+}
+
+#[derive(Clone, Debug)]
+pub struct AdvisorUsage {
+    pub model: Option<String>,
+    pub speed: Option<String>,
+    pub tokens: MessageTokens,
+}
+
 pub fn usage_tokens(usage: &Value) -> MessageTokens {
-    let n = |value: &Value| value.as_f64().unwrap_or(0.0);
+    let n = |value: &Value| non_negative_number(value).unwrap_or(0.0);
     let read = n(&usage["cache_read_input_tokens"]);
-    let create = n(&usage["cache_creation_input_tokens"]);
-    let create_1h = n(&usage["cache_creation"]["ephemeral_1h_input_tokens"]);
+    let create_5m = non_negative_number(&usage["cache_creation"]["ephemeral_5m_input_tokens"]);
+    let create_1h = non_negative_number(&usage["cache_creation"]["ephemeral_1h_input_tokens"]);
+    let create = non_negative_number(&usage["cache_creation_input_tokens"])
+        .unwrap_or_else(|| create_5m.unwrap_or(0.0) + create_1h.unwrap_or(0.0));
+    let create_1h = create_1h.unwrap_or(0.0);
     MessageTokens {
         input: Some(n(&usage["input_tokens"]) + read + create),
         output: Some(n(&usage["output_tokens"])),
@@ -54,6 +68,53 @@ pub fn usage_tokens(usage: &Value) -> MessageTokens {
         cache_create_1h: (create_1h > 0.0).then_some(create_1h),
         reasoning: None,
     }
+}
+
+pub fn advisor_usages(usage: &Value) -> Vec<AdvisorUsage> {
+    let outer_speed = usage["speed"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(iterations) = usage["iterations"].as_array() else {
+        return Vec::new();
+    };
+    iterations
+        .iter()
+        .filter(|item| item["type"] == "advisor_message")
+        .map(|item| {
+            let model = item["model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let speed = item["speed"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(outer_speed)
+                .map(str::to_owned);
+            AdvisorUsage {
+                model,
+                speed,
+                tokens: usage_tokens(item),
+            }
+        })
+        .collect()
+}
+
+pub fn add_usage_tokens(target: &mut MessageTokens, extra: &MessageTokens) {
+    let sum = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (Some(a), Some(b)) => Some(a + b),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    target.input = sum(target.input, extra.input);
+    target.output = sum(target.output, extra.output);
+    target.cache_read = sum(target.cache_read, extra.cache_read);
+    target.cache_create = sum(target.cache_create, extra.cache_create);
+    target.cache_create_1h = sum(target.cache_create_1h, extra.cache_create_1h);
+    target.reasoning = sum(target.reasoning, extra.reasoning);
 }
 
 pub fn is_synthetic_model(model: Option<&str>) -> bool {
