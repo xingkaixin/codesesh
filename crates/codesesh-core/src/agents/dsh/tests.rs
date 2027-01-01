@@ -183,6 +183,93 @@ fn attachments_require_verified_digest_and_keep_missing_placeholders() {
     assert!(deleted.removed.is_empty());
 }
 #[test]
+fn parent_session_id_precedence_and_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let pricing = Pricing::bundled();
+
+    fixture(
+        temp.path(),
+        false,
+        json!({"parentSessionId": "  parent-new  "}),
+        &[user(0, "Prompt")],
+    );
+    let parsed = scan(temp.path(), &pricing).unwrap();
+    assert_eq!(
+        parsed[0]
+            .head
+            .parent_reference
+            .as_ref()
+            .map(|r| r.session_id.as_str()),
+        Some("parent-new")
+    );
+
+    fixture(
+        temp.path(),
+        false,
+        json!({"parentSessionId": "parent-new", "parentSession": "parent-old"}),
+        &[user(0, "Prompt")],
+    );
+    let parsed = scan(temp.path(), &pricing).unwrap();
+    assert_eq!(
+        parsed[0]
+            .head
+            .parent_reference
+            .as_ref()
+            .map(|r| r.session_id.as_str()),
+        Some("parent-new")
+    );
+
+    fixture(
+        temp.path(),
+        false,
+        json!({"parentSessionId": "   ", "parentSession": " parent-old "}),
+        &[user(0, "Prompt")],
+    );
+    let parsed = scan(temp.path(), &pricing).unwrap();
+    assert_eq!(
+        parsed[0]
+            .head
+            .parent_reference
+            .as_ref()
+            .map(|r| r.session_id.as_str()),
+        Some("parent-old")
+    );
+
+    fixture(
+        temp.path(),
+        false,
+        json!({"parentSession": "parent-legacy"}),
+        &[user(0, "Prompt")],
+    );
+    let parsed = scan(temp.path(), &pricing).unwrap();
+    assert_eq!(
+        parsed[0]
+            .head
+            .parent_reference
+            .as_ref()
+            .map(|r| r.session_id.as_str()),
+        Some("parent-legacy")
+    );
+
+    fixture(
+        temp.path(),
+        false,
+        json!({"parentSessionId": " child "}),
+        &[user(0, "Prompt")],
+    );
+    let parsed = scan(temp.path(), &pricing).unwrap();
+    assert_eq!(parsed[0].head.parent_reference, None);
+
+    fixture(
+        temp.path(),
+        false,
+        json!({"parentSessionId": 42}),
+        &[user(0, "Prompt")],
+    );
+    assert!(scan(temp.path(), &pricing).unwrap().is_empty());
+}
+
+#[test]
 fn reads_the_newest_session_generation() {
     let temp = tempfile::tempdir().unwrap();
     let age = |path: &Path, seconds| {
@@ -193,25 +280,43 @@ fn reads_the_newest_session_generation() {
             .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
             .unwrap();
     };
-    let plain = fixture(temp.path(), false, json!({}), &[user(0, "Older write")]);
-    let compressed = fixture(temp.path(), true, json!({}), &[user(0, "Newer write")]);
-    age(&plain, 1);
-    age(&compressed, 2);
-    let parsed = scan(temp.path(), &Pricing::bundled()).unwrap();
-    assert_eq!(parsed[0].source, compressed);
-    assert_eq!(parsed[0].head.title, "Newer write");
-    let current = plain.with_file_name("session.v4.jsonl");
-    fixture(
+    let v2_plain_tmp = fixture(
         temp.path(),
         false,
-        json!({"version":4}),
-        &[user(0, "Carried over")],
+        json!({"version":2}),
+        &[user(0, "Plaintext v2")],
     );
-    fs::rename(&plain, &current).unwrap();
-    age(&current, 0);
+    let v2_plain = v2_plain_tmp.with_file_name("session.v2.jsonl");
+    fs::rename(&v2_plain_tmp, &v2_plain).unwrap();
+
+    let v2_zstd_tmp = fixture(
+        temp.path(),
+        true,
+        json!({"version":2}),
+        &[user(0, "Compressed v2")],
+    );
+    let v2_zstd = v2_zstd_tmp.with_file_name("session.v2.jsonl.zstd");
+    fs::rename(&v2_zstd_tmp, &v2_zstd).unwrap();
+
+    age(&v2_plain, 1);
+    age(&v2_zstd, 2);
     let parsed = scan(temp.path(), &Pricing::bundled()).unwrap();
-    assert_eq!(parsed[0].source, current);
-    assert_eq!(parsed[0].head.title, "Carried over");
+    assert_eq!(parsed[0].source, v2_plain);
+    assert_eq!(parsed[0].head.title, "Plaintext v2");
+
+    let v3_zstd_tmp = fixture(
+        temp.path(),
+        true,
+        json!({"version":3}),
+        &[user(0, "Compressed v3")],
+    );
+    let v3_zstd = v3_zstd_tmp.with_file_name("session.v3.jsonl.zstd");
+    fs::rename(&v3_zstd_tmp, &v3_zstd).unwrap();
+
+    age(&v3_zstd, 0);
+    let parsed = scan(temp.path(), &Pricing::bundled()).unwrap();
+    assert_eq!(parsed[0].source, v3_zstd);
+    assert_eq!(parsed[0].head.title, "Compressed v3");
 }
 
 #[test]

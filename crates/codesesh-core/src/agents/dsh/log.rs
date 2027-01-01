@@ -62,7 +62,7 @@ fn header(v: &Value) -> Result<()> {
         count(&v["createdAt"]) && count(&v["delegationDepth"]),
         "invalid DSH header count"
     );
-    for key in ["cwd", "parentSession", "agentPreset"] {
+    for key in ["cwd", "parentSession", "parentSessionId", "agentPreset"] {
         ensure!(
             v.get(key).is_none_or(Value::is_string),
             "invalid DSH header {key}"
