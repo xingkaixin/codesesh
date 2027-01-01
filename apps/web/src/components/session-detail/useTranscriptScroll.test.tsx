@@ -30,9 +30,10 @@ function Transcript(props: {
 
 afterEach(() => {
   cleanup();
+  // Unstub globals before restoring real timers so stubbed rAF does not restore Sinon's fake rAF.
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 it("coalesces rapid scroll events into one animation-frame anchor capture", () => {

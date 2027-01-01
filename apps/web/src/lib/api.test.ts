@@ -1,3 +1,4 @@
+// vitest: isolated (verifies module-level live snapshot revision state in api-client)
 import { flush } from "solid-js";
 import { cleanup, renderHook } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

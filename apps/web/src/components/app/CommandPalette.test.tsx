@@ -15,8 +15,8 @@ import { CommandPalette, type CommandPaletteProps } from "./CommandPalette";
 
 afterEach(() => {
   cleanup();
-  vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
