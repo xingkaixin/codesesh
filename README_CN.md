@@ -88,7 +88,7 @@ oh-my-pi 读取默认 profile 的 `~/.omp/agent/sessions`；在 macOS 和 Linux 
 
 Pi Roam 读取多实例的 `server/store.sqlite` 与按会话隔离的 `workers/<id>/store.sqlite`（WAL 模式），默认目录为 macOS 的 `~/Library/Application Support/Pi/pis`、Linux 的 `${XDG_DATA_HOME:-~/.local/share}/pi/pis`、Windows 的 `%LOCALAPPDATA%\Pi\pis`；可通过 `PI_ROAM_DATA_DIR` 指向自定义 `pis` 目录或单个 `--dir` 实例目录。子代理对话作为独立子会话展示且不重复计算 fork 前缀用量，暂不支持恢复命令。详情见[兼容说明](docs/agents/pi-roam.md)。
 
-Antigravity Desktop 自动读取 `~/.gemini/antigravity/conversations/*.db`，可用 `ANTIGRAVITY_CONVERSATIONS_DIR` 指定其他对话目录。Desktop 与 CLI 独立展示，复用相同的 SQLite 解析能力。仅支持新格式，旧 `.pb` 历史不导入。
+Antigravity Desktop 自动读取 `~/.gemini/antigravity/conversations/*.db`，可用 `ANTIGRAVITY_CONVERSATIONS_DIR` 指定其他对话目录。Desktop 与 CLI 独立展示，复用相同的 SQLite 解析能力。仅支持本地 SQLite 历史，旧 `.pb` 历史和未落盘到本地的云端会话不会导入。
 
 Antigravity CLI 支持本地 SQLite 对话、标题、工作区信息、工具调用、步骤时间，以及按请求记录的用量与模型名称；费用按模型价格估算。同时发现 `~/.t3/userdata/providers/antigravity` 下的 Antigravity ACP profile（可用 `T3CODE_HOME` 指定其他 T3 目录），统一归入 Antigravity Agent。设置 `AGY_CONVERSATIONS_DIR` 则只读取指定的单个对话目录。保留已确认的文本结果和明确错误，数值工具状态仍为未知。暂不支持 IDE `.pb` 历史。详情见[兼容说明](docs/agents/antigravity-cli.md)。
 

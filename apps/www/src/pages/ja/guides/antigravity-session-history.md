@@ -14,7 +14,7 @@ CodeSesh は共通の読み取り専用 SQLite パーサーを使いつつ、Des
 - **Antigravity CLI（`antigravity-cli`）：** `~/.gemini/antigravity-cli/conversations/*.db`（`AGY_CONVERSATIONS_DIR` で上書き可）
 - **T3 Code ACP プロファイル（`antigravity-cli`）：** `<T3 home>/userdata/providers/antigravity/<instance>/antigravity-acp/conversations/*.db`（`T3CODE_HOME` の既定は `~/.t3`）
 
-対応しているのは現行の SQLite 形式のみで、旧 `.pb` 履歴ファイルは取り込まれません。
+対応しているのはローカルの SQLite 形式のみです。旧 `.pb` 履歴ファイルは取り込まれず、Antigravity Desktop のクラウド実行セッションもローカルの `.db` に保存されないため対象外です。
 
 ## CodeSesh で Antigravity の履歴を検索・再生する
 
@@ -45,5 +45,6 @@ Antigravity は一部対応であり、CLI の再開コマンド生成には対�
 - **`AGY_CONVERSATIONS_DIR` を確認する。** この環境変数を設定すると指定ディレクトリのみが対象になり、T3 Code ACP プロファイルの自動検出が無効になります。
 - **`--days 0` を付ける。** 既定では直近 7 日間のみ表示されます。
 - **ファイル形式を確認する。** `.db` ファイルのみ対応しており、旧 `.pb` ファイルは読み込まれません。
+- **クラウド実行のセッションでないか確認する。** Antigravity Desktop でクラウド上に作成したセッションはリモートから取得してメモリ上で表示され、`~/.gemini/antigravity/conversations/*.db` に書き出されないため、ローカルスキャンでは取り込めません。
 
 他ツールの保存先は[保存先比較表](/ja/guides/session-history/)、コスト集計は[使用量とコストガイド](/ja/guides/usage-and-costs/)を参照してください。

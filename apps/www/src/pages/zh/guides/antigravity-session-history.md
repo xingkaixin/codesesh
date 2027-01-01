@@ -14,7 +14,7 @@ CodeSesh 共用同一套只读 SQLite 解析器，同时将 Desktop 与 CLI 拆�
 - **Antigravity CLI（`antigravity-cli`）：** `~/.gemini/antigravity-cli/conversations/*.db`（可用 `AGY_CONVERSATIONS_DIR` 覆盖）
 - **T3 Code ACP profile（`antigravity-cli`）：** `<T3 home>/userdata/providers/antigravity/<instance>/antigravity-acp/conversations/*.db`（`T3CODE_HOME` 默认为 `~/.t3`）
 
-仅支持新版 SQLite 格式，旧版 `.pb` 对话历史会被忽略且不会导入。
+仅支持本地 SQLite 格式。旧版 `.pb` 对话历史会被忽略；在 Antigravity Desktop 云端运行的会话不会落盘为本地 `.db` 文件，也不会被索引。
 
 ## 用 CodeSesh 跨项目搜索和回放 Antigravity 历史
 
@@ -45,5 +45,6 @@ Antigravity 标注为**部分支持**，因为解析基于社区逆向核对的 
 - **核对 `AGY_CONVERSATIONS_DIR`。** 设置该环境变量后，`antigravity-cli` 只会读取指定目录，并关闭 T3 Code ACP profile 的自动发现。
 - **加上 `--days 0`。** 默认只展示最近 7 个本地日历日内活跃的会话。
 - **确认文件格式。** 仅支持 `.db` SQLite 数据库，不支持旧版 `.pb` 文件。
+- **确认会话是否运行在云端。** Antigravity Desktop 的云端会话直接从远端拉取并在内存中展示，不会写入 `~/.gemini/antigravity/conversations/*.db`，因此 CodeSesh 无法通过本地扫描采集。
 
 对比其他工具路径见[跨 Agent 历史路径总表](/zh/guides/session-history/)，查看成本报表见 [Token 用量与成本指南](/zh/guides/usage-and-costs/)。
