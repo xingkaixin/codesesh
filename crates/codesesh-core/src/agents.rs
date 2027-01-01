@@ -9,11 +9,11 @@ pub(crate) fn parser_version(agent: &str) -> &'static str {
         "rust-parser-v11"
     } else if agent == "opencode" {
         "rust-parser-v9"
-    } else if matches!(agent, "omp" | "claudecode") {
+    } else if matches!(agent, "omp" | "claudecode" | "kimi-code") {
         "rust-parser-v8"
     } else if matches!(
         agent,
-        "kimi" | "kimi-code" | "pi-roam" | "cursor" | "deepchat" | "dsh" | "droid"
+        "kimi" | "pi-roam" | "cursor" | "deepchat" | "dsh" | "droid"
     ) {
         "rust-parser-v7"
     } else {
@@ -208,15 +208,11 @@ pub(crate) fn is_session_file(
         "grok" => name == "summary.json",
         "droid" => entry.depth() <= 2 && name.ends_with(".jsonl"),
         "dsh" => entry.depth() == 3 && dsh::generation(&name).is_some(),
-        "kimi" | "kimi-code" => {
+        "kimi" => {
             let Some(session) = kimi::helpers::session_directory(root, path) else {
                 return Ok(false);
             };
-            let sources: &[&str] = if agent == "kimi" {
-                &["state.json", "metadata.json", "context.jsonl", "wire.jsonl"]
-            } else {
-                &["state.json", "agents/main/wire.jsonl"]
-            };
+            let sources = ["state.json", "metadata.json", "context.jsonl", "wire.jsonl"];
             let Some(index) = sources
                 .iter()
                 .position(|suffix| session.join(suffix) == path)
@@ -229,6 +225,21 @@ pub(crate) fn is_session_file(
                 }
             }
             true
+        }
+        "kimi-code" => {
+            let Some(session) = kimi::helpers::session_directory(root, path) else {
+                return Ok(false);
+            };
+            let state = session.join("state.json");
+            if path == state {
+                true
+            } else if !kimi_code::is_agent_wire_path(&session, path) || state.try_exists()? {
+                false
+            } else {
+                kimi_code::agent_wires(&session)?
+                    .first()
+                    .is_some_and(|(_, wire)| wire == path)
+            }
         }
         _ => false,
     })

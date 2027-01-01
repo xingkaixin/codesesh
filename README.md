@@ -62,7 +62,7 @@ Run `codesesh hub` for a query-only Web UI and pair an independent `codesesh wor
 | Cursor          | Supported       | ◐     | —             | ✓            | —         | —            | —      |
 | Droid           | Supported       | ◐     | —             | ✓            | ✓         | ✓            | ✓      |
 | Kimi-Cli        | Supported       | ◐     | —             | ✓            | ✓         | —            | ✓      |
-| Kimi-Code       | Supported       | ✓     | —             | ✓            | ✓         | —            | ✓      |
+| Kimi-Code       | Supported       | ✓     | —             | ✓            | ✓         | ✓            | ✓      |
 | Codex           | Supported       | ✓     | —             | ✓            | ✓         | ✓            | ✓      |
 | Grok            | Supported       | ✓     | ✓             | ✓            | ✓         | ✓            | ✓      |
 | Pi              | Supported       | ✓     | ✓             | ✓            | ✓         | ✓            | ✓      |

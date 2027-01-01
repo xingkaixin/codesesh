@@ -110,7 +110,7 @@ export const AGENT_CATALOG = [
       recordedCost: false,
       toolResults: true,
       reasoning: true,
-      sessionTree: false,
+      sessionTree: true,
     },
   },
   {

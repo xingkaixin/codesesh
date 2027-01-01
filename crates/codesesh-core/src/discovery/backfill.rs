@@ -425,7 +425,7 @@ pub(crate) fn inventory_with_antigravity_summaries(
                     fingerprint.push_str(&stamp(&settings)?.1);
                 }
             }
-            if matches!(source.agent.as_str(), "kimi" | "kimi-code") {
+            if source.agent == "kimi" {
                 for suffix in ["context.jsonl", "wire.jsonl", "agents/main/wire.jsonl"] {
                     let transcript = path.join(suffix);
                     if transcript.try_exists()? {
@@ -433,6 +433,22 @@ pub(crate) fn inventory_with_antigravity_summaries(
                         activity = activity.max(time);
                         fingerprint.push_str(&stamp);
                         bytes = bytes.saturating_add(std::fs::metadata(&transcript)?.len());
+                    }
+                }
+            } else if source.agent == "kimi-code" {
+                if entry.path() != path.join("state.json") {
+                    fingerprint.push_str("|nostate");
+                }
+                for (agent_id, wire) in crate::agents::kimi_code::agent_wires(&path)? {
+                    let meta = std::fs::metadata(&wire)?;
+                    let (time, wire_stamp) = file_stamp(&meta)?;
+                    activity = activity.max(time);
+                    fingerprint.push('|');
+                    fingerprint.push_str(&agent_id);
+                    fingerprint.push(':');
+                    fingerprint.push_str(&wire_stamp);
+                    if wire != entry.path() {
+                        bytes = bytes.saturating_add(meta.len());
                     }
                 }
             }
@@ -920,6 +936,13 @@ pub fn target_key(source: &AgentSource, target: &str) -> Result<String> {
     if source.agent == "pi-roam" {
         return Ok(target
             .split_once('.')
+            .map(|(session_id, _)| session_id)
+            .unwrap_or(target)
+            .into());
+    }
+    if source.agent == "kimi-code" {
+        return Ok(target
+            .split_once(':')
             .map(|(session_id, _)| session_id)
             .unwrap_or(target)
             .into());
