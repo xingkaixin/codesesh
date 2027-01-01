@@ -5,6 +5,7 @@ Both `antigravity` (Desktop) and `antigravity-cli` (CLI + T3 ACP) share `crates/
 - **Desktop (`antigravity`)**: `~/.gemini/antigravity/conversations/*.db` (`ANTIGRAVITY_CONVERSATIONS_DIR` overrides; parent holds optional `conversation_summaries.db`). Legacy `.pb` files are ignored.
 - **CLI & T3 ACP (`antigravity-cli`)**: `~/.gemini/antigravity-cli/conversations/*.db` plus `<T3 home>/userdata/providers/antigravity/<instance>/antigravity-acp/conversations/*.db` (`T3CODE_HOME` defaults to `~/.t3`). Setting `AGY_CONVERSATIONS_DIR` selects only that directory and disables automatic T3 profile discovery.
 - Each conversation DB is an independent source opened read-only in a transaction; summary entries without an existing conversation DB are not imported (Desktop summaries can contain CLI entries). Missing directories retain cached sessions; removing an individual DB from an available directory confirms deletion.
+- **Cloud-hosted Desktop sessions are not persisted locally (verified on Desktop 2.43.1)**: In Antigravity's `language_server`, local sessions run through `backend/local` and write `~/.gemini/antigravity/conversations/*.db` plus `conversation_summaries.db`, whereas cloud-hosted sessions run through `backend/cloudproxy` and are fetched/streamed into memory from remote proxy RPCs (`ListRemoteAgentConversations`, `GetRemoteAgentConversation`, `StreamAgentStateUpdates`). Because they write no local SQLite database or summary record, CodeSesh's read-only local scanner cannot import them.
 
 ## Reverse-engineered schema evidence
 

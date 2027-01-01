@@ -14,7 +14,7 @@ CodeSesh discovers Antigravity Desktop and Antigravity CLI as separate agents us
 - **Antigravity CLI (`antigravity-cli`):** `~/.gemini/antigravity-cli/conversations/*.db` (override with `AGY_CONVERSATIONS_DIR`)
 - **T3 Code ACP profiles (`antigravity-cli`):** `<T3 home>/userdata/providers/antigravity/<instance>/antigravity-acp/conversations/*.db` (`T3CODE_HOME` defaults to `~/.t3`)
 
-Only the SQLite conversation format is supported. Legacy `.pb` history files are ignored and are not imported.
+Only local SQLite conversation files are supported. Legacy `.pb` history files are ignored, and cloud-hosted Antigravity Desktop sessions are not indexed because Antigravity streams them from remote servers without writing local `.db` files.
 
 ## Browse and search Antigravity sessions with CodeSesh
 
@@ -45,5 +45,6 @@ Antigravity support is marked **partial** because it relies on reverse-engineere
 - **Check `AGY_CONVERSATIONS_DIR`.** Setting `AGY_CONVERSATIONS_DIR` restricts `antigravity-cli` to that single directory and disables automatic T3 Code ACP profile discovery.
 - **Pass `--days 0`.** Plain `npx codesesh` defaults to the last 7 local calendar days.
 - **Verify database format.** Older `.pb` histories are not supported; only `.db` SQLite files are read.
+- **Check whether the session ran in the cloud.** Antigravity Desktop cloud-hosted sessions are fetched from remote servers in memory and are not persisted to `~/.gemini/antigravity/conversations/*.db`, so CodeSesh cannot scan them locally.
 
 Compare paths across other tools in the [session history paths comparison](/guides/session-history/), or check [token usage and costs](/guides/usage-and-costs/) for CLI and dashboard spend reports.
