@@ -562,13 +562,24 @@ pub(super) fn assistant_usage(
         cache_create: (write != 0.0).then_some(write),
         cache_create_1h: None,
     };
-    let recorded = coerced_number(&u["cost"]["total"]).filter(|v| v.is_finite() && *v != 0.0);
+    let total_from_provider = u["cost"]["totalFromProvider"].as_bool();
     let has_usage = if is_pi {
         total_input > 0.0 || visible_output > 0.0 || reasoning > 0.0 || read > 0.0 || write > 0.0
     } else {
         ["input", "output", "cacheRead", "cacheWrite"]
             .iter()
             .any(|key| u[key].as_f64().is_some())
+    };
+    let total_value = &u["cost"]["total"];
+    let recorded = match total_from_provider {
+        // Pi 1.5.0+ marks local catalog estimates with totalFromProvider=false;
+        // ignore them so CodeSesh pricing, user overrides, and cached repricing apply.
+        Some(false) => None,
+        Some(true) => total_value
+            .as_f64()
+            .or_else(|| total_value.as_str().and_then(|s| s.trim().parse().ok()))
+            .filter(|v| v.is_finite() && (*v > 0.0 || (*v == 0.0 && has_usage))),
+        None => coerced_number(total_value).filter(|v| v.is_finite() && *v != 0.0),
     };
     let mut cost_inputs = Vec::new();
     let cost = recorded.or_else(|| {
@@ -577,8 +588,8 @@ pub(super) fn assistant_usage(
         }
         pricing.estimate_tracked(model, &tokens, 0.0, &mut cost_inputs)
     });
-    let cost_source = if recorded.is_some() {
-        recorded.filter(|v| *v > 0.0).map(|_| CostSource::Recorded)
+    let cost_source = if let Some(value) = recorded {
+        (value > 0.0 || total_from_provider == Some(true)).then_some(CostSource::Recorded)
     } else {
         cost.map(|_| CostSource::Estimated)
     };
@@ -627,14 +638,18 @@ fn session_id(path: &Path, header: &Value, agent: &str) -> String {
 pub(crate) fn parent_fingerprint(path: &Path, root: &Path) -> Result<String> {
     let mut lines = super::jsonl::JsonLines::new(File::open(path)?);
     while let Some(line) = lines.next_line()? {
-        let Ok(header) = serde_json::from_str::<Value>(line) else {
+        if line.trim().is_empty() {
             continue;
+        }
+        let Ok(header) = serde_json::from_str::<Value>(line) else {
+            return Ok(String::new());
         };
-        if header["type"] == "session" {
+        if header.is_object() && header["type"] == "session" {
             return Ok(parent_reference(&header, path, root)
                 .map(|parent| parent.session_id)
                 .unwrap_or_default());
         }
+        return Ok(String::new());
     }
     Ok(String::new())
 }
@@ -686,6 +701,7 @@ fn parse_as(
     let file = File::open(path).with_context(|| format!("reading {}", path.display()))?;
     let mut header = None;
     let mut slot_title = None;
+    let mut saw_omp_title = false;
     struct Entry {
         id: Option<String>,
         parent: Option<String>,
@@ -708,16 +724,36 @@ fn parse_as(
         }
         let start = offset;
         offset += read as u64;
+        if header.is_none() && line.trim().is_empty() {
+            continue;
+        }
         let Ok(record) = serde_json::from_str::<Value>(&line) else {
+            if header.is_none() {
+                return Err(InvalidSession("missing Pi session header").into());
+            }
             continue;
         };
         if !record.is_object() {
+            if header.is_none() {
+                return Err(InvalidSession("missing Pi session header").into());
+            }
             continue;
         }
-        if record["type"] == "session" {
-            if header.is_none() {
+        if header.is_none() {
+            if record["type"] == "session" {
                 header = Some(record);
+                continue;
             }
+            // OMP may prepend a single title slot record before its session header.
+            if !is_pi && !saw_omp_title && record["type"] == "title" {
+                saw_omp_title = true;
+                slot_title = title(&text(&record["title"]));
+                continue;
+            }
+            return Err(InvalidSession("missing Pi session header").into());
+        }
+        if record["type"] == "session" {
+            continue;
         } else if record["type"] == "title" {
             slot_title = title(&text(&record["title"]));
         } else {
@@ -1810,5 +1846,174 @@ mod tests {
             detail.head.stats.cost_inputs[0].model.as_deref(),
             Some("gpt-5.4")
         );
+    }
+
+    #[test]
+    fn respects_total_from_provider_cost_provenance_and_repricing() {
+        let root = tempfile::tempdir().unwrap();
+        let records = [
+            json!({"type":"session","version":3,"id":"prov","cwd":"/tmp/project","timestamp":1000}),
+            json!({"type":"message","id":"u","parentId":null,"timestamp":1001,"message":{"role":"user","content":"Check cost provenance"}}),
+            json!({
+                "type":"message","id":"provider-billed","parentId":"u","timestamp":1002,
+                "message":{
+                    "role":"assistant","provider":"openrouter","model":"gpt-5.4",
+                    "usage":{
+                        "input":1000,"output":200,"cacheRead":0,"cacheWrite":0,"totalTokens":1200,
+                        "cost":{"total":0.42,"totalFromProvider":true}
+                    },
+                    "content":[{"type":"text","text":"Provider reported cost"}]
+                }
+            }),
+            json!({
+                "type":"message","id":"provider-zero","parentId":"provider-billed","timestamp":1003,
+                "message":{
+                    "role":"assistant","provider":"openrouter","model":"gpt-5.4",
+                    "usage":{
+                        "input":1000,"output":200,"cacheRead":0,"cacheWrite":0,"totalTokens":1200,
+                        "cost":{"total":0,"totalFromProvider":true}
+                    },
+                    "content":[{"type":"text","text":"Provider reported zero cost"}]
+                }
+            }),
+            json!({
+                "type":"message","id":"local-known","parentId":"provider-zero","timestamp":1004,
+                "message":{
+                    "role":"assistant","provider":"openai","model":"gpt-5.4",
+                    "usage":{
+                        "input":1000000,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":1000000,
+                        "cost":{"total":9.99,"totalFromProvider":false}
+                    },
+                    "content":[{"type":"text","text":"Pi local catalog estimate"}]
+                }
+            }),
+            json!({
+                "type":"message","id":"local-unknown","parentId":"local-known","timestamp":1005,
+                "message":{
+                    "role":"assistant","provider":"custom","model":"acme/unlisted-pi-model",
+                    "usage":{
+                        "input":1000000,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":1000000,
+                        "cost":{"total":1.23,"totalFromProvider":false}
+                    },
+                    "content":[{"type":"text","text":"Unknown model local estimate"}]
+                }
+            }),
+            json!({
+                "type":"message","id":"legacy-recorded","parentId":"local-unknown","timestamp":1006,
+                "message":{
+                    "role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5",
+                    "usage":{
+                        "input":1000,"output":200,"cacheRead":0,"cacheWrite":0,"totalTokens":1200,
+                        "cost":{"total":0.15}
+                    },
+                    "content":[{"type":"text","text":"Legacy Pi cost"}]
+                }
+            }),
+        ];
+        write_jsonl(&root.path().join("session.jsonl"), &records);
+
+        let pricing = Pricing::bundled();
+        let sessions = scan(root.path(), &pricing).unwrap();
+        crate::pricing::assert_cached_repricing(|p| scan(root.path(), p).unwrap());
+
+        let messages = &sessions[0].detail.messages;
+        assert_eq!(messages[1].id, "provider-billed");
+        assert_eq!(messages[1].cost, Some(0.42));
+        assert_eq!(messages[1].cost_source, Some(CostSource::Recorded));
+        assert!(messages[1].cost_inputs.is_empty());
+
+        assert_eq!(messages[2].id, "provider-zero");
+        assert_eq!(messages[2].cost, Some(0.0));
+        assert_eq!(messages[2].cost_source, Some(CostSource::Recorded));
+        assert!(messages[2].cost_inputs.is_empty());
+
+        let expected_known = pricing
+            .estimate(Some("gpt-5.4"), messages[3].tokens.as_ref().unwrap(), 0.0)
+            .unwrap();
+        assert_eq!(messages[3].id, "local-known");
+        assert_eq!(messages[3].cost, Some(expected_known));
+        assert_eq!(messages[3].cost_source, Some(CostSource::Estimated));
+        assert_eq!(messages[3].cost_inputs.len(), 1);
+        assert!(pricing.message_cost_breakdown(&messages[3]).is_some());
+
+        assert_eq!(messages[4].id, "local-unknown");
+        assert_eq!(messages[4].cost, None);
+        assert_eq!(messages[4].cost_source, None);
+        assert_eq!(messages[4].cost_inputs.len(), 1);
+        assert_eq!(messages[4].cost_inputs[0].cost, None);
+        assert_eq!(
+            messages[4].cost_inputs[0].model.as_deref(),
+            Some("acme/unlisted-pi-model")
+        );
+
+        assert_eq!(messages[5].id, "legacy-recorded");
+        assert_eq!(messages[5].cost, Some(0.15));
+        assert_eq!(messages[5].cost_source, Some(CostSource::Recorded));
+        assert!(messages[5].cost_inputs.is_empty());
+    }
+
+    #[test]
+    fn rejects_non_session_leading_records_as_invalid_session() {
+        let root = tempfile::tempdir().unwrap();
+        let pricing = Pricing::bundled();
+        let parent = root.path().join("2026-11-01_parent.jsonl");
+        write_jsonl(
+            &parent,
+            &[
+                json!({"type":"session","version":3,"id":"parent","cwd":"/tmp/project","timestamp":1000}),
+                json!({"type":"message","id":"u","parentId":null,"timestamp":1001,"message":{"role":"user","content":"Parent"}}),
+            ],
+        );
+
+        let subagent_transcript = root.path().join("run_child_transcript.jsonl");
+        write_jsonl(
+            &subagent_transcript,
+            &[
+                json!({"version":1,"recordType":"message","source":"subagent","runId":"r1","agent":"worker","text":"Started"}),
+                json!({"type":"session","version":3,"id":"nested","cwd":"/tmp/project","timestamp":1000,"parentSession":parent}),
+                json!({"type":"message","id":"m1","parentId":null,"timestamp":1001,"message":{"role":"user","content":"Embedded session line"}}),
+            ],
+        );
+        let err = parse_as(&subagent_transcript, "pi", &pricing, root.path()).unwrap_err();
+        assert!(err.is::<InvalidSession>());
+        assert_eq!(
+            parent_fingerprint(&subagent_transcript, root.path()).unwrap(),
+            ""
+        );
+        let omp_err = parse_as(&subagent_transcript, "omp", &pricing, root.path()).unwrap_err();
+        assert!(omp_err.is::<InvalidSession>());
+
+        let broken_lead = root.path().join("broken-lead.jsonl");
+        std::fs::write(
+            &broken_lead,
+            format!(
+                "not json\n{}\n{}\n",
+                json!({"type":"session","id":"later","cwd":"/tmp/project","timestamp":1000}),
+                json!({"type":"message","id":"m1","parentId":null,"timestamp":1001,"message":{"role":"user","content":"Later"}}),
+            ),
+        )
+        .unwrap();
+        let err = parse_as(&broken_lead, "pi", &pricing, root.path()).unwrap_err();
+        assert!(err.is::<InvalidSession>());
+
+        let title_first = root.path().join("title-first.jsonl");
+        write_jsonl(
+            &title_first,
+            &[
+                json!({"type":"title","v":1,"title":"OMP slot title"}),
+                json!({"type":"session","version":3,"id":"omp-session","cwd":"/tmp/project","timestamp":1000}),
+                json!({"type":"message","id":"m1","parentId":null,"timestamp":1001,"message":{"role":"user","content":"Hello"}}),
+            ],
+        );
+        let pi_err = parse_as(&title_first, "pi", &pricing, root.path()).unwrap_err();
+        assert!(pi_err.is::<InvalidSession>());
+        let omp_session = parse_as(&title_first, "omp", &pricing, root.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(omp_session.head.title, "OMP slot title");
+
+        let sessions = scan(root.path(), &pricing).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].source, parent);
     }
 }
