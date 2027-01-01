@@ -4,7 +4,7 @@ packages:
 
 catalog:
   "@fontsource/ibm-plex-mono": ^6.0.1
-  "@fontsource-variable/montserrat": ^5.3.1
+  "@fontsource-variable/montserrat": ^6.0.1
   "@hugeicons/core-free-icons": ^4.5.2
   "@tailwindcss/vite": ^4.3.5
   "@types/node": 22.20.8
