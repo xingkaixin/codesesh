@@ -1,5 +1,6 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    ffi::OsStr,
     path::{Path, PathBuf},
 };
 
@@ -46,14 +47,48 @@ impl PathEnvironment {
             PathBuf::from(value)
         })
     }
-    pub(crate) fn read_env_path(&self, name: &str) -> Option<PathBuf> {
-        let path = self.expand_home(self.variables.get(name)?)?;
+    fn resolve_path_value(&self, value: &str) -> Option<PathBuf> {
+        let path = self.expand_home(value)?;
         Some(if path.is_absolute() {
             path
         } else {
             crate::projects::normalize_project_directory(&self.cwd.join(path).to_string_lossy())
                 .into()
         })
+    }
+    pub(crate) fn read_env_path(&self, name: &str) -> Option<PathBuf> {
+        self.resolve_path_value(self.variables.get(name)?)
+    }
+    fn configured_claude_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = Vec::new();
+        if let Some(raw) = self.variables.get("CLAUDE_CONFIG_DIRS") {
+            for entry in std::env::split_paths(raw) {
+                let resolved = match entry.to_str() {
+                    Some(text) => self.resolve_path_value(text),
+                    None if !entry.as_os_str().is_empty() => Some(if entry.is_absolute() {
+                        entry
+                    } else {
+                        self.cwd.join(entry)
+                    }),
+                    None => None,
+                };
+                if let Some(path) = resolved {
+                    dirs.push(path);
+                }
+            }
+        }
+        if let Some(path) = self.read_env_path("CLAUDE_CONFIG_DIR") {
+            dirs.push(path);
+        }
+        dirs
+    }
+    fn claude_xdg_projects_dir(&self) -> PathBuf {
+        self.variables
+            .get("XDG_CONFIG_HOME")
+            .and_then(|value| self.expand_home(value))
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| self.home.join(".config"))
+            .join("claude/projects")
     }
     fn home_path(&self, name: &str, fallback: &str) -> PathBuf {
         self.read_env_path(name)
@@ -81,7 +116,11 @@ impl PathEnvironment {
     }
     pub(crate) fn data_root(&self, agent: &str) -> Option<PathBuf> {
         Some(match agent {
-            "claudecode" => self.home_path("CLAUDE_CONFIG_DIR", ".claude"),
+            "claudecode" => self
+                .configured_claude_dirs()
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| self.home.join(".claude")),
             "qoder" => self.home_path("QODER_CONFIG_DIR", ".qoder"),
             "qoder-cn" => self.home_path("QODERCN_CONFIG_DIR", ".qoder-cn"),
             "codex" => self.home_path("CODEX_HOME", ".codex"),
@@ -169,6 +208,12 @@ impl PathEnvironment {
     pub(crate) fn source(&self, agent: &str) -> Option<AgentSource> {
         let data_root = self.data_root(agent)?;
         let fallback = self.cwd.join("data").join(agent);
+        let configured_claude = if agent == "claudecode" {
+            self.configured_claude_dirs()
+        } else {
+            Vec::new()
+        };
+        let mut claude_extra_roots = Vec::new();
         let primary = match agent {
             "antigravity" => self
                 .read_env_path("ANTIGRAVITY_CONVERSATIONS_DIR")
@@ -177,7 +222,22 @@ impl PathEnvironment {
                 .read_env_path("AGY_CONVERSATIONS_DIR")
                 .unwrap_or_else(|| data_root.join("conversations")),
             "gemini-cli" => data_root.join("tmp"),
-            "claudecode" | "qoder" | "qoder-cn" => data_root.join("projects"),
+            "claudecode" => {
+                if !configured_claude.is_empty() {
+                    let mut roots = Vec::new();
+                    for dir in &configured_claude {
+                        let projects = claude_projects_dir(dir.clone());
+                        if !roots.contains(&projects) {
+                            roots.push(projects);
+                        }
+                    }
+                    claude_extra_roots = roots.split_off(1);
+                    roots.into_iter().next().unwrap()
+                } else {
+                    data_root.join("projects")
+                }
+            }
+            "qoder" | "qoder-cn" => data_root.join("projects"),
             "codex" | "kimi" | "kimi-code" | "grok" => data_root.join("sessions"),
             "droid" => data_root.join("sessions"),
             "pi" => self
@@ -218,7 +278,8 @@ impl PathEnvironment {
             }
             _ => data_root.clone(),
         };
-        let scan_path = if (matches!(agent, "claudecode" | "kimi" | "grok" | "pi")
+        let scan_path = if ((agent == "claudecode" && configured_claude.is_empty())
+            || matches!(agent, "kimi" | "grok" | "pi")
             || (agent == "pi-roam" && self.read_env_path("PI_ROAM_DATA_DIR").is_none()))
             && !primary.exists()
             && fallback.exists()
@@ -226,6 +287,28 @@ impl PathEnvironment {
             fallback
         } else {
             primary
+        };
+        let claude_roots = if agent == "claudecode" {
+            if configured_claude.is_empty() {
+                Some(ClaudeRoots {
+                    extra_roots: vec![self.claude_xdg_projects_dir()],
+                    sibling_home: Some(self.home.clone()),
+                    desktop_sessions: (self.platform == "darwin").then(|| {
+                        self.home
+                            .join("Library/Application Support/Claude/local-agent-mode-sessions")
+                    }),
+                })
+            } else if !claude_extra_roots.is_empty() {
+                Some(ClaudeRoots {
+                    extra_roots: claude_extra_roots,
+                    sibling_home: None,
+                    desktop_sessions: None,
+                })
+            } else {
+                None
+            }
+        } else {
+            None
         };
         Some(AgentSource {
             agent: agent.into(),
@@ -237,8 +320,105 @@ impl PathEnvironment {
                 self.home_path("T3CODE_HOME", ".t3")
                     .join("userdata/providers/antigravity")
             }),
+            claude_roots,
         })
     }
+}
+
+fn claude_projects_dir(dir: PathBuf) -> PathBuf {
+    if dir.file_name() == Some(OsStr::new("projects")) {
+        dir
+    } else {
+        dir.join("projects")
+    }
+}
+
+fn claude_sibling_roots(home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(home) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut siblings = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let lossy = name.to_string_lossy();
+        if lossy == ".claude" || !lossy.starts_with(".claude") {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            siblings.push(entry.path().join("projects"));
+        }
+    }
+    siblings.sort();
+    Ok(siblings)
+}
+
+pub(crate) struct ClaudeDesktopLayout {
+    pub containers: Vec<PathBuf>,
+    pub project_roots: Vec<PathBuf>,
+}
+
+pub(crate) fn claude_desktop_layout(desktop_root: &Path) -> std::io::Result<ClaudeDesktopLayout> {
+    let mut layout = ClaudeDesktopLayout {
+        containers: Vec::new(),
+        project_roots: Vec::new(),
+    };
+    match std::fs::metadata(desktop_root) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(layout),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(layout),
+        Err(error) => return Err(error),
+    }
+    walk_claude_desktop(desktop_root, 0, &mut layout)?;
+    layout.containers.sort();
+    layout.containers.dedup();
+    layout.project_roots.sort();
+    layout.project_roots.dedup();
+    Ok(layout)
+}
+
+fn walk_claude_desktop(
+    dir: &Path,
+    depth: usize,
+    layout: &mut ClaudeDesktopLayout,
+) -> std::io::Result<()> {
+    const MAX_CONTAINER_DEPTH: usize = 6;
+    layout.containers.push(dir.to_owned());
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let lossy = name.to_string_lossy();
+        if lossy.starts_with("local_") {
+            // Avoid walking unrelated Desktop/Cowork directories (uploads, outputs, etc.) inside local_*.
+            layout
+                .project_roots
+                .push(entry.path().join(".claude/projects"));
+        } else if !lossy.starts_with('.') && depth < MAX_CONTAINER_DEPTH {
+            walk_claude_desktop(&entry.path(), depth + 1, layout)?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeRoots {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_roots: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sibling_home: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_sessions: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -247,6 +427,7 @@ pub struct AgentSource {
     pub data_root: PathBuf,
     pub scan_path: PathBuf,
     pub antigravity_profiles: Option<PathBuf>,
+    pub claude_roots: Option<ClaudeRoots>,
 }
 
 impl AgentSource {
@@ -264,22 +445,45 @@ impl AgentSource {
 
     pub(crate) fn scan_roots(&self) -> std::io::Result<Vec<PathBuf>> {
         let mut roots = vec![self.scan_path.clone()];
-        let Some(profiles) = &self.antigravity_profiles else {
+        if let Some(profiles) = &self.antigravity_profiles {
+            match std::fs::read_dir(profiles) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let entry = entry?;
+                        if entry.file_type()?.is_dir() {
+                            roots.push(entry.path().join("antigravity-acp/conversations"));
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            roots.sort();
+            roots.dedup();
+            return Ok(roots);
+        }
+        let Some(claude) = &self.claude_roots else {
             return Ok(roots);
         };
-        let entries = match std::fs::read_dir(profiles) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(roots),
-            Err(error) => return Err(error),
+        let mut seen: HashSet<PathBuf> = roots.iter().cloned().collect();
+        let mut push_unique = |path: PathBuf| {
+            if seen.insert(path.clone()) {
+                roots.push(path);
+            }
         };
-        for entry in entries {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                roots.push(entry.path().join("antigravity-acp/conversations"));
+        if let Some(home) = &claude.sibling_home {
+            for sibling in claude_sibling_roots(home)? {
+                push_unique(sibling);
             }
         }
-        roots.sort();
-        roots.dedup();
+        for extra in &claude.extra_roots {
+            push_unique(extra.clone());
+        }
+        if let Some(desktop) = &claude.desktop_sessions {
+            for desktop_root in claude_desktop_layout(desktop)?.project_roots {
+                push_unique(desktop_root);
+            }
+        }
         Ok(roots)
     }
 

@@ -35,9 +35,16 @@ struct Child {
     project: PathBuf,
 }
 
+pub(crate) fn is_journal_file(path: &Path) -> bool {
+    path.file_name() == Some(std::ffi::OsStr::new("journal.jsonl"))
+}
+
 /// The session's `subagents` directory for `<session>/subagents/*.jsonl` and for workflow agents
 /// in `<session>/subagents/workflows/<run>/agent-*.jsonl`, whose runs also keep a `journal.jsonl`.
 pub fn subagents_dir(path: &Path) -> Option<&Path> {
+    if is_journal_file(path) {
+        return None;
+    }
     let dir = path.parent()?;
     if dir.file_name()? == "subagents" {
         return Some(dir);
@@ -48,6 +55,42 @@ pub fn subagents_dir(path: &Path) -> Option<&Path> {
         && subagents.file_name()? == "subagents"
         && path.file_name()?.to_string_lossy().starts_with("agent-"))
     .then_some(subagents)
+}
+
+pub(crate) fn desktop_sidecar_path(path: &Path) -> Option<PathBuf> {
+    if subagents_dir(path).is_some() {
+        return None;
+    }
+    let project = path.parent()?;
+    let projects = project.parent()?;
+    if projects.file_name() != Some(std::ffi::OsStr::new("projects")) {
+        return None;
+    }
+    let dot_claude = projects.parent()?;
+    if dot_claude.file_name() != Some(std::ffi::OsStr::new(".claude")) {
+        return None;
+    }
+    let local_dir = dot_claude.parent()?;
+    let local_name = local_dir.file_name()?.to_str()?;
+    if !local_name.starts_with("local_") {
+        return None;
+    }
+    Some(local_dir.with_file_name(format!("{local_name}.json")))
+}
+
+pub(crate) fn desktop_sidecar_title(path: &Path) -> Option<String> {
+    let sidecar = desktop_sidecar_path(path)?;
+    let local_name = sidecar.file_stem()?.to_str()?;
+    let stem = path.file_stem()?.to_str()?;
+    let value: Value = fs::read(&sidecar)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())?;
+    if value["sessionId"].as_str() != Some(local_name)
+        || value["cliSessionId"].as_str() != Some(stem)
+    {
+        return None;
+    }
+    value["title"].as_str().and_then(title)
 }
 
 pub(crate) fn session_id(path: &Path) -> String {
@@ -112,7 +155,10 @@ pub(super) fn scan_as(root: &Path, agent: &str, pricing: &Pricing) -> Result<Vec
     let mut tool_children = HashMap::new();
     for entry in WalkDir::new(root).follow_links(false) {
         let entry = entry.context("enumerating Claude sources")?;
-        if !entry.file_type().is_file() || entry.path().extension().is_none_or(|e| e != "jsonl") {
+        if !entry.file_type().is_file()
+            || entry.path().extension().is_none_or(|e| e != "jsonl")
+            || is_journal_file(entry.path())
+        {
             continue;
         }
         let child = child(entry.path());
@@ -989,6 +1035,9 @@ fn finish_claude_session(
             .to_string_lossy()
             .into_owned()
     });
+    let desktop_title = (agent == "claudecode" && child.is_none())
+        .then(|| desktop_sidecar_title(path))
+        .flatten();
     let explicit = child
         .and_then(|c| c.title.as_deref())
         .map(str::to_owned)
@@ -1009,6 +1058,7 @@ fn finish_claude_session(
     let updated = created.max(latest_time);
     let directory = cwd.unwrap_or_else(|| project.to_string_lossy().into_owned());
     let title = custom_title
+        .or(desktop_title)
         .or(ai_title)
         .or_else(|| explicit.as_deref().and_then(title))
         .or(prompt_title)

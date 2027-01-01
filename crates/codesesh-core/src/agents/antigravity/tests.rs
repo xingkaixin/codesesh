@@ -593,6 +593,7 @@ fn scanner_observes_wal_updates_and_preserves_cache_on_corruption() {
     let path = fixture(temp.path());
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "antigravity-cli".into(),
         data_root: temp.path().into(),
         scan_path: temp.path().join("conversations"),
@@ -874,6 +875,7 @@ fn multi_workspace_selection_inherits_parent_and_refreshes_from_history() {
 
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "antigravity-cli".into(),
         data_root: temp.path().into(),
         scan_path: conversations.clone(),

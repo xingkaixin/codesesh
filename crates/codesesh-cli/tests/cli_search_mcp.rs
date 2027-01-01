@@ -24,6 +24,7 @@ fn base_command(home: &Path) -> Command {
     command
         .env_remove("CODEX_HOME")
         .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CLAUDE_CONFIG_DIRS")
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("XDG_CACHE_HOME", home.join(".cache"))

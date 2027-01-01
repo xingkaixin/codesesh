@@ -30,6 +30,7 @@ pub(crate) struct AgentJsonInventory {
     pub parser_version: Option<String>,
     pub root: Option<String>,
     pub antigravity_profiles: Option<String>,
+    pub claude_roots: Option<super::ClaudeRoots>,
     pub node: Option<String>,
     pub has_item_fingerprints: bool,
 }
@@ -40,6 +41,7 @@ pub(crate) struct AgentSourceState {
     pub parser_version: String,
     pub root: String,
     pub antigravity_profiles: Option<String>,
+    pub claude_roots: Option<super::ClaudeRoots>,
     pub database_stamp: Option<String>,
     pub history_complete: bool,
 }
@@ -79,6 +81,7 @@ pub(crate) struct JsonInventoryUpdate {
     pub parser_version: String,
     pub root: String,
     pub antigravity_profiles: Option<String>,
+    pub claude_roots: Option<super::ClaudeRoots>,
     pub has_item_fingerprints: bool,
     pub fingerprint_delta: Option<SourceStateDelta>,
     pub sync_existing_source_state: bool,
@@ -92,6 +95,7 @@ fn signature_from_inventory(source: &AgentSource, inventory_sig: &str) -> Result
         &source.scan_path,
         &source.data_root,
         &source.antigravity_profiles,
+        &source.claude_roots,
         inventory_sig,
     ))?)
 }
@@ -233,6 +237,7 @@ fn inventory_matches_source(inv: &AgentJsonInventory, source: &AgentSource, node
                 .antigravity_profiles
                 .as_deref()
                 .and_then(|path| path.to_str())
+        && inv.claude_roots == source.claude_roots
 }
 
 fn source_state_matches_source(state: &AgentSourceState, source: &AgentSource, node: &str) -> bool {
@@ -245,6 +250,7 @@ fn source_state_matches_source(state: &AgentSourceState, source: &AgentSource, n
                 .antigravity_profiles
                 .as_deref()
                 .and_then(|path| path.to_str())
+        && state.claude_roots == source.claude_roots
 }
 
 fn output(mut heads: Vec<SessionHead>, options: &ScanOptions) -> SessionIndex {
@@ -417,15 +423,21 @@ fn parse_changed_file_items(
     let upserts = match source.agent.as_str() {
         "claudecode" | "qoder" | "qoder-cn" => {
             let mut checkpoints = agents::claudecode::Checkpoints::default();
-            agents::claudecode::scan_changed_as(
-                root,
-                &source.agent,
-                pricing,
-                changed_paths,
-                previous,
-                &mut checkpoints,
-            )?
-            .upserts
+            let mut upserts = Vec::new();
+            for scan_root in source.scan_roots()? {
+                upserts.extend(
+                    agents::claudecode::scan_changed_as(
+                        &scan_root,
+                        &source.agent,
+                        pricing,
+                        changed_paths,
+                        previous,
+                        &mut checkpoints,
+                    )?
+                    .upserts,
+                );
+            }
+            upserts
         }
         "codex" => {
             let mut checkpoints = agents::codex::Checkpoints::default();
@@ -756,6 +768,7 @@ fn refresh_single_agent(
         }
     }
     if !is_db {
+        let scan_roots = source.scan_roots()?;
         for meta in &metas {
             if references.contains(meta.reference) {
                 continue;
@@ -763,6 +776,8 @@ fn refresh_single_agent(
             let Some(path) = meta.source_path.map(Path::new) else {
                 continue;
             };
+            let in_active_roots = scan_roots.iter().any(|root| path.starts_with(root))
+                || (source.agent == "codex" && path.starts_with(&source.data_root));
             if source.retains_missing_source(path)? {
                 references.insert(meta.reference.clone());
             } else if source.agent == "pi"
@@ -774,7 +789,7 @@ fn refresh_single_agent(
             {
                 // Older Pi parsers keyed every run-N/session.jsonl transcript as "session".
                 continue;
-            } else if path.try_exists()? {
+            } else if in_active_roots && path.try_exists()? {
                 bail!(
                     "Previously cached session could not be parsed from {}; retaining cached sessions",
                     path.display()
@@ -802,6 +817,7 @@ fn refresh_single_agent(
             .antigravity_profiles
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned()),
+        claude_roots: source.claude_roots.clone(),
         has_item_fingerprints: fingerprint_delta.is_some(),
         fingerprint_delta,
         sync_existing_source_state: state_matches,
@@ -949,6 +965,7 @@ fn try_incremental_refresh(
                     .antigravity_profiles
                     .as_ref()
                     .map(|p| p.to_string_lossy().into_owned()),
+                claude_roots: source.claude_roots.clone(),
                 has_item_fingerprints: true,
                 fingerprint_delta: (!fp_delta.is_empty()).then_some(fp_delta),
                 sync_existing_source_state: false,
@@ -1139,6 +1156,7 @@ fn try_incremental_refresh(
             .antigravity_profiles
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned()),
+        claude_roots: source.claude_roots.clone(),
         has_item_fingerprints: true,
         fingerprint_delta: (!fp_delta.is_empty()).then_some(fp_delta),
         sync_existing_source_state: state_matches,
@@ -1470,6 +1488,7 @@ mod incremental_tests {
     fn claude_source(root: &Path) -> AgentSource {
         AgentSource {
             antigravity_profiles: None,
+            claude_roots: None,
             agent: "claudecode".into(),
             data_root: root.join("claude"),
             scan_path: root.join("claude/projects"),
@@ -1523,6 +1542,7 @@ mod incremental_tests {
         }
         let codex = AgentSource {
             antigravity_profiles: None,
+            claude_roots: None,
             agent: "codex".into(),
             data_root: temp.path().join("codex"),
             scan_path: temp.path().join("codex/sessions"),
@@ -1664,6 +1684,7 @@ mod incremental_tests {
         let temp = tempfile::tempdir().unwrap();
         let source = AgentSource {
             antigravity_profiles: None,
+            claude_roots: None,
             agent: "cursor".into(),
             data_root: temp.path().join("cursor"),
             scan_path: temp.path().join("cursor"),

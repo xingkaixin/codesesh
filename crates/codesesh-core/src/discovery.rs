@@ -15,7 +15,7 @@ use crate::{
 use anyhow::{Context, Result};
 #[cfg(test)]
 use chrono::{Days, Local, TimeZone};
-pub use paths::{AgentSource, PathEnvironment};
+pub use paths::{AgentSource, ClaudeRoots, PathEnvironment};
 use serde::Serialize;
 use std::{collections::HashSet, path::Path};
 

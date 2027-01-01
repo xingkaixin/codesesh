@@ -126,6 +126,7 @@ fn cursor_database_pages_preserve_prior_pages_and_seed_incremental_state() {
     let temporary = tempfile::tempdir().unwrap();
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "cursor".into(),
         data_root: temporary.path().join("cursor"),
         scan_path: temporary.path().join("cursor"),

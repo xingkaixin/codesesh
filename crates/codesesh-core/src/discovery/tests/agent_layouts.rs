@@ -195,6 +195,7 @@ fn claude_workflow_agents_are_nested_under_their_session() {
     let temporary = tempfile::tempdir().unwrap();
     let source = AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "claudecode".into(),
         data_root: temporary.path().to_owned(),
         scan_path: temporary.path().join("projects"),
@@ -238,4 +239,398 @@ fn claude_workflow_agents_are_nested_under_their_session() {
         assert_eq!(nested, [("parent", None), ("worker", Some("parent"))]);
     }
     paged.on_reject.take();
+}
+
+fn write_claude_transcript(path: &Path, records: &[serde_json::Value]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let lines: Vec<_> = records.iter().map(serde_json::Value::to_string).collect();
+    std::fs::write(path, format!("{}\n", lines.join("\n"))).unwrap();
+}
+
+fn claude_user_record(id: &str, text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "user",
+        "uuid": format!("{id}-u1"),
+        "timestamp": "2026-10-01T00:00:00.000Z",
+        "cwd": "/work/claude",
+        "sessionId": id,
+        "message": { "role": "user", "content": text }
+    })
+}
+
+#[test]
+fn claude_config_env_overrides_isolate_and_normalize_projects_roots() {
+    let temporary = tempfile::tempdir().unwrap();
+    let mut env = environment(temporary.path());
+    env.platform = "darwin".into();
+
+    // Populate default locations so we can prove env overrides stay isolated.
+    write_claude_transcript(
+        &env.home.join(".claude/projects/p/default.jsonl"),
+        &[claude_user_record("default", "Default root")],
+    );
+    write_claude_transcript(
+        &env.home.join(".claude-work/projects/p/sibling.jsonl"),
+        &[claude_user_record("sibling", "Sibling root")],
+    );
+    write_claude_transcript(
+        &env.home.join(".config/claude/projects/p/xdg.jsonl"),
+        &[claude_user_record("xdg", "XDG root")],
+    );
+    write_claude_transcript(
+        &env.home.join(
+            "Library/Application Support/Claude/local-agent-mode-sessions/acc/org/local_d1/.claude/projects/p/desk.jsonl",
+        ),
+        &[claude_user_record("desk", "Desktop root")],
+    );
+
+    // 1. CLAUDE_CONFIG_DIR ending in `/projects` uses it directly without `projects/projects`.
+    env.variables
+        .insert("CLAUDE_CONFIG_DIR".into(), "~/isolated/projects".into());
+    let single = env.source("claudecode").unwrap();
+    let isolated_projects = env.home.join("isolated/projects");
+    assert_eq!(single.scan_path, isolated_projects);
+    assert_eq!(
+        single.scan_roots().unwrap(),
+        vec![isolated_projects.clone()]
+    );
+    write_claude_transcript(
+        &isolated_projects.join("p/only.jsonl"),
+        &[claude_user_record("only", "Isolated only")],
+    );
+    let pricing = Pricing::bundled();
+    let scanned = scan_source(&single, &pricing).unwrap();
+    assert_eq!(
+        scanned
+            .sessions
+            .iter()
+            .map(|s| s.head.reference.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["only"]
+    );
+
+    // 2. CLAUDE_CONFIG_DIRS supports multiple paths (~, relative, and trailing `/projects`).
+    env.variables.remove("CLAUDE_CONFIG_DIR");
+    let abs_dir = temporary.path().join("abs-claude");
+    let joined = std::env::join_paths([
+        std::path::PathBuf::from("~/multi-a"),
+        std::path::PathBuf::from("rel-b/projects"),
+        abs_dir.clone(),
+    ])
+    .unwrap()
+    .into_string()
+    .unwrap();
+    env.variables.insert("CLAUDE_CONFIG_DIRS".into(), joined);
+
+    let multi = env.source("claudecode").unwrap();
+    let root_a = env.home.join("multi-a/projects");
+    let root_b = env.cwd.join("rel-b/projects");
+    let root_c = abs_dir.join("projects");
+    assert_eq!(
+        multi.scan_roots().unwrap(),
+        vec![root_a.clone(), root_b.clone(), root_c.clone()]
+    );
+    let watch = multi.watch_roots();
+    for root in [&root_a, &root_b, &root_c] {
+        assert!(watch.contains(&crate::runtime::WatchRoot::recursive(root.clone())));
+    }
+    assert!(!watch.iter().any(|w| {
+        w.path
+            .to_string_lossy()
+            .contains("local-agent-mode-sessions")
+    }));
+
+    write_claude_transcript(
+        &root_a.join("p/s-a.jsonl"),
+        &[claude_user_record("s-a", "Multi A")],
+    );
+    write_claude_transcript(
+        &root_b.join("p/s-b.jsonl"),
+        &[claude_user_record("s-b", "Multi B")],
+    );
+    write_claude_transcript(
+        &root_c.join("p/s-c.jsonl"),
+        &[claude_user_record("s-c", "Multi C")],
+    );
+
+    let db = temporary.path().join("cache.db");
+    let index = json_scan::run(
+        std::slice::from_ref(&multi),
+        &ScanOptions::default(),
+        &pricing,
+        &db,
+        "local",
+        |_, _| {},
+    )
+    .unwrap();
+    let mut ids: Vec<_> = index
+        .sessions
+        .iter()
+        .map(|s| s.reference.session_id.as_str())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, vec!["s-a", "s-b", "s-c"]);
+
+    // Changing an extra root while keeping scan_path identical must invalidate cached inventory.
+    let abs_dir_2 = temporary.path().join("abs-claude-2");
+    let root_d = abs_dir_2.join("projects");
+    write_claude_transcript(
+        &root_d.join("p/s-d.jsonl"),
+        &[claude_user_record("s-d", "Multi D")],
+    );
+    let updated_dirs = std::env::join_paths([std::path::PathBuf::from("~/multi-a"), abs_dir_2])
+        .unwrap()
+        .into_string()
+        .unwrap();
+    env.variables
+        .insert("CLAUDE_CONFIG_DIRS".into(), updated_dirs);
+    let multi_updated = env.source("claudecode").unwrap();
+    let index_updated = json_scan::run(
+        std::slice::from_ref(&multi_updated),
+        &ScanOptions::default(),
+        &pricing,
+        &db,
+        "local",
+        |_, _| {},
+    )
+    .unwrap();
+    let mut updated_ids: Vec<_> = index_updated
+        .sessions
+        .iter()
+        .map(|s| s.reference.session_id.as_str())
+        .collect();
+    updated_ids.sort();
+    assert_eq!(updated_ids, vec!["s-a", "s-d"]);
+}
+
+#[test]
+fn claude_default_multi_root_discovers_siblings_xdg_and_desktop_sidecar_titles() {
+    let temporary = tempfile::tempdir().unwrap();
+    let mut env = environment(temporary.path());
+    env.platform = "darwin".into();
+    // Relative XDG_CONFIG_HOME must be ignored in favor of ~/.config/claude/projects.
+    env.variables
+        .insert("XDG_CONFIG_HOME".into(), "relative/ignored".into());
+
+    let primary_path = env.home.join(".claude/projects/p/primary.jsonl");
+    let sibling_work_path = env.home.join(".claude-work/projects/p/work.jsonl");
+    let sibling_alpha_path = env.home.join(".claude-alpha/projects/p/alpha.jsonl");
+    let xdg_path = env.home.join(".config/claude/projects/p/xdg.jsonl");
+    let desktop_base = env
+        .home
+        .join("Library/Application Support/Claude/local-agent-mode-sessions");
+    let desktop_org = desktop_base.join("acc-1/org-1");
+    let desktop_s1 = desktop_org.join("local_s1/.claude/projects/-tmp-app/cli-1.jsonl");
+    let desktop_s1_other = desktop_org.join("local_s1/.claude/projects/-tmp-app/cli-other.jsonl");
+    let desktop_s1_sidecar = desktop_org.join("local_s1.json");
+    let desktop_s2 = desktop_org.join("local_s2/.claude/projects/-tmp-app/cli-2.jsonl");
+    let desktop_s2_sidecar = desktop_org.join("local_s2.json");
+
+    write_claude_transcript(
+        &primary_path,
+        &[claude_user_record("primary", "Primary prompt")],
+    );
+    write_claude_transcript(
+        &sibling_work_path,
+        &[claude_user_record("work", "Work prompt")],
+    );
+    write_claude_transcript(
+        &sibling_alpha_path,
+        &[claude_user_record("alpha", "Alpha prompt")],
+    );
+    // Non-directory `.claude*` entry in home must be skipped.
+    std::fs::write(env.home.join(".claude-lock"), "not a dir").unwrap();
+    write_claude_transcript(&xdg_path, &[claude_user_record("xdg", "XDG prompt")]);
+    write_claude_transcript(
+        &desktop_s1,
+        &[claude_user_record("cli-1", "Prompt fallback 1")],
+    );
+    write_claude_transcript(
+        &desktop_s1_other,
+        &[claude_user_record("cli-other", "Other CLI prompt")],
+    );
+    std::fs::write(
+        &desktop_s1_sidecar,
+        serde_json::json!({
+            "sessionId": "local_s1",
+            "cliSessionId": "cli-1",
+            "title": "Cowork Sidecar Title"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    write_claude_transcript(
+        &desktop_s2,
+        &[
+            claude_user_record("cli-2", "Prompt fallback 2"),
+            serde_json::json!({"type": "custom-title", "customTitle": "Explicit Custom Title", "sessionId": "cli-2"}),
+        ],
+    );
+    std::fs::write(
+        &desktop_s2_sidecar,
+        serde_json::json!({
+            "sessionId": "local_s2",
+            "cliSessionId": "cli-2",
+            "title": "Overridden Sidecar Title"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // Unrelated Desktop subdirs and journal.jsonl files must be ignored.
+    write_claude_transcript(
+        &desktop_org.join("local_s1/outputs/unrelated.jsonl"),
+        &[claude_user_record("unrelated", "Should not be walked")],
+    );
+    write_claude_transcript(
+        &desktop_org.join("local_s1/.claude/projects/-tmp-app/journal.jsonl"),
+        &[claude_user_record("journal", "Project journal")],
+    );
+    write_claude_transcript(
+        &desktop_org.join("local_s1/.claude/projects/-tmp-app/cli-1/subagents/journal.jsonl"),
+        &[claude_user_record("sub-journal", "Subagent journal")],
+    );
+
+    let source = env.source("claudecode").unwrap();
+    assert_eq!(
+        source.scan_roots().unwrap(),
+        vec![
+            env.home.join(".claude/projects"),
+            env.home.join(".claude-alpha/projects"),
+            env.home.join(".claude-work/projects"),
+            env.home.join(".config/claude/projects"),
+            desktop_org.join("local_s1/.claude/projects"),
+            desktop_org.join("local_s2/.claude/projects"),
+        ]
+    );
+
+    let watch = source.watch_roots();
+    assert!(watch.contains(&crate::runtime::WatchRoot::shallow(desktop_base.clone())));
+    assert!(watch.contains(&crate::runtime::WatchRoot::shallow(desktop_org.clone())));
+    assert!(watch.contains(&crate::runtime::WatchRoot::recursive(
+        desktop_org.join("local_s1/.claude/projects")
+    )));
+    assert!(
+        !watch
+            .iter()
+            .any(|w| w.path.starts_with(desktop_org.join("local_s1/outputs")))
+    );
+
+    // Non-macOS platform must not include macOS Desktop sessions.
+    let mut linux_env = env.clone();
+    linux_env.platform = "linux".into();
+    let linux_roots = linux_env
+        .source("claudecode")
+        .unwrap()
+        .scan_roots()
+        .unwrap();
+    assert!(!linux_roots.iter().any(|r| r.starts_with(&desktop_base)));
+
+    // Absolute XDG_CONFIG_HOME overrides ~/.config/claude/projects.
+    let mut custom_xdg_env = env.clone();
+    let custom_xdg = temporary.path().join("custom-xdg");
+    custom_xdg_env.variables.insert(
+        "XDG_CONFIG_HOME".into(),
+        custom_xdg.to_string_lossy().into_owned(),
+    );
+    let custom_xdg_roots = custom_xdg_env
+        .source("claudecode")
+        .unwrap()
+        .scan_roots()
+        .unwrap();
+    assert!(custom_xdg_roots.contains(&custom_xdg.join("claude/projects")));
+    assert!(!custom_xdg_roots.contains(&env.home.join(".config/claude/projects")));
+
+    // Backfill + incremental live updates across all roots and sidecar edits.
+    let db = temporary.path().join("cache.db");
+    let pricing = std::sync::Arc::new(Pricing::bundled());
+    let mut cache = crate::storage::Cache::open(Some(&db)).unwrap();
+    let mut scanner = AgentScanner::new(source.clone(), db.clone(), pricing.clone());
+    let commit = |cache: &mut crate::storage::Cache, batch: &mut crate::runtime::ScanBatch| {
+        cache
+            .apply_checkpoint(
+                &mut batch.sessions,
+                &batch.removed,
+                "claudecode",
+                &batch.checkpoint,
+                batch.complete,
+            )
+            .unwrap();
+        batch.on_reject.take();
+    };
+
+    let mut initial = scanner.refresh(None).unwrap();
+    assert!(initial.complete);
+    let titles: std::collections::BTreeMap<String, String> = initial
+        .sessions
+        .iter()
+        .map(|s| (s.head.reference.session_id.clone(), s.head.title.clone()))
+        .collect();
+    assert_eq!(
+        titles,
+        std::collections::BTreeMap::from([
+            ("alpha".to_owned(), "Alpha prompt".to_owned()),
+            ("cli-1".to_owned(), "Cowork Sidecar Title".to_owned()),
+            ("cli-2".to_owned(), "Explicit Custom Title".to_owned()),
+            ("cli-other".to_owned(), "Other CLI prompt".to_owned()),
+            ("primary".to_owned(), "Primary prompt".to_owned()),
+            ("work".to_owned(), "Work prompt".to_owned()),
+            ("xdg".to_owned(), "XDG prompt".to_owned()),
+        ])
+    );
+    commit(&mut cache, &mut initial);
+
+    // Targeted live update in sibling root refreshes only that session.
+    write_claude_transcript(
+        &sibling_work_path,
+        &[claude_user_record("work", "Work updated")],
+    );
+    let mut work_update = scanner
+        .refresh(Some(std::slice::from_ref(&sibling_work_path)))
+        .unwrap();
+    assert_eq!(work_update.sessions.len(), 1);
+    assert_eq!(work_update.sessions[0].head.reference.session_id, "work");
+    assert_eq!(work_update.sessions[0].head.title, "Work updated");
+    commit(&mut cache, &mut work_update);
+
+    // Updating the Desktop sidecar JSON refreshes only the matching Desktop session's title.
+    std::fs::write(
+        &desktop_s1_sidecar,
+        serde_json::json!({
+            "sessionId": "local_s1",
+            "cliSessionId": "cli-1",
+            "title": "Renamed Cowork Title"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut sidecar_update = scanner
+        .refresh(Some(std::slice::from_ref(&desktop_s1_sidecar)))
+        .unwrap();
+    assert_eq!(sidecar_update.sessions.len(), 1);
+    assert_eq!(
+        sidecar_update.sessions[0].head.reference.session_id,
+        "cli-1"
+    );
+    assert_eq!(
+        sidecar_update.sessions[0].head.title,
+        "Renamed Cowork Title"
+    );
+    commit(&mut cache, &mut sidecar_update);
+
+    // Warm restart parses nothing across all roots.
+    let mut warm_scanner = AgentScanner::new(source.clone(), db.clone(), pricing.clone());
+    let mut warm = warm_scanner.refresh(None).unwrap();
+    assert!(warm.sessions.is_empty());
+    assert!(warm.removed.is_empty());
+    commit(&mut cache, &mut warm);
+
+    // Deleting a Desktop session transcript removes only that session.
+    std::fs::remove_file(&desktop_s2).unwrap();
+    let mut deleted = warm_scanner
+        .refresh(Some(std::slice::from_ref(&desktop_s2)))
+        .unwrap();
+    assert_eq!(deleted.removed.len(), 1);
+    assert_eq!(deleted.removed[0].session_id, "cli-2");
+    commit(&mut cache, &mut deleted);
+    assert_eq!(cache.snapshot().unwrap().len(), 6);
 }

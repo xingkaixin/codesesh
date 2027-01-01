@@ -504,6 +504,7 @@ async fn collection_status_distinguishes_absent_empty_and_disappeared_sources() 
     let database = temporary.path().join("cache.db");
     let source = crate::discovery::AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "codex".into(),
         data_root: temporary.path().into(),
         scan_path: root.clone(),

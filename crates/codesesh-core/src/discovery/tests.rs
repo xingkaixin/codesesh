@@ -22,6 +22,7 @@ fn environment(root: &Path) -> PathEnvironment {
 fn pi_source(root: &Path) -> AgentSource {
     AgentSource {
         antigravity_profiles: None,
+        claude_roots: None,
         agent: "pi".into(),
         data_root: root.to_owned(),
         scan_path: root.join("agent/sessions"),
