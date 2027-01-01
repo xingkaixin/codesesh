@@ -74,10 +74,18 @@ impl AgentSource {
                     .with_max_depth(4)
                     .with_nested_dir("chats"),
             ],
-            "droid" => vec![
-                runtime::WatchRoot::recursive(root.clone()),
-                runtime::WatchRoot::recursive(self.data_root.join("settings.json")),
-            ],
+            "droid" => {
+                let mut roots: Vec<_> = self
+                    .scan_roots()
+                    .unwrap_or_else(|_| vec![root.clone()])
+                    .into_iter()
+                    .map(runtime::WatchRoot::recursive)
+                    .collect();
+                roots.push(runtime::WatchRoot::recursive(
+                    self.data_root.join("settings.json"),
+                ));
+                roots
+            }
             "deepchat" => vec![
                 runtime::WatchRoot::recursive(root.join("app_db/agent.db")),
                 runtime::WatchRoot::recursive(root.join("images")),

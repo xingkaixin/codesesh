@@ -445,6 +445,13 @@ impl AgentSource {
 
     pub(crate) fn scan_roots(&self) -> std::io::Result<Vec<PathBuf>> {
         let mut roots = vec![self.scan_path.clone()];
+        if self.agent == "droid" {
+            let projects = self.data_root.join("projects");
+            if !roots.contains(&projects) {
+                roots.push(projects);
+            }
+            return Ok(roots);
+        }
         if let Some(profiles) = &self.antigravity_profiles {
             match std::fs::read_dir(profiles) {
                 Ok(entries) => {

@@ -171,7 +171,12 @@ fn has_sources(source: &AgentSource) -> Result<bool> {
         if !exists(&root)? {
             continue;
         }
-        for entry in walkdir::WalkDir::new(&root).follow_links(false) {
+        let walk = if source.agent == "droid" {
+            walkdir::WalkDir::new(&root).max_depth(2)
+        } else {
+            walkdir::WalkDir::new(&root)
+        };
+        for entry in walk.follow_links(false) {
             let entry = entry
                 .with_context(|| format!("checking source availability at {}", root.display()))?;
             if entry.file_type().is_file() && agents::is_session_file(&source.agent, &root, &entry)?

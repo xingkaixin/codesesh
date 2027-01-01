@@ -634,3 +634,123 @@ fn claude_default_multi_root_discovers_siblings_xdg_and_desktop_sidecar_titles()
     commit(&mut cache, &mut deleted);
     assert_eq!(cache.snapshot().unwrap().len(), 6);
 }
+
+#[test]
+fn droid_discovers_factory_projects_alongside_and_without_sessions() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = environment(temp.path());
+    let source = env.source("droid").unwrap();
+    let sessions_root = source.data_root.join("sessions");
+    let projects_root = source.data_root.join("projects");
+    assert_eq!(
+        source.scan_roots().unwrap(),
+        vec![sessions_root.clone(), projects_root.clone()]
+    );
+    let watch_roots = source.watch_roots();
+    assert!(watch_roots.contains(&crate::runtime::WatchRoot::recursive(sessions_root.clone())));
+    assert!(watch_roots.contains(&crate::runtime::WatchRoot::recursive(projects_root.clone())));
+    assert!(watch_roots.contains(&crate::runtime::WatchRoot::recursive(
+        source.data_root.join("settings.json")
+    )));
+
+    let write_droid = |path: &Path, records: &[serde_json::Value]| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let lines: Vec<_> = records.iter().map(serde_json::Value::to_string).collect();
+        std::fs::write(path, lines.join("\n") + "\n").unwrap();
+    };
+
+    // Only ~/.factory/projects exists (sessions does not exist).
+    let project_id = "d0000000-0000-4000-8000-00000000003a";
+    let project_file = projects_root.join(format!("-tmp-proj/{project_id}.jsonl"));
+    write_droid(
+        &project_file,
+        &[
+            serde_json::json!({"type":"session_start","id":project_id,"workingDirectory":"/tmp/proj"}),
+            serde_json::json!({"type":"message","id":"p1","timestamp":"2026-12-20T08:00:00.000Z","message":{"role":"user","content":"From projects"}}),
+        ],
+    );
+    assert!(source.is_present().unwrap());
+    let inv = super::super::backfill::inventory(&source).unwrap();
+    assert_eq!(inv.len(), 1);
+    assert_eq!(inv[0].path.as_deref(), Some(project_file.as_path()));
+
+    let cache_path = temp.path().join("cache.db");
+    let mut cache = crate::storage::Cache::open(Some(&cache_path)).unwrap();
+    let pricing = std::sync::Arc::new(Pricing::bundled());
+    let mut scanner = AgentScanner::new(source.clone(), cache_path, pricing.clone());
+    let mut initial = scanner.refresh(None).unwrap();
+    assert_eq!(initial.sessions.len(), 1);
+    assert_eq!(initial.sessions[0].head.reference.session_id, project_id);
+    assert_eq!(initial.sessions[0].head.directory, "/tmp/proj");
+    cache
+        .apply_checkpoint(
+            &mut initial.sessions,
+            &initial.removed,
+            "droid",
+            &initial.checkpoint,
+            initial.complete,
+        )
+        .unwrap();
+    initial.on_reject.take();
+
+    // Add a session under ~/.factory/sessions as well; both roots are discovered without duplicates.
+    let session_id = "d0000000-0000-4000-8000-00000000003b";
+    let session_file = sessions_root.join(format!("-tmp-sess/{session_id}.jsonl"));
+    write_droid(
+        &session_file,
+        &[
+            serde_json::json!({"type":"session_start","id":session_id,"cwd":"/tmp/sess"}),
+            serde_json::json!({"type":"message","id":"s1","timestamp":"2026-12-20T09:00:00.000Z","message":{"role":"user","content":"From sessions"}}),
+        ],
+    );
+    let inv = super::super::backfill::inventory(&source).unwrap();
+    assert_eq!(inv.len(), 2);
+
+    let mut added = scanner
+        .refresh(Some(std::slice::from_ref(&session_file)))
+        .unwrap();
+    assert_eq!(added.sessions.len(), 1);
+    assert_eq!(added.sessions[0].head.reference.session_id, session_id);
+    cache
+        .apply_checkpoint(
+            &mut added.sessions,
+            &added.removed,
+            "droid",
+            &added.checkpoint,
+            added.complete,
+        )
+        .unwrap();
+    added.on_reject.take();
+
+    // json_scan discovers both sessions across sessions/ and projects/.
+    let json_db = temp.path().join("json.db");
+    let index = json_scan::run(
+        std::slice::from_ref(&source),
+        &ScanOptions::default(),
+        &pricing,
+        &json_db,
+        crate::model::LOCAL_SOURCE_NODE_ID,
+        |_, _| {},
+    )
+    .unwrap();
+    let mut ids: Vec<_> = index
+        .sessions
+        .iter()
+        .map(|head| head.reference.session_id.as_str())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, vec![project_id, session_id]);
+
+    // Deleting the file under projects/ while projects/ still exists confirms deletion
+    // even if sessions/ is removed.
+    std::fs::remove_dir_all(&sessions_root).unwrap();
+    std::fs::remove_file(&project_file).unwrap();
+    let deleted = scanner.refresh(Some(&[project_file])).unwrap();
+    let mut removed_ids: Vec<_> = deleted
+        .removed
+        .iter()
+        .map(|r| r.session_id.as_str())
+        .collect();
+    removed_ids.sort();
+    assert_eq!(removed_ids, vec![project_id, session_id]);
+}
