@@ -489,7 +489,7 @@ node --test scripts/rust/packaging.test.mjs
 node --test scripts/rust/publish.test.mjs
 node scripts/rust/pack.mjs ${{ matrix.target }} target/release/${{ matrix.executable }}
 node scripts/rust/smoke.mjs --contracts
-pnpm exec playwright install --with-deps --only-shell chromium
+pnpm exec playwright test --project=www-chromium
 pnpm exec playwright test --shard=${{ matrix.shard }}/2
 ```
 

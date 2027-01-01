@@ -40,7 +40,6 @@ fn main() {
     let manifest = env::var_os("CARGO_MANIFEST_DIR").unwrap();
     let root = Path::new(&manifest).join("../../apps/web/dist");
     let precompressed = root.join("precompressed");
-    println!("cargo:rerun-if-changed={}", root.display());
     let output = env::var_os("OUT_DIR").unwrap();
     let output = Path::new(&output);
     let header = concat!(
@@ -68,6 +67,8 @@ fn main() {
         .unwrap();
         return;
     }
+    // Emit only after the skip check; a missing dist directory otherwise forces Cargo to rerun build.rs every time.
+    println!("cargo:rerun-if-changed={}", root.display());
     assert!(
         root.join("index.html").is_file(),
         "Web build is missing: run pnpm --filter @codesesh/web build before Cargo. For debug-only backend checks, explicitly set CODESESH_SKIP_WEB_ASSETS=1"

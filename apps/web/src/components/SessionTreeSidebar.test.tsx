@@ -247,8 +247,9 @@ describe("SessionTreeSidebar interaction and live updates", () => {
       directory: "/repo/beta",
       time_updated: 10,
     });
-    const scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
+    const scrollIntoView = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(() => {});
 
     const alphaRef = getSessionHeadReferenceKey(alpha);
     const props = {
@@ -313,8 +314,9 @@ describe("SessionTreeSidebar interaction and live updates", () => {
       directory: "/repo/project",
       time_updated: 10,
     });
-    const scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
+    const scrollIntoView = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(() => {});
 
     const baseProps = {
       sessions: [first, child, second],
