@@ -169,7 +169,7 @@ fn scan_selected(
                 if !metadata.is_file() {
                     continue;
                 }
-                let order = (version, metadata.modified()?);
+                let order = (version, !compressed, metadata.modified()?);
                 if latest.as_ref().is_none_or(|(latest, _, _)| order > *latest) {
                     latest = Some((order, file.path(), compressed));
                 }
@@ -247,6 +247,7 @@ fn scan_selected(
             .and_then(project::title)
             .or_else(|| project::title(fallback))
             .unwrap_or_else(|| "Untitled Session".into());
+        let parent_reference = parent_reference(&header, &id);
         let head = SessionHead {
             version: None,
             summary_files: None,
@@ -258,14 +259,7 @@ fn scan_selected(
             title,
             directory,
             display_title: None,
-            parent_reference: header["parentSession"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(|id| SessionReference {
-                    source_node_id: crate::model::local_source_node_id(),
-                    agent_name: "dsh".into(),
-                    session_id: id.into(),
-                }),
+            parent_reference,
             project_identity: identity,
             recorded_git_remotes: Vec::new(),
             project_identity_resolver_revision: Some("project-identity-v2".into()),
@@ -296,6 +290,19 @@ fn scan_selected(
         });
     }
     Ok(parsed)
+}
+
+fn parent_reference(header: &serde_json::Value, session_id: &str) -> Option<SessionReference> {
+    ["parentSessionId", "parentSession"]
+        .into_iter()
+        .filter_map(|key| header.get(key)?.as_str())
+        .map(str::trim)
+        .find(|parent_id| !parent_id.is_empty() && *parent_id != session_id)
+        .map(|parent_id| SessionReference {
+            source_node_id: crate::model::local_source_node_id(),
+            agent_name: "dsh".into(),
+            session_id: parent_id.into(),
+        })
 }
 
 #[cfg(test)]
