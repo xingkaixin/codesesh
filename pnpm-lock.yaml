@@ -184,8 +184,8 @@ settings:
 catalogs:
   default:
     '@fontsource-variable/montserrat':
-      specifier: ^5.3.1
-      version: 5.3.1
+      specifier: ^6.0.1
+      version: 6.0.1
     '@fontsource/ibm-plex-mono':
       specifier: ^6.0.1
       version: 6.0.1
@@ -262,7 +262,7 @@ importers:
     dependencies:
       '@fontsource-variable/montserrat':
         specifier: 'catalog:'
-        version: 5.3.1
+        version: 6.0.1
       '@fontsource/ibm-plex-mono':
         specifier: 'catalog:'
         version: 6.0.1
@@ -975,8 +975,8 @@ packages:
     resolution: {integrity: sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
 
-  '@fontsource-variable/montserrat@5.3.1':
-    resolution: {integrity: sha512-KlgXE1upHkZ4oVuzjI1RgIvHweICnltgti0Z5UA+Yq9bUuHb/1KL9NSeQlqNWLFNmvyfoeffak00DBmW1XfQRg==}
+  '@fontsource-variable/montserrat@6.0.1':
+    resolution: {integrity: sha512-akmhBsOKtCCDymafie5TD0MbdAFcZme6MmHVOoOcYZmZX3T3md3hK7ZMoRsN27oY0I92//jSk8a/179yP99cNw==}
 
   '@fontsource/ibm-plex-mono@6.0.1':
     resolution: {integrity: sha512-toZqdB27XPNgxVFgI9Tb+plJW+bYpppIKFObbFZCG31Vf5RC3e5xvRK1n7vxTTVGf3Z7qfHvFmTZ/GaawWpY5w==}
@@ -5283,7 +5283,7 @@ snapshots:
       '@eslint/core': 1.2.1
       levn: 0.4.1
 
-  '@fontsource-variable/montserrat@5.3.1': {}
+  '@fontsource-variable/montserrat@6.0.1': {}
 
   '@fontsource/ibm-plex-mono@6.0.1': {}
 
