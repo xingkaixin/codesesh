@@ -889,14 +889,13 @@ impl AgentScanner {
                         || item.path.as_ref().is_some_and(|path| {
                             path.file_stem().is_some_and(|name| {
                                 name.to_string_lossy().ends_with(&target.session_id)
-                            }) || path
-                                .file_name()
-                                .is_some_and(|name| name == target.session_id.as_str())
-                                || (self.source.agent == "pi-roam"
-                                    && path
-                                        .parent()
-                                        .and_then(|parent| parent.file_name())
-                                        .is_some_and(|name| name == target_key.as_str()))
+                            }) || path.file_name().is_some_and(|name| {
+                                name == target.session_id.as_str() || name == target_key.as_str()
+                            }) || (self.source.agent == "pi-roam"
+                                && path
+                                    .parent()
+                                    .and_then(|parent| parent.file_name())
+                                    .is_some_and(|name| name == target_key.as_str()))
                         });
                 }
             }

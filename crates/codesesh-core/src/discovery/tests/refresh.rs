@@ -854,3 +854,134 @@ fn grok_parent_deletion_clears_inferred_child_link_and_keeps_explicit_parent() {
         assert_eq!(fresh_parent("child-explicit"), Some("parent"));
     }
 }
+
+#[test]
+fn kimi_code_subagent_wires_update_inventory_and_scanner() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = environment(temp.path()).source("kimi-code").unwrap();
+    let session_dir = source.scan_path.join("bucket/s1");
+    let main_wire = session_dir.join("agents/main/wire.jsonl");
+    let sub_wire = session_dir.join("agents/sub-1/wire.jsonl");
+    std::fs::create_dir_all(main_wire.parent().unwrap()).unwrap();
+    std::fs::write(session_dir.join("state.json"), "{}").unwrap();
+    let user_msg = |text: &str| {
+        serde_json::json!({
+            "type": "context.append_message",
+            "time": 1000,
+            "message": {"role": "user", "content": text}
+        })
+        .to_string()
+    };
+    std::fs::write(&main_wire, user_msg("main prompt")).unwrap();
+
+    let db = temp.path().join("cache.db");
+    let mut cache = crate::storage::Cache::open(Some(&db)).unwrap();
+    let mut scanner =
+        AgentScanner::new(source.clone(), db, std::sync::Arc::new(Pricing::bundled()));
+    let commit = |cache: &mut crate::storage::Cache, batch: &mut crate::runtime::ScanBatch| {
+        cache
+            .apply_checkpoint(
+                &mut batch.sessions,
+                &batch.removed,
+                "kimi-code",
+                &batch.checkpoint,
+                batch.complete,
+            )
+            .unwrap();
+        batch.on_reject.take();
+    };
+
+    let inv_initial = backfill::inventory(&source).unwrap();
+    assert_eq!(inv_initial.len(), 1);
+    let mut initial = scanner.refresh(None).unwrap();
+    assert_eq!(initial.sessions.len(), 1);
+    assert_eq!(initial.sessions[0].head.reference.session_id, "s1");
+    commit(&mut cache, &mut initial);
+
+    std::fs::create_dir_all(sub_wire.parent().unwrap()).unwrap();
+    std::fs::write(&sub_wire, user_msg("sub prompt")).unwrap();
+    let inv_added = backfill::inventory(&source).unwrap();
+    assert_eq!(inv_added.len(), 1);
+    assert_ne!(inv_added[0].fingerprint, inv_initial[0].fingerprint);
+    assert!(inv_added[0].bytes > inv_initial[0].bytes);
+    let mut added = scanner
+        .refresh(Some(std::slice::from_ref(&sub_wire)))
+        .unwrap();
+    assert!(added.removed.is_empty());
+    let child = added
+        .sessions
+        .iter()
+        .find(|s| s.head.reference.session_id == "s1:sub-1")
+        .expect("subagent session should be discovered");
+    assert_eq!(
+        child
+            .head
+            .parent_reference
+            .as_ref()
+            .map(|r| r.session_id.as_str()),
+        Some("s1")
+    );
+    commit(&mut cache, &mut added);
+
+    std::fs::write(
+        &sub_wire,
+        format!("{}\n{}", user_msg("sub prompt"), user_msg("follow-up")),
+    )
+    .unwrap();
+    let inv_edited = backfill::inventory(&source).unwrap();
+    assert_ne!(inv_edited[0].fingerprint, inv_added[0].fingerprint);
+    let mut edited = scanner
+        .refresh(Some(std::slice::from_ref(&sub_wire)))
+        .unwrap();
+    let updated_child = edited
+        .sessions
+        .iter()
+        .find(|s| s.head.reference.session_id == "s1:sub-1")
+        .unwrap();
+    assert_eq!(updated_child.detail.messages.len(), 2);
+    commit(&mut cache, &mut edited);
+
+    std::fs::remove_file(&sub_wire).unwrap();
+    let inv_deleted = backfill::inventory(&source).unwrap();
+    assert_ne!(inv_deleted[0].fingerprint, inv_edited[0].fingerprint);
+    let mut deleted = scanner.refresh(Some(&[sub_wire])).unwrap();
+    assert_eq!(
+        deleted
+            .removed
+            .iter()
+            .map(|r| r.session_id.as_str())
+            .collect::<Vec<_>>(),
+        ["s1:sub-1"]
+    );
+    commit(&mut cache, &mut deleted);
+
+    let cached_ids: Vec<_> = cache
+        .snapshot()
+        .unwrap()
+        .into_iter()
+        .map(|head| head.reference.session_id)
+        .collect();
+    assert_eq!(cached_ids, ["s1"]);
+
+    let sub_only_dir = source.scan_path.join("bucket/sub-only");
+    let worker_wire = sub_only_dir.join("agents/worker/wire.jsonl");
+    std::fs::create_dir_all(worker_wire.parent().unwrap()).unwrap();
+    std::fs::write(sub_only_dir.join("state.json"), "{}").unwrap();
+    std::fs::write(&worker_wire, user_msg("worker prompt")).unwrap();
+    let inv_sub_only = backfill::inventory(&source).unwrap();
+    assert_eq!(inv_sub_only.len(), 2);
+    let mut sub_only = scanner.refresh(Some(&[worker_wire])).unwrap();
+    assert!(
+        sub_only
+            .sessions
+            .iter()
+            .any(|s| s.head.reference.session_id == "sub-only:worker")
+    );
+    commit(&mut cache, &mut sub_only);
+
+    let state = sub_only_dir.join("state.json");
+    let backup = temp.path().join("sub-only-state.bak");
+    std::fs::rename(&state, &backup).unwrap();
+    assert!(scanner.refresh(None).is_err());
+    std::fs::rename(&backup, &state).unwrap();
+}
