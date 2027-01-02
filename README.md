@@ -72,6 +72,7 @@ Run `codesesh hub` for a query-only Web UI and pair an independent `codesesh wor
 | ZCode           | Supported       | ◐     | ✓             | ✓            | ✓         | ✓            | —      |
 | MiniMax Code    | Supported       | ✓     | ✓             | ✓            | ✓         | ✓            | ✓      |
 | DSH             | Supported       | ✓     | —             | ✓            | ✓         | ✓            | —      |
+| Dim             | Supported       | ✓     | —             | ✓            | ✓         | ✓            | —      |
 | DeepChat        | Supported       | ✓     | —             | ✓            | ✓         | ✓            | —      |
 | Cherry Studio   | Supported       | ✓     | ✓             | ✓            | ✓         | —            | —      |
 | Antigravity Desktop | Partial support | ✓     | —             | ✓            | ✓         | ✓            | —      |
@@ -97,6 +98,8 @@ OpenCode supports V1 SQLite history and the V2 `2.0.15` schema. Set `OPENCODE_DB
 Droid reads Factory sessions from `~/.factory/sessions` and `~/.factory/projects`; set `FACTORY_HOME_OVERRIDE` to use another home directory. Droid stores usage per session, so the Dashboard counts a session's tokens and estimated cost, including its subagents, on the root session's last active day. Older sessions without a recorded model or working directory show no cost or project.
 
 MiniMax Code supports CLI 0.4.12 `v2/sqlite/runtime-state.sqlite`, including session trees, reasoning, tools, and usage. Discovery selects the first database under `~/.minimax` or `~/.minimax-code`; `MINIMAX_DATA_DIR` takes precedence over `MAVIS_DATA_DIR`. Refresh detects updates and removals as well as new messages. Media retains available references; legacy ledger layouts and Desktop compatibility are unverified. See the [integration design](docs/agents/minimax-code.md).
+
+Dim reads Rust channel SQLite stores (`rust/dimcode.sqlite`) across `~/.dimcode`, `~/.dimcode-alpha`, and `~/.dimcode-nightly`, including timelines, reasoning, tool results, token usage, and subagent session trees; set `DIMCODE_HOME` to target a single home directory. Resume commands are not supported. See the [compatibility notes](docs/agents/dim.md).
 
 DeepChat supports the current unencrypted `app_db/agent.db`, including native and ACP sessions.
 Set `DEEPCHAT_USER_DATA_DIR` to override its user data directory. Legacy `chat.db`,

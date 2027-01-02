@@ -72,6 +72,7 @@ CodeSesh 做三件事：
 | ZCode           | 已支持   | ◐    | ✓        | ✓        | ✓    | ✓      | —        |
 | MiniMax Code    | 已支持   | ✓    | ✓        | ✓        | ✓    | ✓      | ✓        |
 | DSH             | 已支持   | ✓    | —        | ✓        | ✓    | ✓      | —        |
+| Dim             | 已支持   | ✓    | —        | ✓        | ✓    | ✓      | —        |
 | DeepChat        | 已支持   | ✓    | —        | ✓        | ✓    | ✓      | —        |
 | Cherry Studio   | 已支持   | ✓    | ✓        | ✓        | ✓    | —      | —        |
 | Antigravity Desktop | 部分支持 | ✓    | —        | ✓        | ✓    | ✓      | —        |
@@ -97,6 +98,8 @@ OpenCode 支持 V1 SQLite 历史与 V2 `2.0.15` 数据结构。可通过 `OPENCO
 Droid 读取 `~/.factory/sessions` 与 `~/.factory/projects` 中的 Factory 会话，可通过 `FACTORY_HOME_OVERRIDE` 指定其他主目录。Droid 只保存会话级用量，Dashboard 把会话及其子 Agent 的 Token 与估算费用计入根会话的最后活跃日。未记录模型或工作目录的旧会话不显示费用或项目。
 
 MiniMax Code 支持 CLI 0.4.12 的 `v2/sqlite/runtime-state.sqlite`，包含会话树、思考、工具调用和用量。默认依次查找 `~/.minimax`、`~/.minimax-code`，选择首个存在数据库的目录；`MINIMAX_DATA_DIR` 优先于 `MAVIS_DATA_DIR`。同步会识别已有消息的修改和删除，不限于追加消息。媒体仅展示可用引用；旧 ledger 布局和 Desktop 兼容性未验证。详情见 [接入设计](docs/agents/minimax-code.md)。
+
+Dim 读取 Rust 版本的 SQLite 存储（`rust/dimcode.sqlite`），默认同时发现 `~/.dimcode`、`~/.dimcode-alpha` 与 `~/.dimcode-nightly`，包含时间线消息、推理、工具结果、Token 用量与子代理会话树；可通过 `DIMCODE_HOME` 指定单个数据目录。暂不支持恢复命令。详情见[兼容说明](docs/agents/dim.md)。
 
 DeepChat 支持新版未加密的 `app_db/agent.db`，包含原生及 ACP 会话。
 可通过 `DEEPCHAT_USER_DATA_DIR` 指定用户数据目录。
