@@ -101,6 +101,27 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.6.4",
+        date: "2027-01-02",
+        title: "Fix writer crash when indexing multilingual text containing data: prefixes",
+        summary:
+          "CodeSesh 1.6.4 fixes a UTF-8 boundary crash introduced in 1.6.3 during search text preparation that could stop the SQLite writer thread and leave Hub write endpoints and remote Workers returning HTTP 503 when indexing messages containing data: near CJK or other multi-byte characters.",
+        direction:
+          "Keep local indexing and multi-machine Hub/Worker syncing resilient across every language and transcript shape without unexpected writer interruptions.",
+        highlights: [
+          {
+            title: "Safe UTF-8 scanning for inline base64 scrubbing",
+            description:
+              "Blob scrubbing during search indexing now scans raw byte windows for ;base64, headers instead of slicing UTF-8 strings at fixed byte offsets, eliminating panics when data: appears near Chinese, Japanese, punctuation, or emoji characters.",
+          },
+          {
+            title: "Uninterrupted local indexing and Hub/Worker syncing",
+            description:
+              "Preventing the writer thread crash keeps local refreshes and remote Worker handshakes online continuously, backed by regression tests covering every byte alignment around multi-byte UTF-8 boundaries.",
+          },
+        ],
+      },
+      {
         version: "1.6.3",
         date: "2027-01-02",
         title:
@@ -1378,6 +1399,27 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.6.4",
+        date: "2027-01-02",
+        title: "修复多语言文本包含 data: 前缀时的索引写入崩溃",
+        summary:
+          "CodeSesh 1.6.4 修复了 1.6.3 在构建检索文本时因 UTF-8 字符边界切片触发的崩溃问题，避免消息在中文、省略号等非 ASCII 字符附近出现 data: 时导致写入线程退出、本机更新停滞以及远端 Worker 持续报 503 离线。",
+        direction:
+          "让本地索引写入与多机 Hub/Worker 同步在各种自然语言、代码片段与混排文本下都保持稳定可靠，不因边界输入中断服务。",
+        highlights: [
+          {
+            title: "修复检索文本清理中的 UTF-8 边界切片异常",
+            description:
+              "将内联 Base64 头部检测改为在字节窗口中匹配 ;base64,，不再按固定字节偏移直接切分 UTF-8 字符串，彻底消除 data: 邻近中文、日文、标点或表情符号时的运行时 panic。",
+          },
+          {
+            title: "保障本地刷新与远端 Worker 同步持续在线",
+            description:
+              "消除写入线程异常退出后，本地会话采集与远端 Worker 心跳及上传可保持稳定在线，并补充覆盖多字节对齐边界的回归测试防止复发。",
+          },
+        ],
+      },
+      {
         version: "1.6.3",
         date: "2027-01-02",
         title: "全链路提速、缓存瘦身与 Claude Code / Droid / Kimi-Code / Pi 解析补强",
@@ -2627,6 +2669,27 @@ export const changelogCopy = {
       itemsOne: "{count} 件",
     },
     releases: [
+      {
+        version: "1.6.4",
+        date: "2027-01-02",
+        title: "多言語テキストに data: が含まれる際の索引書き込みクラッシュを修正",
+        summary:
+          "CodeSesh 1.6.4 では、1.6.3 の検索テキスト整形処理で発生していた UTF-8 文字境界のパニックを修正しました。日本語・中国語・三点リーダーなどのマルチバイト文字の近くに data: が現れた際に書き込みスレッドが停止し、Hub やリモート Worker が HTTP 503 でオフラインになる問題を防ぎます。",
+        direction:
+          "どの言語や文字が混在する会話ログであっても、ローカル索引の更新と複数マシン間の Hub/Worker 同期を途切れさせず安定稼働させていきます。",
+        highlights: [
+          {
+            title: "Base64 除去時の安全な UTF-8 バイト走査",
+            description:
+              "検索索引向けの ;base64, 検出を固定バイト位置での文字列スライスからバイト列ウィンドウ検索へ改め、data: の周囲に日本語・中国語・記号・絵文字があってもパニックしないようにしました。",
+          },
+          {
+            title: "ローカル更新と Worker 同期の安定性を維持",
+            description:
+              "書き込みスレッドの異常終了を防ぐことで、ローカル収集やリモート Worker の接続・送信が継続してオンラインに保たれます。マルチバイト境界の全オフセットを網羅する回帰テストも追加しました。",
+          },
+        ],
+      },
       {
         version: "1.6.3",
         date: "2027-01-02",

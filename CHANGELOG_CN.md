@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.4] - 2027-01-02
+
+本版为紧急修复版本，修复了索引包含 `data:` 与多字节 UTF-8 字符的消息时 `search_text::scrub_blobs()` 触发 UTF-8 字符边界 panic、导致 SQLite 写入线程退出及 Hub 写接口（含 Worker `/api/worker/hello`）持续返回 HTTP 503 的问题。（#1099）
+
+### 修复
+
+- 将 `storage/search_text.rs::scrub_blobs()` 中对 `;base64,` 的窗口查找改为在字节切片 `bytes[i + 5..bytes.len().min(i.saturating_add(70))]` 上使用 `.windows(8)` 匹配，避免直接按字节下标切片 `&str` 在 `data:` 附近出现中文、省略号等非 ASCII 字符时 panic，并补充覆盖全字节对齐偏移、末尾 `data:` 与混合 UTF-8 `data:image/png;base64,...` 的回归测试。（#1099）
+
 ## [1.6.3] - 2027-01-02
 
 本版扩展了 Claude Code、Factory Droid、Kimi-Code、Pi 与 DSH 的多目录发现与解析准确度，覆盖增量扫描、Solid 2 界面渲染、SQLite schema v43/v44 存储与检索、CLI/MCP 与 `codesesh usage` 冷启动、流式 Zstd HTTP/SSE 传输及 Worker-Hub 上传的全链路性能优化，并在采集与写入阶段剥离内联 Base64 图片载荷、配合一次性可断点续跑的 schema v44 清理回收历史缓存空间。（#1075、#1077、#1079–#1097）
