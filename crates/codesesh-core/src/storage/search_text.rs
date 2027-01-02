@@ -197,7 +197,9 @@ fn scrub_blobs(value: &str) -> std::borrow::Cow<'_, str> {
     while i < bytes.len() {
         if bytes[i] == b'd'
             && bytes[i..].starts_with(b"data:")
-            && let Some(rel) = value[i + 5..value.len().min(i + 70)].find(";base64,")
+            && let Some(rel) = bytes[i + 5..bytes.len().min(i.saturating_add(70))]
+                .windows(8)
+                .position(|w| w == b";base64,")
         {
             let header = &bytes[i + 5..i + 5 + rel];
             if header.iter().all(|&b| {
@@ -637,5 +639,29 @@ mod tests {
         assert!(capped.len() <= MESSAGE_TEXT_EDGE_BYTES * 2 + 16);
         assert!(capped.contains("head-0"));
         assert!(capped.contains("tail-5"));
+    }
+
+    #[test]
+    fn scrub_blobs_handles_data_prefix_near_multibyte_utf8_boundaries() {
+        let padding_tail = "更新笔记……中文内容😀结束".repeat(6);
+        for pad in 0..80 {
+            let input = format!(
+                "{}data:{}…{}",
+                "前缀".repeat(3),
+                "a".repeat(pad),
+                padding_tail
+            );
+            assert_eq!(scrub_blobs(&input).as_ref(), input.as_str());
+        }
+
+        let trailing = format!("{}data:", "中文说明".repeat(20));
+        assert_eq!(scrub_blobs(&trailing).as_ref(), trailing.as_str());
+
+        let base64_payload = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/".repeat(4);
+        let mixed = format!("中文前data:image/png;base64,{base64_payload}…中文后");
+        let scrubbed = scrub_blobs(&mixed);
+        assert!(scrubbed.contains("中文前"));
+        assert!(scrubbed.contains("…中文后"));
+        assert!(!scrubbed.contains(&base64_payload));
     }
 }
