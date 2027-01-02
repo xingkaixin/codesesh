@@ -1,5 +1,38 @@
 use super::*;
 use sha2::{Digest, Sha256};
+use std::{
+    path::PathBuf,
+    sync::{LazyLock, Mutex},
+};
+
+type RootFingerprintCacheKey = (PathBuf, String, bool);
+type RootFingerprintCacheEntry = (crate::agents::SqliteWalTableState, HashMap<String, String>);
+
+static ROOT_FINGERPRINT_CACHE: LazyLock<
+    Mutex<HashMap<RootFingerprintCacheKey, RootFingerprintCacheEntry>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn relevant_tables_for_layout(db: &Connection, layout: &Layout) -> Result<&'static [&'static str]> {
+    Ok(match layout {
+        Layout::V1 => &["session", "message", "part"],
+        Layout::V2 => {
+            if table(db, "session")? {
+                &["session_v2", "session_message", "session_part", "kv"]
+            } else {
+                &["session_v2", "session_message", "session_part"]
+            }
+        }
+        Layout::Migrating(_) => &[
+            "session_v2",
+            "session_message",
+            "session_part",
+            "session",
+            "message",
+            "part",
+            "kv",
+        ],
+    })
+}
 
 #[derive(Default)]
 pub struct DatabaseSnapshot {
@@ -13,6 +46,10 @@ pub struct DatabaseSnapshot {
     pub(super) base_details: HashMap<String, SessionDetail>,
     pub(super) raw_usage: HashMap<String, SessionStats>,
     compacted: bool,
+    source_path: Option<PathBuf>,
+    agent: String,
+    supports_v2: bool,
+    wal_state: Option<crate::agents::SqliteWalTableState>,
 }
 
 impl DatabaseSnapshot {
@@ -62,6 +99,33 @@ pub(super) fn refresh_scoped(
     previous: Option<&DatabaseSnapshot>,
     selected: Option<&HashSet<String>>,
 ) -> Result<DatabaseSnapshot> {
+    if selected.is_none()
+        && let Some(prev) = previous
+        && prev.agent == agent
+        && prev.supports_v2 == supports_v2
+        && prev.source_path.as_deref() == Some(path)
+        && let Some(next_wal) = prev
+            .wal_state
+            .as_ref()
+            .and_then(|wal| wal.check_unchanged(path))
+    {
+        return Ok(DatabaseSnapshot {
+            present: true,
+            sessions: prev.sessions.clone(),
+            upserts: Vec::new(),
+            removed: Vec::new(),
+            #[cfg(test)]
+            decoded: Vec::new(),
+            fingerprints: prev.fingerprints.clone(),
+            base_details: prev.base_details.clone(),
+            raw_usage: prev.raw_usage.clone(),
+            compacted: prev.compacted,
+            source_path: prev.source_path.clone(),
+            agent: prev.agent.clone(),
+            supports_v2: prev.supports_v2,
+            wal_state: Some(next_wal),
+        });
+    }
     if !path.exists() {
         return Ok(DatabaseSnapshot {
             removed: previous
@@ -71,6 +135,10 @@ pub(super) fn refresh_scoped(
             ..Default::default()
         });
     }
+    let wal_probe = selected
+        .is_none()
+        .then(|| crate::agents::SqliteWalProbe::before_read(path))
+        .flatten();
     let db = open_readonly_sqlite(path)
         .with_context(|| format!("opening {agent} database {}", path.display()))?;
     db.execute_batch("BEGIN")?;
@@ -255,7 +323,14 @@ pub(super) fn refresh_scoped(
         .collect();
     #[cfg(test)]
     let decoded = changed.into_iter().map(|id| reference(agent, id)).collect();
+    let wal_captured = if let Some(probe) = wal_probe {
+        let tables = relevant_tables_for_layout(&db, &layout)?;
+        probe.capture(&db, tables)
+    } else {
+        None
+    };
     db.execute_batch("COMMIT")?;
+    let wal_state = wal_captured.and_then(|captured| captured.verify_after_commit(path));
     Ok(DatabaseSnapshot {
         present: true,
         sessions,
@@ -267,6 +342,10 @@ pub(super) fn refresh_scoped(
         base_details,
         raw_usage,
         compacted: false,
+        source_path: Some(path.to_path_buf()),
+        agent: agent.to_owned(),
+        supports_v2,
+        wal_state,
     })
 }
 
@@ -279,6 +358,15 @@ pub fn root_fingerprints(
     if !path.exists() {
         return Ok(HashMap::new());
     }
+    let cache_key = (path.to_path_buf(), agent.to_owned(), supports_v2);
+    if let Ok(mut cache) = ROOT_FINGERPRINT_CACHE.lock()
+        && let Some((wal_state, cached_fps)) = cache.get_mut(&cache_key)
+        && let Some(next_wal) = wal_state.check_unchanged(path)
+    {
+        *wal_state = next_wal;
+        return Ok(cached_fps.clone());
+    }
+    let wal_probe = crate::agents::SqliteWalProbe::before_read(path);
     let db = open_readonly_sqlite(path)
         .with_context(|| format!("fingerprinting {agent} database {}", path.display()))?;
     db.execute_batch("BEGIN")?;
@@ -288,6 +376,12 @@ pub fn root_fingerprints(
         .iter()
         .filter_map(|row| Some((string(&row["id"]), row["parent_id"].as_str()?.to_owned())))
         .collect();
+    let wal_captured = if let Some(probe) = wal_probe {
+        let tables = relevant_tables_for_layout(&db, &layout)?;
+        probe.capture(&db, tables)
+    } else {
+        None
+    };
     db.execute_batch("COMMIT")?;
     let mut trees: HashMap<&str, BTreeMap<&str, &str>> = HashMap::new();
     for (id, fingerprint) in &sessions {
@@ -302,7 +396,7 @@ pub fn root_fingerprints(
         }
         trees.entry(root).or_default().insert(id, fingerprint);
     }
-    Ok(trees
+    let result: HashMap<String, String> = trees
         .into_iter()
         .map(|(root, tree)| {
             let mut hash = Sha256::new();
@@ -314,7 +408,16 @@ pub fn root_fingerprints(
             }
             (root.to_owned(), crate::hash::hex(&hash.finalize()))
         })
-        .collect())
+        .collect();
+    if let Some(wal_state) = wal_captured.and_then(|captured| captured.verify_after_commit(path))
+        && let Ok(mut cache) = ROOT_FINGERPRINT_CACHE.lock()
+    {
+        if cache.len() >= 16 && !cache.contains_key(&cache_key) {
+            cache.clear();
+        }
+        cache.insert(cache_key, (wal_state, result.clone()));
+    }
+    Ok(result)
 }
 fn fingerprints(
     db: &Connection,

@@ -134,6 +134,8 @@ fn append_deepchat_image_stamps(root: &Path, out: &mut String) -> Result<()> {
     }
     let mut entries: Vec<_> = std::fs::read_dir(images)?.collect::<std::io::Result<_>>()?;
     entries.sort_by_key(|entry| entry.file_name());
+    let mut hash = Sha256::new();
+    let mut count = 0u64;
     for entry in entries {
         let Ok(meta) = std::fs::metadata(entry.path()) else {
             continue;
@@ -144,10 +146,18 @@ fn append_deepchat_image_stamps(root: &Path, out: &mut String) -> Result<()> {
         let Ok((_, entry_stamp)) = file_stamp(&meta) else {
             continue;
         };
-        out.push_str("|images/");
-        out.push_str(&entry.file_name().to_string_lossy());
-        out.push(':');
-        out.push_str(&entry_stamp);
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        hash.update((entry_stamp.len() as u64).to_le_bytes());
+        hash.update(entry_stamp.as_bytes());
+        count += 1;
+    }
+    if count > 0 {
+        hash.update(count.to_le_bytes());
+        out.push_str("|images:");
+        out.push_str(&crate::hash::hex(&hash.finalize()));
     }
     Ok(())
 }
