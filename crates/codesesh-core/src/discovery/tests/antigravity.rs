@@ -533,12 +533,15 @@ fn targeted_items_batch_matches_inventory_and_falls_back_for_parents() {
 
     // Single-workspace children do not depend on parent workspace tiebreak: parent edits stay
     // targeted to ONLY the parent and never cascade into children.
+    let single_workspace_uri = url::Url::from_file_path(temp.path().join("single-workspace"))
+        .unwrap()
+        .to_string();
     for id in ["child-a", "child-b"] {
         summary_db
             .execute(
                 "UPDATE conversation_summaries SET workspace_uris=?1 WHERE conversation_id=?2",
                 [
-                    serde_json::json!(["file:///work/single"]).to_string(),
+                    serde_json::json!([&single_workspace_uri]).to_string(),
                     id.to_owned(),
                 ],
             )
