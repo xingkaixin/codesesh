@@ -1571,3 +1571,73 @@ fn load_session_window_matches_role_offset_limit_and_tool_filtering() {
         vec![(2, 1), (3, 1)]
     );
 }
+
+#[test]
+fn list_file_activity_handles_high_frequency_selective_and_short_cjk_paths() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../storage/schema.sql"))
+        .unwrap();
+    db.execute_batch("BEGIN").unwrap();
+    db.execute(
+        "INSERT INTO sessions(agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('codex','s1','t','/work','path','/work','work',10,100,100,1,0,0,0)",
+        [],
+    )
+    .unwrap();
+    for i in 0..2100i64 {
+        db.execute(
+            "INSERT INTO session_file_activity VALUES('local','codex','s1','/work',?,'read',1,?)",
+            params![format!("src/file_{i:04}.rs"), 1000 + i],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO session_file_activity VALUES('local','codex','s1','/work','docs/测试说明.md','edit',3,9999)",
+        [],
+    )
+    .unwrap();
+    db.execute_batch("COMMIT").unwrap();
+
+    // High-frequency path (>2000 FTS hits) walks idx_file_activity_latest in order.
+    let high_freq = list_file_activity(
+        &db,
+        &FileActivityOptions {
+            path: Some("src".into()),
+            limit: Some(3),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        high_freq
+            .iter()
+            .map(|r| r.activity.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["src/file_2099.rs", "src/file_2098.rs", "src/file_2097.rs"]
+    );
+
+    // Selective path (<=2000 FTS hits) resolves directly via trigram rowids.
+    let selective = list_file_activity(
+        &db,
+        &FileActivityOptions {
+            path: Some("file_0042".into()),
+            limit: Some(5),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(selective.len(), 1);
+    assert_eq!(selective[0].activity.path, "src/file_0042.rs");
+
+    // Short 2-char CJK path resolves via idx_file_activity_non_ascii_latest without missing matches.
+    let short_cjk = list_file_activity(
+        &db,
+        &FileActivityOptions {
+            path: Some("测试".into()),
+            limit: Some(5),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(short_cjk.len(), 1);
+    assert_eq!(short_cjk[0].activity.path, "docs/测试说明.md");
+}

@@ -585,7 +585,15 @@ pub(super) fn search_files(
     }
 
     let mut fa_filters = sql::Filters::default();
-    if is_trigram && !path.is_ascii() {
+    let has_unicode_case = !path.is_ascii()
+        && path
+            .chars()
+            .any(|c| c.is_alphabetic() && (c.to_lowercase().ne([c]) || c.to_uppercase().ne([c])));
+    if !path.is_ascii() {
+        fa_filters.clauses.push("fa.path GLOB '*[^ -~]*'".into());
+    }
+    let uses_fts_subquery = is_trigram && has_unicode_case;
+    if uses_fts_subquery {
         fa_filters.text(
             "fa.rowid IN (SELECT rowid FROM session_file_activity_path_fts WHERE path MATCH ?)",
             fts_query.as_deref().unwrap(),
@@ -608,10 +616,13 @@ pub(super) fn search_files(
     if let Some(node) = source_node_filter {
         fa_filters.text("fa.source_node_id = ?", node);
     }
-    let use_latest_index =
-        (!is_trigram || path.is_ascii()) && kind_filter.is_none() && agent_filter.is_none();
+    let use_latest_index = !uses_fts_subquery && kind_filter.is_none() && agent_filter.is_none();
     let from_clause = if use_latest_index {
-        "FROM session_file_activity fa INDEXED BY idx_file_activity_latest"
+        if !path.is_ascii() {
+            "FROM session_file_activity fa INDEXED BY idx_file_activity_non_ascii_latest"
+        } else {
+            "FROM session_file_activity fa INDEXED BY idx_file_activity_latest"
+        }
     } else {
         "FROM session_file_activity fa"
     };
