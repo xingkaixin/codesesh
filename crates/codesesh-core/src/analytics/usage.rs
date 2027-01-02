@@ -5,7 +5,7 @@ use super::{
     time_zone::{DashboardTimeZone, DateCache},
 };
 use crate::{
-    model::{CostSource, SessionHead, SessionReference},
+    model::{CostSource, ProjectIdentity, SessionHead, SessionReference, SessionStats},
     projects::{
         ProjectScopeMatcher, create_project_scope_matcher, matches_project_scope,
         preferred_project_display_names_borrowed,
@@ -14,9 +14,9 @@ use crate::{
 };
 use anyhow::Result;
 use chrono::{Datelike, Duration, NaiveDate};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, Row, params_from_iter, types::Value};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -362,28 +362,38 @@ pub fn build_usage_report(
         .cwd
         .filter(|cwd| !cwd.is_empty())
         .map(create_project_scope_matcher);
-    let scoped_refs: Vec<&SessionHead> = if options.agents.is_empty() && cwd_matcher.is_none() {
-        sessions.iter().collect()
-    } else {
-        let full_tree = SessionTree::from_refs(sessions.iter());
-        let full_view = full_tree.view();
-        let mut stack = Vec::new();
-        let mut selected = Vec::new();
-        for &entry in full_view.entries {
-            if matches_usage_filter(
-                full_view.sessions[entry],
-                options.agents,
-                cwd_matcher.as_ref(),
-            ) {
-                full_view.visit_descendants(entry, &mut stack, |idx| {
-                    selected.push(full_tree.sessions[idx]);
+    build_usage_report_inner(connection, sessions, options, cwd_matcher.as_ref())
+}
+
+fn build_usage_report_inner(
+    connection: &Connection,
+    sessions: &[SessionHead],
+    options: &UsageOptions<'_>,
+    cwd_matcher: Option<&ProjectScopeMatcher>,
+) -> Result<UsageReport> {
+    let mut tree = SessionTree::from_refs(sessions.iter());
+    if !options.agents.is_empty() || cwd_matcher.is_some() {
+        tree.entries.retain(|&entry| {
+            matches_usage_filter(tree.sessions[entry], options.agents, cwd_matcher)
+        });
+    }
+    let view = tree.view();
+    let scoped_refs: Vec<&SessionHead> = if options.mode == UsageMode::Session {
+        if options.agents.is_empty() && cwd_matcher.is_none() {
+            sessions.iter().collect()
+        } else {
+            let mut stack = Vec::new();
+            let mut selected = Vec::new();
+            for &entry in view.entries {
+                view.visit_descendants(entry, &mut stack, |idx| {
+                    selected.push(view.sessions[idx]);
                 });
             }
+            selected
         }
-        selected
+    } else {
+        Vec::new()
     };
-    let tree = SessionTree::from_refs(scoped_refs.iter().copied());
-    let view = tree.view();
     let scope = DashboardScope {
         agent: (options.agents.len() == 1).then(|| options.agents[0].to_ascii_lowercase()),
         project_kind: None,
@@ -395,7 +405,7 @@ pub fn build_usage_report(
         &scope,
         options.from,
         Some(options.to),
-        true,
+        options.breakdown,
     )?;
     Ok(build_usage_report_with_facts(
         &scoped_refs,
@@ -404,6 +414,778 @@ pub fn build_usage_report(
         options,
         FactsSource::Compact(&compact),
     ))
+}
+
+const USAGE_BATCH_SIZE: usize = 100;
+
+const USAGE_MIN_COLUMNS: &str = "source_node_id,agent_name,session_id,parent_agent_name,parent_session_id,time_created,time_updated,message_count,total_input_tokens,total_output_tokens,total_cost,total_cache_read_tokens,total_cache_create_tokens,total_tokens,cost_source,model_usage_json";
+
+const USAGE_DETAIL_COLUMNS: &str = "source_node_id,agent_name,session_id,parent_agent_name,parent_session_id,time_created,time_updated,message_count,total_input_tokens,total_output_tokens,total_cost,total_cache_read_tokens,total_cache_create_tokens,total_tokens,cost_source,model_usage_json,title,directory,project_identity_kind,project_identity_key,project_display_name";
+
+fn usage_columns(need_details: bool) -> &'static str {
+    if need_details {
+        USAGE_DETAIL_COLUMNS
+    } else {
+        USAGE_MIN_COLUMNS
+    }
+}
+
+fn triple_placeholders(count: usize) -> String {
+    let mut out = String::with_capacity(count * 8);
+    for index in 0..count {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str("(?,?,?)");
+    }
+    out
+}
+
+fn read_usage_head(
+    row: &Row<'_>,
+    need_details: bool,
+    need_model_usage: bool,
+) -> rusqlite::Result<SessionHead> {
+    let source_node_id: String = row.get(0)?;
+    let agent_name: String = row.get(1)?;
+    let session_id: String = row.get(2)?;
+    let parent_agent: Option<String> = row.get(3)?;
+    let parent_id: Option<String> = row.get(4)?;
+    let parent_reference =
+        parent_agent
+            .zip(parent_id)
+            .map(|(agent_name, session_id)| SessionReference {
+                source_node_id: source_node_id.clone(),
+                agent_name,
+                session_id,
+            });
+    let time_created: f64 = row.get(5)?;
+    let time_updated = row.get::<_, Option<f64>>(6)?.unwrap_or(time_created);
+    let cost_source = match row.get_ref(14)? {
+        rusqlite::types::ValueRef::Text(b"recorded") => Some(CostSource::Recorded),
+        rusqlite::types::ValueRef::Text(b"estimated") => Some(CostSource::Estimated),
+        _ => None,
+    };
+    let model_usage = if need_model_usage {
+        match row.get_ref(15)? {
+            rusqlite::types::ValueRef::Null => None,
+            rusqlite::types::ValueRef::Text(bytes) => {
+                serde_json::from_slice(bytes).map(Some).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        15,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })?
+            }
+            other => {
+                return Err(rusqlite::Error::InvalidColumnType(
+                    15,
+                    String::new(),
+                    other.data_type(),
+                ));
+            }
+        }
+    } else {
+        None
+    };
+    let (title, directory, project_identity) = if need_details {
+        (
+            row.get(16)?,
+            row.get(17)?,
+            ProjectIdentity {
+                kind: row.get(18)?,
+                key: row.get(19)?,
+                display_name: row.get(20)?,
+            },
+        )
+    } else {
+        (
+            String::new(),
+            String::new(),
+            ProjectIdentity {
+                kind: String::new(),
+                key: String::new(),
+                display_name: String::new(),
+            },
+        )
+    };
+    Ok(SessionHead {
+        version: None,
+        summary_files: None,
+        reference: SessionReference {
+            source_node_id,
+            agent_name,
+            session_id,
+        },
+        title,
+        directory,
+        display_title: None,
+        parent_reference,
+        project_identity,
+        recorded_git_remotes: Vec::new(),
+        project_identity_resolver_revision: None,
+        project_identity_input_signature: None,
+        time_created,
+        time_updated,
+        stats: SessionStats {
+            cost_inputs: Vec::new(),
+            message_count: row.get::<_, i64>(7)? as usize,
+            total_input_tokens: row.get(8)?,
+            total_output_tokens: row.get(9)?,
+            total_cost: row.get(10)?,
+            total_cache_read_tokens: row.get(11)?,
+            total_cache_create_tokens: row.get(12)?,
+            total_tokens: row.get(13)?,
+            cost_source,
+        },
+        model_usage,
+        smart_tags: Vec::new(),
+        smart_tags_source_updated_at: None,
+        smart_tags_classifier_revision: None,
+    })
+}
+
+fn batch_load_usage_heads_by_ref(
+    connection: &Connection,
+    refs: &[SessionReference],
+    need_details: bool,
+    need_model_usage: bool,
+    loaded: &mut HashMap<SessionReference, SessionHead>,
+) -> Result<Vec<SessionReference>> {
+    let cols = usage_columns(need_details);
+    let mut newly_loaded = Vec::new();
+    for chunk in refs.chunks(USAGE_BATCH_SIZE) {
+        let placeholders = triple_placeholders(chunk.len());
+        let sql = format!(
+            "SELECT {cols} FROM sessions \
+             WHERE publication_id IS NULL \
+               AND (source_node_id,agent_name,session_id) IN (VALUES {placeholders})"
+        );
+        let mut stmt = connection.prepare(&sql)?;
+        let params = chunk.iter().flat_map(|r| {
+            [
+                r.source_node_id.as_str(),
+                r.agent_name.as_str(),
+                r.session_id.as_str(),
+            ]
+        });
+        let mut rows = stmt.query(params_from_iter(params))?;
+        while let Some(row) = rows.next()? {
+            let head = read_usage_head(row, need_details, need_model_usage)?;
+            let reference = head.reference.clone();
+            if let std::collections::hash_map::Entry::Vacant(slot) = loaded.entry(reference.clone())
+            {
+                slot.insert(head);
+                newly_loaded.push(reference);
+            }
+        }
+    }
+    Ok(newly_loaded)
+}
+
+fn walk_up_parents(
+    connection: &Connection,
+    need_details: bool,
+    need_model_usage: bool,
+    loaded: &mut HashMap<SessionReference, SessionHead>,
+) -> Result<()> {
+    let mut checked: HashSet<SessionReference> = loaded.keys().cloned().collect();
+    let mut frontier: Vec<SessionReference> = loaded.keys().cloned().collect();
+    while !frontier.is_empty() {
+        let mut missing_parents = Vec::new();
+        for reference in &frontier {
+            if let Some(parent) = loaded
+                .get(reference)
+                .and_then(|head| head.parent_reference.as_ref())
+                && checked.insert(parent.clone())
+            {
+                missing_parents.push(parent.clone());
+            }
+        }
+        if missing_parents.is_empty() {
+            break;
+        }
+        frontier = batch_load_usage_heads_by_ref(
+            connection,
+            &missing_parents,
+            need_details,
+            need_model_usage,
+            loaded,
+        )?;
+    }
+    Ok(())
+}
+
+fn walk_down_children(
+    connection: &Connection,
+    initial_roots: Vec<SessionReference>,
+    need_details: bool,
+    need_model_usage: bool,
+    loaded: &mut HashMap<SessionReference, SessionHead>,
+) -> Result<()> {
+    let cols = usage_columns(need_details);
+    let mut expanded: HashSet<SessionReference> = initial_roots.iter().cloned().collect();
+    let mut frontier = initial_roots;
+    while !frontier.is_empty() {
+        let mut next_frontier = Vec::new();
+        for chunk in frontier.chunks(USAGE_BATCH_SIZE) {
+            let placeholders = triple_placeholders(chunk.len());
+            let sql = format!(
+                "SELECT {cols} FROM sessions \
+                 WHERE publication_id IS NULL \
+                   AND (source_node_id,parent_agent_name,parent_session_id) IN (VALUES {placeholders})"
+            );
+            let mut stmt = connection.prepare(&sql)?;
+            let params = chunk.iter().flat_map(|r| {
+                [
+                    r.source_node_id.as_str(),
+                    r.agent_name.as_str(),
+                    r.session_id.as_str(),
+                ]
+            });
+            let mut rows = stmt.query(params_from_iter(params))?;
+            while let Some(row) = rows.next()? {
+                let head = read_usage_head(row, need_details, need_model_usage)?;
+                let reference = head.reference.clone();
+                loaded.entry(reference.clone()).or_insert(head);
+                if expanded.insert(reference.clone()) {
+                    next_frontier.push(reference);
+                }
+            }
+        }
+        frontier = next_frontier;
+    }
+    Ok(())
+}
+
+fn remote_tail(remote: &str) -> &str {
+    remote
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(remote)
+}
+
+fn is_fallback_project_name(kind: &str, key: &str, display_name: &str) -> bool {
+    kind == "git_remote" && display_name == remote_tail(key)
+}
+
+fn better_project_display_candidate(
+    candidate: (bool, f64, &SessionReference),
+    current: (bool, f64, &SessionReference),
+) -> bool {
+    candidate
+        .0
+        .cmp(&current.0)
+        .then_with(|| candidate.1.total_cmp(&current.1))
+        .then_with(|| {
+            (
+                &current.2.source_node_id,
+                &current.2.agent_name,
+                &current.2.session_id,
+            )
+                .cmp(&(
+                    &candidate.2.source_node_id,
+                    &candidate.2.agent_name,
+                    &candidate.2.session_id,
+                ))
+        })
+        .is_gt()
+}
+
+struct RootFilterNode {
+    parent_reference: Option<SessionReference>,
+    directory: String,
+    project_identity: ProjectIdentity,
+}
+
+#[derive(Default)]
+struct RootFilterCache {
+    nodes: HashMap<SessionReference, Option<RootFilterNode>>,
+    matches: HashMap<SessionReference, bool>,
+}
+
+impl RootFilterCache {
+    fn load_node(
+        &mut self,
+        connection: &Connection,
+        reference: &SessionReference,
+    ) -> Result<Option<&RootFilterNode>> {
+        if !self.nodes.contains_key(reference) {
+            let mut stmt = connection.prepare_cached(
+                "SELECT parent_agent_name,parent_session_id,directory,\
+                        project_identity_kind,project_identity_key,project_display_name \
+                 FROM sessions \
+                 WHERE source_node_id=?1 AND agent_name=?2 AND session_id=?3 \
+                   AND publication_id IS NULL",
+            )?;
+            let node = stmt
+                .query_row(
+                    rusqlite::params![
+                        reference.source_node_id,
+                        reference.agent_name,
+                        reference.session_id
+                    ],
+                    |row| {
+                        let parent_agent: Option<String> = row.get(0)?;
+                        let parent_id: Option<String> = row.get(1)?;
+                        Ok(RootFilterNode {
+                            parent_reference: parent_agent.zip(parent_id).map(
+                                |(agent_name, session_id)| SessionReference {
+                                    source_node_id: reference.source_node_id.clone(),
+                                    agent_name,
+                                    session_id,
+                                },
+                            ),
+                            directory: row.get(2)?,
+                            project_identity: ProjectIdentity {
+                                kind: row.get(3)?,
+                                key: row.get(4)?,
+                                display_name: row.get(5)?,
+                            },
+                        })
+                    },
+                )
+                .optional()?;
+            self.nodes.insert(reference.clone(), node);
+        }
+        Ok(self.nodes.get(reference).and_then(Option::as_ref))
+    }
+
+    fn root_matches(
+        &mut self,
+        connection: &Connection,
+        start: &SessionReference,
+        start_node: RootFilterNode,
+        agents: &[String],
+        cwd_matcher: Option<&ProjectScopeMatcher>,
+    ) -> Result<bool> {
+        if let Some(&cached) = self.matches.get(start) {
+            return Ok(cached);
+        }
+        self.nodes
+            .entry(start.clone())
+            .or_insert_with(|| Some(start_node));
+        let mut path: Vec<SessionReference> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut current = start.clone();
+        let mut resolved: Option<SessionReference> = None;
+        let mut valid = true;
+        loop {
+            if let Some(&cached) = self.matches.get(&current) {
+                for node in &path {
+                    self.matches.insert(node.clone(), cached);
+                }
+                return Ok(cached);
+            }
+            if !seen.insert(current.clone()) {
+                valid = false;
+                break;
+            }
+            let parent = self
+                .load_node(connection, &current)?
+                .and_then(|node| node.parent_reference.clone());
+            if self.nodes.get(&current).and_then(Option::as_ref).is_none() {
+                resolved = path.last().cloned();
+                break;
+            }
+            path.push(current.clone());
+            match parent {
+                Some(parent) => current = parent,
+                None => {
+                    resolved = Some(current);
+                    break;
+                }
+            }
+        }
+        let check_ref = |target: &SessionReference,
+                         nodes: &HashMap<SessionReference, Option<RootFilterNode>>|
+         -> bool {
+            let Some(Some(node)) = nodes.get(target) else {
+                return false;
+            };
+            let agent_ok = agents.is_empty()
+                || agents
+                    .iter()
+                    .any(|agent| target.agent_name.eq_ignore_ascii_case(agent));
+            let cwd_ok = cwd_matcher.is_none_or(|matcher| {
+                let dummy = SessionHead {
+                    version: None,
+                    summary_files: None,
+                    reference: target.clone(),
+                    title: String::new(),
+                    directory: node.directory.clone(),
+                    display_title: None,
+                    parent_reference: None,
+                    project_identity: node.project_identity.clone(),
+                    recorded_git_remotes: Vec::new(),
+                    project_identity_resolver_revision: None,
+                    project_identity_input_signature: None,
+                    time_created: 0.0,
+                    time_updated: 0.0,
+                    stats: SessionStats::default(),
+                    model_usage: None,
+                    smart_tags: Vec::new(),
+                    smart_tags_source_updated_at: None,
+                    smart_tags_classifier_revision: None,
+                };
+                matches_project_scope(&dummy, matcher)
+            });
+            agent_ok && cwd_ok
+        };
+        if valid {
+            let root = resolved.unwrap_or_else(|| start.clone());
+            let matched = check_ref(&root, &self.nodes);
+            for node in path {
+                self.matches.insert(node, matched);
+            }
+            Ok(matched)
+        } else {
+            // Cyclic nodes become standalone entries in SessionTree.
+            let matched = check_ref(start, &self.nodes);
+            self.matches.insert(start.clone(), matched);
+            Ok(matched)
+        }
+    }
+}
+
+fn reconcile_session_project_names(
+    connection: &Connection,
+    heads: &[SessionHead],
+    entries: &mut [UsageSessionEntry],
+    options: &UsageOptions<'_>,
+    cwd_matcher: Option<&ProjectScopeMatcher>,
+) -> Result<()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let head_by_ref: HashMap<&SessionReference, &SessionHead> =
+        heads.iter().map(|head| (&head.reference, head)).collect();
+    let mut target_projects: HashSet<(&str, &str)> = HashSet::new();
+    let mut kinds: Vec<&str> = Vec::new();
+    let mut keys: Vec<&str> = Vec::new();
+    for entry in entries.iter() {
+        if let Some(head) = head_by_ref.get(&entry.reference) {
+            let pair = (
+                head.project_identity.kind.as_str(),
+                head.project_identity.key.as_str(),
+            );
+            if target_projects.insert(pair) {
+                if !kinds.contains(&pair.0) {
+                    kinds.push(pair.0);
+                }
+                if !keys.contains(&pair.1) {
+                    keys.push(pair.1);
+                }
+            }
+        }
+    }
+    if target_projects.is_empty() {
+        return Ok(());
+    }
+    let kind_placeholders = vec!["?"; kinds.len()].join(",");
+    let key_placeholders = vec!["?"; keys.len()].join(",");
+    // Unary `+` keeps the lookup on covering index idx_sessions_heads without touching meta_json.
+    let sql = format!(
+        "SELECT source_node_id,agent_name,session_id,parent_agent_name,parent_session_id,\
+                directory,project_identity_kind,project_identity_key,project_display_name,\
+                time_created,time_updated \
+         FROM sessions \
+         WHERE publication_id IS NULL \
+           AND +project_identity_kind IN ({kind_placeholders}) \
+           AND +project_identity_key IN ({key_placeholders}) \
+         ORDER BY activity_time DESC"
+    );
+    let mut stmt = connection.prepare(&sql)?;
+    let params = kinds.iter().copied().chain(keys.iter().copied());
+    let has_filter = !options.agents.is_empty() || cwd_matcher.is_some();
+    let mut root_cache = RootFilterCache::default();
+    let mut best: HashMap<(String, String), (bool, f64, SessionReference, String)> = HashMap::new();
+    let mut rows = stmt.query(params_from_iter(params))?;
+    while let Some(row) = rows.next()? {
+        let kind: String = row.get(6)?;
+        let key: String = row.get(7)?;
+        if !target_projects.contains(&(kind.as_str(), key.as_str())) {
+            continue;
+        }
+        let display_name: String = row.get(8)?;
+        if display_name.is_empty() {
+            continue;
+        }
+        let source_node_id: String = row.get(0)?;
+        let reference = SessionReference {
+            source_node_id: source_node_id.clone(),
+            agent_name: row.get(1)?,
+            session_id: row.get(2)?,
+        };
+        let time_created: f64 = row.get(9)?;
+        let time_updated = row.get::<_, Option<f64>>(10)?.unwrap_or(time_created);
+        let non_fallback = !is_fallback_project_name(&kind, &key, &display_name);
+        let group_key = (kind.clone(), key.clone());
+        let beats_current = match best.get(&group_key) {
+            None => true,
+            Some((cur_non_fallback, cur_time, cur_ref, _)) => better_project_display_candidate(
+                (non_fallback, time_updated, &reference),
+                (*cur_non_fallback, *cur_time, cur_ref),
+            ),
+        };
+        if !beats_current {
+            continue;
+        }
+        if has_filter {
+            let parent_agent: Option<String> = row.get(3)?;
+            let parent_id: Option<String> = row.get(4)?;
+            let node = RootFilterNode {
+                parent_reference: parent_agent.zip(parent_id).map(|(agent_name, session_id)| {
+                    SessionReference {
+                        source_node_id,
+                        agent_name,
+                        session_id,
+                    }
+                }),
+                directory: row.get(5)?,
+                project_identity: ProjectIdentity {
+                    kind,
+                    key,
+                    display_name: display_name.clone(),
+                },
+            };
+            if !root_cache.root_matches(
+                connection,
+                &reference,
+                node,
+                options.agents,
+                cwd_matcher,
+            )? {
+                continue;
+            }
+        }
+        best.insert(
+            group_key,
+            (non_fallback, time_updated, reference, display_name),
+        );
+    }
+    for entry in entries.iter_mut() {
+        if let Some(head) = head_by_ref.get(&entry.reference)
+            && let Some((_, _, _, name)) = best.get(&(
+                head.project_identity.kind.clone(),
+                head.project_identity.key.clone(),
+            ))
+        {
+            entry.project = name.clone();
+        }
+    }
+    Ok(())
+}
+
+impl UsageReport {
+    /// Builds a usage report directly from SQLite, loading only window/agent-relevant
+    /// session trees and columns while preserving exact parity with `build_usage_report`.
+    pub fn query(connection: &Connection, options: &UsageOptions<'_>) -> Result<Self> {
+        if options.from.is_some_and(|from| from > options.to) {
+            return Ok(Self {
+                mode: options.mode,
+                time_zone: options.time_zone.name().to_owned(),
+                from: options.from,
+                to: options.to,
+                totals: UsageTotals::default(),
+                buckets: (options.mode != UsageMode::Session).then_some(Vec::new()),
+                sessions: (options.mode == UsageMode::Session).then_some(Vec::new()),
+            });
+        }
+        let transaction = if connection.is_autocommit() {
+            Some(connection.unchecked_transaction()?)
+        } else {
+            None
+        };
+        let cwd_matcher = options
+            .cwd
+            .filter(|cwd| !cwd.is_empty())
+            .map(create_project_scope_matcher);
+        let need_details = options.mode == UsageMode::Session || cwd_matcher.is_some();
+        let need_model_usage = options.breakdown;
+        let cols = usage_columns(need_details);
+
+        let (heads, windowed) = if let Some(from) = options.from {
+            let mut loaded: HashMap<SessionReference, SessionHead> = HashMap::new();
+            {
+                let sql = format!(
+                    "SELECT {cols} FROM sessions \
+                     WHERE publication_id IS NULL AND activity_time>=?1 AND activity_time<=?2 \
+                     ORDER BY activity_time DESC"
+                );
+                let mut stmt = connection.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params![from, options.to])?;
+                while let Some(row) = rows.next()? {
+                    let head = read_usage_head(row, need_details, need_model_usage)?;
+                    if !options.agents.is_empty()
+                        && head.parent_reference.is_none()
+                        && !options
+                            .agents
+                            .iter()
+                            .any(|agent| head.reference.agent_name.eq_ignore_ascii_case(agent))
+                    {
+                        continue;
+                    }
+                    loaded.insert(head.reference.clone(), head);
+                }
+            }
+            // Include sessions with usage buckets in [from, to] even when the root updated outside [from, to].
+            let mut bucket_refs = Vec::new();
+            {
+                let mut stmt = connection.prepare_cached(
+                    "SELECT DISTINCT source_node_id,agent_name,session_id \
+                     FROM session_usage_bucket \
+                     WHERE bucket_start>=?1 AND bucket_start<=?2",
+                )?;
+                let mut rows = stmt.query(rusqlite::params![from, options.to])?;
+                while let Some(row) = rows.next()? {
+                    let reference = SessionReference {
+                        source_node_id: row.get(0)?,
+                        agent_name: row.get(1)?,
+                        session_id: row.get(2)?,
+                    };
+                    if !loaded.contains_key(&reference) {
+                        bucket_refs.push(reference);
+                    }
+                }
+            }
+            if !bucket_refs.is_empty() {
+                batch_load_usage_heads_by_ref(
+                    connection,
+                    &bucket_refs,
+                    need_details,
+                    need_model_usage,
+                    &mut loaded,
+                )?;
+            }
+            // Walk up to resolve true roots/cycles, then walk down from matching in-window roots
+            // so descendants outside [from, to] still contribute fallback metrics at root.time_updated.
+            walk_up_parents(connection, need_details, need_model_usage, &mut loaded)?;
+            let roots_to_expand: Vec<SessionReference> = loaded
+                .values()
+                .filter(|head| {
+                    let is_root = head
+                        .parent_reference
+                        .as_ref()
+                        .is_none_or(|parent| !loaded.contains_key(parent));
+                    is_root
+                        && matches_usage_filter(head, options.agents, cwd_matcher.as_ref())
+                        && in_window(head.time_updated, Some(from), Some(options.to))
+                })
+                .map(|head| head.reference.clone())
+                .collect();
+            if !roots_to_expand.is_empty() {
+                walk_down_children(
+                    connection,
+                    roots_to_expand,
+                    need_details,
+                    need_model_usage,
+                    &mut loaded,
+                )?;
+            }
+            let mut heads: Vec<SessionHead> = loaded.into_values().collect();
+            heads.sort_by(|left, right| {
+                right
+                    .time_updated
+                    .total_cmp(&left.time_updated)
+                    .then_with(|| left.reference.agent_name.cmp(&right.reference.agent_name))
+                    .then_with(|| left.reference.session_id.cmp(&right.reference.session_id))
+                    .then_with(|| {
+                        left.reference
+                            .source_node_id
+                            .cmp(&right.reference.source_node_id)
+                    })
+            });
+            (heads, true)
+        } else if !options.agents.is_empty() {
+            let mut loaded: HashMap<SessionReference, SessionHead> = HashMap::new();
+            let lowered: Vec<String> = options
+                .agents
+                .iter()
+                .map(|agent| agent.to_ascii_lowercase())
+                .collect();
+            let placeholders = vec!["?"; lowered.len()].join(",");
+            let sql = format!(
+                "SELECT {cols} FROM sessions \
+                 WHERE publication_id IS NULL AND LOWER(agent_name) IN ({placeholders}) \
+                 ORDER BY activity_time DESC"
+            );
+            let mut stmt = connection.prepare(&sql)?;
+            let params = lowered.iter().map(|agent| Value::Text(agent.clone()));
+            let mut rows = stmt.query(params_from_iter(params))?;
+            while let Some(row) = rows.next()? {
+                let head = read_usage_head(row, need_details, need_model_usage)?;
+                loaded.insert(head.reference.clone(), head);
+            }
+            walk_up_parents(connection, need_details, need_model_usage, &mut loaded)?;
+            let roots_to_expand: Vec<SessionReference> = loaded
+                .values()
+                .filter(|head| {
+                    let is_root = head
+                        .parent_reference
+                        .as_ref()
+                        .is_none_or(|parent| !loaded.contains_key(parent));
+                    is_root && matches_usage_filter(head, options.agents, cwd_matcher.as_ref())
+                })
+                .map(|head| head.reference.clone())
+                .collect();
+            if !roots_to_expand.is_empty() {
+                walk_down_children(
+                    connection,
+                    roots_to_expand,
+                    need_details,
+                    need_model_usage,
+                    &mut loaded,
+                )?;
+            }
+            let mut heads: Vec<SessionHead> = loaded.into_values().collect();
+            heads.sort_by(|left, right| {
+                right
+                    .time_updated
+                    .total_cmp(&left.time_updated)
+                    .then_with(|| left.reference.agent_name.cmp(&right.reference.agent_name))
+                    .then_with(|| left.reference.session_id.cmp(&right.reference.session_id))
+                    .then_with(|| {
+                        left.reference
+                            .source_node_id
+                            .cmp(&right.reference.source_node_id)
+                    })
+            });
+            (heads, false)
+        } else {
+            let sql = format!(
+                "SELECT {cols} FROM sessions WHERE publication_id IS NULL ORDER BY activity_time DESC,agent_name,session_id"
+            );
+            let mut stmt = connection.prepare(&sql)?;
+            let heads = stmt
+                .query_map([], |row| {
+                    read_usage_head(row, need_details, need_model_usage)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            (heads, false)
+        };
+
+        let mut report =
+            build_usage_report_inner(connection, &heads, options, cwd_matcher.as_ref())?;
+        if windowed
+            && options.mode == UsageMode::Session
+            && let Some(entries) = report.sessions.as_mut()
+        {
+            reconcile_session_project_names(
+                connection,
+                &heads,
+                entries,
+                options,
+                cwd_matcher.as_ref(),
+            )?;
+        }
+        if let Some(transaction) = transaction {
+            transaction.commit()?;
+        }
+        Ok(report)
+    }
 }
 
 pub(crate) fn build_usage_report_with_facts(
@@ -1023,5 +1805,266 @@ mod tests {
         assert_eq!(models[0].cache_create_tokens, None);
         assert!((models[0].total_tokens - 1000.0).abs() < 1e-9);
         assert_eq!(models[0].total_cost, None);
+    }
+
+    #[test]
+    fn query_matches_full_snapshot_across_windows_trees_filters_and_project_names() {
+        use crate::{
+            agents::ParsedSession,
+            model::{DetailFreshness, Message, MessagePart, MessageTokens, Role, SessionDetail},
+            storage::Cache,
+        };
+        use std::path::PathBuf;
+
+        let make_msg =
+            |id: &str, time: f64, model: &str, input: f64, output: f64, cost: f64| Message {
+                cost_inputs: Vec::new(),
+                id: id.into(),
+                role: Role::Assistant,
+                agent: None,
+                time_created: time,
+                time_completed: Some(time + 1000.0),
+                mode: None,
+                model: Some(model.into()),
+                provider: None,
+                tokens: Some(MessageTokens {
+                    input: Some(input),
+                    output: Some(output),
+                    reasoning: None,
+                    cache_read: Some(100.0),
+                    cache_create: None,
+                    cache_create_1h: None,
+                }),
+                cost: Some(cost),
+                cost_source: Some(CostSource::Recorded),
+                cost_breakdown: None,
+                parts: vec![MessagePart::Text {
+                    text: "ok".into(),
+                    time_created: Some(time),
+                }],
+                subagent_id: None,
+                nickname: None,
+                automated: None,
+            };
+
+        let make_parsed = |head: SessionHead, messages: Vec<Message>| ParsedSession {
+            detail: SessionDetail {
+                head: head.clone(),
+                messages,
+                detail_freshness: DetailFreshness::Fresh,
+                message_cursor: None,
+                message_update: None,
+                file_activity: Vec::new(),
+            },
+            source: PathBuf::from(format!(
+                "/fixture/{}/{}.jsonl",
+                head.reference.agent_name, head.reference.session_id
+            )),
+            head,
+        };
+
+        let mut old_named = make_head(
+            "codex",
+            "old-named",
+            "/work/repo",
+            ts("2026-03-01T12:00:00Z"),
+            1,
+            300.0,
+            100.0,
+            100.0,
+            0.0,
+            0.05,
+            Some(CostSource::Recorded),
+        );
+        old_named.project_identity = ProjectIdentity {
+            kind: "git_remote".into(),
+            key: "github.com/acme/repo".into(),
+            display_name: "Acme Repo".into(),
+        };
+
+        let mut recent_root = make_head(
+            "codex",
+            "recent-root",
+            "/work/repo",
+            ts("2026-03-10T15:00:00Z"),
+            1,
+            500.0,
+            100.0,
+            100.0,
+            0.0,
+            0.20,
+            Some(CostSource::Recorded),
+        );
+        recent_root.project_identity = ProjectIdentity {
+            kind: "git_remote".into(),
+            key: "github.com/acme/repo".into(),
+            display_name: "repo".into(),
+        };
+
+        let mut old_child_fallback = make_head(
+            "codex",
+            "old-child",
+            "/work/repo",
+            ts("2026-03-05T10:00:00Z"),
+            1,
+            400.0,
+            50.0,
+            0.0,
+            0.0,
+            0.11,
+            Some(CostSource::Estimated),
+        );
+        old_child_fallback.parent_reference = Some(recent_root.reference.clone());
+        old_child_fallback.model_usage = Some(BTreeMap::from([("gpt-5-mini".into(), 450.0)]));
+
+        let future_root = make_head(
+            "claudecode",
+            "future-root",
+            "/work/beta",
+            ts("2026-03-15T12:00:00Z"),
+            1,
+            600.0,
+            120.0,
+            100.0,
+            0.0,
+            0.30,
+            Some(CostSource::Recorded),
+        );
+        let mut cross_day_child = make_head(
+            "claudecode",
+            "cross-day-child",
+            "/work/beta",
+            ts("2026-03-15T12:00:00Z"),
+            2,
+            1000.0,
+            200.0,
+            200.0,
+            0.0,
+            0.40,
+            Some(CostSource::Recorded),
+        );
+        cross_day_child.parent_reference = Some(future_root.reference.clone());
+
+        let mut cache = Cache::open(None).unwrap();
+        let mut sessions = vec![
+            make_parsed(
+                old_named.clone(),
+                vec![make_msg(
+                    "m-old",
+                    ts("2026-03-01T12:00:00Z"),
+                    "gpt-5",
+                    300.0,
+                    100.0,
+                    0.05,
+                )],
+            ),
+            make_parsed(
+                recent_root.clone(),
+                vec![make_msg(
+                    "m-root",
+                    ts("2026-03-10T15:00:00Z"),
+                    "gpt-5",
+                    500.0,
+                    100.0,
+                    0.20,
+                )],
+            ),
+            // Empty messages so old_child_fallback uses head fallback attribution at root.time_updated.
+            make_parsed(old_child_fallback, Vec::new()),
+            make_parsed(
+                future_root.clone(),
+                vec![make_msg(
+                    "m-future",
+                    ts("2026-03-15T12:00:00Z"),
+                    "claude-opus-4",
+                    600.0,
+                    120.0,
+                    0.30,
+                )],
+            ),
+            make_parsed(
+                cross_day_child,
+                vec![
+                    make_msg(
+                        "m-child-in",
+                        ts("2026-03-10T09:00:00Z"),
+                        "claude-sonnet-4",
+                        400.0,
+                        80.0,
+                        0.15,
+                    ),
+                    make_msg(
+                        "m-child-out",
+                        ts("2026-03-15T11:00:00Z"),
+                        "claude-sonnet-4",
+                        600.0,
+                        120.0,
+                        0.25,
+                    ),
+                ],
+            ),
+        ];
+        cache.publish(&mut sessions).unwrap();
+
+        let all_heads = cache.snapshot().unwrap();
+        let utc: DashboardTimeZone = "UTC".parse().unwrap();
+        let windows = [
+            (Some(ts("2026-03-10T00:00:00Z")), ts("2026-03-10T23:59:59Z")),
+            (Some(ts("2026-03-04T00:00:00Z")), ts("2026-03-10T23:59:59Z")),
+            (None, ts("2026-03-20T00:00:00Z")),
+        ];
+        let agent_filters: [Vec<String>; 3] =
+            [Vec::new(), vec!["codex".into()], vec!["claudecode".into()]];
+        let cwd_filters = [None, Some("/work/repo"), Some("/work/beta")];
+
+        for &(from, to) in &windows {
+            for agents in &agent_filters {
+                for &cwd in &cwd_filters {
+                    for mode in [
+                        UsageMode::Daily,
+                        UsageMode::Weekly,
+                        UsageMode::Monthly,
+                        UsageMode::Session,
+                    ] {
+                        for breakdown in [false, true] {
+                            let opts = UsageOptions {
+                                mode,
+                                agents,
+                                cwd,
+                                from,
+                                to,
+                                time_zone: &utc,
+                                breakdown,
+                                limit: None,
+                            };
+                            let expected =
+                                build_usage_report(cache.connection(), &all_heads, &opts).unwrap();
+                            let actual = UsageReport::query(cache.connection(), &opts).unwrap();
+                            assert_eq!(
+                                actual, expected,
+                                "parity mismatch for mode={mode:?} breakdown={breakdown} from={from:?} agents={agents:?} cwd={cwd:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        let session_day = UsageReport::query(
+            cache.connection(),
+            &UsageOptions {
+                mode: UsageMode::Session,
+                agents: &["codex".into()],
+                cwd: None,
+                from: Some(ts("2026-03-10T00:00:00Z")),
+                to: ts("2026-03-10T23:59:59Z"),
+                time_zone: &utc,
+                breakdown: true,
+                limit: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(session_day.sessions.as_ref().unwrap().len(), 1);
+        assert_eq!(session_day.sessions.unwrap()[0].project, "Acme Repo");
     }
 }

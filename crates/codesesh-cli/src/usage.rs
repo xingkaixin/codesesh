@@ -2,10 +2,7 @@ use crate::{options, query};
 use anyhow::{Context, Result, bail};
 use chrono::{NaiveDate, NaiveDateTime, Utc};
 use codesesh_core::{
-    analytics::{
-        DashboardTimeZone, UsageMode, UsageModelBreakdown, UsageOptions, UsageReport,
-        build_usage_report,
-    },
+    analytics::{DashboardTimeZone, UsageMode, UsageModelBreakdown, UsageOptions, UsageReport},
     discovery::PathEnvironment,
 };
 use std::fmt::Write;
@@ -56,10 +53,8 @@ pub async fn run_usage_cli(
 
     let report = tokio::task::spawn_blocking(move || -> Result<UsageReport> {
         let cache = query::open_query_cache(&env, &agents, no_cache)?;
-        let heads = cache.cache().snapshot()?;
-        build_usage_report(
+        UsageReport::query(
             cache.cache().connection(),
-            &heads,
             &UsageOptions {
                 mode: usage_mode,
                 agents: &agents,
