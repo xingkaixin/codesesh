@@ -232,11 +232,20 @@ impl Server {
         }
 
         let current_identity = db_identity(&persistent);
-        let cache_valid = current_identity.is_some()
+        let mut cache_valid = current_identity.is_some()
             && state
                 .query_cache
                 .as_ref()
                 .is_some_and(|(cached_id, _)| Some(cached_id) == current_identity.as_ref());
+
+        // Open read-only before checking freshness so the 1st tool call avoids a writable open on zero changes.
+        if !cache_valid
+            && let Some(identity) = current_identity.clone()
+            && let Ok(cache) = query::QueryCache::open_read_only(&persistent)
+        {
+            state.query_cache = Some((identity, cache));
+            cache_valid = true;
+        }
 
         let mut refreshed = false;
         let locks = acquire_discovery_locks(&self.environment.home);
@@ -298,8 +307,8 @@ impl Server {
                 .as_ref()
                 .is_some_and(|(cached_id, _)| Some(cached_id) == current_identity.as_ref());
         if !cache_valid {
-            // Keep locks held only when refresh already ensured schema so open_query_cache
-            // opens read-only without repeating discovery; otherwise release locks first.
+            // Keep locks held only when refresh already ensured schema so opening read-only
+            // does not repeat discovery; otherwise release locks first.
             if !refreshed {
                 drop(locks);
                 let cache = query::open_query_cache(&self.environment, &[], false)?;
@@ -309,7 +318,8 @@ impl Server {
                 }
                 return operation(&cache);
             }
-            let cache = query::open_query_cache(&self.environment, &[], false)?;
+            let cache = query::QueryCache::open_read_only(&persistent)
+                .or_else(|_| query::open_query_cache(&self.environment, &[], false))?;
             drop(locks);
             if let Some(identity) = current_identity {
                 state.query_cache = Some((identity, cache));
