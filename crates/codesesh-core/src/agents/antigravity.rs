@@ -208,11 +208,11 @@ pub(crate) struct LeafContextBatch {
 }
 
 impl LeafContextBatch {
-    pub(crate) fn fingerprint(&mut self, conversations: &Path, id: &str) -> Result<Option<String>> {
+    fn store(&mut self, conversations: &Path) -> Result<&mut LeafStore> {
         let root = conversations
             .parent()
             .context("conversation directory has no store")?;
-        let store = match self.stores.entry(root.to_path_buf()) {
+        Ok(match self.stores.entry(root.to_path_buf()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let summary_path = root.join("conversation_summaries.db");
@@ -234,31 +234,101 @@ impl LeafContextBatch {
                     history: None,
                 })
             }
-        };
-        if let Some(db) = &store.summaries_db {
-            if db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM conversation_summaries WHERE parent_conversation_id=?1)",
-                [id],
-                |row| row.get::<_, bool>(0),
-            )? {
-                return Ok(None);
-            }
-            let mut current = Some(id.to_owned());
-            while let Some(key) = current.take() {
-                if store.summaries.contains_key(&key) {
-                    break;
-                }
-                let summary = query_summary(db, &key)?;
-                let next = summary
-                    .as_ref()
-                    .filter(|summary| !summary.parent.is_empty() && summary.parent != key)
-                    .map(|summary| summary.parent.clone());
-                store.summaries.insert(key, summary);
-                current = next;
-            }
+        })
+    }
+
+    pub(crate) fn dependent_descendants(
+        &mut self,
+        conversations: &Path,
+        ids: &[String],
+        max_descendants: usize,
+    ) -> Result<Option<Vec<String>>> {
+        let root = conversations
+            .parent()
+            .context("conversation directory has no store")?;
+        let store = self.store(conversations)?;
+        if store.summaries_db.is_none() {
+            return Ok(Some(Vec::new()));
         }
         if store.history.is_none() {
             store.history = Some(history_workspaces(root)?);
+        }
+        let db = store.summaries_db.as_ref().unwrap();
+        let history = store.history.as_ref().unwrap();
+        let mut query = db.prepare(
+            "SELECT conversation_id,title,workspace_uris,last_modified_time,parent_conversation_id,agent_name \
+             FROM conversation_summaries WHERE parent_conversation_id=?1",
+        )?;
+        let mut visited: HashSet<String> = ids.iter().cloned().collect();
+        let mut queue: std::collections::VecDeque<String> = ids.iter().cloned().collect();
+        let mut descendants = Vec::new();
+        while let Some(parent_id) = queue.pop_front() {
+            let mut rows = query.query([parent_id.as_str()])?;
+            while let Some(row) = rows.next()? {
+                let child_id: String = row.get(0)?;
+                let summary = Summary {
+                    title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    workspaces: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    modified: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    parent: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    agent_name: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                };
+                let depends =
+                    needs_parent_workspace(conversations, &child_id, Some(&summary), history);
+                store.summaries.insert(child_id.clone(), Some(summary));
+                if !depends {
+                    continue;
+                }
+                if visited.insert(child_id.clone()) {
+                    if descendants.len() >= max_descendants {
+                        return Ok(None);
+                    }
+                    descendants.push(child_id.clone());
+                    queue.push_back(child_id);
+                }
+            }
+        }
+        Ok(Some(descendants))
+    }
+
+    pub(crate) fn fingerprint(&mut self, conversations: &Path, id: &str) -> Result<String> {
+        let root = conversations
+            .parent()
+            .context("conversation directory has no store")?;
+        let store = self.store(conversations)?;
+        if store.history.is_none() {
+            store.history = Some(history_workspaces(root)?);
+        }
+        if let Some(db) = &store.summaries_db {
+            let history = store.history.as_ref().expect("history initialized above");
+            let mut visited = HashSet::new();
+            let mut current = Some(id.to_owned());
+            while let Some(key) = current.take() {
+                if !visited.insert(key.clone()) {
+                    break;
+                }
+                let is_self = key == id;
+                let summary_ref = match store.summaries.entry(key.clone()) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(query_summary(db, &key)?)
+                    }
+                };
+                let next = summary_ref.as_ref().and_then(|summary| {
+                    if summary.parent.is_empty() || summary.parent == key {
+                        return None;
+                    }
+                    if is_self {
+                        (!resolves_without_parent_steps(conversations, &key, summary, history))
+                            .then(|| summary.parent.clone())
+                    } else if resolves_without_parent_steps(conversations, &key, summary, history) {
+                        None
+                    } else {
+                        Some(summary.parent.clone())
+                    }
+                });
+                current = next;
+            }
         }
         let history = store.history.as_ref().expect("history initialized above");
         hash_conversation_context(
@@ -267,8 +337,54 @@ impl LeafContextBatch {
             |key| store.summaries.get(key).and_then(Option::as_ref),
             history,
         )
-        .map(Some)
     }
+}
+
+fn summary_workspace_candidates(summary: &Summary, db_path: &Path) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(&summary.workspaces)
+        .ok()
+        .map(|uris| workspace_paths(uris, db_path))
+        .unwrap_or_default()
+}
+
+fn resolves_without_parent_steps(
+    conversations: &Path,
+    id: &str,
+    summary: &Summary,
+    history: &HashMap<String, String>,
+) -> bool {
+    let db_path = conversations.join(format!("{id}.db"));
+    let candidates = summary_workspace_candidates(summary, &db_path);
+    if candidates.len() == 1 {
+        return true;
+    }
+    if candidates.len() > 1
+        && let Some(ws) = history.get(id)
+    {
+        let normalized: Vec<String> = candidates
+            .iter()
+            .map(|candidate| crate::projects::normalize_project_directory(candidate))
+            .collect();
+        if match_candidate(ws, &normalized).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+fn needs_parent_workspace(
+    conversations: &Path,
+    id: &str,
+    summary: Option<&Summary>,
+    history: &HashMap<String, String>,
+) -> bool {
+    let Some(summary) = summary else {
+        return false;
+    };
+    if summary.parent.is_empty() || summary.parent == id {
+        return false;
+    }
+    !resolves_without_parent_steps(conversations, id, summary, history)
 }
 
 fn hash_str(hash: &mut Sha256, value: &str) {
@@ -339,26 +455,38 @@ fn hash_conversation_context<'a>(
         None => hash.update([0]),
     }
     hash_opt_str(&mut hash, history.get(id).map(String::as_str));
-    let mut visited = HashSet::new();
-    visited.insert(id);
-    let mut parent = own
-        .map(|summary| summary.parent.as_str())
-        .filter(|parent| !parent.is_empty());
-    while let Some(ancestor) = parent {
-        if !visited.insert(ancestor) {
-            break;
-        }
-        hash_str(&mut hash, ancestor);
-        hash_conversation_files(&mut hash, root, ancestor)?;
-        hash_opt_str(&mut hash, history.get(ancestor).map(String::as_str));
-        if let Some(summary) = summary_for(ancestor) {
-            hash.update([1]);
-            hash_str(&mut hash, &summary.workspaces);
-            hash_str(&mut hash, &summary.parent);
-            parent = (!summary.parent.is_empty()).then_some(summary.parent.as_str());
-        } else {
-            hash.update([0]);
-            break;
+    if needs_parent_workspace(root, id, own, history) {
+        let mut visited = HashSet::new();
+        visited.insert(id);
+        let mut parent = own
+            .map(|summary| summary.parent.as_str())
+            .filter(|parent| !parent.is_empty());
+        while let Some(ancestor) = parent {
+            if !visited.insert(ancestor) {
+                break;
+            }
+            hash_str(&mut hash, ancestor);
+            hash_opt_str(&mut hash, history.get(ancestor).map(String::as_str));
+            let ancestor_db = root.join(format!("{ancestor}.db"));
+            let exists = ancestor_db.try_exists()?;
+            hash.update([u8::from(exists)]);
+            if !exists {
+                break;
+            }
+            if let Some(summary) = summary_for(ancestor) {
+                hash.update([1]);
+                hash_str(&mut hash, &summary.workspaces);
+                hash_str(&mut hash, &summary.parent);
+                if resolves_without_parent_steps(root, ancestor, summary, history) {
+                    break;
+                }
+                hash_conversation_files(&mut hash, root, ancestor)?;
+                parent = (!summary.parent.is_empty()).then_some(summary.parent.as_str());
+            } else {
+                hash.update([0]);
+                hash_conversation_files(&mut hash, root, ancestor)?;
+                break;
+            }
         }
     }
     Ok(crate::hash::hex(&hash.finalize()))

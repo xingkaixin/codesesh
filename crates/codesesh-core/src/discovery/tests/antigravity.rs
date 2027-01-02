@@ -522,6 +522,79 @@ fn targeted_items_batch_matches_inventory_and_falls_back_for_parents() {
         assert_eq!(inventory_fps.get(&item.key), Some(&item.fingerprint));
     }
 
+    let parent_batch =
+        super::super::backfill::targeted_items(&source, std::slice::from_ref(&parent_db), &known)
+            .unwrap()
+            .expect("modified parent with <= BATCH_SIZE dependent children stays targeted");
+    assert_eq!(parent_batch.len(), 3);
+    for item in &parent_batch {
+        assert_eq!(inventory_fps.get(&item.key), Some(&item.fingerprint));
+    }
+
+    // Single-workspace children do not depend on parent workspace tiebreak: parent edits stay
+    // targeted to ONLY the parent and never cascade into children.
+    for id in ["child-a", "child-b"] {
+        summary_db
+            .execute(
+                "UPDATE conversation_summaries SET workspace_uris=?1 WHERE conversation_id=?2",
+                [
+                    serde_json::json!(["file:///work/single"]).to_string(),
+                    id.to_owned(),
+                ],
+            )
+            .unwrap();
+    }
+    let single_ws_inventory: std::collections::HashMap<_, _> =
+        super::super::backfill::inventory(&source)
+            .unwrap()
+            .into_iter()
+            .map(|item| (item.key, item.fingerprint))
+            .collect();
+    let single_ws_parent_batch =
+        super::super::backfill::targeted_items(&source, std::slice::from_ref(&parent_db), &known)
+            .unwrap()
+            .expect("parent with single-workspace children stays targeted");
+    assert_eq!(single_ws_parent_batch.len(), 1);
+    assert_eq!(
+        single_ws_parent_batch[0].key,
+        parent_db.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        single_ws_inventory.get(&single_ws_parent_batch[0].key),
+        Some(&single_ws_parent_batch[0].fingerprint)
+    );
+
+    // Mutating parent DB leaves single-workspace child fingerprints unchanged.
+    fs::write(format!("{}-wal", parent_db.display()), b"x").unwrap();
+    let after_parent_wal: std::collections::HashMap<_, _> =
+        super::super::backfill::inventory(&source)
+            .unwrap()
+            .into_iter()
+            .map(|item| (item.key, item.fingerprint))
+            .collect();
+    assert_ne!(
+        single_ws_inventory[parent_db.to_string_lossy().as_ref()],
+        after_parent_wal[parent_db.to_string_lossy().as_ref()]
+    );
+    assert_eq!(
+        single_ws_inventory[child_a_db.to_string_lossy().as_ref()],
+        after_parent_wal[child_a_db.to_string_lossy().as_ref()]
+    );
+    assert_eq!(
+        single_ws_inventory[child_b_db.to_string_lossy().as_ref()],
+        after_parent_wal[child_b_db.to_string_lossy().as_ref()]
+    );
+
+    // > BATCH_SIZE dependent children (empty/ambiguous workspaces) fall back to full inventory.
+    for i in 0..=super::super::backfill::BATCH_SIZE {
+        let id = format!("ambiguous-child-{i:02}");
+        summary_db
+            .execute(
+                "INSERT INTO conversation_summaries (conversation_id,title,workspace_uris,last_modified_time,parent_conversation_id) VALUES (?1,?2,'[]','','parent')",
+                [&id, &id],
+            )
+            .unwrap();
+    }
     assert!(
         super::super::backfill::targeted_items(&source, &[parent_db], &known)
             .unwrap()

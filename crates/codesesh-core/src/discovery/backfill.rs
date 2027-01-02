@@ -848,7 +848,53 @@ pub fn targeted_items(
                 }
                 resolved.push((key, db_path, metadata));
             }
+            let mut by_dir: HashMap<PathBuf, Vec<String>> = HashMap::new();
+            for (_, db_path, _) in &resolved {
+                let Some(conversations) = db_path.parent() else {
+                    return Ok(None);
+                };
+                let id = db_path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                by_dir
+                    .entry(conversations.to_path_buf())
+                    .or_default()
+                    .push(id);
+            }
             let mut contexts = crate::agents::antigravity::LeafContextBatch::default();
+            for (conversations, parent_ids) in &by_dir {
+                let max_descendants = BATCH_SIZE.saturating_sub(resolved.len());
+                let Some(descendants) =
+                    contexts.dependent_descendants(conversations, parent_ids, max_descendants)?
+                else {
+                    return Ok(None);
+                };
+                for child_id in descendants {
+                    let child_db = conversations.join(format!("{child_id}.db"));
+                    let key = child_db.to_string_lossy().into_owned();
+                    if seen.contains(&key) {
+                        continue;
+                    }
+                    match std::fs::symlink_metadata(&child_db) {
+                        Ok(meta) if meta.file_type().is_file() => {
+                            if resolved.len() >= BATCH_SIZE {
+                                return Ok(None);
+                            }
+                            seen.insert(key.clone());
+                            resolved.push((key, child_db, meta));
+                        }
+                        Ok(meta) if meta.file_type().is_symlink() => return Ok(None),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            if known_keys.contains(key.as_str()) {
+                                return Ok(None);
+                            }
+                        }
+                        _ => return Ok(None),
+                    }
+                }
+            }
             for (key, db_path, metadata) in resolved {
                 let (activity, mut fingerprint) = file_stamp(&metadata)?;
                 let Some(conversations) = db_path.parent() else {
@@ -856,10 +902,7 @@ pub fn targeted_items(
                 };
                 let id = db_path.file_stem().unwrap_or_default().to_string_lossy();
                 fingerprint.push(':');
-                let Some(context) = contexts.fingerprint(conversations, &id)? else {
-                    return Ok(None);
-                };
-                fingerprint.push_str(&context);
+                fingerprint.push_str(&contexts.fingerprint(conversations, &id)?);
                 fingerprint.push_str(&empty_context);
                 items.push(Item {
                     cursor_composer_key: None,
