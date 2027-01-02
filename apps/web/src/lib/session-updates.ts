@@ -29,8 +29,8 @@ export function createSessionUpdateSubscriber(
     let retryDelayMs = INITIAL_RETRY_MS;
     let hasConnectedOnce = false;
     let disconnectNotified = false;
-    let lastConnectedRevision: number | undefined;
-    let sawUpdateSinceConnected = false;
+    let lastKnownRevision: number | undefined;
+    let hasUnversionedUpdate = false;
     let awaitingReconnectRevision = false;
     let currentSource: EventSource | undefined;
 
@@ -58,23 +58,31 @@ export function createSessionUpdateSubscriber(
 
       source.addEventListener("connected", (event) => {
         let revision: number | undefined;
+        let resync = false;
         try {
-          const payload = JSON.parse(event.data) as { revision?: unknown };
+          const payload = JSON.parse(event.data) as { revision?: unknown; resync?: unknown };
           revision = typeof payload.revision === "number" ? payload.revision : undefined;
+          resync = payload.resync === true;
         } catch {
           revision = undefined;
         }
 
         clearReconnectFallbackTimer();
+        if (resync) {
+          awaitingReconnectRevision = false;
+          lastKnownRevision = revision;
+          hasUnversionedUpdate = false;
+          onReconnect?.();
+          onConnected?.(revision);
+          return;
+        }
         if (awaitingReconnectRevision) {
           awaitingReconnectRevision = false;
           // Skip full live resync on zero-change reconnect when server snapshot revision matches.
           const unchanged =
-            revision !== undefined &&
-            revision === lastConnectedRevision &&
-            !sawUpdateSinceConnected;
-          lastConnectedRevision = revision;
-          sawUpdateSinceConnected = false;
+            revision !== undefined && revision === lastKnownRevision && !hasUnversionedUpdate;
+          lastKnownRevision = revision;
+          hasUnversionedUpdate = false;
           if (!unchanged) {
             onReconnect?.();
           }
@@ -82,16 +90,23 @@ export function createSessionUpdateSubscriber(
           return;
         }
 
-        lastConnectedRevision = revision;
-        sawUpdateSinceConnected = false;
+        lastKnownRevision = revision;
+        hasUnversionedUpdate = false;
         onConnected?.(revision);
       });
 
       source.addEventListener("sessions-updated", (event) => {
-        sawUpdateSinceConnected = true;
         try {
-          onUpdate(JSON.parse(event.data) as SessionsUpdatedEvent);
+          const parsed = JSON.parse(event.data) as SessionsUpdatedEvent & { revision?: unknown };
+          if (typeof parsed.revision === "number") {
+            lastKnownRevision = parsed.revision;
+            hasUnversionedUpdate = false;
+          } else {
+            hasUnversionedUpdate = true;
+          }
+          onUpdate(parsed);
         } catch (error) {
+          hasUnversionedUpdate = true;
           console.error("Failed to parse session update event:", error);
         }
       });
@@ -118,11 +133,7 @@ export function createSessionUpdateSubscriber(
 
         // When we already observed a revision from `connected`, wait briefly for the new
         // stream's `connected` frame so zero-change reconnects avoid a full API resync storm.
-        if (
-          onConnected !== undefined &&
-          lastConnectedRevision !== undefined &&
-          !sawUpdateSinceConnected
-        ) {
+        if (onConnected !== undefined && lastKnownRevision !== undefined && !hasUnversionedUpdate) {
           awaitingReconnectRevision = true;
           reconnectFallbackTimer = setTimeout(() => {
             reconnectFallbackTimer = undefined;

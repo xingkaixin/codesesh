@@ -408,4 +408,51 @@ describe("subscribeSessionUpdates", () => {
 
     unsubscribe();
   });
+
+  it("tracks revision from sessions-updated and skips zero-change reconnect resync", () => {
+    const onUpdate = vi.fn();
+    const onReconnect = vi.fn();
+    const onConnected = vi.fn();
+    const unsubscribe = subscribeSessionUpdates(
+      onUpdate,
+      undefined,
+      onReconnect,
+      undefined,
+      onConnected,
+    );
+
+    const source = latest();
+    source.open();
+    source.emit("connected", { timestamp: Date.now(), revision: 7 });
+    source.emit("sessions-updated", {
+      type: "sessions-updated",
+      revision: 8,
+      changedAgents: ["codex"],
+      newSessionRefs: [],
+      totalSessions: 1,
+      timestamp: Date.now(),
+      changedSessionHeads: [],
+      removedSessionRefs: [],
+    });
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+
+    // Reconnect after applying revision 8 with no further server changes skips resync.
+    source.interrupt();
+    source.open();
+    source.emit("connected", { timestamp: Date.now(), revision: 8 });
+    expect(onReconnect).not.toHaveBeenCalled();
+
+    // Server-initiated resync frame triggers resync without closing the stream.
+    source.emit("connected", { timestamp: Date.now(), revision: 12, resync: true });
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    expect(source.closed).toBe(false);
+
+    // Subsequent zero-change reconnect at revision 12 skips resync again.
+    source.interrupt();
+    source.open();
+    source.emit("connected", { timestamp: Date.now(), revision: 12 });
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+  });
 });

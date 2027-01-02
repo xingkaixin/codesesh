@@ -4,13 +4,96 @@ use axum::{
     http::{HeaderValue, StatusCode},
     response::{IntoResponse, Response, Sse, sse::KeepAlive},
 };
-use codesesh_core::runtime;
-use serde_json::json;
+use codesesh_core::{
+    model::{SessionHead, SessionReference},
+    runtime,
+    search::QueryScope,
+};
+use serde::Serialize;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
+
+const MAX_PROJECTION_RELATED_HEADS: usize = 128;
+const MAX_PROJECTION_ORDER_REFS: usize = 64;
+
+macro_rules! status_milestone {
+    ($status:expr) => {{
+        let status = $status;
+        super::event_buffer::StatusMilestone {
+            pricing_history: status.pricing_history.clone(),
+            active: status.active,
+            phase: status.phase.clone(),
+            total_agents: status.total_agents,
+            pending_agents: status.pending_agents.clone(),
+            scanning_agents: status.scanning_agents.clone(),
+            completed_agents: status.completed_agents.clone(),
+            agent_statuses: status
+                .agent_statuses
+                .iter()
+                .map(|(name, entry)| super::event_buffer::AgentMilestone {
+                    name: name.clone(),
+                    status: entry.status.clone(),
+                    error: entry.error.clone(),
+                    completeness: entry.completeness.clone(),
+                    source_failure_count: entry.source_failure_count.map(f64::to_bits),
+                    source_failure_summary: entry.source_failure_summary.clone(),
+                })
+                .collect(),
+            backfill_active: status.backfill.active,
+            backfill_current_agent: status.backfill.current_agent.clone(),
+            backfill_pending_agents: status.backfill.pending_agents.clone(),
+            backfill_completed_agents: status.backfill.completed_agents.clone(),
+            backfill_failed_agents: status.backfill.failed_agents.clone(),
+            backfill_progress_phase: status
+                .backfill
+                .progress
+                .as_ref()
+                .map(|progress| progress.phase.clone()),
+            backfill_partial_agents: status
+                .backfill
+                .partial_agents
+                .iter()
+                .map(|(name, entry)| super::event_buffer::PartialMilestone {
+                    name: name.clone(),
+                    completeness: entry.completeness.clone(),
+                    source_failure_count: entry.source_failure_count.map(f64::to_bits),
+                    source_failure_summary: entry.source_failure_summary.clone(),
+                })
+                .collect(),
+        }
+    }};
+}
+
+#[derive(Serialize)]
+struct SessionsUpdatedFrame<'a> {
+    r#type: codesesh_core::wire::SessionsUpdatedEventType,
+    revision: u64,
+    #[serde(rename = "changedAgents")]
+    changed_agents: &'a [String],
+    #[serde(rename = "newSessionRefs")]
+    new_session_refs: &'a [SessionReference],
+    #[serde(rename = "totalSessions")]
+    total_sessions: f64,
+    timestamp: f64,
+    #[serde(rename = "changedSessionHeads")]
+    changed_session_heads: &'a [codesesh_core::wire::PublicReferencedSessionHead],
+    #[serde(
+        rename = "projectionRelatedSessionHeads",
+        skip_serializing_if = "Option::is_none"
+    )]
+    projection_related_session_heads:
+        Option<&'a [codesesh_core::wire::PublicReferencedSessionHead]>,
+    #[serde(
+        rename = "projectionSessionOrder",
+        skip_serializing_if = "Option::is_none"
+    )]
+    projection_session_order: Option<&'a [SessionReference]>,
+    #[serde(rename = "removedSessionRefs")]
+    removed_session_refs: &'a [SessionReference],
+}
 
 fn lock_buffer(
     queue: &Mutex<super::event_buffer::Buffer>,
@@ -20,6 +103,124 @@ fn lock_buffer(
         guard.fail();
         guard
     })
+}
+
+fn update_known_refs(
+    known: &mut HashSet<SessionReference>,
+    changed: &[Arc<SessionHead>],
+    removed: &[SessionReference],
+    scope: &QueryScope,
+) {
+    for reference in removed {
+        known.remove(reference);
+    }
+    for head in changed {
+        if super::matches_scope(head, scope) {
+            known.insert(head.reference.clone());
+        } else {
+            known.remove(&head.reference);
+        }
+    }
+}
+
+fn build_sessions_updated_json(
+    revision: u64,
+    changed: &[Arc<SessionHead>],
+    removed: &[SessionReference],
+    latest: &[Arc<SessionHead>],
+    aliases: &HashMap<SessionReference, String>,
+    scope: &QueryScope,
+    known: &mut HashSet<SessionReference>,
+) -> anyhow::Result<Option<String>> {
+    let mut changed_agents = Vec::new();
+    let mut new_refs = Vec::new();
+    let mut heads = Vec::with_capacity(changed.len());
+    let mut removed_refs: Vec<_> = removed
+        .iter()
+        .filter(|reference| known.remove(*reference))
+        .cloned()
+        .collect();
+    for head in changed {
+        if !super::matches_scope(head, scope) {
+            if known.remove(&head.reference) {
+                removed_refs.push(head.reference.clone());
+            }
+            continue;
+        }
+        if !changed_agents.contains(&head.reference.agent_name) {
+            changed_agents.push(head.reference.agent_name.clone());
+        }
+        if known.insert(head.reference.clone()) {
+            new_refs.push(head.reference.clone());
+        }
+        let mut public = head.public();
+        decorate(&mut public, aliases);
+        heads.push(super::wire::referenced(public)?);
+    }
+    for reference in &removed_refs {
+        if !changed_agents.contains(&reference.agent_name) {
+            changed_agents.push(reference.agent_name.clone());
+        }
+    }
+    if heads.is_empty() && removed_refs.is_empty() {
+        return Ok(None);
+    }
+
+    let changes: HashSet<&SessionReference> = changed.iter().map(|s| &s.reference).collect();
+    let time_key = |time: f64| if time == 0.0 { 0 } else { time.to_bits() };
+    let times: HashSet<u64> = changed.iter().map(|s| time_key(s.time_updated)).collect();
+    let parents: HashSet<&SessionReference> = changed
+        .iter()
+        .filter_map(|s| s.parent_reference.as_ref())
+        .collect();
+
+    let mut total_sessions = 0usize;
+    let mut related = Vec::new();
+    let mut order = Vec::new();
+    let mut order_capped = false;
+
+    for head in latest {
+        if !super::matches_scope(head, scope) {
+            continue;
+        }
+        total_sessions += 1;
+        // Only hierarchy-related heads (parents/children) need full payloads; same-timestamp
+        // tie-breaking is handled via bounded projectionSessionOrder references.
+        if related.len() < MAX_PROJECTION_RELATED_HEADS
+            && !changes.contains(&head.reference)
+            && (head
+                .parent_reference
+                .as_ref()
+                .is_some_and(|parent| changes.contains(parent))
+                || parents.contains(&head.reference))
+        {
+            let mut public = head.public();
+            decorate(&mut public, aliases);
+            related.push(super::wire::referenced(public)?);
+        }
+        if !order_capped && times.contains(&time_key(head.time_updated)) {
+            if order.len() >= MAX_PROJECTION_ORDER_REFS {
+                order.clear();
+                order_capped = true;
+            } else {
+                order.push(head.reference.clone());
+            }
+        }
+    }
+
+    let frame = SessionsUpdatedFrame {
+        r#type: codesesh_core::wire::SessionsUpdatedEventType::SessionsUpdated,
+        revision,
+        changed_agents: &changed_agents,
+        new_session_refs: &new_refs,
+        total_sessions: total_sessions as f64,
+        timestamp: chrono::Utc::now().timestamp_millis() as f64,
+        changed_session_heads: &heads,
+        projection_related_session_heads: Some(&related),
+        projection_session_order: (!order_capped).then_some(order.as_slice()),
+        removed_session_refs: &removed_refs,
+    };
+    Ok(Some(serde_json::to_string(&frame)?))
 }
 
 pub async fn events(AxumState(state): AxumState<Arc<State>>) -> Response {
@@ -34,7 +235,8 @@ pub async fn events(AxumState(state): AxumState<Arc<State>>) -> Response {
         return response;
     };
     let mut receiver = state.runtime.subscribe();
-    let Ok(initial_status) = serde_json::to_value(state.runtime.status().as_ref()) else {
+    let initial_status = state.runtime.status();
+    let Ok(initial_status_json) = serde_json::to_string(initial_status.as_ref()) else {
         return error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Failed to serialize scan status",
@@ -53,14 +255,11 @@ pub async fn events(AxumState(state): AxumState<Arc<State>>) -> Response {
     let notify = Arc::new(tokio::sync::Notify::new());
     {
         let mut buffer = lock_buffer(&queue);
-        buffer.event(
-            "connected",
-            &json!({
-                "timestamp": chrono::Utc::now().timestamp_millis(),
-                "revision": initial_revision,
-            }),
+        buffer.connected(initial_revision);
+        buffer.status(
+            status_milestone!(initial_status.as_ref()),
+            initial_status_json,
         );
-        buffer.status(&initial_status);
     }
     let producer_queue = queue.clone();
     let producer_notify = notify.clone();
@@ -74,51 +273,60 @@ pub async fn events(AxumState(state): AxumState<Arc<State>>) -> Response {
                 break;
             }
             tokio::select! {
-                result=shutdown.changed()=> {if result.is_err() || *shutdown.borrow() {lock_buffer(&queue).close();notify.notify_one();break;}},
-                event=receiver.recv()=>match event {
-                    Ok(runtime::Event::Status(status))=>match serde_json::to_value(status.as_ref()) {
-                        Ok(payload)=>lock_buffer(&queue).status(&payload),
-                        Err(_)=>lock_buffer(&queue).fail(),
-                    },
-                    Ok(runtime::Event::Sessions{changed,removed,..})=> {
-                        let aliases=state.aliases().await;
-                        let latest=state.runtime.snapshot();
-                        let snapshot:Vec<_>=latest.iter().map(Arc::as_ref).filter(|s|super::matches_scope(s,&state.query_scope)).collect();
-                        let mut changed_agents=Vec::new();let mut new=Vec::new();let mut heads=Vec::new();
-                        let mut removed:Vec<_>=removed.iter().filter(|r|known.remove(*r)).cloned().collect();
-                        for head in changed.iter() {
-                            if !super::matches_scope(head, &state.query_scope) {
-                                if known.remove(&head.reference) { removed.push(head.reference.clone()); }
-                                continue;
-                            }
-                            if !changed_agents.contains(&head.reference.agent_name) {changed_agents.push(head.reference.agent_name.clone());}
-                            if known.insert(head.reference.clone()) {new.push(head.reference.clone());}
-                            let mut head=head.public();decorate(&mut head,&aliases);heads.push(super::wire::referenced(head));
+                result = shutdown.changed() => {
+                    if result.is_err() || *shutdown.borrow() {
+                        lock_buffer(&queue).close();
+                        notify.notify_one();
+                        break;
+                    }
+                },
+                event = receiver.recv() => match event {
+                    Ok(runtime::Event::Status(status)) => match serde_json::to_string(status.as_ref()) {
+                        Ok(payload) => {
+                            lock_buffer(&queue).status(status_milestone!(status.as_ref()), payload)
                         }
-                        for reference in &removed {if !changed_agents.contains(&reference.agent_name) {changed_agents.push(reference.agent_name.clone());}}
-                        if heads.is_empty() && removed.is_empty() {continue;}
-                        let changes:HashSet<_>=changed.iter().map(|s|s.reference.clone()).collect();
-                        let time_key=|time:f64|if time==0.0 {0} else {time.to_bits()};
-                        let times:HashSet<_>=changed.iter().map(|s|time_key(s.time_updated)).collect();
-                        let parents:HashSet<_>=changed.iter().filter_map(|s|s.parent_reference.as_ref()).collect();
-                        let related=snapshot.iter().filter(|h|!changes.contains(&h.reference) && (times.contains(&time_key(h.time_updated)) || h.parent_reference.as_ref().is_some_and(|p|changes.contains(p)) || parents.contains(&h.reference))).map(|s|{let mut head=s.public();decorate(&mut head,&aliases);super::wire::referenced(head)}).collect::<Result<Vec<_>,_>>();
-                        let order:Vec<_>=snapshot.iter().filter(|s|times.contains(&time_key(s.time_updated))).map(|s|s.reference.clone()).collect();
-                        let (Ok(heads),Ok(related))=(heads.into_iter().collect::<Result<Vec<_>,_>>(),related) else {
-                            lock_buffer(&queue).fail();notify.notify_one();break;
-                        };
-                        let Ok(payload)=serde_json::to_value(codesesh_core::wire::SessionsUpdatedEvent {
-                            r#type:codesesh_core::wire::SessionsUpdatedEventType::SessionsUpdated,
-                            changed_agents,new_session_refs:new,total_sessions:snapshot.len() as f64,
-                            timestamp:chrono::Utc::now().timestamp_millis() as f64,
-                            changed_session_heads:heads,projection_related_session_heads:Some(related),
-                            projection_session_order:Some(order),removed_session_refs:removed,
-                        }) else {
-                            lock_buffer(&queue).fail();notify.notify_one();break;
-                        };
-                        lock_buffer(&queue).event("sessions-updated",&payload);
+                        Err(_) => lock_buffer(&queue).fail(),
                     },
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>lock_buffer(&queue).fail(),
-                    Err(tokio::sync::broadcast::error::RecvError::Closed)=>lock_buffer(&queue).close(),
+                    Ok(runtime::Event::Sessions { revision, changed, removed }) => {
+                        if lock_buffer(&queue).try_coalesce_resync(revision) {
+                            update_known_refs(&mut known, &changed, &removed, &state.query_scope);
+                        } else {
+                            let aliases = state.aliases().await;
+                            let latest = state.runtime.snapshot();
+                            match build_sessions_updated_json(
+                                revision,
+                                &changed,
+                                &removed,
+                                &latest,
+                                &aliases,
+                                &state.query_scope,
+                                &mut known,
+                            ) {
+                                Ok(Some(payload)) => {
+                                    lock_buffer(&queue).sessions_updated(revision, payload);
+                                }
+                                Ok(None) => continue,
+                                Err(_) => {
+                                    lock_buffer(&queue).fail();
+                                    notify.notify_one();
+                                    break;
+                                }
+                            }
+                        }
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let view = state.runtime.snapshot_view();
+                        known = view
+                            .heads
+                            .iter()
+                            .filter(|s| super::matches_scope(s, &state.query_scope))
+                            .map(|s| s.reference.clone())
+                            .collect();
+                        lock_buffer(&queue).resync(view.revision);
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        lock_buffer(&queue).close();
+                    },
                 }
             }
             notify.notify_one();
@@ -132,13 +340,24 @@ pub async fn events(AxumState(state): AxumState<Arc<State>>) -> Response {
         queue: queue.clone(),
     };
     let stream = async_stream::stream! {
-        let _guard=guard;
+        let _guard = guard;
         loop {
-            let notified=notify.notified();
-            let (event,closed,overflow)={let mut queue=lock_buffer(&queue);(queue.pop(),queue.closed,queue.overflow)};
-            if let Some(event)=event {yield Ok::<_,std::io::Error>(event);continue;}
-            if overflow {yield Err(std::io::Error::other("SSE client fell behind"));break;}
-            if closed {break;}
+            let notified = notify.notified();
+            let (event, closed, overflow) = {
+                let mut queue = lock_buffer(&queue);
+                (queue.pop(), queue.closed, queue.overflow)
+            };
+            if let Some(event) = event {
+                yield Ok::<_, std::io::Error>(event);
+                continue;
+            }
+            if overflow {
+                yield Err(std::io::Error::other("SSE client fell behind"));
+                break;
+            }
+            if closed {
+                break;
+            }
             notified.await;
         }
     };
@@ -166,6 +385,73 @@ impl Drop for Connection {
 mod tests {
     use super::*;
     use tokio::sync::Semaphore;
+
+    fn sample_head(id: &str, time_updated: f64, parent_id: Option<&str>) -> Arc<SessionHead> {
+        let reference = SessionReference {
+            source_node_id: "local".into(),
+            agent_name: "codex".into(),
+            session_id: id.into(),
+        };
+        Arc::new(SessionHead {
+            version: None,
+            summary_files: None,
+            reference,
+            title: format!("Session {id}"),
+            display_title: None,
+            directory: "/repo".into(),
+            project_identity: codesesh_core::model::ProjectIdentity {
+                kind: "path".into(),
+                key: "/repo".into(),
+                display_name: "repo".into(),
+            },
+            recorded_git_remotes: Vec::new(),
+            project_identity_resolver_revision: None,
+            project_identity_input_signature: None,
+            smart_tags: Vec::new(),
+            smart_tags_source_updated_at: None,
+            smart_tags_classifier_revision: None,
+            time_created: time_updated,
+            time_updated,
+            parent_reference: parent_id.map(|pid| SessionReference {
+                source_node_id: "local".into(),
+                agent_name: "codex".into(),
+                session_id: pid.into(),
+            }),
+            stats: Default::default(),
+            model_usage: None,
+        })
+    }
+
+    #[test]
+    fn sessions_updated_includes_revision_and_avoids_clustered_timestamp_blowup() {
+        let ts = 1_700_000_000_000.0;
+        let parent = sample_head("parent", ts, None);
+        let child = sample_head("child", ts, Some("parent"));
+        let mut snapshot: Vec<Arc<SessionHead>> = (0..100)
+            .map(|idx| sample_head(&format!("peer-{idx}"), ts, None))
+            .collect();
+        snapshot.push(parent.clone());
+        snapshot.push(child.clone());
+
+        let scope = QueryScope::default();
+        let aliases = HashMap::new();
+        let mut known = HashSet::new();
+        let json =
+            build_sessions_updated_json(42, &[child], &[], &snapshot, &aliases, &scope, &mut known)
+                .unwrap()
+                .expect("serialized payload");
+
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["revision"], 42);
+        assert_eq!(parsed["type"], "sessions-updated");
+        assert_eq!(parsed["changedSessionHeads"].as_array().unwrap().len(), 1);
+        // Only the hierarchy parent is included, not the 100 unrelated same-timestamp peers.
+        let related = parsed["projectionRelatedSessionHeads"].as_array().unwrap();
+        assert_eq!(related.len(), 1);
+        assert_eq!(related[0]["reference"]["sessionId"], "parent");
+        // Clustered timestamp bucket (> MAX_PROJECTION_ORDER_REFS) omits order array.
+        assert!(parsed.get("projectionSessionOrder").is_none());
+    }
 
     #[tokio::test]
     async fn poisoned_event_buffer_closes_and_releases_permit_on_drop() {
