@@ -94,47 +94,149 @@ export function summarizeFileChangeItems(records: FileChangeRecord[]): FileChang
     });
 }
 
-export function buildFileChangeSummary(messages: MessageDisplayModel[]): {
-  anchorMessageIndexes: Map<string, number>;
-  summary: FileChangeSummary;
-} {
-  const anchorMessageIndexes = new Map<string, number>();
-  const fileChanges: Record<FileChangeKind, FileChangeRecord[]> = {
-    read: [],
-    edit: [],
-    write: [],
-    delete: [],
-  };
+export interface FileChangeAccumulator {
+  anchorBase: Map<string, number>;
+  anchorOverlay: Map<string, number>;
+  grouped: Record<FileChangeKind, Map<string, FileChangeSummaryItem>>;
+}
 
-  messages.forEach(({ msg: message, blocks, index: messageIndex }) => {
+const MAX_ANCHOR_OVERLAY = 512;
+
+export function createFileChangeAccumulator(): FileChangeAccumulator {
+  return {
+    anchorBase: new Map(),
+    anchorOverlay: new Map(),
+    grouped: {
+      read: new Map(),
+      edit: new Map(),
+      write: new Map(),
+      delete: new Map(),
+    },
+  };
+}
+
+export function cloneFileChangeAccumulator(acc: FileChangeAccumulator): FileChangeAccumulator {
+  let anchorBase = acc.anchorBase;
+  let anchorOverlay: Map<string, number>;
+  if (acc.anchorOverlay.size >= MAX_ANCHOR_OVERLAY) {
+    anchorBase = new Map(acc.anchorBase);
+    for (const [k, v] of acc.anchorOverlay) anchorBase.set(k, v);
+    anchorOverlay = new Map();
+  } else {
+    anchorOverlay = new Map(acc.anchorOverlay);
+  }
+  return {
+    anchorBase,
+    anchorOverlay,
+    grouped: {
+      read: new Map(acc.grouped.read),
+      edit: new Map(acc.grouped.edit),
+      write: new Map(acc.grouped.write),
+      delete: new Map(acc.grouped.delete),
+    },
+  };
+}
+
+export function resolveFileChangeAnchorMessageIndex(
+  acc: FileChangeAccumulator,
+  anchorId: string,
+): number | undefined {
+  return acc.anchorOverlay.get(anchorId) ?? acc.anchorBase.get(anchorId);
+}
+
+export function accumulateFileChanges(
+  acc: FileChangeAccumulator,
+  messages: readonly MessageDisplayModel[],
+  useOverlay = false,
+): void {
+  const anchorTarget = useOverlay ? acc.anchorOverlay : acc.anchorBase;
+  const clonedPaths = useOverlay ? new Set<string>() : null;
+
+  for (let i = 0; i < messages.length; i += 1) {
+    const { msg: message, blocks, index: messageIndex } = messages[i]!;
     let toolIndex = 0;
 
-    for (const block of blocks) {
+    for (let b = 0; b < blocks.length; b += 1) {
+      const block = blocks[b]!;
       if (block.type !== "tool") continue;
 
-      for (const [partIndex, part] of block.parts.entries()) {
+      for (let partIndex = 0; partIndex < block.parts.length; partIndex += 1) {
+        const part = block.parts[partIndex]!;
         const anchorId = block.anchorIds?.[partIndex] ?? buildToolAnchorId(messageIndex, toolIndex);
         toolIndex += 1;
-        anchorMessageIndexes.set(anchorId, messageIndex);
+        anchorTarget.set(anchorId, messageIndex);
 
         const toolLabel = normalizeToolLabel(part);
         const time = part.time_created ?? message.time_created;
 
         for (const { kind, path } of extractFileToolOperations(part)) {
-          fileChanges[kind].push({ kind, path, anchorId, time, toolLabel });
+          const map = acc.grouped[kind];
+          let current = map.get(path);
+          if (current) {
+            if (clonedPaths) {
+              const pathKey = `${kind}\0${path}`;
+              if (!clonedPaths.has(pathKey)) {
+                current = { ...current, anchors: [...current.anchors] };
+                map.set(path, current);
+                clonedPaths.add(pathKey);
+              }
+            }
+            current.count += 1;
+            current.anchors.push({ anchorId, time, toolLabel });
+            if (time >= current.latestTime) {
+              current.latestTime = time;
+              current.latestAnchorId = anchorId;
+              current.toolLabel = toolLabel;
+            }
+          } else {
+            const item: FileChangeSummaryItem = {
+              path,
+              count: 1,
+              latestTime: time,
+              latestAnchorId: anchorId,
+              toolLabel,
+              anchors: [{ anchorId, time, toolLabel }],
+            };
+            map.set(path, item);
+            if (clonedPaths) clonedPaths.add(`${kind}\0${path}`);
+          }
         }
       }
     }
-  });
+  }
+}
 
+function finalizeKindSummary(map: Map<string, FileChangeSummaryItem>): FileChangeSummaryItem[] {
+  if (map.size === 0) return [];
+  return [...map.values()]
+    .map((item) => ({
+      ...item,
+      anchors: item.anchors.toSorted((a, b) => a.time - b.time),
+    }))
+    .toSorted((a, b) => {
+      if (b.latestTime !== a.latestTime) return b.latestTime - a.latestTime;
+      return a.path.localeCompare(b.path);
+    });
+}
+
+export function finalizeFileChangeSummary(acc: FileChangeAccumulator): FileChangeSummary {
   return {
-    anchorMessageIndexes,
-    summary: {
-      read: summarizeFileChangeItems(fileChanges.read),
-      edit: summarizeFileChangeItems(fileChanges.edit),
-      write: summarizeFileChangeItems(fileChanges.write),
-      delete: summarizeFileChangeItems(fileChanges.delete),
-    },
+    read: finalizeKindSummary(acc.grouped.read),
+    edit: finalizeKindSummary(acc.grouped.edit),
+    write: finalizeKindSummary(acc.grouped.write),
+    delete: finalizeKindSummary(acc.grouped.delete),
+  };
+}
+
+export function buildFileChangeSummary(messages: MessageDisplayModel[]): {
+  anchorMessageIndexes: Map<string, number>;
+  summary: FileChangeSummary;
+} {
+  const acc = createFileChangeAccumulator();
+  accumulateFileChanges(acc, messages, false);
+  return {
+    anchorMessageIndexes: acc.anchorBase,
+    summary: finalizeFileChangeSummary(acc),
   };
 }
 

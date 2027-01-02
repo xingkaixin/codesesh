@@ -46,18 +46,58 @@ export function SessionMessageTimelineMinimap(
         context.scale(ratio, ratio);
         context.clearRect(0, 0, width, height);
         const styles = window.getComputedStyle(canvas);
-        const colors = Object.fromEntries(
-          Object.entries(KIND_TOKEN).map(([kind, token]) => [
-            kind,
-            styles.getPropertyValue(token).trim() || styles.color,
-          ]),
-        ) as Record<SessionTimelineEntryKind, string>;
-        entries.forEach((entry, index) => {
-          const x0 = (index / entries.length) * width;
-          const x1 = ((index + 1) / entries.length) * width;
-          context.fillStyle = colors[entry.kind];
-          context.fillRect(x0, 0, Math.max(x1 - x0, 0.5), height);
-        });
+        const fallbackColor = styles.color;
+        const colors: Record<SessionTimelineEntryKind, string> = {
+          user: styles.getPropertyValue(KIND_TOKEN.user).trim() || fallbackColor,
+          agent: styles.getPropertyValue(KIND_TOKEN.agent).trim() || fallbackColor,
+          "tool-read": styles.getPropertyValue(KIND_TOKEN["tool-read"]).trim() || fallbackColor,
+          "tool-write": styles.getPropertyValue(KIND_TOKEN["tool-write"]).trim() || fallbackColor,
+          "tool-execute":
+            styles.getPropertyValue(KIND_TOKEN["tool-execute"]).trim() || fallbackColor,
+        };
+        const total = entries.length;
+        const pixelCount = Math.max(1, Math.ceil(width));
+        if (total <= pixelCount) {
+          let runKind = entries[0]!.kind;
+          let runStart = 0;
+          for (let index = 1; index <= total; index += 1) {
+            const nextKind = index < total ? entries[index]!.kind : null;
+            if (nextKind !== runKind) {
+              const x0 = (runStart / total) * width;
+              const x1 = (index / total) * width;
+              context.fillStyle = colors[runKind];
+              context.fillRect(x0, 0, Math.max(x1 - x0, 0.5), height);
+              if (nextKind !== null) {
+                runKind = nextKind;
+                runStart = index;
+              }
+            }
+          }
+        } else {
+          // Downsample to CSS pixel columns and merge contiguous same-kind runs to avoid O(N) fillRect overdraw.
+          const step = total / pixelCount;
+          const colWidth = width / pixelCount;
+          let runKind: SessionTimelineEntryKind =
+            entries[Math.min(total - 1, Math.floor(step) - 1 < 0 ? 0 : Math.floor(step) - 1)]!.kind;
+          let runStart = 0;
+          for (let px = 1; px <= pixelCount; px += 1) {
+            let nextKind: SessionTimelineEntryKind | null = null;
+            if (px < pixelCount) {
+              const sampleIdx = Math.min(total - 1, Math.max(0, Math.floor((px + 1) * step) - 1));
+              nextKind = entries[sampleIdx]!.kind;
+            }
+            if (nextKind !== runKind) {
+              const x0 = runStart * colWidth;
+              const x1 = px * colWidth;
+              context.fillStyle = colors[runKind];
+              context.fillRect(x0, 0, Math.max(x1 - x0, 0.5), height);
+              if (nextKind !== null) {
+                runKind = nextKind;
+                runStart = px;
+              }
+            }
+          }
+        }
       };
 
       draw();

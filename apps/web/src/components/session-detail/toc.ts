@@ -110,22 +110,51 @@ function contentFilterIdOf(
   return "agent_message";
 }
 
-export function buildSessionDetailToc(messages: MessageDisplayModel[]): SessionDetailToc {
-  const counts: Record<TocFilterId, number> = {
-    user: 0,
-    agent_message: 0,
-    thinking: 0,
-    plan: 0,
-    tools_all: 0,
-  };
-  const filterIds = new Set<string>();
-  const toolMap = new Map<string, ToolFilterItem>();
+export interface TocAccumulator {
+  counts: Record<TocFilterId, number>;
+  filterIds: Set<string>;
+  toolMap: Map<string, ToolFilterItem>;
+}
 
-  for (const { msg, blocks } of messages) {
-    for (const block of blocks) {
+export function createTocAccumulator(): TocAccumulator {
+  return {
+    counts: {
+      user: 0,
+      agent_message: 0,
+      thinking: 0,
+      plan: 0,
+      tools_all: 0,
+    },
+    filterIds: new Set<string>(),
+    toolMap: new Map<string, ToolFilterItem>(),
+  };
+}
+
+export function cloneTocAccumulator(acc: TocAccumulator): TocAccumulator {
+  const toolMap = new Map<string, ToolFilterItem>();
+  for (const [key, item] of acc.toolMap) {
+    toolMap.set(key, { ...item });
+  }
+  return {
+    counts: { ...acc.counts },
+    filterIds: new Set(acc.filterIds),
+    toolMap,
+  };
+}
+
+export function accumulateTocMessages(
+  acc: TocAccumulator,
+  messages: readonly MessageDisplayModel[],
+): void {
+  const { counts, filterIds, toolMap } = acc;
+  for (let i = 0; i < messages.length; i += 1) {
+    const { msg, blocks } = messages[i]!;
+    for (let b = 0; b < blocks.length; b += 1) {
+      const block = blocks[b]!;
       if (block.type === "tool") {
         counts.tools_all += block.parts.length;
-        for (const part of block.parts) {
+        for (let p = 0; p < block.parts.length; p += 1) {
+          const part = block.parts[p]!;
           countToolPart(toolMap, part);
           filterIds.add(`tool:${normalizeToolKey(part)}`);
         }
@@ -137,17 +166,25 @@ export function buildSessionDetailToc(messages: MessageDisplayModel[]): SessionD
       filterIds.add(id);
     }
   }
+}
 
-  const tools = [...toolMap.values()].toSorted((a, b) => a.label.localeCompare(b.label));
-
+export function finalizeToc(acc: TocAccumulator): SessionDetailToc {
+  const tools = [...acc.toolMap.values()].toSorted((a, b) => a.label.localeCompare(b.label));
+  const { counts } = acc;
   return {
-    filterIds,
+    filterIds: acc.filterIds,
     counts,
     tools,
     maxToolCount: tools.reduce((max, tool) => Math.max(max, tool.count), 0),
     totalUnitCount:
       counts.user + counts.agent_message + counts.thinking + counts.plan + counts.tools_all,
   };
+}
+
+export function buildSessionDetailToc(messages: MessageDisplayModel[]): SessionDetailToc {
+  const acc = createTocAccumulator();
+  accumulateTocMessages(acc, messages);
+  return finalizeToc(acc);
 }
 
 function isToolPartVisible(part: ToolPart, filters: Set<string>) {

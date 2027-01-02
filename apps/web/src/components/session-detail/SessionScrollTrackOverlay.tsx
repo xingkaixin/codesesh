@@ -79,10 +79,37 @@ function extractFirstTextBlock(
   return "";
 }
 
-export function extractUserTurnLandmarks(messages: FilteredSessionMessage[]): UserTurnLandmark[] {
+function foldAssistantTurnDetail(
+  target: { reply: string; toolCount: number; toolNameSet: Set<string> },
+  next: FilteredSessionMessage,
+): void {
+  if (!target.reply) {
+    const text = extractFirstTextBlock(
+      next,
+      (blockType) => blockType !== "reasoning" && blockType !== "plan",
+    );
+    if (text) target.reply = collapseText(text, 160);
+  }
+
+  for (const block of next.blocks) {
+    if (block.type !== "tool") continue;
+    target.toolCount += block.parts.length;
+    for (const part of block.parts) {
+      const name = (part.tool || part.title || "").trim();
+      if (name && target.toolNameSet.size < 2) {
+        target.toolNameSet.add(name.replace(/^tool:\s*/i, ""));
+      }
+    }
+  }
+}
+
+function extractUserTurnLandmarksFrom(
+  messages: FilteredSessionMessage[],
+  startIndex: number,
+): UserTurnLandmark[] {
   const landmarks: UserTurnLandmark[] = [];
 
-  for (let i = 0; i < messages.length; i += 1) {
+  for (let i = startIndex; i < messages.length; i += 1) {
     const entry = messages[i]!;
     if (entry.msg.role !== "user") continue;
 
@@ -90,32 +117,12 @@ export function extractUserTurnLandmarks(messages: FilteredSessionMessage[]): Us
       extractFirstTextBlock(entry, () => true),
       140,
     );
-    let reply = "";
-    let toolCount = 0;
-    const toolNameSet = new Set<string>();
+    const acc = { reply: "", toolCount: 0, toolNameSet: new Set<string>() };
 
     for (let j = i + 1; j < messages.length; j += 1) {
       const next = messages[j]!;
       if (next.msg.role === "user") break;
-
-      if (!reply) {
-        const text = extractFirstTextBlock(
-          next,
-          (blockType) => blockType !== "reasoning" && blockType !== "plan",
-        );
-        if (text) reply = collapseText(text, 160);
-      }
-
-      for (const block of next.blocks) {
-        if (block.type !== "tool") continue;
-        toolCount += block.parts.length;
-        for (const part of block.parts) {
-          const name = (part.tool || part.title || "").trim();
-          if (name && toolNameSet.size < 2) {
-            toolNameSet.add(name.replace(/^tool:\s*/i, ""));
-          }
-        }
-      }
+      foldAssistantTurnDetail(acc, next);
     }
 
     landmarks.push({
@@ -123,13 +130,78 @@ export function extractUserTurnLandmarks(messages: FilteredSessionMessage[]): Us
       displayMessageIndex: entry.index,
       listIndex: i,
       question,
-      reply,
-      toolCount,
-      toolNames: [...toolNameSet],
+      reply: acc.reply,
+      toolCount: acc.toolCount,
+      toolNames: [...acc.toolNameSet],
     });
   }
 
   return landmarks;
+}
+
+export function extractUserTurnLandmarks(messages: FilteredSessionMessage[]): UserTurnLandmark[] {
+  return extractUserTurnLandmarksFrom(messages, 0);
+}
+
+function appendUserTurnLandmarks(
+  prevLandmarks: UserTurnLandmark[],
+  prevLength: number,
+  nextMessages: FilteredSessionMessage[],
+): UserTurnLandmark[] {
+  if (nextMessages.length === prevLength) return prevLandmarks;
+  let firstNewUser = nextMessages.length;
+  for (let i = prevLength; i < nextMessages.length; i += 1) {
+    if (nextMessages[i]!.msg.role === "user") {
+      firstNewUser = i;
+      break;
+    }
+  }
+
+  const tailLandmarks =
+    firstNewUser < nextMessages.length
+      ? extractUserTurnLandmarksFrom(nextMessages, firstNewUser)
+      : [];
+
+  if (prevLandmarks.length === 0) return tailLandmarks;
+  if (firstNewUser === prevLength) {
+    return tailLandmarks.length > 0 ? [...prevLandmarks, ...tailLandmarks] : prevLandmarks;
+  }
+
+  const last = prevLandmarks[prevLandmarks.length - 1]!;
+  const acc = {
+    reply: last.reply,
+    toolCount: last.toolCount,
+    toolNameSet: new Set<string>(last.toolNames),
+  };
+  for (let i = prevLength; i < firstNewUser; i += 1) {
+    foldAssistantTurnDetail(acc, nextMessages[i]!);
+  }
+  const updatedLast: UserTurnLandmark = {
+    ...last,
+    reply: acc.reply,
+    toolCount: acc.toolCount,
+    toolNames: [...acc.toolNameSet],
+  };
+  const next = prevLandmarks.slice(0, -1);
+  next.push(updatedLast);
+  for (let i = 0; i < tailLandmarks.length; i += 1) next.push(tailLandmarks[i]!);
+  return next;
+}
+
+function findListIndexByDisplayIndex(
+  messages: readonly FilteredSessionMessage[],
+  displayIndex: number,
+): number {
+  let lo = 0;
+  let hi = messages.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const current = messages[mid]!.index;
+    if (current === displayIndex) return mid;
+    if (current < displayIndex) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return 0;
 }
 
 const BLOCK_KIND_LABELS: Record<SessionFindBlockKind, string> = {
@@ -232,20 +304,34 @@ export function SessionScrollTrackOverlay(props: SessionScrollTrackOverlayProps)
   });
 
   const showSearchMarks = createMemo(() => props.findOpen && props.findQuery.trim().length > 0);
-  const landmarks = createMemo(() => extractUserTurnLandmarks(props.filteredMessages));
+  let prevLandmarkMessages: FilteredSessionMessage[] | null = null;
+  const landmarks = createMemo<UserTurnLandmark[]>((prev) => {
+    const nextMessages = props.filteredMessages;
+    const prevMessages = prevLandmarkMessages;
+    prevLandmarkMessages = nextMessages;
+    if (
+      prev !== undefined &&
+      prevMessages !== null &&
+      prevMessages.length > 0 &&
+      nextMessages.length >= prevMessages.length
+    ) {
+      let isAppend = true;
+      for (let i = 0; i < prevMessages.length; i += 1) {
+        if (nextMessages[i] !== prevMessages[i]) {
+          isAppend = false;
+          break;
+        }
+      }
+      if (isAppend) {
+        return appendUserTurnLandmarks(prev, prevMessages.length, nextMessages);
+      }
+    }
+    return extractUserTurnLandmarks(nextMessages);
+  });
   const showTurnTicks = createMemo(() => landmarks().length >= 2);
   const isVirtualized = createMemo(
     () => props.filteredMessages.length > VIRTUALIZED_MESSAGE_THRESHOLD,
   );
-
-  const listIndexByDisplayIndex = createMemo(() => {
-    const map = new Map<number, number>();
-    const messages = props.filteredMessages;
-    for (let i = 0; i < messages.length; i += 1) {
-      map.set(messages[i]!.index, i);
-    }
-    return map;
-  });
 
   // Measure DOM offsets only for non-virtualized transcripts after layout settles so active
   // scrolling on large virtualized sessions never triggers forced synchronous layout reads.
@@ -369,7 +455,7 @@ export function SessionScrollTrackOverlay(props: SessionScrollTrackOverlayProps)
     const trackHeight = props.context.trackHeight;
     if (!showSearchMarks() || trackHeight <= 0) return [];
     const ratios = activeMeasuredRatios();
-    const listIndices = listIndexByDisplayIndex();
+    const messages = props.filteredMessages;
     const total = totalMessages();
     const loadedMatches = props.loadedMatches;
     const activeFindIndex = props.activeFindIndex;
@@ -377,7 +463,7 @@ export function SessionScrollTrackOverlay(props: SessionScrollTrackOverlayProps)
     const resolveY = (match: LoadedSessionFindMatch): number => {
       const measured = ratios.get(match.anchorId);
       if (measured !== undefined) return measured * trackHeight;
-      const listIndex = listIndices.get(match.displayMessageIndex) ?? 0;
+      const listIndex = findListIndexByDisplayIndex(messages, match.displayMessageIndex);
       return clampRatio((listIndex + 0.5) / total) * trackHeight;
     };
     if (loadedMatches.length <= buckets) {

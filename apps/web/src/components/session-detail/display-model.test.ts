@@ -163,3 +163,34 @@ it("locates merged Cursor tools after skipped empty messages", () => {
   expect(model.resolveSourceMessageAnchor(2)).toEqual({ anchorId: "tool-0-0", messageIndex: 0 });
   expect(model.resolveSourceMessageAnchor(3)).toEqual({ anchorId: "tool-0-1", messageIndex: 0 });
 });
+
+it("matches full rebuild when incrementally appending tail messages", () => {
+  const initial = buildSessionDetailDisplayModel({
+    messages: messages.slice(0, 2),
+    agentName: "claudecode",
+  });
+  const initialSelection = initial.select(initial.toc.filterIds);
+
+  const appended = buildSessionDetailDisplayModel({
+    messages,
+    agentName: "claudecode",
+    previous: initial,
+  });
+  const appendedSelection = appended.select(appended.toc.filterIds, initialSelection);
+
+  const fresh = buildSessionDetailDisplayModel({
+    messages,
+    agentName: "claudecode",
+  });
+  const freshSelection = fresh.select(fresh.toc.filterIds);
+
+  expect(appended.messages).toEqual(fresh.messages);
+  expect(appended.toc).toEqual(fresh.toc);
+  expect(appended.fileChangeSummary).toEqual(fresh.fileChangeSummary);
+  expect(appendedSelection.messages).toEqual(freshSelection.messages);
+  expect(appendedSelection.visibleUnitCount).toBe(freshSelection.visibleUnitCount);
+  expect(appendedSelection.timelineEntries).toEqual(freshSelection.timelineEntries);
+  expect(appendedSelection.resolveListIndex(2)).toBe(freshSelection.resolveListIndex(2));
+  expect(appended.resolveMessageIndex("tool-2-0")).toBe(fresh.resolveMessageIndex("tool-2-0"));
+  expect(appended.resolveSourceMessageAnchor(2)).toEqual(fresh.resolveSourceMessageAnchor(2));
+});

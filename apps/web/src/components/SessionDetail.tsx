@@ -21,7 +21,11 @@ import {
   recordRenderProfileEntry,
   RenderProfiler,
 } from "./RenderProfiler";
-import { buildSessionDetailDisplayModel } from "./session-detail/display-model";
+import {
+  buildSessionDetailDisplayModel,
+  type SessionDetailDisplayModel,
+  type SessionDetailSelection,
+} from "./session-detail/display-model";
 import { SessionFilterAside } from "./session-detail/FilterPanel";
 import { SessionFilterChips } from "./session-detail/FilterChips";
 import {
@@ -232,7 +236,7 @@ export function SessionDetail(props: SessionDetailProps): JSX.Element {
   const sessionFileActivity = createMemo(() => props.session.file_activity);
   const sessionAgent = createMemo(() => findAgent(props.agentCatalog, sessionAgentKey()));
   const messageOffset = createMemo(() => getSessionDetailMessageOffset(props.session));
-  const displayModel = createMemo(() => {
+  const displayModel = createMemo<SessionDetailDisplayModel>((previous) => {
     void locale();
     return measureSessionDetailWork("SessionDetail:buildDisplayModel", () =>
       buildSessionDetailDisplayModel({
@@ -240,6 +244,7 @@ export function SessionDetail(props: SessionDetailProps): JSX.Element {
         agentName: sessionAgentKey(),
         fileActivity: sessionFileActivity(),
         messageOffset: messageOffset(),
+        previous,
       }),
     );
   });
@@ -264,7 +269,7 @@ export function SessionDetail(props: SessionDetailProps): JSX.Element {
       equals: (prev, next) => prev === next || (prev.size === 0 && next.size === 0),
     },
   );
-  const selection = createMemo(() => {
+  const selection = createMemo<SessionDetailSelection>((previous) => {
     void locale();
     const model = displayModel();
     const currentToc = model.toc;
@@ -272,6 +277,7 @@ export function SessionDetail(props: SessionDetailProps): JSX.Element {
     return measureSessionDetailWork("SessionDetail:selectDisplayModel", () =>
       model.select(
         excluded.size === 0 ? currentToc.filterIds : deriveSelectedFilters(currentToc, excluded),
+        previous,
       ),
     );
   });
