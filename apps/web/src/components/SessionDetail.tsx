@@ -25,9 +25,10 @@ import { buildSessionDetailDisplayModel } from "./session-detail/display-model";
 import { SessionFilterAside } from "./session-detail/FilterPanel";
 import { SessionFilterChips } from "./session-detail/FilterChips";
 import {
+  collectCollapsibleKeySet,
   collectMatchedCollapsibleKeys,
   createExpandedItemsRegistry,
-  deriveExpandedSummary,
+  deriveExpandedSummaryFromKeys,
   ExpandedItemsProvider,
   useExpandedItemsSnapshot,
   type ExpandedItemsRegistry,
@@ -170,8 +171,15 @@ function SessionExpandCollapseButton(props: {
   directory: string;
 }): JSX.Element {
   const expandedSnapshot = useExpandedItemsSnapshot(() => props.registry);
-  const summary = createMemo(() =>
-    deriveExpandedSummary(props.messages, expandedSnapshot(), props.agent, props.directory),
+  const collapsibleKeySet = createMemo(() =>
+    collectCollapsibleKeySet(props.messages, props.agent, props.directory),
+  );
+  const summary = createMemo(
+    () => deriveExpandedSummaryFromKeys(collapsibleKeySet(), expandedSnapshot()),
+    {
+      equals: (prev, next) =>
+        prev.hasCollapsible === next.hasCollapsible && prev.allExpanded === next.allExpanded,
+    },
   );
 
   return (
