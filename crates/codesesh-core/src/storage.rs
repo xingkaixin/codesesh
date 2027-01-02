@@ -447,7 +447,7 @@ impl Cache {
 
     fn write_sessions(
         transaction: &rusqlite::Transaction<'_>,
-        sessions: &[ParsedSession],
+        sessions: &mut [ParsedSession],
         removed: &[SessionReference],
         checkpoint: Option<(&str, &Option<serde_json::Value>, bool)>,
         index: Option<&json_index::Publication<'_>>,
@@ -471,7 +471,7 @@ impl Cache {
 
     fn write_sessions_inner(
         transaction: &rusqlite::Transaction<'_>,
-        sessions: &[ParsedSession],
+        sessions: &mut [ParsedSession],
         removed: &[SessionReference],
         checkpoint: Option<(&str, &Option<serde_json::Value>, bool)>,
         index: Option<&json_index::Publication<'_>>,
@@ -501,7 +501,8 @@ impl Cache {
         let mut parts_buf = Vec::with_capacity(1024);
         let mut tokens_buf = Vec::with_capacity(128);
         let mut invalidated_generations: Vec<u64> = Vec::new();
-        for (order, session) in sessions.iter().enumerate() {
+        for (order, session) in sessions.iter_mut().enumerate() {
+            crate::inline_images::strip_from_messages(&mut session.detail.messages);
             let head = &session.head;
             let reference = &head.reference;
             anyhow::ensure!(
@@ -718,7 +719,7 @@ impl Cache {
     #[allow(clippy::too_many_arguments)]
     fn write_delta_session(
         transaction: &rusqlite::Transaction<'_>,
-        session: &ParsedSession,
+        session: &mut ParsedSession,
         keep: usize,
         previous_count: usize,
         previous_title: &str,
@@ -727,6 +728,7 @@ impl Cache {
         reclaim_connection: &std::cell::Cell<bool>,
         facts_cache: &facts::FactsCache,
     ) -> Result<()> {
+        crate::inline_images::strip_from_messages(&mut session.detail.messages);
         let head = &session.head;
         let reference = &head.reference;
         anyhow::ensure!(

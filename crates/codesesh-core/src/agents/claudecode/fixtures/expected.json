@@ -100,7 +100,6 @@
                 },
                 {
                   "type": "image",
-                  "data": "abcd",
                   "mime_type": "image/png",
                   "time_created": 1776679203000
                 }

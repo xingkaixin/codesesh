@@ -1961,3 +1961,167 @@ fn zstd_snapshot_zip_bomb_is_rejected_without_oom_and_batch_upload_is_atomic_and
     assert_eq!(worker.queue_status().unwrap().batches, 0);
     assert_eq!(worker.confirmed_sequence().unwrap(), 5);
 }
+
+#[test]
+fn hub_defensively_strips_inline_images_from_legacy_worker_snapshots_and_deltas() {
+    let dir = tempfile::tempdir().unwrap();
+    let worker = WorkerStore::open(&dir.path().join("worker.db")).unwrap();
+    let mut hub = Cache::open(Some(&dir.path().join("hub.db"))).unwrap();
+    hub.initialize_hub("hub-legacy-img").unwrap();
+    let token = hub.create_pairing_token().unwrap();
+    let stream = worker.stream_id().unwrap();
+    let grant = hub
+        .pair_worker(&token, "OldWorker", "1.6.0", &stream)
+        .unwrap();
+    let pricing = Pricing::bundled();
+
+    // Simulate an un-upgraded Worker uploading a raw CapturedSession containing inline base64 images.
+    let mut session = crate::storage::tests::source(dir.path(), "legacy-worker-img");
+    let big_b64 = format!("iVBORw0KGgo{}", "A".repeat(2048));
+    let mut first = session.detail.messages[0].clone();
+    first.parts.push(crate::model::MessagePart::Image {
+        url: None,
+        data: Some(big_b64.clone()),
+        mime_type: Some("image/png".into()),
+        time_created: Some(100.0),
+    });
+    first.parts.push(crate::model::MessagePart::Image {
+        url: Some("https://tracker.invalid/pic.png".into()),
+        data: None,
+        mime_type: Some("image/png".into()),
+        time_created: Some(101.0),
+    });
+    first.parts.push(crate::model::MessagePart::Text {
+        text: format!("before data:image/png;base64,{big_b64} after"),
+        time_created: Some(102.0),
+    });
+    session.detail.messages = vec![first];
+    session.head.stats.message_count = 1;
+    session.detail.head.stats.message_count = 1;
+
+    let captured = crate::sync::CapturedSession::from_parsed(session.clone());
+    let raw_bytes = serde_json::to_vec(&captured).unwrap();
+    let base_digest = "worker-base-digest-1".to_owned();
+    let op1 = Operation::SnapshotCommit {
+        transfer_id: uuid::Uuid::new_v4().to_string(),
+        chunks: 0,
+        bytes: raw_bytes.len() as u64,
+        digest: digest(&raw_bytes),
+        data: Some(STANDARD.encode(&raw_bytes)),
+        base: None,
+        messages: Some(crate::sync::MessageState {
+            count: 1,
+            digest: base_digest.clone(),
+        }),
+        compression: None,
+    };
+    let upload1 = Upload {
+        epoch: grant.epoch.clone(),
+        stream_id: stream.clone(),
+        sequence: 1,
+        payload_version: PAYLOAD_VERSION,
+        digest: digest(&serde_json::to_vec(&op1).unwrap()),
+        operation: op1,
+    };
+    let receipt1 = hub
+        .receive_upload(&grant.node_id, &upload1, &pricing)
+        .unwrap();
+    let stored_ref = receipt1.changed.unwrap();
+
+    // Now simulate a legacy Worker sending a delta appending a message with nested tool images.
+    let mut delta_session = session.clone();
+    let mut appended = session.detail.messages[0].clone();
+    appended.id = "m-delta".into();
+    appended.parts = vec![crate::model::MessagePart::Tool {
+        tool: "read_file".into(),
+        call_id: Some("c-img".into()),
+        state: Box::new(crate::model::ToolState {
+            status: crate::model::ToolPartStatus::Completed,
+            input: None,
+            output: Some(serde_json::json!({
+                "ImageContent": {"data": big_b64, "mimeType": "image/png"}
+            })),
+            error: None,
+            metadata: Some(serde_json::json!({
+                "display": {"images": [{"base64": "Z".repeat(256), "width": 100}]}
+            })),
+        }),
+        time_created: Some(200.0),
+        title: None,
+    }];
+    delta_session.detail.messages = vec![appended];
+    delta_session.head.stats.message_count = 2;
+    delta_session.detail.head.stats.message_count = 2;
+
+    let delta_captured = crate::sync::CapturedSession::from_parsed(delta_session);
+    let delta_bytes = serde_json::to_vec(&delta_captured).unwrap();
+    let op2 = Operation::SnapshotCommit {
+        transfer_id: uuid::Uuid::new_v4().to_string(),
+        chunks: 0,
+        bytes: delta_bytes.len() as u64,
+        digest: digest(&delta_bytes),
+        data: Some(STANDARD.encode(&delta_bytes)),
+        base: Some(crate::sync::SnapshotBase {
+            previous: crate::sync::MessageState {
+                count: 1,
+                digest: base_digest,
+            },
+            keep: 1,
+        }),
+        messages: Some(crate::sync::MessageState {
+            count: 2,
+            digest: "worker-base-digest-2".into(),
+        }),
+        compression: None,
+    };
+    let upload2 = Upload {
+        epoch: grant.epoch.clone(),
+        stream_id: stream.clone(),
+        sequence: 2,
+        payload_version: PAYLOAD_VERSION,
+        digest: digest(&serde_json::to_vec(&op2).unwrap()),
+        operation: op2,
+    };
+    hub.receive_upload(&grant.node_id, &upload2, &pricing)
+        .unwrap();
+
+    let head = hub.head(&stored_ref).unwrap().unwrap();
+    let detail = hub.detail(head).unwrap().unwrap();
+    assert_eq!(detail.messages.len(), 2);
+    assert_eq!(
+        detail.messages[0].parts[1],
+        crate::model::MessagePart::Image {
+            url: None,
+            data: None,
+            mime_type: Some("image/png".into()),
+            time_created: Some(100.0),
+        }
+    );
+    assert_eq!(
+        detail.messages[0].parts[2],
+        crate::model::MessagePart::Image {
+            url: Some("https://tracker.invalid/pic.png".into()),
+            data: None,
+            mime_type: Some("image/png".into()),
+            time_created: Some(101.0),
+        }
+    );
+    assert_eq!(
+        detail.messages[0].parts[3],
+        crate::model::MessagePart::Text {
+            text: "before [inline image omitted] after".into(),
+            time_created: Some(102.0),
+        }
+    );
+    let crate::model::MessagePart::Tool { state, .. } = &detail.messages[1].parts[0] else {
+        panic!("expected tool part");
+    };
+    assert_eq!(
+        state.output,
+        Some(serde_json::json!({"ImageContent": {"mimeType": "image/png"}}))
+    );
+    assert_eq!(
+        state.metadata,
+        Some(serde_json::json!({"display": {"images": [{"width": 100}]}}))
+    );
+}

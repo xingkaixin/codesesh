@@ -134,7 +134,7 @@ fn resolves_imgcache_images_safely_and_links_single_child_subagent_delegations()
         a1.parts[0],
         MessagePart::Image {
             url: None,
-            data: Some(STANDARD.encode(png_bytes)),
+            data: None,
             mime_type: Some("image/png".into()),
             time_created: Some(2000.0),
         }

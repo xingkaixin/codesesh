@@ -72,6 +72,8 @@ pub fn scan_changed(
 pub struct AttachmentReferences {
     digests: HashSet<String>,
     unavailable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    has_images: bool,
 }
 impl AttachmentReferences {
     pub fn from_messages(messages: &[Message]) -> Self {
@@ -80,10 +82,11 @@ impl AttachmentReferences {
         let mut references = Self::default();
         for part in messages.iter().flat_map(|message| &message.parts) {
             match part {
-                MessagePart::Image {
-                    data: Some(data), ..
-                } => {
-                    if let Ok(bytes) = STANDARD.decode(data) {
+                MessagePart::Image { data, .. } => {
+                    references.has_images = true;
+                    if let Some(data) = data
+                        && let Ok(bytes) = STANDARD.decode(data)
+                    {
                         references
                             .digests
                             .insert(crate::hash::hex(&Sha256::digest(bytes)));
@@ -99,6 +102,7 @@ impl AttachmentReferences {
     }
     fn matches(&self, changed: &Path) -> bool {
         self.unavailable
+            || self.has_images
             || changed
                 .file_name()
                 .and_then(|s| s.to_str())

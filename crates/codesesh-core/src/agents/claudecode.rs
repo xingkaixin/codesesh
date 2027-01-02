@@ -700,7 +700,7 @@ fn output_parts(value: &Value, ts: f64) -> Vec<MessagePart> {
                     return (!data.is_empty() && mime.starts_with("image/")).then_some(
                         MessagePart::Image {
                             url: None,
-                            data: Some(data.into()),
+                            data: None,
                             mime_type: Some(mime.into()),
                             time_created: Some(ts),
                         },

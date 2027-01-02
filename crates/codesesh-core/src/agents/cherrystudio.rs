@@ -96,6 +96,8 @@ fn part(value: &Value) -> Option<MessagePart> {
         if url.as_ref().is_some_and(|s| !s.is_empty())
             && mime.as_ref().is_some_and(|m| m.starts_with("image/"))
         {
+            let url =
+                url.filter(|raw| crate::inline_images::parse_inline_image_data_uri(raw).is_none());
             return Some(MessagePart::Image {
                 url,
                 data: None,

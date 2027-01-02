@@ -83,11 +83,11 @@ pub fn output(value: &Value, time: f64) -> (Value, ToolPartStatus) {
             }
             if item["type"] == "input_image" {
                 let url = item["image_url"].as_str()?;
-                if let Some((mime, data)) = url
-                    .strip_prefix("data:")
-                    .and_then(|url| url.split_once(";base64,"))
-                {
-                    return Some(serde_json::json!({"type":"image","mime_type":mime,"data":data}));
+                if let Some(mime) = crate::inline_images::parse_inline_image_data_uri(url) {
+                    return Some(serde_json::json!({
+                        "type": "image",
+                        "mime_type": mime.to_ascii_lowercase()
+                    }));
                 }
                 return Some(serde_json::json!({"type":"image","url":url}));
             }

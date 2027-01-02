@@ -592,49 +592,62 @@ fn content_parts(content: &Value, ts: f64) -> Vec<MessagePart> {
             }
             "image" => {
                 let source = &value["source"];
-                let url = string(&value["url"])
+                let raw_url = string(&value["url"])
                     .or_else(|| string(&value["imageUrl"]["url"]))
                     .or_else(|| {
                         (source["kind"] == "url")
                             .then(|| string(&source["url"]))
                             .flatten()
                     });
-                let data = string(&value["data"]).or_else(|| {
-                    (source["kind"] == "base64")
-                        .then(|| string(&source["data"]))
-                        .flatten()
-                });
-                let mime = string(&value["mime_type"])
+                let has_data = string(&value["data"])
+                    .or_else(|| {
+                        (source["kind"] == "base64")
+                            .then(|| string(&source["data"]))
+                            .flatten()
+                    })
+                    .is_some_and(|s| !s.is_empty());
+                let mut mime = string(&value["mime_type"])
                     .or_else(|| string(&value["media_type"]))
                     .or_else(|| {
                         (source["kind"] == "base64")
                             .then(|| string(&source["media_type"]))
                             .flatten()
-                    })
-                    .unwrap_or_else(|| "application/octet-stream".into());
-                if url.as_ref().is_some_and(|s| !s.is_empty()) {
+                    });
+                let (url, had_inline_url) = match raw_url {
+                    Some(raw) if !raw.is_empty() => {
+                        match crate::inline_images::parse_inline_image_data_uri(&raw) {
+                            Some(inferred) => {
+                                if mime.is_none() {
+                                    mime = Some(inferred.to_ascii_lowercase());
+                                }
+                                (None, true)
+                            }
+                            None => (Some(raw), false),
+                        }
+                    }
+                    _ => (None, false),
+                };
+                if url.is_some() || has_data || had_inline_url {
                     parts.push(MessagePart::Image {
                         url,
                         data: None,
-                        mime_type: Some(mime),
-                        time_created: Some(ts),
-                    });
-                } else if data.as_ref().is_some_and(|s| !s.is_empty()) {
-                    parts.push(MessagePart::Image {
-                        url: None,
-                        data,
-                        mime_type: Some(mime),
+                        mime_type: Some(mime.unwrap_or_else(|| "application/octet-stream".into())),
                         time_created: Some(ts),
                     });
                 }
             }
             "image_url" => {
-                let url = string(&value["imageUrl"]["url"]).or_else(|| string(&value["url"]));
-                if url.as_ref().is_some_and(|s| !s.is_empty()) {
+                let raw_url = string(&value["imageUrl"]["url"]).or_else(|| string(&value["url"]));
+                if let Some(raw) = raw_url.filter(|s| !s.is_empty()) {
+                    let (url, mime_type) =
+                        match crate::inline_images::parse_inline_image_data_uri(&raw) {
+                            Some(inferred) => (None, Some(inferred.to_ascii_lowercase())),
+                            None => (Some(raw), None),
+                        };
                     parts.push(MessagePart::Image {
                         url,
                         data: None,
-                        mime_type: None,
+                        mime_type,
                         time_created: Some(ts),
                     });
                 }

@@ -163,34 +163,42 @@ fn text_parts(value: &Value, time: f64) -> Vec<MessagePart> {
 }
 
 fn image_part(item: &Value, time: f64) -> Option<MessagePart> {
-    let data = item["data"]
+    let has_data = item["data"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let mime = item["mimeType"]
+        .is_some_and(|s| !s.is_empty());
+    let mut mime = item["mimeType"]
         .as_str()
         .or_else(|| item["mime_type"].as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let url = item["url"]
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let raw_url = item["url"]
         .as_str()
         .or_else(|| item["uri"].as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    match (data, mime, url) {
-        (Some(data), Some(mime), url) => Some(MessagePart::Image {
-            url: url.map(str::to_owned),
-            data: Some(data.to_owned()),
-            mime_type: Some(mime.to_owned()),
-            time_created: Some(time),
-        }),
-        (_, mime, Some(url)) => Some(MessagePart::Image {
-            url: Some(url.to_owned()),
+    let (url, had_inline_url) = match raw_url {
+        Some(raw) => match crate::inline_images::parse_inline_image_data_uri(raw) {
+            Some(inferred) => {
+                if mime.is_none() {
+                    mime = Some(inferred.to_ascii_lowercase());
+                }
+                (None, true)
+            }
+            None => (Some(raw.to_owned()), false),
+        },
+        None => (None, false),
+    };
+    if ((has_data || had_inline_url) && mime.is_some()) || url.is_some() {
+        Some(MessagePart::Image {
+            url,
             data: None,
-            mime_type: mime.map(str::to_owned),
+            mime_type: mime,
             time_created: Some(time),
-        }),
-        _ => None,
+        })
+    } else {
+        None
     }
 }
 
@@ -1658,7 +1666,7 @@ mod tests {
             detail.messages[0].parts[1],
             MessagePart::Image {
                 url: None,
-                data: Some("iVBORw0KGgo=".into()),
+                data: None,
                 mime_type: Some("image/png".into()),
                 time_created: Some(1001.0),
             }
@@ -1681,7 +1689,7 @@ mod tests {
         assert_eq!(output[0]["type"], "text");
         assert_eq!(output[0]["text"], "Captured viewport");
         assert_eq!(output[1]["type"], "image");
-        assert_eq!(output[1]["data"], "AAABBB==");
+        assert!(output[1].get("data").is_none());
         assert_eq!(output[1]["mime_type"], "image/png");
     }
 
