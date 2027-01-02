@@ -469,9 +469,7 @@ impl AgentScanner {
                     .lock()
                     .map_err(|_| anyhow::anyhow!("agent scanner lock poisoned"))?;
                 if request.retry {
-                    scanner.backfill = None;
-                    scanner.backfill_database_stamp = None;
-                    scanner.promote_backfill_hot = false;
+                    scanner.clear_backfill();
                 }
                 let batch = scanner.refresh_with_checkpoint(
                     request.changed_paths.as_deref(),
@@ -487,6 +485,11 @@ impl AgentScanner {
                 }
             })),
         }
+    }
+    pub fn clear_backfill(&mut self) {
+        self.backfill = None;
+        self.backfill_database_stamp = None;
+        self.promote_backfill_hot = false;
     }
     pub fn take_hot_paths(&mut self) -> Vec<PathBuf> {
         std::mem::take(&mut self.hot_paths)
@@ -576,6 +579,9 @@ impl AgentScanner {
                 result
             }
         });
+        if result.is_err() && self.backfill.as_ref().is_some_and(|plan| plan.offset == 0) {
+            self.clear_backfill();
+        }
         let (mut delta, mut next_checkpoint, complete) = result?;
         if let Some(previous) = &mut self.price_dependencies {
             for (model, price) in dependencies {
