@@ -87,40 +87,87 @@ fn match_payload_raw(text: &str, tags: &mut [bool; 9]) {
     }
 }
 
-fn match_payload_json_str(text: &str, tags: &mut [bool; 9], scratch: &mut Vec<u8>) {
-    if tags[3] && tags[5] && tags[6] {
+const MAX_PAYLOAD_SCAN_BYTES: usize = 64 * 1024;
+
+fn looks_like_base64_blob(text: &str) -> bool {
+    let prefix_len = text.len().min(64);
+    if text.starts_with("data:")
+        && text.as_bytes()[..prefix_len]
+            .windows(8)
+            .any(|w| w == b";base64,")
+    {
+        return true;
+    }
+    if text.len() < 4096 {
+        return false;
+    }
+    let sample = &text.as_bytes()[..512];
+    sample.iter().all(|&b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_' | b'\r' | b'\n')
+    })
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn match_payload_json_str(
+    text: &str,
+    tags: &mut [bool; 9],
+    scratch: &mut Vec<u8>,
+    budget: &mut usize,
+) {
+    if (tags[3] && tags[5] && tags[6]) || *budget == 0 || looks_like_base64_blob(text) {
         return;
     }
+    let slice = truncate_utf8(text, (*budget).min(MAX_PAYLOAD_SCAN_BYTES));
+    *budget = budget.saturating_sub(slice.len());
     // Control chars become `\n`/`\t`/`\u00XX` in JSON, introducing word chars that alter `\b` and `\s`.
-    if text.bytes().any(|b| b < 0x20) {
+    if slice.bytes().any(|b| b < 0x20) {
         scratch.clear();
-        serde_json::to_writer(&mut *scratch, text).unwrap();
+        serde_json::to_writer(&mut *scratch, slice).unwrap();
         let escaped = std::str::from_utf8(scratch).expect("JSON string is valid UTF-8");
         match_payload_raw(escaped, tags);
     } else {
-        match_payload_raw(text, tags);
+        match_payload_raw(slice, tags);
     }
 }
 
-fn match_payload_value(value: &Value, tags: &mut [bool; 9], scratch: &mut Vec<u8>) {
-    if tags[3] && tags[5] && tags[6] {
+fn match_payload_value(
+    value: &Value,
+    tags: &mut [bool; 9],
+    scratch: &mut Vec<u8>,
+    budget: &mut usize,
+) {
+    if (tags[3] && tags[5] && tags[6]) || *budget == 0 {
         return;
     }
     match value {
-        Value::String(text) => match_payload_json_str(text, tags, scratch),
+        Value::String(text) => match_payload_json_str(text, tags, scratch, budget),
         Value::Array(values) => {
             for item in values {
-                match_payload_value(item, tags, scratch);
-                if tags[3] && tags[5] && tags[6] {
+                match_payload_value(item, tags, scratch, budget);
+                if (tags[3] && tags[5] && tags[6]) || *budget == 0 {
                     return;
                 }
             }
         }
         Value::Object(values) => {
+            let is_image = values.get("type").and_then(Value::as_str) == Some("image");
             for (key, item) in values {
-                match_payload_json_str(key, tags, scratch);
-                match_payload_value(item, tags, scratch);
-                if tags[3] && tags[5] && tags[6] {
+                if is_image && key == "data" {
+                    continue;
+                }
+                match_payload_json_str(key, tags, scratch, budget);
+                match_payload_value(item, tags, scratch, budget);
+                if (tags[3] && tags[5] && tags[6]) || *budget == 0 {
                     return;
                 }
             }
@@ -188,13 +235,30 @@ pub fn classify(messages: &[Message]) -> Vec<String> {
                             match_payload_raw(&combined, &mut tags);
                         }
                     }
-                    for value in [&state.input, &state.output, &state.error, &state.metadata]
-                        .into_iter()
-                        .flatten()
-                    {
-                        match_payload_value(value, &mut tags, &mut payload_scratch);
-                        if tags[3] && tags[5] && tags[6] {
-                            break;
+                    if let Some(input) = &state.input {
+                        let mut input_budget = MAX_PAYLOAD_SCAN_BYTES;
+                        match_payload_value(
+                            input,
+                            &mut tags,
+                            &mut payload_scratch,
+                            &mut input_budget,
+                        );
+                    }
+                    if !(tags[3] && tags[5] && tags[6]) {
+                        let mut output_budget = MAX_PAYLOAD_SCAN_BYTES;
+                        for value in [&state.output, &state.error, &state.metadata]
+                            .into_iter()
+                            .flatten()
+                        {
+                            match_payload_value(
+                                value,
+                                &mut tags,
+                                &mut payload_scratch,
+                                &mut output_budget,
+                            );
+                            if (tags[3] && tags[5] && tags[6]) || output_budget == 0 {
+                                break;
+                            }
                         }
                     }
                 }
@@ -266,5 +330,27 @@ mod tests {
     fn multiline_tool_command_preserves_json_escaped_word_boundaries() {
         assert!(!classify(&[tool_message("cd app\nnpm test")]).contains(&"testing".to_string()));
         assert!(classify(&[tool_message("cd app && npm test")]).contains(&"testing".to_string()));
+    }
+
+    #[test]
+    fn skips_base64_and_bounds_oversized_tool_outputs() {
+        let mut msg = tool_message("echo ok");
+        let base64_blob = format!("{}pytest{}", "A".repeat(8192), "B".repeat(8192));
+        if let MessagePart::Tool { state, .. } = &mut msg.parts[0] {
+            state.output = Some(serde_json::json!([
+                {"type": "image", "data": base64_blob},
+                {"type": "text", "text": format!("data:image/png;base64,{}git commit", "C".repeat(4096))},
+            ]));
+        }
+        assert!(classify(&[msg]).is_empty());
+
+        let mut oversized = tool_message("echo ok");
+        if let MessagePart::Tool { state, .. } = &mut oversized.parts[0] {
+            state.output = Some(serde_json::json!(format!(
+                "running pytest now\n{}",
+                "x ".repeat(100_000)
+            )));
+        }
+        assert!(classify(&[oversized]).contains(&"testing".to_string()));
     }
 }

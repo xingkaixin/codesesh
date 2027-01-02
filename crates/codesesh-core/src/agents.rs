@@ -580,12 +580,20 @@ pub(crate) fn is_session_file(
 
 // The only place smart tags are derived; parsers leave them empty for this pass to fill.
 pub(crate) fn complete_projections(session: &mut ParsedSession) {
-    complete_projections_with_previous(session, None);
+    complete_projections_inner(session, None, true);
 }
 
 pub(crate) fn complete_projections_with_previous(
     session: &mut ParsedSession,
     previous: Option<(&crate::model::ProjectIdentity, Option<&str>)>,
+) {
+    complete_projections_inner(session, previous, false);
+}
+
+fn complete_projections_inner(
+    session: &mut ParsedSession,
+    previous: Option<(&crate::model::ProjectIdentity, Option<&str>)>,
+    recompute_file_activity: bool,
 ) {
     let source_updated_at = session.head.time_updated;
     let ignore_automated = matches!(
@@ -609,8 +617,15 @@ pub(crate) fn complete_projections_with_previous(
         head.smart_tags_source_updated_at = Some(source_updated_at);
         head.smart_tags_classifier_revision = Some("smart-tags-v1".into());
     }
-    session.detail.file_activity =
-        file_activity::summarize(&session.detail.head, &session.detail.messages);
+    if recompute_file_activity {
+        session.detail.file_activity =
+            file_activity::summarize(&session.detail.head, &session.detail.messages);
+    } else {
+        for activity in &mut session.detail.file_activity {
+            activity.reference = session.detail.head.reference.clone();
+            activity.project_identity_key = session.detail.head.project_identity.key.clone();
+        }
+    }
 }
 
 mod smart_tags;

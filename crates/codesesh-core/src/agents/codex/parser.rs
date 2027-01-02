@@ -38,6 +38,7 @@ pub(super) struct Parser {
     pending_plan: Option<(String, f64)>,
     latest_text: Option<usize>,
     tools: HashMap<String, (usize, usize)>,
+    exec_children: HashMap<String, Vec<String>>,
     tool_events: tool_events::ToolEvents,
     has_record: bool,
     next_index: usize,
@@ -98,6 +99,7 @@ impl Parser {
             pending_plan: None,
             latest_text: None,
             tools: HashMap::new(),
+            exec_children: HashMap::new(),
             tool_events: Default::default(),
             has_record: false,
             next_index: 0,
@@ -122,6 +124,7 @@ impl Parser {
             pending_plan,
             latest_text,
             tools,
+            exec_children,
             tool_events,
             has_record,
             next_index,
@@ -549,7 +552,7 @@ impl Parser {
                             let position =
                                 tool_part(messages, latest_text.or(*current), part, time, model);
                             tool_events.register(&namespace, &name, position);
-                            tool_calls::register(tools, messages, &call_id, position);
+                            register_tool_call(tools, exec_children, messages, &call_id, position);
                             positions.push(position);
                             *current = Some(position.0);
                         }
@@ -598,7 +601,7 @@ impl Parser {
                         let position =
                             tool_part(messages, latest_text.or(*current), part, time, model);
                         if let Some(call_id) = call_id {
-                            tool_calls::register(tools, messages, &call_id, position);
+                            register_tool_call(tools, exec_children, messages, &call_id, position);
                         }
                         *current = Some(position.0);
                     }
@@ -663,7 +666,7 @@ impl Parser {
                                 }
                             }
                             if status != ToolPartStatus::Running {
-                                settle_exec_calls(tools, messages, &call_id, status);
+                                settle_exec_calls(tools, exec_children, messages, &call_id, status);
                             }
                             return;
                         }
@@ -906,16 +909,37 @@ fn finish_session(
     })
 }
 
+fn register_tool_call(
+    tools: &mut tool_calls::ToolCalls,
+    exec_children: &mut HashMap<String, Vec<String>>,
+    messages: &mut [Message],
+    call_id: &str,
+    position: (usize, usize),
+) {
+    tool_calls::register(tools, messages, call_id, position);
+    if call_id.as_bytes().contains(&b'#') {
+        for (pos, _) in call_id.match_indices('#') {
+            exec_children
+                .entry(call_id[..pos].to_owned())
+                .or_default()
+                .push(call_id.to_owned());
+        }
+    }
+}
+
 // Calls decoded from an exec script share its single output, so they end with it.
 fn settle_exec_calls(
     tools: &tool_calls::ToolCalls,
+    exec_children: &mut HashMap<String, Vec<String>>,
     messages: &mut [Message],
     call_id: &str,
     status: ToolPartStatus,
 ) {
-    let prefix = format!("{call_id}#");
-    for id in tools.keys().filter(|id| id.starts_with(&prefix)) {
-        if let Some(state) = tool_calls::pending(tools, messages, id) {
+    let Some(children) = exec_children.remove(call_id) else {
+        return;
+    };
+    for id in children {
+        if let Some(state) = tool_calls::pending(tools, messages, &id) {
             state.status = if status == ToolPartStatus::Completed {
                 status
             } else {
