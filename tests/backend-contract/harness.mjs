@@ -104,6 +104,7 @@ export function createFixture() {
     PI_CODING_AGENT_DIR: join(root, "pi"),
     PI_ROAM_DATA_DIR: join(root, "pi-roam"),
     GROK_HOME: join(root, "grok"),
+    DIMCODE_HOME: join(root, "dimcode"),
     DSH_HOME: join(root, "dsh"),
     OPENCODE_DB: join(root, "opencode.db"),
     DEEPCHAT_USER_DATA_DIR: join(root, "deepchat"),

@@ -160,6 +160,7 @@ impl PathEnvironment {
                 }
             }),
             "omp" => self.home.join(".omp"),
+            "dim" => self.home_path("DIMCODE_HOME", ".dimcode"),
             "dsh" => self.home_path("DSH_HOME", ".dsh"),
             "cursor" => match self.read_env_path("CURSOR_DATA_PATH") {
                 Some(path) => path,
@@ -250,6 +251,13 @@ impl PathEnvironment {
                 }
                 _ => data_root.join("agent/sessions"),
             },
+            "dim" => {
+                if self.read_env_path("DIMCODE_HOME").is_some() {
+                    data_root.join("rust/dimcode.sqlite")
+                } else {
+                    data_root.clone()
+                }
+            }
             "opencode" => {
                 if let Some(value) = self
                     .variables
@@ -432,8 +440,13 @@ pub struct AgentSource {
 
 impl AgentSource {
     pub fn is_present(&self) -> std::io::Result<bool> {
-        if let Some(path) = crate::agents::database_path(&self.agent, &self.scan_path) {
-            return path.try_exists();
+        if let Some(paths) = crate::agents::database_paths(&self.agent, &self.scan_path) {
+            for path in paths {
+                if path.try_exists()? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
         }
         for root in self.scan_roots()? {
             if root.try_exists()? {

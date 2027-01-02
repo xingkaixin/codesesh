@@ -35,6 +35,7 @@ pub(super) fn environment() -> BTreeMap<String, String> {
         "FACTORY_HOME_OVERRIDE",
         "DEEPCHAT_USER_DATA_DIR",
         "CHERRYSTUDIO_USER_DATA_DIR",
+        "DIMCODE_HOME",
         "DSH_HOME",
         "GROK_HOME",
         "KIMI_CODE_HOME",

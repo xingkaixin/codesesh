@@ -118,7 +118,8 @@ pub(crate) fn scan_source_raw(
     let mut sessions = Vec::new();
     for root in source.scan_roots()? {
         if !(exists(&root)?
-            || source.agent == "codex" && exists(&source.data_root.join("archived_sessions"))?)
+            || source.agent == "codex" && exists(&source.data_root.join("archived_sessions"))?
+            || source.agent == "dim" && has_sources(source)?)
         {
             continue;
         }
@@ -163,8 +164,13 @@ fn has_sources(source: &AgentSource) -> Result<bool> {
     if source.agent == "pi-roam" {
         return Ok(!agents::pi_roam::worker_store_paths(&source.scan_path)?.is_empty());
     }
-    if let Some(database) = agents::database_path(&source.agent, &source.scan_path) {
-        return Ok(exists(&database)?);
+    if let Some(databases) = agents::database_paths(&source.agent, &source.scan_path) {
+        for database in databases {
+            if exists(&database)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
     }
     for scan_path in source.scan_roots()? {
         let root = agents::session_root(&source.agent, &scan_path);

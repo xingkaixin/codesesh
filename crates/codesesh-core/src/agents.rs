@@ -27,6 +27,7 @@ pub(crate) mod claudecode;
 pub(crate) mod codex;
 pub(crate) mod cursor;
 pub(crate) mod deepchat;
+pub(crate) mod dim;
 pub(crate) mod droid;
 pub(crate) mod dsh;
 pub(crate) mod gemini_cli;
@@ -149,6 +150,7 @@ pub(crate) fn scan_agent(
         "opencode" => opencode::scan_database(scan_path, "opencode", true, pricing),
         "zcode" => zcode::scan(scan_path, pricing),
         "minimax-code" => minimax_code::scan(scan_path, pricing),
+        "dim" => dim::scan(scan_path, pricing),
         "dsh" => dsh::scan(scan_path, pricing),
         "deepchat" => deepchat::scan(scan_path, pricing),
         "cherrystudio" => cherrystudio::scan(scan_path, pricing),
@@ -498,7 +500,7 @@ impl SqliteWalTableState {
     }
 }
 
-/// The SQLite file of a database-backed source; `None` for file-backed sources.
+/// The SQLite file of a single-database-backed source; `None` for file-backed or multi-database sources.
 pub(crate) fn database_path(agent: &str, scan_path: &Path) -> Option<PathBuf> {
     match agent {
         "cursor" => Some(scan_path.join("globalStorage/state.vscdb")),
@@ -509,6 +511,14 @@ pub(crate) fn database_path(agent: &str, scan_path: &Path) -> Option<PathBuf> {
         "minimax-code" => Some(scan_path.join("v2/sqlite/runtime-state.sqlite")),
         _ => None,
     }
+}
+
+/// All candidate SQLite database files of a database-backed source; `None` for file-backed sources.
+pub(crate) fn database_paths(agent: &str, scan_path: &Path) -> Option<Vec<PathBuf>> {
+    if agent == "dim" {
+        return Some(dim::database_paths(scan_path));
+    }
+    database_path(agent, scan_path).map(|path| vec![path])
 }
 
 /// The directory a file-backed source walks for session files.

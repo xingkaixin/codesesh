@@ -110,14 +110,22 @@ fn stamp(path: &Path) -> Result<(f64, String)> {
 }
 /// File state of a database-backed source; `None` for file-backed sources.
 pub fn database_stamp(source: &AgentSource) -> Result<Option<String>> {
-    let Some(database) = crate::agents::database_path(&source.agent, &source.scan_path) else {
+    let Some(databases) = crate::agents::database_paths(&source.agent, &source.scan_path) else {
         return Ok(None);
     };
     let mut database_stamp = String::new();
-    for suffix in ["", "-wal", "-journal"] {
-        let path = PathBuf::from(format!("{}{suffix}", database.to_string_lossy()));
-        if path.try_exists()? {
-            database_stamp.push_str(&stamp(&path)?.1);
+    let multi = databases.len() > 1;
+    for database in databases {
+        for suffix in ["", "-wal", "-journal"] {
+            let path = PathBuf::from(format!("{}{suffix}", database.to_string_lossy()));
+            if path.try_exists()? {
+                if multi {
+                    database_stamp.push('|');
+                    database_stamp.push_str(&path.to_string_lossy());
+                    database_stamp.push(':');
+                }
+                database_stamp.push_str(&stamp(&path)?.1);
+            }
         }
     }
     if source.agent == "cursor" {
@@ -205,6 +213,7 @@ fn session_fingerprints(source: &AgentSource) -> Result<HashMap<String, String>>
         "deepchat" => crate::agents::deepchat::fingerprints(root),
         "cherrystudio" => crate::agents::cherrystudio::fingerprints(root),
         "minimax-code" => crate::agents::minimax_code::fingerprints(root),
+        "dim" => crate::agents::dim::fingerprints(root),
         _ => Ok(HashMap::new()),
     }
 }
@@ -275,6 +284,9 @@ pub(crate) fn inventory_with_antigravity_summaries(
             &source.scan_path,
         )?),
         "minimax-code" => Some(crate::agents::minimax_code::enumerate_session_keys(
+            &source.scan_path,
+        )?),
+        "dim" => Some(crate::agents::dim::enumerate_session_keys(
             &source.scan_path,
         )?),
         _ => None,

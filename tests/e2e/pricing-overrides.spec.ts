@@ -38,6 +38,7 @@ function buildIsolatedEnv(home: string): NodeJS.ProcessEnv {
     "CODEX_HOME",
     "CURSOR_DATA_PATH",
     "DEEPCHAT_USER_DATA_DIR",
+    "DIMCODE_HOME",
     "DSH_HOME",
     "FACTORY_HOME_OVERRIDE",
     "GEMINI_CLI_HOME",

@@ -386,7 +386,7 @@ fn root_key_for_meta<'a>(
     meta: &'a CachedMeta<'a>,
     by_ref: &HashMap<&'a SessionReference, &'a CachedMeta<'a>>,
 ) -> &'a str {
-    if agent == "deepchat" {
+    if matches!(agent, "deepchat" | "dim") {
         return meta.reference.session_id.as_str();
     }
     let mut current = meta;
@@ -499,6 +499,7 @@ fn parse_changed_database_items(
         "deepchat" => agents::deepchat::scan_selected(root, pricing, &ids),
         "cherrystudio" => agents::cherrystudio::scan_selected(root, pricing, &ids),
         "minimax-code" => agents::minimax_code::scan_selected(root, pricing, &ids),
+        "dim" => agents::dim::scan_selected(root, pricing, &ids),
         "opencode" | "zcode" => {
             let db_path = if source.agent == "opencode" {
                 root.clone()
