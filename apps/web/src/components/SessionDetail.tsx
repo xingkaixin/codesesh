@@ -96,6 +96,7 @@ interface SessionDetailProps {
 }
 
 const EMPTY_CHILD_SESSIONS: SessionHead[] = [];
+const EMPTY_EXCLUDED_FILTERS: ReadonlySet<string> = new Set();
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -249,15 +250,20 @@ export function SessionDetail(props: SessionDetailProps): JSX.Element {
   );
   const deferredHasFindQuery = createDeferred(() => rawHasFindQuery());
   const searchingAll = createMemo(() => (rawHasFindQuery() ? deferredHasFindQuery() : false));
+  const effectiveExcluded = createMemo<ReadonlySet<string>>(
+    () => (searchingAll() ? EMPTY_EXCLUDED_FILTERS : filters.state.excluded),
+    {
+      equals: (prev, next) => prev === next || (prev.size === 0 && next.size === 0),
+    },
+  );
   const selection = createMemo(() => {
     void locale();
     const model = displayModel();
     const currentToc = model.toc;
+    const excluded = effectiveExcluded();
     return measureSessionDetailWork("SessionDetail:selectDisplayModel", () =>
       model.select(
-        searchingAll()
-          ? currentToc.filterIds
-          : deriveSelectedFilters(currentToc, filters.state.excluded),
+        excluded.size === 0 ? currentToc.filterIds : deriveSelectedFilters(currentToc, excluded),
       ),
     );
   });

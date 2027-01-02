@@ -1,0 +1,91 @@
+.cs-prism-pre,
+.cs-prism-code {
+  background: transparent;
+  color: var(--code-fg);
+  font-family: var(--font-mono);
+  direction: ltr;
+  text-align: left;
+  white-space: pre-wrap;
+  word-spacing: normal;
+  word-break: break-word;
+  tab-size: 2;
+  hyphens: none;
+}
+
+.cs-prism-pre {
+  margin: 0;
+  overflow-x: auto;
+  padding: 0.75rem;
+  border-radius: 0;
+}
+
+.cs-prism-code .token.comment {
+  color: var(--code-comment);
+  font-style: italic;
+}
+
+.cs-prism-code .token.prolog,
+.cs-prism-code .token.cdata,
+.cs-prism-code .token.doctype {
+  color: var(--code-comment);
+}
+
+.cs-prism-code .token.keyword,
+.cs-prism-code .token.atrule,
+.cs-prism-code .token.rule,
+.cs-prism-code .token.important,
+.cs-prism-code .token.selector {
+  color: var(--code-keyword);
+}
+
+.cs-prism-code .token.string,
+.cs-prism-code .token.char,
+.cs-prism-code .token.attr-value,
+.cs-prism-code .token.regex,
+.cs-prism-code .token.url,
+.cs-prism-code .token.builtin {
+  color: var(--code-string);
+}
+
+.cs-prism-code .token.number,
+.cs-prism-code .token.boolean,
+.cs-prism-code .token.constant,
+.cs-prism-code .token.symbol {
+  color: var(--code-number);
+}
+
+.cs-prism-code .token.function,
+.cs-prism-code .token.class-name,
+.cs-prism-code .token.attr-name,
+.cs-prism-code .token.tag,
+.cs-prism-code .token.namespace {
+  color: var(--code-function);
+}
+
+.cs-prism-code .token.variable,
+.cs-prism-code .token.property,
+.cs-prism-code .token.parameter {
+  color: var(--code-variable);
+}
+
+.cs-prism-code .token.punctuation,
+.cs-prism-code .token.operator,
+.cs-prism-code .token.entity {
+  color: var(--code-punctuation);
+}
+
+.cs-prism-code .token.deleted {
+  color: var(--code-deleted);
+}
+
+.cs-prism-code .token.inserted {
+  color: var(--code-inserted);
+}
+
+.cs-prism-code .token.bold {
+  font-weight: bold;
+}
+
+.cs-prism-code .token.italic {
+  font-style: italic;
+}

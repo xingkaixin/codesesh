@@ -1,4 +1,4 @@
-import { Show, createEffect, createMemo, createSignal } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, type Accessor } from "solid-js";
 import { Dynamic, type JSX } from "@solidjs/web";
 import type { Element as HastElement, ElementContent, Root as HastRoot, RootContent } from "hast";
 import { unified } from "unified";
@@ -12,7 +12,7 @@ import {
   resolveLocalMediaSource,
   resolveSafeExternalLink,
 } from "../lib/local-media-policy";
-import { buildHighlightPattern } from "../lib/search-highlight";
+import { buildHighlightPattern, matchesHighlightPattern } from "../lib/search-highlight";
 import { INITIAL_CONTENT_RENDER_BUDGETS } from "../lib/content-render-budget";
 import { renderHighlightedText } from "./HighlightedText";
 import { ProgressiveText } from "./ProgressiveContent";
@@ -27,23 +27,21 @@ const BLOCKED_TAGS = new Set(["script", "style", "iframe", "object", "embed"]);
 
 interface MarkdownAstNode {
   type: string;
-  position?: { end: { offset?: number } };
+  position?: { end?: { offset?: number } };
   children?: MarkdownAstNode[];
 }
 
-function omitIncompleteDefinition(lastLineStart: number) {
-  return (tree: MarkdownAstNode) => {
-    let parent = tree;
-    while (parent.children) {
-      const last = parent.children.at(-1);
-      if (!last) break;
-      if (last.type === "definition" && (last.position?.end.offset ?? 0) > lastLineStart) {
-        parent.children.pop();
-        return;
-      }
-      parent = last;
+function omitIncompleteDefinition(tree: MarkdownAstNode, lastLineStart: number): void {
+  let parent = tree;
+  while (parent.children) {
+    const last = parent.children.at(-1);
+    if (!last) break;
+    if (last.type === "definition" && (last.position?.end?.offset ?? 0) > lastLineStart) {
+      parent.children.pop();
+      return;
     }
-  };
+    parent = last;
+  }
 }
 
 function extractHastText(nodes: readonly (RootContent | ElementContent)[]): string | null {
@@ -256,54 +254,44 @@ function MarkdownLocalImage(props: {
  */
 const OPAQUE_TAG_NAMES = new Set(["mark", "pre"]);
 
-function splitHighlighted(value: string, pattern: RegExp): ElementContent[] | null {
-  const nodes: ElementContent[] = [];
+const markdownProcessor = unified().use(remarkParse).use(remarkGfm).use(remarkRehype).freeze();
+
+function renderHighlightedTextWithPattern(value: string, pattern: RegExp): JSX.Element {
+  pattern.lastIndex = 0;
+  let match = pattern.exec(value);
+  if (!match) return value;
+
+  const nodes: JSX.Element[] = [];
   let lastIndex = 0;
 
-  for (const match of value.matchAll(pattern)) {
-    const start = match.index ?? 0;
-    const matched = match[0] ?? "";
-    if (!matched) continue;
-    if (start > lastIndex) nodes.push({ type: "text", value: value.slice(lastIndex, start) });
-    nodes.push({
-      type: "element",
-      tagName: "mark",
-      properties: {},
-      children: [{ type: "text", value: matched }],
-    });
+  while (match !== null) {
+    const start = match.index;
+    const matched = match[0];
+    if (!matched) {
+      pattern.lastIndex = start + 1;
+      match = pattern.exec(value);
+      continue;
+    }
+    if (start > lastIndex) nodes.push(value.slice(lastIndex, start));
+    nodes.push(<mark>{matched}</mark>);
     lastIndex = start + matched.length;
+    match = pattern.exec(value);
   }
 
-  if (nodes.length === 0) return null;
-  if (lastIndex < value.length) nodes.push({ type: "text", value: value.slice(lastIndex) });
+  if (nodes.length === 0) return value;
+  if (lastIndex < value.length) nodes.push(value.slice(lastIndex));
   return nodes;
 }
 
-function highlightChildren(node: HastRoot | HastElement, pattern: RegExp): void {
-  const next: ElementContent[] = [];
-  let changed = false;
-
-  for (const child of node.children) {
-    if (child.type === "text") {
-      const split = splitHighlighted(child.value, pattern);
-      if (split) {
-        next.push(...split);
-        changed = true;
-        continue;
-      }
-    } else if (child.type === "element" && !OPAQUE_TAG_NAMES.has(child.tagName)) {
-      highlightChildren(child, pattern);
-    }
-    if (child.type === "element" || child.type === "text" || child.type === "comment") {
-      next.push(child);
-    }
-  }
-
-  if (changed) node.children = next;
-}
-
-function rehypeHighlightTerms(pattern: RegExp) {
-  return (tree: HastRoot) => highlightChildren(tree, pattern);
+function HighlightedMarkdownText(props: {
+  value: string;
+  pattern: Accessor<RegExp | null>;
+}): JSX.Element {
+  const rendered = createMemo(() => {
+    const pattern = props.pattern();
+    return pattern ? renderHighlightedTextWithPattern(props.value, pattern) : props.value;
+  });
+  return <>{rendered()}</>;
 }
 
 const PROP_NAME_MAP: Record<string, string> = {
@@ -342,7 +330,9 @@ function toDomProps(properties: HastElement["properties"]): Record<string, DomPr
 }
 
 interface RenderContext {
-  highlightQuery?: string;
+  highlightQuery: Accessor<string | undefined>;
+  highlightPattern: Accessor<RegExp | null>;
+  inOpaque: boolean;
   preview?: string;
   lastTokenStart: number;
   lastContentEnd: number;
@@ -361,11 +351,18 @@ function renderHastChildren(
 }
 
 function renderHastNode(node: RootContent | ElementContent, ctx: RenderContext): JSX.Element {
-  if (node.type === "text") return node.value;
+  if (node.type === "text") {
+    return ctx.inOpaque ? (
+      node.value
+    ) : (
+      <HighlightedMarkdownText value={node.value} pattern={ctx.highlightPattern} />
+    );
+  }
   if (node.type !== "element") return null;
 
   const tag = node.tagName.toLowerCase();
   if (BLOCKED_TAGS.has(tag)) return null;
+  const childCtx = !ctx.inOpaque && OPAQUE_TAG_NAMES.has(tag) ? { ...ctx, inOpaque: true } : ctx;
 
   if (tag === "table") {
     return (
@@ -440,7 +437,7 @@ function renderHastNode(node: RootContent | ElementContent, ctx: RenderContext):
 
   if (tag === "pre") {
     const fenced = extractFencedCodeFromHast(node);
-    if (!fenced) return <pre>{renderHastChildren(node.children, ctx)}</pre>;
+    if (!fenced) return <pre>{renderHastChildren(node.children, childCtx)}</pre>;
     return (
       <MarkdownCodeBlock
         complete={
@@ -448,13 +445,13 @@ function renderHastNode(node: RootContent | ElementContent, ctx: RenderContext):
         }
         code={fenced.code}
         language={fenced.language}
-        highlightQuery={ctx.highlightQuery}
+        highlightQuery={ctx.highlightQuery()}
       />
     );
   }
 
   const domProps = toDomProps(node.properties);
-  const children = renderHastChildren(node.children, ctx);
+  const children = renderHastChildren(node.children, childCtx);
   if (children.length === 0) {
     return <Dynamic component={tag} {...domProps} />;
   }
@@ -469,19 +466,13 @@ function parseMarkdownToHast(
   visibleText: string,
   partialLine: boolean,
   preview: string | undefined,
-  highlightPattern: RegExp | null,
 ): HastRoot {
-  const processor = unified().use(remarkParse).use(remarkGfm);
+  const mdast = markdownProcessor.parse(visibleText);
   if (partialLine && preview !== undefined) {
     const lastLineStart = Math.max(preview.lastIndexOf("\n"), preview.lastIndexOf("\r")) + 1;
-    processor.use(omitIncompleteDefinition, lastLineStart);
+    omitIncompleteDefinition(mdast, lastLineStart);
   }
-  processor.use(remarkRehype);
-  if (highlightPattern) {
-    processor.use(rehypeHighlightTerms, highlightPattern);
-  }
-  const mdast = processor.parse(visibleText);
-  const tree: unknown = processor.runSync(mdast);
+  const tree: unknown = markdownProcessor.runSync(mdast);
   return tree as HastRoot;
 }
 
@@ -496,7 +487,7 @@ export function MarkdownContent(props: MarkdownContentProps): JSX.Element {
   return (
     <ProgressiveText text={props.text} initialBudget={INITIAL_CONTENT_RENDER_BUDGETS.markdown}>
       {(visibleText) => {
-        const rendered = createMemo(() => {
+        const baseParsed = createMemo(() => {
           const truncated = visibleText.length < props.text.length;
           // The Markdown parser excludes the leading BOM from node positions.
           const preview = truncated ? visibleText.replace(/^\uFEFF/u, "") : undefined;
@@ -509,12 +500,25 @@ export function MarkdownContent(props: MarkdownContentProps): JSX.Element {
           while (lastContentEnd > 0 && /[\s>]/u.test(source.charAt(lastContentEnd - 1))) {
             lastContentEnd -= 1;
           }
-          const hast = parseMarkdownToHast(visibleText, partialLine, preview, highlightPattern());
-          return renderHastChildren(hast.children, {
-            highlightQuery: props.highlightQuery,
-            preview,
-            lastTokenStart,
-            lastContentEnd,
+          const hast = parseMarkdownToHast(visibleText, partialLine, preview);
+          return { hast, preview, lastTokenStart, lastContentEnd };
+        });
+
+        const hasMatch = createMemo(() => matchesHighlightPattern(visibleText, highlightPattern()));
+        const activeHighlightQuery = createMemo(() =>
+          hasMatch() ? props.highlightQuery : undefined,
+        );
+        const activeHighlightPattern = createMemo(() => (hasMatch() ? highlightPattern() : null));
+
+        const rendered = createMemo(() => {
+          const parsed = baseParsed();
+          return renderHastChildren(parsed.hast.children, {
+            highlightQuery: activeHighlightQuery,
+            highlightPattern: activeHighlightPattern,
+            inOpaque: false,
+            preview: parsed.preview,
+            lastTokenStart: parsed.lastTokenStart,
+            lastContentEnd: parsed.lastContentEnd,
           });
         });
 

@@ -20,9 +20,9 @@ import toml from "refractor/toml";
 import tsx from "refractor/tsx";
 import typescript from "refractor/typescript";
 import yaml from "refractor/yaml";
+import { createMemo } from "solid-js";
 import type { Element as HastElement, ElementContent, RootContent } from "hast";
 import type { JSX } from "@solidjs/web";
-import { codeseshPrismTheme } from "../../styles/prism-theme";
 import { CODE_METRICS } from "./code-metrics";
 import type { CodeHighlighterProps } from "./CodeHighlighter";
 
@@ -79,67 +79,45 @@ function normalizeLanguage(language: string): string {
   return LANGUAGE_ALIASES[lower] ?? lower;
 }
 
-function resolveTokenStyle(classes: readonly string[]): JSX.CSSProperties | undefined {
-  let merged: JSX.CSSProperties | undefined;
-  for (const cls of classes) {
-    if (cls === "token") continue;
-    const style = codeseshPrismTheme[cls];
-    if (!style) continue;
-    merged = merged ? { ...merged, ...style } : { ...style };
-  }
-  return merged;
-}
-
-function renderHastNode(node: RootContent | ElementContent): JSX.Element {
-  if (node.type === "text") return node.value;
+function buildHastNode(node: RootContent | ElementContent): Node | null {
+  if (node.type === "text") return document.createTextNode(node.value);
   if (node.type !== "element") return null;
   const el: HastElement = node;
+  const span = document.createElement("span");
   const rawClasses: unknown = el.properties?.className;
-  const classes = Array.isArray(rawClasses)
-    ? rawClasses.map(String)
-    : typeof rawClasses === "string"
-      ? rawClasses.split(/\s+/).filter(Boolean)
-      : [];
-  const style = resolveTokenStyle(classes);
-  return (
-    <span class={classes.length > 0 ? classes.join(" ") : undefined} style={style}>
-      {el.children.map((child) => renderHastNode(child))}
-    </span>
-  );
+  if (Array.isArray(rawClasses) && rawClasses.length > 0) {
+    span.className = rawClasses.join(" ");
+  } else if (typeof rawClasses === "string" && rawClasses.length > 0) {
+    span.className = rawClasses;
+  }
+  for (let i = 0; i < el.children.length; i += 1) {
+    const child = buildHastNode(el.children[i]!);
+    if (child) span.appendChild(child);
+  }
+  return span;
 }
 
 export function PrismHighlighter(props: CodeHighlighterProps): JSX.Element {
-  const highlighted = (): JSX.Element => {
-    const lang = normalizeLanguage(props.language);
-    if (!refractor.registered(lang)) return props.text;
-    const root = refractor.highlight(props.text, lang);
-    return root.children.map((child) => renderHastNode(child));
-  };
+  const lang = createMemo(() => normalizeLanguage(props.language));
+  const highlighted = createMemo<JSX.Element>(() => {
+    const language = lang();
+    if (!refractor.registered(language)) return props.text;
+    const root = refractor.highlight(props.text, language);
+    if (typeof document === "undefined") return props.text;
+    const nodes: Node[] = [];
+    for (let i = 0; i < root.children.length; i += 1) {
+      const built = buildHastNode(root.children[i]!);
+      if (built) nodes.push(built);
+    }
+    return nodes;
+  });
 
   return (
     <pre
-      class="console-mono m-0 overflow-x-auto whitespace-pre-wrap break-words"
-      style={{
-        ...codeseshPrismTheme['pre[class*="language-"]'],
-        margin: 0,
-        padding: "0.75rem",
-        "border-radius": 0,
-        background: "transparent",
-        "white-space": "pre-wrap",
-        "word-break": "break-word",
-        ...CODE_METRICS,
-      }}
+      class="console-mono cs-prism-pre m-0 overflow-x-auto whitespace-pre-wrap break-words"
+      style={CODE_METRICS}
     >
-      <code
-        class={`console-mono language-${normalizeLanguage(props.language)}`}
-        style={{
-          ...codeseshPrismTheme['code[class*="language-"]'],
-          "white-space": "pre-wrap",
-          "word-break": "break-word",
-        }}
-      >
-        {highlighted()}
-      </code>
+      <code class={`console-mono cs-prism-code language-${lang()}`}>{highlighted()}</code>
     </pre>
   );
 }
