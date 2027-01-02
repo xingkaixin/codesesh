@@ -1929,9 +1929,14 @@ impl AgentScanner {
         }
         if self.worker {
             let needed: HashSet<&crate::model::SessionReference> = references.iter().collect();
-            let baseline = crate::sync::WorkerStore::open_read_only(&self.cache_path)?
-                .baseline(&self.source.agent)?;
-            for record in baseline.sessions {
+            let ids: Vec<&str> = references
+                .iter()
+                .filter(|reference| reference.agent_name == self.source.agent)
+                .map(|reference| reference.session_id.as_str())
+                .collect();
+            let sessions = crate::sync::WorkerStore::open_read_only(&self.cache_path)?
+                .load_sessions_by_ids(&self.source.agent, &ids)?;
+            for record in sessions {
                 if needed.contains(&record.head.reference) {
                     self.previous_identities.insert(
                         record.head.reference.clone(),
@@ -1994,9 +1999,14 @@ impl AgentScanner {
         }
         if self.worker {
             let needed: HashSet<&crate::model::SessionReference> = references.iter().collect();
-            let baseline = crate::sync::WorkerStore::open_read_only(&self.cache_path)?
-                .baseline(&self.source.agent)?;
-            for record in baseline.sessions {
+            let ids: Vec<&str> = references
+                .iter()
+                .filter(|reference| reference.agent_name == self.source.agent)
+                .map(|reference| reference.session_id.as_str())
+                .collect();
+            let sessions = crate::sync::WorkerStore::open_read_only(&self.cache_path)?
+                .load_sessions_by_ids(&self.source.agent, &ids)?;
+            for record in sessions {
                 if needed.contains(&record.head.reference) {
                     self.previous_identities.insert(
                         record.head.reference.clone(),

@@ -590,6 +590,43 @@ impl WorkerStore {
         })
     }
 
+    pub(crate) fn load_sessions_by_ids(
+        &self,
+        agent: &str,
+        session_ids: &[&str],
+    ) -> Result<Vec<SessionRecord>> {
+        if session_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = self.db.prepare(
+            "SELECT head,source,attachments FROM worker_sessions WHERE agent=?1 AND session_id=?2",
+        )?;
+        let mut sessions = Vec::with_capacity(session_ids.len());
+        let mut seen = std::collections::HashSet::with_capacity(session_ids.len());
+        for &session_id in session_ids {
+            if !seen.insert(session_id) {
+                continue;
+            }
+            if let Some((head, source, attachments)) = query
+                .query_row(params![agent, session_id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })
+                .optional()?
+            {
+                sessions.push(SessionRecord {
+                    head: serde_json::from_str(&head)?,
+                    source: source.into(),
+                    attachments: serde_json::from_str(&attachments)?,
+                });
+            }
+        }
+        Ok(sessions)
+    }
+
     pub fn save_batch(&mut self, agent: &str, batch: &mut ScanBatch) -> Result<()> {
         let tx = self.db.transaction()?;
         for session in &batch.sessions {
@@ -613,7 +650,23 @@ impl WorkerStore {
             };
             let metadata_bytes = serde_json::to_vec(&metadata)?;
             let metadata_hash = digest(&metadata_bytes);
-            let previous: Option<(String,String,Option<Vec<u8>>)> = tx.query_row("SELECT content_hash,metadata_hash,message_digests FROM worker_sessions WHERE agent=? AND session_id=?", params![agent,session.head.reference.session_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+            let previous: Option<(String, String, String, Option<Vec<u8>>)> = tx
+                .query_row(
+                    "SELECT content_hash,metadata_hash,source,message_digests FROM worker_sessions WHERE agent=? AND session_id=?",
+                    params![agent, session.head.reference.session_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            if previous.as_ref().is_some_and(
+                |(prev_content, prev_metadata, prev_source, prev_digests)| {
+                    *prev_content == content_hash
+                        && *prev_metadata == metadata_hash
+                        && prev_source.as_str() == captured.source_path.as_ref()
+                        && prev_digests.is_some()
+                },
+            ) {
+                continue;
+            }
             let state = super::MessageState {
                 count: u32::try_from(digests.chain.len())?,
                 digest: digests
@@ -624,15 +677,15 @@ impl WorkerStore {
             };
             if previous
                 .as_ref()
-                .is_none_or(|(content, _, _)| *content != content_hash)
+                .is_none_or(|(content, _, _, _)| *content != content_hash)
                 || previous
                     .as_ref()
-                    .is_some_and(|(_, hash, _)| *hash != metadata_hash)
+                    .is_some_and(|(_, hash, _, _)| *hash != metadata_hash)
                     && metadata_bytes.len() > CHUNK_BYTES
             {
                 let base = previous
                     .as_ref()
-                    .and_then(|(_, _, sent)| sent.as_deref())
+                    .and_then(|(_, _, _, sent)| sent.as_deref())
                     .and_then(|sent| delta_base(sent, &digests.chain));
                 match base {
                     Some(base) => snapshot::enqueue_snapshot(
@@ -643,7 +696,10 @@ impl WorkerStore {
                     )?,
                     None => snapshot::enqueue_snapshot(&tx, &captured, None, Some(state))?,
                 }
-            } else if previous.is_some_and(|(_, metadata, _)| metadata != metadata_hash) {
+            } else if previous
+                .as_ref()
+                .is_some_and(|(_, metadata, _, _)| *metadata != metadata_hash)
+            {
                 enqueue(&tx, &metadata)?;
             }
             let attachments = if agent == "dsh" {

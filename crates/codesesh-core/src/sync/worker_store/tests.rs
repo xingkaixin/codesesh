@@ -595,3 +595,57 @@ fn oversized_snapshot_is_rejected_before_enqueueing_dead_end_chunks() {
     );
     assert_eq!(store.queue_status().unwrap().batches, 0);
 }
+
+#[test]
+fn load_sessions_by_ids_point_loads_and_save_batch_skips_unchanged_rows() {
+    let (_dir, mut store, mut scanner) = setup();
+    let mut batch = scanner.refresh(None).unwrap();
+    let session_id = batch.sessions[0].head.reference.session_id.clone();
+    let repeat_session = batch.sessions[0].clone();
+    store.save_batch("codex", &mut batch).unwrap();
+
+    let loaded = store
+        .load_sessions_by_ids(
+            "codex",
+            &[session_id.as_str(), "missing", session_id.as_str()],
+        )
+        .unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].head.reference.session_id, session_id);
+    assert!(
+        store
+            .load_sessions_by_ids("claudecode", &[session_id.as_str()])
+            .unwrap()
+            .is_empty()
+    );
+
+    let before_batches = store.queue_status().unwrap().batches;
+    store
+        .db
+        .execute_batch(
+            "CREATE TEMP TABLE ws_writes(id TEXT NOT NULL);
+             CREATE TEMP TRIGGER track_ws_upd AFTER UPDATE ON worker_sessions
+             BEGIN INSERT INTO ws_writes VALUES(NEW.session_id); END;",
+        )
+        .unwrap();
+    let mut repeat_batch = ScanBatch {
+        source_presence: None,
+        sessions: vec![repeat_session],
+        removed: Vec::new(),
+        checkpoint: None,
+        complete: true,
+        completion: None,
+        on_reject: None,
+        pricing: None,
+    };
+    store.save_batch("codex", &mut repeat_batch).unwrap();
+    assert_eq!(store.queue_status().unwrap().batches, before_batches);
+    let write_count: i64 = store
+        .db
+        .query_row("SELECT COUNT(*) FROM ws_writes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        write_count, 0,
+        "identical session must skip worker_sessions UPDATE"
+    );
+}
