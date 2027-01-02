@@ -464,29 +464,72 @@ impl Cache {
         let mut session_counts = HashMap::<String, usize>::new();
         if !agents.is_empty() {
             let placeholders = vec!["?"; agents.len()].join(",");
-            let sql = format!(
-                "SELECT {}, source_path FROM sessions \
-                 WHERE source_node_id=? AND agent_name IN ({placeholders}) AND publication_id IS NULL \
-                 ORDER BY agent_name, sort_index, rowid",
+            // Split source_path/sort_index (stored before meta_json) from HEAD_COLUMNS so the
+            // head read stays on covering index idx_sessions_heads and skips meta_json overflow pages.
+            let mut order_by_agent: HashMap<String, HashMap<String, (i64, i64)>> = HashMap::new();
+            {
+                let meta_sql = format!(
+                    "SELECT agent_name, session_id, sort_index, rowid, source_path FROM sessions \
+                     WHERE source_node_id=? AND agent_name IN ({placeholders}) AND publication_id IS NULL"
+                );
+                let mut meta_query = transaction.prepare(&meta_sql)?;
+                let values = std::iter::once(node).chain(agents.iter().copied());
+                for row in meta_query.query_map(params_from_iter(values), |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
+                })? {
+                    let (agent_name, session_id, sort_index, rowid, source_path) = row?;
+                    if let Some(path) = source_path {
+                        source_paths.insert(
+                            SessionReference {
+                                source_node_id: node.to_owned(),
+                                agent_name: agent_name.clone(),
+                                session_id: session_id.clone(),
+                            },
+                            path,
+                        );
+                    }
+                    order_by_agent
+                        .entry(agent_name)
+                        .or_default()
+                        .insert(session_id, (sort_index, rowid));
+                }
+            }
+            let head_sql = format!(
+                "SELECT {} FROM sessions \
+                 WHERE publication_id IS NULL AND +source_node_id=? AND +agent_name IN ({placeholders}) \
+                 ORDER BY activity_time DESC",
                 snapshot::HEAD_COLUMNS
             );
-            let mut query = transaction.prepare(&sql)?;
+            let mut query = transaction.prepare(&head_sql)?;
             let values = std::iter::once(node).chain(agents.iter().copied());
-            for row in query.query_map(params_from_iter(values), |row| {
-                Ok((
-                    snapshot::head(row)?,
-                    row.get::<_, Option<String>>(snapshot::HEAD_COLUMN_COUNT)?,
-                ))
-            })? {
-                let (head, source_path) = row?;
+            let mut keyed_heads: Vec<(i64, i64, SessionHead)> = Vec::new();
+            for row in query.query_map(params_from_iter(values), snapshot::head)? {
+                let head = row?;
                 *session_counts
                     .entry(head.reference.agent_name.clone())
                     .or_default() += 1;
-                if let Some(path) = source_path {
-                    source_paths.insert(head.reference.clone(), path);
-                }
-                heads.push(head);
+                let (sort_index, rowid) = order_by_agent
+                    .get(&head.reference.agent_name)
+                    .and_then(|map| map.get(&head.reference.session_id))
+                    .copied()
+                    .unwrap_or((0, 0));
+                keyed_heads.push((sort_index, rowid, head));
             }
+            keyed_heads.sort_by(|left, right| {
+                left.2
+                    .reference
+                    .agent_name
+                    .cmp(&right.2.reference.agent_name)
+                    .then_with(|| left.0.cmp(&right.0))
+                    .then_with(|| left.1.cmp(&right.1))
+            });
+            heads = keyed_heads.into_iter().map(|(_, _, head)| head).collect();
         }
         let meta = load_agent_meta(&transaction, node, agents, &session_counts, &revision)?;
         transaction.commit()?;
@@ -511,13 +554,39 @@ impl Cache {
         let mut session_counts = HashMap::<String, usize>::new();
         if !agents.is_empty() {
             let placeholders = vec!["?"; agents.len()].join(",");
+            // Fetch source_path (stored before meta_json) separately so head_meta_json comes
+            // exclusively from covering index idx_sessions_heads without touching meta_json overflow pages.
+            let mut source_paths: HashMap<String, HashMap<String, String>> = HashMap::new();
+            {
+                let path_sql = format!(
+                    "SELECT agent_name, session_id, source_path FROM sessions \
+                     WHERE source_node_id=? AND agent_name IN ({placeholders}) \
+                       AND publication_id IS NULL AND source_path IS NOT NULL"
+                );
+                let mut path_query = transaction.prepare(&path_sql)?;
+                let values = std::iter::once(node).chain(agents.iter().copied());
+                for row in path_query.query_map(params_from_iter(values), |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })? {
+                    let (agent_name, session_id, source_path) = row?;
+                    source_paths
+                        .entry(agent_name)
+                        .or_default()
+                        .insert(session_id, source_path);
+                }
+            }
             let sql = format!(
                 "SELECT agent_name, session_id, parent_agent_name, parent_session_id, \
-                        source_path, directory, project_identity_kind, project_identity_key, \
+                        directory, project_identity_kind, project_identity_key, \
                         project_display_name, project_identity_resolver_revision, \
                         project_identity_input_signature, head_meta_json \
                  FROM sessions \
-                 WHERE source_node_id=? AND agent_name IN ({placeholders}) AND publication_id IS NULL"
+                 WHERE publication_id IS NULL AND +source_node_id=? AND +agent_name IN ({placeholders}) \
+                 ORDER BY activity_time DESC"
             );
             let mut query = transaction.prepare(&sql)?;
             let values = std::iter::once(node).chain(agents.iter().copied());
@@ -534,7 +603,7 @@ impl Cache {
                             agent_name,
                             session_id,
                         });
-                let remotes = match row.get_ref(11)? {
+                let remotes = match row.get_ref(10)? {
                     rusqlite::types::ValueRef::Text(bytes) => parse_recorded_remotes(Some(bytes)),
                     _ => Vec::new(),
                 };
@@ -545,19 +614,22 @@ impl Cache {
                         session_id,
                     },
                     parent_reference,
-                    source_path: row.get(4)?,
-                    directory: row.get(5)?,
+                    source_path: None,
+                    directory: row.get(4)?,
                     project_identity: ProjectIdentity {
-                        kind: row.get(6)?,
-                        key: row.get(7)?,
-                        display_name: row.get(8)?,
+                        kind: row.get(5)?,
+                        key: row.get(6)?,
+                        display_name: row.get(7)?,
                     },
-                    project_identity_resolver_revision: row.get(9)?,
-                    project_identity_input_signature: row.get(10)?,
+                    project_identity_resolver_revision: row.get(8)?,
+                    project_identity_input_signature: row.get(9)?,
                     recorded_git_remotes: remotes,
                 })
             })? {
-                let item = row?;
+                let mut item = row?;
+                item.source_path = source_paths
+                    .get_mut(&item.reference.agent_name)
+                    .and_then(|map| map.remove(&item.reference.session_id));
                 *session_counts
                     .entry(item.reference.agent_name.clone())
                     .or_default() += 1;
@@ -588,26 +660,19 @@ impl Cache {
         > = HashMap::new();
         if !agents.is_empty() {
             let placeholders = vec!["?"; agents.len()].join(",");
-            let count_sql = format!(
-                "SELECT agent_name, COUNT(*) FROM sessions \
-                 WHERE source_node_id=? AND agent_name IN ({placeholders}) AND publication_id IS NULL \
-                 GROUP BY agent_name"
-            );
-            let mut count_query = self.connection.prepare(&count_sql)?;
-            let count_values = std::iter::once(node).chain(agents.iter().copied());
-            for row in count_query.query_map(params_from_iter(count_values), |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize))
-            })? {
-                let (agent, count) = row?;
-                session_counts.insert(agent, count);
-            }
+            // Unary `+` on source_node_id and agent_name keeps SQLite on covering index
+            // idx_sessions_heads so head_meta_json never traverses meta_json overflow pages.
             let ident_sql = format!(
-                "SELECT DISTINCT agent_name, directory, project_identity_kind, \
+                "SELECT agent_name, directory, project_identity_kind, \
                         project_identity_key, project_display_name, \
                         project_identity_resolver_revision, project_identity_input_signature, \
-                        head_meta_json \
+                        head_meta_json, COUNT(*) \
                  FROM sessions \
-                 WHERE source_node_id=? AND agent_name IN ({placeholders}) AND publication_id IS NULL"
+                 WHERE publication_id IS NULL AND +source_node_id=? AND +agent_name IN ({placeholders}) \
+                 GROUP BY +agent_name, directory, project_identity_kind, \
+                          project_identity_key, project_display_name, \
+                          project_identity_resolver_revision, project_identity_input_signature, \
+                          head_meta_json"
             );
             let mut ident_query = self.connection.prepare(&ident_sql)?;
             let ident_values = std::iter::once(node).chain(agents.iter().copied());
@@ -617,8 +682,10 @@ impl Cache {
                     rusqlite::types::ValueRef::Text(bytes) => parse_recorded_remotes(Some(bytes)),
                     _ => Vec::new(),
                 };
+                let count = row.get::<_, i64>(8)? as usize;
                 Ok((
                     agent,
+                    count,
                     crate::discovery::json_scan::DistinctIdentityRow {
                         directory: row.get(1)?,
                         project_identity: ProjectIdentity {
@@ -632,7 +699,8 @@ impl Cache {
                     },
                 ))
             })? {
-                let (agent, ident) = row?;
+                let (agent, count, ident) = row?;
+                *session_counts.entry(agent.clone()).or_default() += count;
                 distinct_identities.entry(agent).or_default().push(ident);
             }
         }
@@ -687,5 +755,141 @@ impl Cache {
             Err(error) if error.downcast_ref::<Changed>().is_some() => Ok(false),
             Err(error) => Err(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{DetailFreshness, SessionDetail, SessionStats};
+    use std::path::PathBuf;
+
+    fn sample_session(agent: &str, id: &str, dir: &str, remotes: Vec<&str>) -> ParsedSession {
+        let head = SessionHead {
+            version: None,
+            summary_files: None,
+            reference: SessionReference {
+                source_node_id: "local".into(),
+                agent_name: agent.into(),
+                session_id: id.into(),
+            },
+            title: format!("Title {id}"),
+            directory: dir.into(),
+            display_title: None,
+            parent_reference: None,
+            project_identity: ProjectIdentity {
+                kind: "path".into(),
+                key: dir.into(),
+                display_name: "demo".into(),
+            },
+            recorded_git_remotes: remotes.into_iter().map(str::to_owned).collect(),
+            project_identity_resolver_revision: Some("project-identity-v2".into()),
+            project_identity_input_signature: Some("sig-1".into()),
+            time_created: 1_000.0,
+            time_updated: 2_000.0,
+            stats: SessionStats::default(),
+            model_usage: None,
+            smart_tags: Vec::new(),
+            smart_tags_source_updated_at: None,
+            smart_tags_classifier_revision: None,
+        };
+        ParsedSession {
+            detail: SessionDetail {
+                head: head.clone(),
+                messages: Vec::new(),
+                detail_freshness: DetailFreshness::Fresh,
+                message_cursor: None,
+                message_update: None,
+                file_activity: Vec::new(),
+            },
+            head,
+            source: PathBuf::from(format!("/fixture/{agent}/{id}.jsonl")),
+        }
+    }
+
+    #[test]
+    fn fast_check_and_lightweight_baselines_use_covering_index_idx_sessions_heads() {
+        let mut cache = Cache::open(None).unwrap();
+        let mut sessions = vec![
+            sample_session("codex", "s1", "/work/a", vec!["github.com/acme/a"]),
+            sample_session("codex", "s2", "/work/a", vec!["github.com/acme/a"]),
+            sample_session("claudecode", "c1", "/work/b", vec![]),
+        ];
+        cache.publish(&mut sessions).unwrap();
+
+        let explain = |sql: &str| -> String {
+            let mut stmt = cache
+                .connection
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        let fast_plan = explain(
+            "SELECT agent_name, directory, project_identity_kind, \
+                    project_identity_key, project_display_name, \
+                    project_identity_resolver_revision, project_identity_input_signature, \
+                    head_meta_json, COUNT(*) \
+             FROM sessions \
+             WHERE publication_id IS NULL AND +source_node_id='local' AND +agent_name IN ('codex','claudecode') \
+             GROUP BY +agent_name, directory, project_identity_kind, \
+                      project_identity_key, project_display_name, \
+                      project_identity_resolver_revision, project_identity_input_signature, \
+                      head_meta_json",
+        );
+        assert!(
+            fast_plan.contains("COVERING INDEX idx_sessions_heads"),
+            "unexpected fast_check plan:\n{fast_plan}"
+        );
+
+        let lightweight_plan = explain(
+            "SELECT agent_name, session_id, parent_agent_name, parent_session_id, \
+                    directory, project_identity_kind, project_identity_key, \
+                    project_display_name, project_identity_resolver_revision, \
+                    project_identity_input_signature, head_meta_json \
+             FROM sessions \
+             WHERE publication_id IS NULL AND +source_node_id='local' AND +agent_name IN ('codex','claudecode') \
+             ORDER BY activity_time DESC",
+        );
+        assert!(
+            lightweight_plan.contains("COVERING INDEX idx_sessions_heads"),
+            "unexpected lightweight plan:\n{lightweight_plan}"
+        );
+
+        let fast = cache
+            .source_fast_check_for_agents("local", &["codex", "claudecode"])
+            .unwrap();
+        assert_eq!(fast.session_counts.get("codex"), Some(&2));
+        assert_eq!(fast.session_counts.get("claudecode"), Some(&1));
+        assert_eq!(fast.distinct_identities["codex"].len(), 1);
+        assert_eq!(
+            fast.distinct_identities["codex"][0].recorded_git_remotes,
+            vec!["github.com/acme/a"]
+        );
+
+        let light = cache
+            .source_lightweight_baseline_for_agents("local", &["codex", "claudecode"])
+            .unwrap();
+        assert_eq!(light.rows.len(), 3);
+        let s1 = light
+            .rows
+            .iter()
+            .find(|r| r.reference.session_id == "s1")
+            .unwrap();
+        assert_eq!(s1.source_path.as_deref(), Some("/fixture/codex/s1.jsonl"));
+        assert_eq!(s1.recorded_git_remotes, vec!["github.com/acme/a"]);
+
+        let scoped = cache
+            .source_json_baseline_for_agents("local", &["codex", "claudecode"])
+            .unwrap();
+        assert_eq!(scoped.heads.len(), 3);
+        assert_eq!(
+            scoped.source_paths.get(&s1.reference).map(String::as_str),
+            Some("/fixture/codex/s1.jsonl")
+        );
     }
 }

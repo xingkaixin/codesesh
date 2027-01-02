@@ -41,7 +41,7 @@ impl PricingController {
         let manager = PricingManager::load_with_overrides(home, overrides);
         Self {
             inner: Arc::new(Inner {
-                generation: AtomicU64::new(manager.current().generation()),
+                generation: AtomicU64::new(manager.current_ref().generation()),
                 manager: RwLock::new(manager),
                 refresh: Mutex::new(()),
             }),
@@ -146,7 +146,7 @@ impl PricingController {
         if published {
             self.inner
                 .generation
-                .store(manager.current().generation(), Ordering::Release);
+                .store(manager.current_ref().generation(), Ordering::Release);
         }
         Ok(published)
     }

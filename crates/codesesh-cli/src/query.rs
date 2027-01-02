@@ -2,13 +2,13 @@ use crate::{cache_open, logging, node_identity, options};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use codesesh_core::{
-    discovery::{self, AgentSource, PathEnvironment, ScanOptions},
+    discovery::{self, AgentSource, PathEnvironment},
     model::{
         CostSource, DetailFreshness, FileActivityKind, MessagePart, MessageTokens,
         PlanApprovalStatus, ProjectIdentity, Role, SessionFileActivity, SessionReference,
         SessionStats, ToolPartStatus, local_source_node_id,
     },
-    pricing::PricingController,
+    pricing::Pricing,
     search::{FileActivityOptions, QueryScope, SearchOptions, SearchResult},
     state::{ModelPriceOverrideRecord, StateStore},
     storage::Cache,
@@ -43,6 +43,13 @@ pub struct QueryCache {
 }
 
 impl QueryCache {
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        Ok(Self {
+            cache: Cache::open_read_only(path)?,
+            _temporary: None,
+        })
+    }
+
     pub fn cache(&self) -> &Cache {
         &self.cache
     }
@@ -365,38 +372,35 @@ fn load_pricing_overrides(home: &Path) -> Result<Vec<ModelPriceOverrideRecord>> 
     StateStore::list_model_price_overrides_read_only(home)
 }
 
-fn discover_into(
+fn refresh_into(
+    reader: Option<&Cache>,
     path: &Path,
     environment: &PathEnvironment,
     sources: &[AgentSource],
     overrides: Vec<ModelPriceOverrideRecord>,
-) -> Result<()> {
+) -> Result<bool> {
     if sources.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
-    let pricing_controller = PricingController::load_with_overrides(&environment.home, overrides);
-    let pricing = pricing_controller.snapshot()?.pricing;
+    let pricing = Pricing::load_with_overrides(&environment.home, &overrides);
     let local_source = local_source_node_id();
-    if let Err(error) = discovery::json_scan::run(
-        sources,
-        &ScanOptions::default(),
-        &pricing,
-        path,
-        &local_source,
-        |_, _| {},
-    ) {
-        if let Some(logger) = logging::current() {
-            logger.warn(
-                "query.discovery.partial_failure",
-                &serde_json::json!({"error": format!("{error:#}")}),
-            );
-        }
-        eprintln!("Warning: incremental discovery reported errors: {error:#}");
-        if !path.exists() {
-            return Err(error);
+    match discovery::json_scan::refresh_with_reader(reader, sources, &pricing, path, &local_source)
+    {
+        Ok(did_refresh) => Ok(did_refresh),
+        Err(error) => {
+            if let Some(logger) = logging::current() {
+                logger.warn(
+                    "query.discovery.partial_failure",
+                    &serde_json::json!({"error": format!("{error:#}")}),
+                );
+            }
+            eprintln!("Warning: incremental discovery reported errors: {error:#}");
+            if !path.exists() {
+                return Err(error);
+            }
+            Ok(true)
         }
     }
-    Ok(())
 }
 
 fn acquire_discovery_locks(home: &Path) -> Option<(std::fs::File, std::fs::File)> {
@@ -431,7 +435,7 @@ pub fn open_query_cache(
                     Vec::new()
                 }
             };
-            discover_into(&path, environment, &sources, overrides)?;
+            let _ = refresh_into(None, &path, environment, &sources, overrides)?;
         }
         let cache = Cache::open_read_only(&path)?;
         return Ok(QueryCache {
@@ -443,11 +447,19 @@ pub fn open_query_cache(
     let persistent = codesesh_core::app_paths::root(&environment.home).join("codesesh.db");
     if persistent.exists() {
         if let Some(_locks) = acquire_discovery_locks(&environment.home) {
+            let ro_cache = Cache::open_read_only(&persistent).ok();
             let sources = present_sources(environment, agents);
+            let mut did_refresh = false;
             if !sources.is_empty() {
                 match load_pricing_overrides(&environment.home) {
                     Ok(overrides) => {
-                        discover_into(&persistent, environment, &sources, overrides)?;
+                        did_refresh = refresh_into(
+                            ro_cache.as_ref(),
+                            &persistent,
+                            environment,
+                            &sources,
+                            overrides,
+                        )?;
                     }
                     Err(error) => {
                         if let Some(logger) = logging::current() {
@@ -462,6 +474,13 @@ pub fn open_query_cache(
                     }
                 }
             }
+            if !did_refresh && let Some(cache) = ro_cache {
+                return Ok(QueryCache {
+                    cache,
+                    _temporary: None,
+                });
+            }
+            drop(ro_cache);
             match Cache::open_read_only(&persistent) {
                 Ok(cache) => {
                     return Ok(QueryCache {
@@ -501,7 +520,7 @@ pub fn open_query_cache(
                 Vec::new()
             }
         };
-        discover_into(&persistent, environment, &sources, overrides)?;
+        let _ = refresh_into(None, &persistent, environment, &sources, overrides)?;
         if persistent.exists() {
             return Ok(QueryCache {
                 cache: Cache::open_read_only(&persistent)?,
@@ -512,7 +531,7 @@ pub fn open_query_cache(
     let temporary = cache_open::TemporaryDirectory::new("codesesh-query");
     let fallback = temporary.path().join("codesesh.db");
     let overrides = load_pricing_overrides(&environment.home).unwrap_or_default();
-    discover_into(&fallback, environment, &sources, overrides)?;
+    let _ = refresh_into(None, &fallback, environment, &sources, overrides)?;
     Ok(QueryCache {
         cache: Cache::open_read_only(&fallback)?,
         _temporary: Some(temporary),

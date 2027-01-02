@@ -29,9 +29,9 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    fmt::Write,
+    fmt::{self, Write},
     path::Path,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Mutex, OnceLock},
 };
 
 static ALIASES: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
@@ -44,9 +44,104 @@ static ALIASES: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
         .collect()
 });
 
+struct OfficialCatalog {
+    state: OfficialCatalogState,
+    official_generation: u64,
+    official_hasher: OnceLock<Sha256>,
+}
+
+enum OfficialCatalogState {
+    Loaded(HashMap<String, Price>),
+    Lazy {
+        raw: Mutex<Option<Vec<u8>>>,
+        loaded: OnceLock<HashMap<String, Price>>,
+    },
+}
+
+impl fmt::Debug for OfficialCatalog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let loaded = match &self.state {
+            OfficialCatalogState::Loaded(map) => Some(map.len()),
+            OfficialCatalogState::Lazy { loaded, .. } => loaded.get().map(HashMap::len),
+        };
+        f.debug_struct("OfficialCatalog")
+            .field("official_generation", &self.official_generation)
+            .field("loaded_entries", &loaded)
+            .finish()
+    }
+}
+
+impl OfficialCatalog {
+    fn from_loaded(
+        official: HashMap<String, Price>,
+        official_generation: u64,
+        hasher: Sha256,
+    ) -> Self {
+        let official_hasher = OnceLock::new();
+        let _ = official_hasher.set(hasher);
+        Self {
+            state: OfficialCatalogState::Loaded(official),
+            official_generation,
+            official_hasher,
+        }
+    }
+
+    fn lazy(bytes: Vec<u8>, official_generation: u64) -> Self {
+        Self {
+            state: OfficialCatalogState::Lazy {
+                raw: Mutex::new(Some(bytes)),
+                loaded: OnceLock::new(),
+            },
+            official_generation,
+            official_hasher: OnceLock::new(),
+        }
+    }
+
+    fn prices(&self) -> &HashMap<String, Price> {
+        match &self.state {
+            OfficialCatalogState::Loaded(prices) => prices,
+            OfficialCatalogState::Lazy { raw, loaded } => loaded.get_or_init(|| {
+                let bytes = raw
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                    .expect("lazy pricing bytes consumed once");
+                manager::parse_verified_cache_prices(&bytes).unwrap_or_else(registry::snapshot)
+            }),
+        }
+    }
+
+    fn generation_with_overrides(&self, overrides: &HashMap<String, ResolvedPrice>) -> u64 {
+        if overrides.is_empty() {
+            return self.official_generation;
+        }
+        let hasher = self
+            .official_hasher
+            .get_or_init(|| registry::official_hasher(self.prices()));
+        registry::finalize_generation_with_overrides(hasher.clone(), overrides)
+    }
+}
+
+static EMPTY_CATALOG: LazyLock<Arc<OfficialCatalog>> = LazyLock::new(|| {
+    let prices = HashMap::new();
+    let (generation, hasher) = registry::official_generation_and_hasher(&prices);
+    Arc::new(OfficialCatalog::from_loaded(prices, generation, hasher))
+});
+
+static BUNDLED_CATALOG: LazyLock<Arc<OfficialCatalog>> = LazyLock::new(|| {
+    Arc::new(OfficialCatalog::from_loaded(
+        registry::snapshot(),
+        registry::bundled_generation(),
+        registry::bundled_hasher(),
+    ))
+});
+
+static EMPTY_OVERRIDES: LazyLock<Arc<HashMap<String, ResolvedPrice>>> =
+    LazyLock::new(|| Arc::new(HashMap::new()));
+
 #[derive(Clone, Debug)]
 pub struct Pricing {
-    official: Arc<HashMap<String, Price>>,
+    catalog: Arc<OfficialCatalog>,
     overrides: Arc<HashMap<String, ResolvedPrice>>,
     generation: u64,
 }
@@ -103,13 +198,26 @@ fn drops_version(kept: &str, dropped: &str) -> bool {
 
 impl Pricing {
     pub(crate) fn capture_only() -> Self {
-        Self::from_prices(HashMap::new())
+        let catalog = Arc::clone(&EMPTY_CATALOG);
+        let generation = catalog.official_generation;
+        Self {
+            catalog,
+            overrides: Arc::clone(&EMPTY_OVERRIDES),
+            generation,
+        }
     }
 
     pub fn bundled() -> Self {
-        Self::from_prices(registry::snapshot())
+        let catalog = Arc::clone(&BUNDLED_CATALOG);
+        let generation = catalog.official_generation;
+        Self {
+            catalog,
+            overrides: Arc::clone(&EMPTY_OVERRIDES),
+            generation,
+        }
     }
 
+    #[cfg(test)]
     fn from_prices(official: HashMap<String, Price>) -> Self {
         Self::from_official_and_overrides(official, &[])
     }
@@ -118,20 +226,49 @@ impl Pricing {
         official: HashMap<String, Price>,
         override_records: &[ModelPriceOverrideRecord],
     ) -> Self {
-        let overrides = compile_overrides(&official, override_records);
-        let generation = registry::generation_with_overrides(&official, &overrides);
+        let (official_gen, hasher) = registry::official_generation_and_hasher(&official);
+        Self::from_official_with_hasher(official, official_gen, hasher, override_records)
+    }
+
+    fn from_official_with_hasher(
+        official: HashMap<String, Price>,
+        official_generation: u64,
+        hasher: Sha256,
+        override_records: &[ModelPriceOverrideRecord],
+    ) -> Self {
+        let catalog = Arc::new(OfficialCatalog::from_loaded(
+            official,
+            official_generation,
+            hasher,
+        ));
+        if override_records.is_empty() {
+            return Self {
+                generation: catalog.official_generation,
+                catalog,
+                overrides: Arc::clone(&EMPTY_OVERRIDES),
+            };
+        }
+        let overrides = compile_overrides(catalog.prices(), override_records);
+        let generation = catalog.generation_with_overrides(&overrides);
         Self {
-            official: Arc::new(official),
+            catalog,
             overrides: Arc::new(overrides),
             generation,
         }
     }
 
     pub(crate) fn with_overrides(&self, override_records: &[ModelPriceOverrideRecord]) -> Self {
-        let overrides = compile_overrides(&self.official, override_records);
-        let generation = registry::generation_with_overrides(&self.official, &overrides);
+        if override_records.is_empty() {
+            return Self {
+                catalog: Arc::clone(&self.catalog),
+                overrides: Arc::clone(&EMPTY_OVERRIDES),
+                generation: self.catalog.official_generation,
+            };
+        }
+        let overrides = compile_overrides(self.catalog.prices(), override_records);
+        let generation = self.catalog.generation_with_overrides(&overrides);
         Self {
-            official: Arc::clone(&self.official),
+            catalog: Arc::clone(&self.catalog),
             overrides: Arc::new(overrides),
             generation,
         }
@@ -142,12 +279,39 @@ impl Pricing {
     }
 
     pub fn load_with_overrides(home: &Path, override_records: &[ModelPriceOverrideRecord]) -> Self {
-        let official = manager::read_cache_prices(
-            &crate::app_paths::root(home).join("models-dev-pricing.json"),
-            false,
-        )
-        .unwrap_or_else(registry::snapshot);
-        Self::from_official_and_overrides(official, override_records)
+        Self::load_with_overrides_and_freshness(home, override_records).0
+    }
+
+    fn load_with_overrides_and_freshness(
+        home: &Path,
+        override_records: &[ModelPriceOverrideRecord],
+    ) -> (Self, Option<(manager::FileStamp, f64)>) {
+        let path = crate::app_paths::root(home).join("models-dev-pricing.json");
+        match manager::load_cache_file(&path, false, override_records.is_empty()) {
+            Some(manager::LoadedCache::Lazy {
+                bytes,
+                official_generation,
+                timestamp,
+                stamp,
+            }) => {
+                let catalog = Arc::new(OfficialCatalog::lazy(bytes, official_generation));
+                let pricing = Self {
+                    generation: official_generation,
+                    catalog,
+                    overrides: Arc::clone(&EMPTY_OVERRIDES),
+                };
+                (pricing, stamp.map(|s| (s, timestamp)))
+            }
+            Some(manager::LoadedCache::Parsed {
+                prices,
+                timestamp,
+                stamp,
+            }) => (
+                Self::from_official_and_overrides(prices, override_records),
+                stamp.map(|s| (s, timestamp)),
+            ),
+            None => (Self::bundled().with_overrides(override_records), None),
+        }
     }
 
     pub fn generation(&self) -> u64 {
@@ -163,7 +327,7 @@ impl Pricing {
         if let Some(entry) = self.resolve_override(model) {
             return Some((&entry.price, entry.target_model.as_deref()));
         }
-        official_resolve_price_in(&self.official, model).map(|price| (price, None))
+        official_resolve_price_in(self.catalog.prices(), model).map(|price| (price, None))
     }
 
     fn resolve_dependency(&self, model: &str) -> Option<ResolvedPrice> {
@@ -181,7 +345,7 @@ impl Pricing {
 
     pub(crate) fn official_price(&self, model: &str) -> Option<&Price> {
         let (base, _) = tier::split(crate::state::js_trim(model));
-        official_resolve_price_in(&self.official, base)
+        official_resolve_price_in(self.catalog.prices(), base)
     }
 
     pub fn official_price_hash_and_json(&self, model: &str) -> Option<(String, String)> {
@@ -204,7 +368,8 @@ impl Pricing {
         let lower_query = raw_query.to_lowercase();
         let normalized_query = normalize(raw_query);
         let mut models: Vec<OfficialModelOption> = self
-            .official
+            .catalog
+            .prices()
             .iter()
             .filter(|(_, price)| price.billable())
             .filter(|(name, _)| {

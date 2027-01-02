@@ -30,9 +30,47 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(any(target_os = "macos", test))]
+fn needs_space_efficient_allocator(args: &options::Args) -> bool {
+    if args.service_run.is_some() {
+        return true;
+    }
+    match &args.command {
+        None => !args.json,
+        Some(options::Role::Mcp) => true,
+        Some(options::Role::Hub { action, .. } | options::Role::Worker { action, .. }) => {
+            action.is_none()
+        }
+        Some(
+            options::Role::Search { .. } | options::Role::Show { .. } | options::Role::Usage { .. },
+        ) => false,
+    }
+}
+
+fn uses_single_thread_runtime(args: &options::Args) -> bool {
+    args.service_run.is_none()
+        && matches!(
+            args.command,
+            Some(
+                options::Role::Search { .. }
+                    | options::Role::Show { .. }
+                    | options::Role::Usage { .. }
+                    | options::Role::Mcp
+            )
+        )
+}
+
 fn main() {
+    let args = match parse_args() {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+    };
     #[cfg(target_os = "macos")]
-    if std::env::var_os("MallocSpaceEfficient").is_none() {
+    if needs_space_efficient_allocator(&args) && std::env::var_os("MallocSpaceEfficient").is_none()
+    {
         use std::os::unix::process::CommandExt;
         // libmalloc reads this before main; exec preserves the PID and inherited I/O.
         let error = match std::env::current_exe() {
@@ -49,12 +87,23 @@ fn main() {
         eprintln!("{error:#}");
         std::process::exit(1);
     }
-    main_async();
-}
-
-#[tokio::main]
-async fn main_async() {
-    let result = run().await;
+    let result = if uses_single_thread_runtime(&args) {
+        match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt.block_on(run(args)),
+            Err(error) => Err(error.into()),
+        }
+    } else {
+        match tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt.block_on(run(args)),
+            Err(error) => Err(error.into()),
+        }
+    };
     let result = if service::stopping() { Ok(()) } else { result };
     service::finished(result.as_ref().err());
     if let Err(error) = &result {
@@ -74,9 +123,8 @@ async fn main_async() {
     }
 }
 
-async fn run() -> Result<()> {
+async fn run(mut args: options::Args) -> Result<()> {
     let started = Instant::now();
-    let mut args = parse_args()?;
     let environment = PathEnvironment::current()?;
     if let Some(role) = args.service_run {
         args = service::boot(role, &environment.home).await?;
@@ -192,7 +240,7 @@ async fn run() -> Result<()> {
         tokio::task::spawn_blocking(move || load_pricing(&pricing_home, overrides, logger));
     let cache_result = prepare_cache(&args, &environment.home, hub_enabled, logger).await;
     let (pricing_controller, pricing) = pricing_task.await??;
-    let (cache_path, _temporary) = cache_result?;
+    let (cache_path, mut _temporary, cache_fast_checked) = cache_result?;
     let local_source = if scan_local {
         resume_local_source(&environment.home, &cache_path, &pricing).await?
     } else {
@@ -219,8 +267,8 @@ async fn run() -> Result<()> {
         )
         .await;
     }
-    let enabled_agents = enabled_agents(&environment, &plan.agents, hub_enabled);
-    let runtime_sources = runtime_sources(
+    let enabled_agents = enabled_agents(&sources, &plan.agents, hub_enabled);
+    let runtime_sources_list = runtime_sources(
         sources,
         &cache_path,
         &pricing_controller,
@@ -228,14 +276,42 @@ async fn run() -> Result<()> {
         &plan,
     )?;
     let runtime_started = Instant::now();
-    let runtime = start_runtime(
+    let runtime = match start_runtime(
         &args,
         &environment.home,
         hub_enabled,
-        cache_path,
-        runtime_sources,
+        cache_path.clone(),
+        runtime_sources_list,
     )
-    .await?;
+    .await
+    {
+        Ok(runtime) => runtime,
+        Err(_) if !hub_enabled && cache_fast_checked => {
+            // Standalone fast check skipped full Cache::open; fall back to cache_open::choose on error.
+            let retry_path = cache_path;
+            let (fallback_path, fallback_cleanup) =
+                tokio::task::spawn_blocking(move || cache_open::choose(&retry_path)).await??;
+            if let Some(dir) = fallback_cleanup {
+                _temporary = Some(dir);
+            }
+            let retry_sources = runtime_sources(
+                discovery::selected_sources(&environment, &plan.agents),
+                &fallback_path,
+                &pricing_controller,
+                &local_source,
+                &plan,
+            )?;
+            start_runtime(
+                &args,
+                &environment.home,
+                false,
+                fallback_path,
+                retry_sources,
+            )
+            .await?
+        }
+        Err(error) => return Err(error),
+    };
     let runtime_duration = runtime_started.elapsed();
     log_runtime_startup(&runtime, runtime_duration, logger);
     let listeners = bind_all(&plan.hosts, plan.port).await?;
@@ -346,7 +422,7 @@ async fn prepare_cache(
     home: &Path,
     hub_enabled: bool,
     logger: &AppLogger,
-) -> Result<(PathBuf, Option<cache_open::TemporaryDirectory>)> {
+) -> Result<(PathBuf, Option<cache_open::TemporaryDirectory>, bool)> {
     let persistent = codesesh_core::app_paths::root(home).join("codesesh.db");
     if args.clear_cache {
         for suffix in ["", "-wal", "-shm"] {
@@ -366,20 +442,36 @@ async fn prepare_cache(
         .map(|dir| dir.path().join("codesesh.db"))
         .unwrap_or(persistent);
     let database_started = Instant::now();
-    let (cache_path, fallback_cleanup) = tokio::task::spawn_blocking(move || {
-        if hub_enabled {
-            cache_open::open(&cache_path)?;
-            Ok((cache_path, None))
-        } else {
-            cache_open::choose(&cache_path)
-        }
-    })
-    .await??;
+    let json_mode = args.json;
+    let (cache_path, fallback_cleanup, fast_checked) =
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            // When the DB already exists at current schema and is writable, let Runtime's SQLite writer
+            // perform the single Cache::open instead of opening and closing it twice on boot.
+            if !json_mode
+                && cache_path.exists()
+                && codesesh_core::storage::Cache::open_read_only(&cache_path).is_ok()
+                && std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&cache_path)
+                    .is_ok()
+            {
+                return Ok((cache_path, None, true));
+            }
+            if hub_enabled {
+                cache_open::open(&cache_path)?;
+                Ok((cache_path, None, false))
+            } else {
+                let (path, cleanup) = cache_open::choose(&cache_path)?;
+                Ok((path, cleanup, false))
+            }
+        })
+        .await??;
     logger.info(
         "perf.startup.database",
         &serde_json::json!({"duration_ms": database_started.elapsed().as_secs_f64() * 1000.0}),
     );
-    Ok((cache_path, fallback_cleanup.or(temporary)))
+    Ok((cache_path, fallback_cleanup.or(temporary), fast_checked))
 }
 
 async fn resume_local_source(
@@ -454,11 +546,7 @@ async fn run_json(
     Ok(())
 }
 
-fn enabled_agents(
-    environment: &PathEnvironment,
-    agents: &[String],
-    hub_enabled: bool,
-) -> Vec<String> {
+fn enabled_agents(sources: &[AgentSource], agents: &[String], hub_enabled: bool) -> Vec<String> {
     if hub_enabled {
         codesesh_core::agents::catalog(0)
             .into_iter()
@@ -468,10 +556,7 @@ fn enabled_agents(
             })
             .collect()
     } else {
-        discovery::selected_sources(environment, agents)
-            .into_iter()
-            .map(|source| source.agent)
-            .collect()
+        sources.iter().map(|source| source.agent.clone()).collect()
     }
 }
 
@@ -1219,5 +1304,42 @@ mod bind_tests {
             vec![SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port))]
         );
         drop(occupied_v4);
+    }
+
+    #[test]
+    fn space_efficient_allocator_applies_only_to_long_lived_modes() {
+        for long_lived in [
+            vec!["codesesh"],
+            vec!["codesesh", "--port", "4521"],
+            vec!["codesesh", "hub"],
+            vec!["codesesh", "worker", "--hub", "http://127.0.0.1:4521"],
+            vec!["codesesh", "--service-run", "hub"],
+            vec!["codesesh", "--service-run", "worker"],
+            vec!["codesesh", "mcp"],
+        ] {
+            let args = options::Args::parse_from(&long_lived);
+            assert!(
+                needs_space_efficient_allocator(&args),
+                "expected long-lived re-exec for {long_lived:?}"
+            );
+        }
+
+        for short_lived in [
+            vec!["codesesh", "--json"],
+            vec!["codesesh", "search", "needle"],
+            vec!["codesesh", "show", "codex://abc"],
+            vec!["codesesh", "usage", "--days", "1"],
+            vec!["codesesh", "hub", "status"],
+            vec!["codesesh", "hub", "stop"],
+            vec!["codesesh", "hub", "start"],
+            vec!["codesesh", "worker", "status"],
+            vec!["codesesh", "worker", "stop"],
+        ] {
+            let args = options::Args::parse_from(&short_lived);
+            assert!(
+                !needs_space_efficient_allocator(&args),
+                "expected no re-exec for short-lived command {short_lived:?}"
+            );
+        }
     }
 }
