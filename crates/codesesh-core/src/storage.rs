@@ -85,9 +85,13 @@ pub struct Cache {
     pending_removed: std::cell::RefCell<Vec<SessionReference>>,
     facts_cache: facts::FactsCache,
     reclaim_connection: std::cell::Cell<bool>,
+    fts_writes_since_merge: std::cell::Cell<usize>,
     synchronous_normal: bool,
     worker_leases: std::collections::HashMap<String, (String, std::time::Instant)>,
 }
+
+const FTS_MERGE_WRITE_INTERVAL: usize = 256;
+const FTS_MERGE_PAGE_BUDGET: i64 = 64;
 
 impl Cache {
     pub(crate) fn clear_facts_cache(&self) {
@@ -298,6 +302,7 @@ impl Cache {
             pending_removed: std::cell::RefCell::new(Vec::new()),
             facts_cache: Default::default(),
             reclaim_connection: std::cell::Cell::new(false),
+            fts_writes_since_merge: std::cell::Cell::new(0),
             synchronous_normal: false,
             worker_leases: Default::default(),
         })
@@ -338,6 +343,7 @@ impl Cache {
             pending_removed: std::cell::RefCell::new(Vec::new()),
             facts_cache: Default::default(),
             reclaim_connection,
+            fts_writes_since_merge: std::cell::Cell::new(0),
             synchronous_normal: false,
             worker_leases: Default::default(),
         })
@@ -401,7 +407,7 @@ impl Cache {
         index: Option<&json_index::Publication<'_>>,
     ) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        let cursors = match Self::write_sessions(
+        let (cursors, fts_writes) = match Self::write_sessions_inner(
             &transaction,
             sessions,
             removed,
@@ -410,12 +416,19 @@ impl Cache {
             &self.reclaim_connection,
             &self.facts_cache,
         ) {
-            Ok(cursors) => cursors,
+            Ok(pair) => pair,
             Err(error) => {
                 self.facts_cache.clear();
                 return Err(error);
             }
         };
+        let total_fts_writes = self.fts_writes_since_merge.get().saturating_add(fts_writes);
+        if total_fts_writes >= FTS_MERGE_WRITE_INTERVAL {
+            search_text::merge_fts(&transaction, FTS_MERGE_PAGE_BUDGET)?;
+            self.fts_writes_since_merge.set(0);
+        } else {
+            self.fts_writes_since_merge.set(total_fts_writes);
+        }
         if let Err(error) = transaction.commit() {
             self.facts_cache.clear();
             return Err(error.into());
@@ -441,6 +454,30 @@ impl Cache {
         reclaim_connection: &std::cell::Cell<bool>,
         facts_cache: &facts::FactsCache,
     ) -> Result<Vec<String>> {
+        let (cursors, fts_writes) = Self::write_sessions_inner(
+            transaction,
+            sessions,
+            removed,
+            checkpoint,
+            index,
+            reclaim_connection,
+            facts_cache,
+        )?;
+        if fts_writes >= FTS_MERGE_WRITE_INTERVAL {
+            search_text::merge_fts(transaction, FTS_MERGE_PAGE_BUDGET)?;
+        }
+        Ok(cursors)
+    }
+
+    fn write_sessions_inner(
+        transaction: &rusqlite::Transaction<'_>,
+        sessions: &[ParsedSession],
+        removed: &[SessionReference],
+        checkpoint: Option<(&str, &Option<serde_json::Value>, bool)>,
+        index: Option<&json_index::Publication<'_>>,
+        reclaim_connection: &std::cell::Cell<bool>,
+        facts_cache: &facts::FactsCache,
+    ) -> Result<(Vec<String>, usize)> {
         let profile = std::env::var_os("CODESESH_PROFILE_SCAN").is_some();
         let mut message_time = std::time::Duration::ZERO;
         let mut document_time = std::time::Duration::ZERO;
@@ -460,6 +497,7 @@ impl Cache {
             }
         }
         let mut cursors = Vec::with_capacity(sessions.len());
+        let mut fts_writes = 0usize;
         let mut parts_buf = Vec::with_capacity(1024);
         let mut tokens_buf = Vec::with_capacity(128);
         let mut invalidated_generations: Vec<u64> = Vec::new();
@@ -577,6 +615,7 @@ impl Cache {
                     tokens,
                     &digest,
                 )?;
+                fts_writes += 1;
             }
             message_time += message_started.elapsed();
             let document_started = std::time::Instant::now();
@@ -673,7 +712,7 @@ impl Cache {
                 facts_time.as_secs_f64() * 1000.0
             );
         }
-        Ok(cursors)
+        Ok((cursors, fts_writes))
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -7,7 +7,11 @@ use serde_json::Value;
 const REVISION_KEY: &str = "search_text_v2";
 const CURSOR_KEY: &str = "search_text_v2_cursor";
 const TOOL_TEXT_EDGE_BYTES: usize = 64 * 1024;
+const MESSAGE_TEXT_EDGE_BYTES: usize = 64 * 1024;
 const BLOB_MIN_BYTES: usize = 256;
+const HEX_BLOB_MIN_BYTES: usize = 128;
+const DATA_URI_BASE64_MIN_BYTES: usize = 64;
+const FTS_MERGE_PAGES: i64 = 64;
 const INDEX_KEY: &str = "message_fts_v2";
 const INDEX_CURSOR_KEY: &str = "message_fts_v2_cursor";
 const LEGACY_INDEX_KEY: &str = "message_fts_v1";
@@ -67,7 +71,7 @@ fn text(role: &str, agent: Option<&str>, model: Option<&str>, parts: &[MessagePa
             }
         }
     }
-    fields.join("\n")
+    edges_with_limit(fields.join("\n"), MESSAGE_TEXT_EDGE_BYTES)
 }
 
 fn append(value: &Value, fields: &mut Vec<String>) {
@@ -82,32 +86,177 @@ fn append(value: &Value, fields: &mut Vec<String>) {
 
 fn push(value: &str, fields: &mut Vec<String>) {
     let value = value.trim();
-    if !value.is_empty() && !is_blob(value) {
-        fields.push(value.to_owned());
+    if value.is_empty() || is_blob(value) {
+        return;
     }
+    let scrubbed = scrub_blobs(value);
+    let cleaned = scrubbed.trim();
+    if !cleaned.is_empty() {
+        fields.push(cleaned.to_owned());
+    }
+}
+
+fn is_base64_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=' | b'-' | b'_')
 }
 
 // Inline images and attachments arrive as base64; their tokens are unique noise for FTS.
 fn is_blob(value: &str) -> bool {
-    let payload = value
+    if let Some((header, payload)) = value
         .strip_prefix("data:")
         .and_then(|rest| rest.split_once(";base64,"))
-        .map_or(value, |(_, payload)| payload);
-    payload.len() >= BLOB_MIN_BYTES
-        && payload.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=' | b'-' | b'_')
-        })
+        && header.len() <= 64
+        && header
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'+' | b'-' | b'_'))
+    {
+        let mut non_ws = 0usize;
+        for byte in payload.bytes() {
+            if byte.is_ascii_whitespace() {
+                continue;
+            }
+            if !is_base64_byte(byte) {
+                return false;
+            }
+            non_ws += 1;
+        }
+        return non_ws >= DATA_URI_BASE64_MIN_BYTES;
+    }
+    if value.len() < BLOB_MIN_BYTES {
+        return false;
+    }
+    let mut non_ws = 0usize;
+    let mut has_space = false;
+    let mut token_len = 0usize;
+    for byte in value.bytes() {
+        if byte == b'\n' || byte == b'\r' {
+            token_len = 0;
+            continue;
+        }
+        if byte == b' ' || byte == b'\t' {
+            if token_len > 0 && token_len < 64 {
+                return false;
+            }
+            has_space = true;
+            token_len = 0;
+            continue;
+        }
+        if !is_base64_byte(byte) {
+            return false;
+        }
+        non_ws += 1;
+        token_len += 1;
+    }
+    if has_space && token_len > 0 && token_len < 64 {
+        return false;
+    }
+    non_ws >= BLOB_MIN_BYTES
+}
+
+fn is_embedded_base64_or_hex(run: &[u8]) -> bool {
+    if run.len() >= HEX_BLOB_MIN_BYTES && run.iter().all(u8::is_ascii_hexdigit) {
+        return true;
+    }
+    if run.len() < BLOB_MIN_BYTES {
+        return false;
+    }
+    let mut digits = 0usize;
+    let mut upper = 0usize;
+    let mut lower = 0usize;
+    let mut plus_or_eq = 0usize;
+    let mut slashes = 0usize;
+    for &b in run {
+        if b.is_ascii_digit() {
+            digits += 1;
+        } else if b.is_ascii_uppercase() {
+            upper += 1;
+        } else if b.is_ascii_lowercase() {
+            lower += 1;
+        } else if b == b'+' || b == b'=' {
+            plus_or_eq += 1;
+        } else if b == b'/' {
+            slashes += 1;
+        }
+    }
+    // Require mixed case + digits and either no slashes, base64 punctuation (`+`/`=`),
+    // or high character-class diversity so deep Unix paths are preserved.
+    digits > 0
+        && upper > 0
+        && lower > 0
+        && (slashes == 0 || plus_or_eq > 0 || (upper >= 16 && digits >= 16 && lower >= 16))
+}
+
+fn scrub_blobs(value: &str) -> std::borrow::Cow<'_, str> {
+    if value.len() < DATA_URI_BASE64_MIN_BYTES + 14 {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let bytes = value.as_bytes();
+    let mut out: Option<String> = None;
+    let mut copied = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'd'
+            && bytes[i..].starts_with(b"data:")
+            && let Some(rel) = value[i + 5..value.len().min(i + 70)].find(";base64,")
+        {
+            let header = &bytes[i + 5..i + 5 + rel];
+            if header.iter().all(|&b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'+' | b'-' | b'_')
+            }) {
+                let payload_start = i + 5 + rel + 8;
+                let mut payload_end = payload_start;
+                while payload_end < bytes.len() && is_base64_byte(bytes[payload_end]) {
+                    payload_end += 1;
+                }
+                if payload_end - payload_start >= DATA_URI_BASE64_MIN_BYTES {
+                    let buf = out.get_or_insert_with(|| String::with_capacity(value.len() / 2));
+                    buf.push_str(&value[copied..i]);
+                    buf.push(' ');
+                    copied = payload_end;
+                    i = payload_end;
+                    continue;
+                }
+            }
+        }
+        if bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'+' | b'/' | b'=') {
+            let start = i;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'+' | b'/' | b'='))
+            {
+                i += 1;
+            }
+            if i - start >= HEX_BLOB_MIN_BYTES && is_embedded_base64_or_hex(&bytes[start..i]) {
+                let buf = out.get_or_insert_with(|| String::with_capacity(value.len() / 2));
+                buf.push_str(&value[copied..start]);
+                buf.push(' ');
+                copied = i;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&value[copied..]);
+            std::borrow::Cow::Owned(buf)
+        }
+        None => std::borrow::Cow::Borrowed(value),
+    }
 }
 
 fn edges(text: String) -> String {
-    if text.len() <= TOOL_TEXT_EDGE_BYTES * 2 {
+    edges_with_limit(text, TOOL_TEXT_EDGE_BYTES)
+}
+
+fn edges_with_limit(text: String, edge_bytes: usize) -> String {
+    if text.len() <= edge_bytes * 2 {
         return text;
     }
-    let mut head = TOOL_TEXT_EDGE_BYTES;
+    let mut head = edge_bytes;
     while !text.is_char_boundary(head) {
         head -= 1;
     }
-    let mut tail = text.len() - TOOL_TEXT_EDGE_BYTES;
+    let mut tail = text.len() - edge_bytes;
     while !text.is_char_boundary(tail) {
         tail += 1;
     }
@@ -271,8 +420,15 @@ pub(super) fn ensure_index(
             "DELETE FROM cache_meta WHERE key IN (?,?,?)",
             [INDEX_CURSOR_KEY, LEGACY_INDEX_KEY, LEGACY_INDEX_CURSOR_KEY],
         )?;
+        merge_fts(db, FTS_MERGE_PAGES)?;
         set_meta(db, INDEX_KEY, "1")
     })
+}
+
+pub(super) fn merge_fts(db: &Connection, pages: i64) -> Result<()> {
+    db.prepare_cached("INSERT INTO message_fts(message_fts, rank) VALUES('merge', ?)")?
+        .execute([pages])?;
+    Ok(())
 }
 
 pub(super) fn reset_index(db: &Connection) -> Result<()> {
@@ -449,5 +605,37 @@ mod tests {
             (search("Fixture"), search("中文"), search("legacy")),
             (1, 1, 0)
         );
+    }
+
+    #[test]
+    fn scrubs_embedded_blobs_preserves_paths_and_caps_total_message_text() {
+        let base64_payload = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/".repeat(12);
+        let hex_payload = "deadbeef01234567".repeat(12);
+        let deep_path = "/Users/dev/workspace/project/crates/codesesh-core/src/storage/search_text/deeply/nested/module/sub/component/handler/file_name_v2.rs";
+        let input = format!(
+            "before data:image/png;base64,{base64_payload} middle {hex_payload} {base64_payload} {deep_path} after"
+        );
+        let parts = vec![MessagePart::Text {
+            text: input,
+            time_created: None,
+        }];
+        let indexed = text("assistant", None, None, &parts);
+        assert!(indexed.contains("before"));
+        assert!(indexed.contains("middle"));
+        assert!(indexed.contains("after"));
+        assert!(indexed.contains(deep_path));
+        assert!(!indexed.contains(&base64_payload));
+        assert!(!indexed.contains(&hex_payload));
+
+        let huge_parts: Vec<MessagePart> = (0..6)
+            .map(|i| MessagePart::Text {
+                text: format!("head-{i} {} tail-{i}", "x".repeat(40 * 1024)),
+                time_created: None,
+            })
+            .collect();
+        let capped = text("assistant", None, None, &huge_parts);
+        assert!(capped.len() <= MESSAGE_TEXT_EDGE_BYTES * 2 + 16);
+        assert!(capped.contains("head-0"));
+        assert!(capped.contains("tail-5"));
     }
 }
