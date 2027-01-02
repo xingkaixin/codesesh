@@ -21,13 +21,18 @@ import {
   recordRenderProfileEntry,
   RenderProfiler,
 } from "./RenderProfiler";
-import { buildSessionDetailDisplayModel } from "./session-detail/display-model";
+import {
+  buildSessionDetailDisplayModel,
+  type SessionDetailDisplayModel,
+  type SessionDetailSelection,
+} from "./session-detail/display-model";
 import { SessionFilterAside } from "./session-detail/FilterPanel";
 import { SessionFilterChips } from "./session-detail/FilterChips";
 import {
+  collectCollapsibleKeySet,
   collectMatchedCollapsibleKeys,
   createExpandedItemsRegistry,
-  deriveExpandedSummary,
+  deriveExpandedSummaryFromKeys,
   ExpandedItemsProvider,
   useExpandedItemsSnapshot,
   type ExpandedItemsRegistry,
@@ -96,6 +101,7 @@ interface SessionDetailProps {
 }
 
 const EMPTY_CHILD_SESSIONS: SessionHead[] = [];
+const EMPTY_EXCLUDED_FILTERS: ReadonlySet<string> = new Set();
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -169,8 +175,15 @@ function SessionExpandCollapseButton(props: {
   directory: string;
 }): JSX.Element {
   const expandedSnapshot = useExpandedItemsSnapshot(() => props.registry);
-  const summary = createMemo(() =>
-    deriveExpandedSummary(props.messages, expandedSnapshot(), props.agent, props.directory),
+  const collapsibleKeySet = createMemo(() =>
+    collectCollapsibleKeySet(props.messages, props.agent, props.directory),
+  );
+  const summary = createMemo(
+    () => deriveExpandedSummaryFromKeys(collapsibleKeySet(), expandedSnapshot()),
+    {
+      equals: (prev, next) =>
+        prev.hasCollapsible === next.hasCollapsible && prev.allExpanded === next.allExpanded,
+    },
   );
 
   return (
@@ -223,7 +236,7 @@ export function SessionDetail(props: SessionDetailProps): JSX.Element {
   const sessionFileActivity = createMemo(() => props.session.file_activity);
   const sessionAgent = createMemo(() => findAgent(props.agentCatalog, sessionAgentKey()));
   const messageOffset = createMemo(() => getSessionDetailMessageOffset(props.session));
-  const displayModel = createMemo(() => {
+  const displayModel = createMemo<SessionDetailDisplayModel>((previous) => {
     void locale();
     return measureSessionDetailWork("SessionDetail:buildDisplayModel", () =>
       buildSessionDetailDisplayModel({
@@ -231,6 +244,7 @@ export function SessionDetail(props: SessionDetailProps): JSX.Element {
         agentName: sessionAgentKey(),
         fileActivity: sessionFileActivity(),
         messageOffset: messageOffset(),
+        previous,
       }),
     );
   });
@@ -249,15 +263,21 @@ export function SessionDetail(props: SessionDetailProps): JSX.Element {
   );
   const deferredHasFindQuery = createDeferred(() => rawHasFindQuery());
   const searchingAll = createMemo(() => (rawHasFindQuery() ? deferredHasFindQuery() : false));
-  const selection = createMemo(() => {
+  const effectiveExcluded = createMemo<ReadonlySet<string>>(
+    () => (searchingAll() ? EMPTY_EXCLUDED_FILTERS : filters.state.excluded),
+    {
+      equals: (prev, next) => prev === next || (prev.size === 0 && next.size === 0),
+    },
+  );
+  const selection = createMemo<SessionDetailSelection>((previous) => {
     void locale();
     const model = displayModel();
     const currentToc = model.toc;
+    const excluded = effectiveExcluded();
     return measureSessionDetailWork("SessionDetail:selectDisplayModel", () =>
       model.select(
-        searchingAll()
-          ? currentToc.filterIds
-          : deriveSelectedFilters(currentToc, filters.state.excluded),
+        excluded.size === 0 ? currentToc.filterIds : deriveSelectedFilters(currentToc, excluded),
+        previous,
       ),
     );
   });

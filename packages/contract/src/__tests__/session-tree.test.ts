@@ -357,4 +357,118 @@ describe("session tree window filtering", () => {
       expect(projectedSessions).toEqual(filterSessionTreeByActivityWindow(globalSessions, 90, 110));
     }
   });
+
+  it("matches full rebuild across randomized incremental SSE transitions on >64 sessions", () => {
+    let seed = 0x5eed1234;
+    const rand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    const randInt = (max: number) => Math.floor(rand() * max);
+
+    const FROM = 1000;
+    const TO = 2000;
+    let nextId = 0;
+    let globalMap = new Map<string, SessionHead>();
+
+    const makeId = () => `s-${nextId++}`;
+    for (let i = 0; i < 140; i += 1) {
+      const id = makeId();
+      const time = rand() < 0.75 ? FROM + randInt(1000) : randInt(FROM);
+      const parent = i > 0 && rand() < 0.25 ? `s-${randInt(i)}` : undefined;
+      globalMap.set(id, makeSession(id, time, { parent }));
+    }
+
+    let globalSessions = sortSessionsByActivity([...globalMap.values()]);
+    let projectedSessions = filterSessionTreeByActivityWindow(globalSessions, FROM, TO);
+
+    for (let step = 0; step < 80; step += 1) {
+      const changedIds: string[] = [];
+      const removedIds: string[] = [];
+      const nextMap = new Map(globalMap);
+      const existingIds = [...nextMap.keys()];
+
+      // 1-3 updates (timestamp change, timestamp tie, reparent, enter/leave window)
+      const updateCount = 1 + randInt(3);
+      for (let u = 0; u < updateCount && existingIds.length > 0; u += 1) {
+        const id = existingIds[randInt(existingIds.length)]!;
+        const current = nextMap.get(id)!;
+        const mode = randInt(5);
+        let time = current.time_created;
+        let parent = current.parent_reference?.sessionId;
+        if (mode === 0) time = FROM + randInt(1000);
+        else if (mode === 1) time = randInt(FROM);
+        else if (mode === 2) parent = existingIds[randInt(existingIds.length)];
+        else if (mode === 3) parent = undefined;
+        // mode === 4 keeps exact same timestamp (in-place / tie test)
+        nextMap.set(
+          id,
+          makeSession(id, time, { parent, messages: current.stats.message_count + 1 }),
+        );
+        if (!changedIds.includes(id)) changedIds.push(id);
+      }
+
+      // 0-2 additions (some in-window, some historical backfill)
+      const addCount = randInt(3);
+      for (let a = 0; a < addCount; a += 1) {
+        const id = makeId();
+        const time = rand() < 0.5 ? FROM + randInt(1000) : randInt(FROM);
+        const parent =
+          existingIds.length > 0 && rand() < 0.3
+            ? existingIds[randInt(existingIds.length)]
+            : undefined;
+        nextMap.set(id, makeSession(id, time, { parent }));
+        changedIds.push(id);
+      }
+
+      // 0-2 removals
+      const removeCount = randInt(2);
+      for (let r = 0; r < removeCount && existingIds.length > 80; r += 1) {
+        const id = existingIds[randInt(existingIds.length)]!;
+        if (changedIds.includes(id) || removedIds.includes(id)) continue;
+        nextMap.delete(id);
+        removedIds.push(id);
+      }
+
+      const nextGlobal = sortSessionsByActivity([...nextMap.values()]);
+      const changedSessionHeads = changedIds
+        .filter((id) => nextMap.has(id))
+        .map((id) => referenced(nextMap.get(id)!));
+      const removedSessionRefs = removedIds.map((sessionId) => ({
+        agentName: "codex",
+        sessionId,
+      }));
+      const projectionContext = createSessionProjectionContext(
+        globalSessions,
+        nextGlobal,
+        changedSessionHeads,
+        removedSessionRefs,
+      );
+
+      const prevKeys = new Set(projectedSessions.map((s) => s.reference.sessionId));
+      const result = applySessionWindowChanges(projectedSessions, {
+        changedSessionHeads,
+        projectionRelatedSessionHeads: projectionContext.relatedSessionHeads,
+        projectionSessionOrder: projectionContext.sessionOrder,
+        removedSessionRefs,
+        from: FROM,
+        to: TO,
+      });
+
+      const expected = filterSessionTreeByActivityWindow(nextGlobal, FROM, TO);
+      const expectedKeys = new Set(expected.map((s) => s.reference.sessionId));
+      let expectedAdded = 0;
+      let expectedRemoved = 0;
+      for (const k of expectedKeys) if (!prevKeys.has(k)) expectedAdded += 1;
+      for (const k of prevKeys) if (!expectedKeys.has(k)) expectedRemoved += 1;
+
+      expect(result.sessions).toEqual(expected);
+      expect(result.visibleAddedSessions).toBe(expectedAdded);
+      expect(result.visibleRemovedSessions).toBe(expectedRemoved);
+
+      projectedSessions = result.sessions;
+      globalSessions = nextGlobal;
+      globalMap = nextMap;
+    }
+  });
 });

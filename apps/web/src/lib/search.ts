@@ -1,11 +1,11 @@
 import { t } from "../i18n/translate";
 import {
-  buildSessionTree,
   isProjectIdentityKind,
   isSmartTag,
   sessionRoutePath,
   type FileActivityKind,
   type SearchResult,
+  type SessionHead,
 } from "@codesesh/contract";
 import type { SearchRequestOptions } from "./api";
 import { type SessionIndexes, getSessionAgentKey, getSessionReferenceKey } from "./session-indexes";
@@ -187,6 +187,63 @@ export function usesServerSearch(activeQuery: string, filters: SearchFilterState
   );
 }
 
+function createLazyInclusiveCostResolver(sessionIndexes: SessionIndexes) {
+  const costMemo = new Map<string, number>();
+  const terminatesMemo = new Map<string, boolean>();
+
+  const reachesRoot = (startKey: string): boolean => {
+    const cached = terminatesMemo.get(startKey);
+    if (cached !== undefined) return cached;
+    const path: string[] = [];
+    const onPath = new Set<string>();
+    let key: string | null = startKey;
+    let terminates = true;
+
+    while (key !== null) {
+      const memo = terminatesMemo.get(key);
+      if (memo !== undefined) {
+        terminates = memo;
+        break;
+      }
+      if (onPath.has(key)) {
+        terminates = false;
+        break;
+      }
+      onPath.add(key);
+      path.push(key);
+      const session = sessionIndexes.byRouteKey.get(key);
+      const parentRef = session?.parent_reference;
+      const parentKey = parentRef ? getSessionReferenceKey(parentRef) : null;
+      key = parentKey !== null && sessionIndexes.byRouteKey.has(parentKey) ? parentKey : null;
+    }
+
+    for (const visited of path) terminatesMemo.set(visited, terminates);
+    return terminates;
+  };
+
+  const getInclusiveCost = (routeKey: string, fallbackSession: SessionHead): number => {
+    const cached = costMemo.get(routeKey);
+    if (cached !== undefined) return cached;
+
+    const session = sessionIndexes.byRouteKey.get(routeKey) ?? fallbackSession;
+    let total = session.stats.total_cost ?? 0;
+    const children = sessionIndexes.childrenByParentRouteKey.get(routeKey);
+    if (children && children.length > 0 && reachesRoot(routeKey)) {
+      const seen = new Set<string>();
+      for (const child of children) {
+        const childKey = getSessionReferenceKey(child.reference);
+        if (seen.has(childKey)) continue;
+        seen.add(childKey);
+        total += getInclusiveCost(childKey, child);
+      }
+    }
+    costMemo.set(routeKey, total);
+    return total;
+  };
+
+  return getInclusiveCost;
+}
+
 export function buildLocalRecentResults(
   sessionIndexes: SessionIndexes,
   filters: SearchFilterState,
@@ -203,8 +260,8 @@ export function buildLocalRecentResults(
         ? agentSessions
         : projectSessions
       : (agentSessions ?? projectSessions ?? sessionIndexes.sessionsByActivity);
-  const inclusiveCosts =
-    costMin === undefined ? null : buildSessionTree(sessionIndexes.sessionsByActivity).byRouteKey;
+  const getInclusiveCost =
+    costMin === undefined ? null : createLazyInclusiveCostResolver(sessionIndexes);
   const results: SearchResult[] = [];
 
   for (const sessionItem of sourceSessions) {
@@ -218,15 +275,17 @@ export function buildLocalRecentResults(
       continue;
     }
     if (filters.tag && !sessionItem.smart_tags?.includes(filters.tag)) continue;
-    const cost =
-      inclusiveCosts?.get(
-        getSessionReferenceKey({
+    if (costMin !== undefined) {
+      const ownCost = sessionItem.stats.total_cost ?? 0;
+      if (ownCost < costMin) {
+        const routeKey = getSessionReferenceKey({
           agentName: agentKey,
           sessionId: sessionItem.reference.sessionId,
           sourceNodeId: sessionItem.reference.sourceNodeId,
-        }),
-      )?.inclusiveStats.cost ?? sessionItem.stats.total_cost;
-    if (costMin !== undefined && cost < costMin) continue;
+        });
+        if (getInclusiveCost!(routeKey, sessionItem) < costMin) continue;
+      }
+    }
 
     results.push({
       reference: sessionItem.reference,

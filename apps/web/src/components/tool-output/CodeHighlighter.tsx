@@ -1,4 +1,4 @@
-import { Loading, createMemo, lazy } from "solid-js";
+import { Loading, Show, createMemo, lazy } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { CODE_METRICS } from "./code-metrics";
@@ -40,19 +40,26 @@ export function CodeHighlighter(props: CodeHighlighterProps): JSX.Element {
       initialBudget={INITIAL_CONTENT_RENDER_BUDGETS.code}
       highlightQuery={props.highlightQuery}
     >
-      {(visibleText) =>
-        matchesHighlightPattern(visibleText, highlightPattern()) ? (
-          // Use plain highlighted text when matches exist so multi-token queries
-          // are not broken across Prism span boundaries.
-          <PlainCode text={visibleText} highlightQuery={props.highlightQuery} />
-        ) : (
-          <ErrorBoundary fallback={<PlainCode text={visibleText} />}>
-            <Loading fallback={<PlainCode text={visibleText} />}>
-              <PrismHighlighter language={props.language} text={visibleText} />
-            </Loading>
-          </ErrorBoundary>
-        )
-      }
+      {(visibleText) => {
+        const hasMatch = createMemo(() => matchesHighlightPattern(visibleText, highlightPattern()));
+
+        return (
+          <Show
+            when={hasMatch()}
+            fallback={
+              <ErrorBoundary fallback={<PlainCode text={visibleText} />}>
+                <Loading fallback={<PlainCode text={visibleText} />}>
+                  <PrismHighlighter language={props.language} text={visibleText} />
+                </Loading>
+              </ErrorBoundary>
+            }
+          >
+            {/* Use plain highlighted text when matches exist so multi-token queries
+                are not broken across Prism span boundaries. */}
+            <PlainCode text={visibleText} highlightQuery={props.highlightQuery} />
+          </Show>
+        );
+      }}
     </ProgressiveText>
   );
 }

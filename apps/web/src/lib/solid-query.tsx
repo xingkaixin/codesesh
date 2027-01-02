@@ -25,7 +25,9 @@ import {
   createMemo,
   createRenderEffect,
   createSignal,
+  getOwner,
   onCleanup,
+  runWithOwner,
   untrack,
   useContext,
   type Accessor,
@@ -94,13 +96,21 @@ function createReactiveQueryResult<TResult>(
   getResult: Accessor<TResult>,
   keys: readonly (keyof TResult)[],
 ): TResult {
+  const owner = getOwner();
   const proxy: Partial<TResult> = {};
+  const memos = new Map<keyof TResult, Accessor<TResult[keyof TResult]>>();
   for (const key of keys) {
     Object.defineProperty(proxy, key, {
       enumerable: true,
       configurable: true,
       get() {
-        return getResult()[key];
+        if (!owner) return getResult()[key];
+        let memo = memos.get(key);
+        if (!memo) {
+          memo = runWithOwner(owner, () => createMemo(() => getResult()[key]));
+          if (memo) memos.set(key, memo);
+        }
+        return memo ? memo() : getResult()[key];
       },
     });
   }

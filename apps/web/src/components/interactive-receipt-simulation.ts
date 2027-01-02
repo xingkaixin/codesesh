@@ -629,8 +629,15 @@ export function createInteractiveReceiptSimulation({
     };
   };
 
-  const getSheetMetrics = (): SheetMetrics => {
+  let anchorRect: { left: number; top: number; width: number; height: number } | null = null;
+  const refreshAnchorRect = () => {
     const rect = anchor.getBoundingClientRect();
+    anchorRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    return anchorRect;
+  };
+
+  const getSheetMetrics = (): SheetMetrics => {
+    const rect = anchorRect ?? refreshAnchorRect();
     const anchorWidth = Math.max(280, rect.width || 320);
     const receiptWidth = Math.min(RECEIPT_WIDTH, anchorWidth - 34);
     const sheetHeight = (receiptHeight(currentPayload) * receiptWidth) / RECEIPT_WIDTH;
@@ -666,7 +673,7 @@ export function createInteractiveReceiptSimulation({
 
   const resize = () => {
     const ratio = window.devicePixelRatio || 1;
-    const rect = anchor.getBoundingClientRect();
+    const rect = refreshAnchorRect();
     width = Math.max(1, rect.width);
     height = Math.max(1, rect.height);
     canvas.width = Math.floor(width * ratio);
@@ -696,12 +703,13 @@ export function createInteractiveReceiptSimulation({
   };
 
   const getPoint = (event: PointerEvent) => {
-    const rect = anchor.getBoundingClientRect();
+    const rect = anchorRect ?? refreshAnchorRect();
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   };
 
   const onPointerDown = (event: PointerEvent) => {
     if (event.button !== 0 || reducedMotionMedia.matches) return;
+    refreshAnchorRect();
     const point = getPoint(event);
     const target = findGrabTarget(sheet.particles, point.x, point.y);
     if (target == null) return;

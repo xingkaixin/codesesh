@@ -136,18 +136,56 @@ function VirtualizedMessageList(
   const [viewport, setViewport] = createSignal(currentViewport);
   const [measurementAnchor, setMeasurementAnchor] = createSignal<number | undefined>(undefined);
   const measuredHeights = new Map<string, number>();
-  const heightIndex = createMemo(() => {
-    const index = new HeightIndex(
-      props.messages.length,
-      VIRTUALIZED_MESSAGE_ESTIMATE_PX,
-      MESSAGE_LIST_GAP_PX,
-    );
-    props.messages.forEach(({ msg }, position) => {
-      const height = measuredHeights.get(msg.id);
-      if (height != null) index.setHeight(position, height);
-    });
-    return index;
-  });
+  let prevHeightMessages: FilteredSessionMessage[] | null = null;
+  let prevHeightIndex: HeightIndex | null = null;
+  const heightIndex = createMemo(
+    () => {
+      const nextMessages = props.messages;
+      const prevMessages = prevHeightMessages;
+      const existing = prevHeightIndex;
+      if (
+        prevMessages !== null &&
+        existing !== null &&
+        prevMessages.length > 0 &&
+        nextMessages.length >= prevMessages.length
+      ) {
+        let isAppend = true;
+        for (let i = 0; i < prevMessages.length; i += 1) {
+          if (nextMessages[i] !== prevMessages[i]) {
+            isAppend = false;
+            break;
+          }
+        }
+        if (isAppend) {
+          const added = nextMessages.length - prevMessages.length;
+          if (added > 0) {
+            existing.append(added);
+            for (let pos = prevMessages.length; pos < nextMessages.length; pos += 1) {
+              const height = measuredHeights.get(nextMessages[pos]!.msg.id);
+              if (height != null) existing.setHeight(pos, height);
+            }
+          }
+          prevHeightMessages = nextMessages;
+          return existing;
+        }
+      }
+
+      const index = new HeightIndex(
+        nextMessages.length,
+        VIRTUALIZED_MESSAGE_ESTIMATE_PX,
+        MESSAGE_LIST_GAP_PX,
+      );
+      for (let position = 0; position < nextMessages.length; position += 1) {
+        const height = measuredHeights.get(nextMessages[position]!.msg.id);
+        if (height != null) index.setHeight(position, height);
+      }
+      prevHeightMessages = nextMessages;
+      prevHeightIndex = index;
+      return index;
+    },
+    // Same HeightIndex instance is extended in place on tail-append; notify dependents explicitly.
+    { equals: false },
+  );
   let renderedRange = { start: -1, end: -1, count: -1 };
 
   const updateViewport = (resolveScrollParent = false) => {

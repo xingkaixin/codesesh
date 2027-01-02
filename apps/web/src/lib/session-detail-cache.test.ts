@@ -83,4 +83,34 @@ describe("CS-147: session detail cache is bounded", () => {
 
     expect(active.getQueryCache().find({ queryKey: pendingKey })).toBe(pending);
   });
+
+  it("evicts inactive sessions exceeding the estimated byte budget even under the count limit", async () => {
+    const active = makeClient();
+    const hugePayload = "x".repeat(30 * 1024 * 1024); // ~60 MiB UTF-16 > 48 MiB budget
+
+    await active.fetchQuery({
+      queryKey: queryKeys.sessionDetail("codex", "huge-1"),
+      queryFn: async () => ({
+        reference: { agentName: "codex", sessionId: "huge-1" },
+        messages: [{ id: "m1", parts: [{ type: "text", text: hugePayload }] }],
+      }),
+    });
+    await active.fetchQuery({
+      queryKey: queryKeys.sessionDetail("codex", "huge-2"),
+      queryFn: async () => ({
+        reference: { agentName: "codex", sessionId: "huge-2" },
+        messages: [{ id: "m1", parts: [{ type: "text", text: hugePayload }] }],
+      }),
+    });
+    pruneSessionDetailCache(active);
+
+    expect(cachedDetailIds(active)).toEqual([]);
+
+    // Small inactive details still keep up to RETAINED_INACTIVE_SESSION_DETAILS (2).
+    await openDetail(active, "small-1");
+    await openDetail(active, "small-2");
+    await openDetail(active, "small-3");
+    pruneSessionDetailCache(active);
+    expect(cachedDetailIds(active)).toEqual(["small-2", "small-3"]);
+  });
 });

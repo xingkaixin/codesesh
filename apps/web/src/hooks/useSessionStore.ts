@@ -103,7 +103,15 @@ function applyProjectionEvent(
     from: window.from,
     to: window.to,
   });
-  if (!scope) return result;
+  if (!scope || result.sessions === sessions) return result;
+  let allMatch = true;
+  for (let i = 0; i < result.sessions.length; i += 1) {
+    if (!matchesProjectionScope(result.sessions[i]!, scope)) {
+      allMatch = false;
+      break;
+    }
+  }
+  if (allMatch) return result;
   return {
     ...result,
     sessions: result.sessions.filter((session) => matchesProjectionScope(session, scope)),
@@ -224,9 +232,11 @@ async function refreshLiveSnapshotAggregates(
     ),
     queryClient.invalidateQueries({ queryKey: queryKeys.searches }),
     queryClient.invalidateQueries({ queryKey: queryKeys.nodeSessions }),
+    // Respect pricingUnmatcheds' 60s staleTime so 2s SSE ticks do not force repeated unmatched scans.
     queryClient.invalidateQueries({
       queryKey: queryKeys.pricingUnmatcheds,
       refetchType: "active",
+      stale: true,
     }),
   ]);
 }
@@ -251,10 +261,6 @@ function liveAggregateRefreshDelay(queryClient: QueryClient, window: AppConfig["
     ...queryClient
       .getQueryCache()
       .findAll({ queryKey: queryKeys.dashboards, type: "active" })
-      .map((query) => query.state),
-    ...queryClient
-      .getQueryCache()
-      .findAll({ queryKey: queryKeys.pricingUnmatcheds, type: "active" })
       .map((query) => query.state),
   ];
   if (states.some((state) => !state || state.data === undefined || state.isInvalidated)) return 0;
@@ -435,16 +441,25 @@ export function useSessionStore(
         activeWindow,
         activeScope,
       );
-      const visibleSessionKeys = new Set(
-        projection.sessions.map((session) => formatSessionReference(session.reference)),
-      );
-      const previousSessionKeys = new Set(
-        currentProjection.sessions.map((session) => formatSessionReference(session.reference)),
-      );
-      visibleNewSessions = event.newSessionRefs.filter((reference) => {
-        const key = formatSessionReference(reference);
-        return !previousSessionKeys.has(key) && visibleSessionKeys.has(key);
-      }).length;
+      if (
+        projection.sessions !== currentProjection.sessions &&
+        event.newSessionRefs.length > 0 &&
+        projection.visibleAddedSessions > 0
+      ) {
+        const candidateKeys = new Set(event.newSessionRefs.map(formatSessionReference));
+        for (let i = 0; i < currentProjection.sessions.length; i += 1) {
+          candidateKeys.delete(formatSessionReference(currentProjection.sessions[i]!.reference));
+          if (candidateKeys.size === 0) break;
+        }
+        if (candidateKeys.size > 0) {
+          for (let i = 0; i < projection.sessions.length; i += 1) {
+            if (candidateKeys.delete(formatSessionReference(projection.sessions[i]!.reference))) {
+              visibleNewSessions += 1;
+              if (candidateKeys.size === 0) break;
+            }
+          }
+        }
+      }
       console.debug("live.session_projection", {
         window_from: activeWindow.from,
         window_to: activeWindow.to,
@@ -457,10 +472,12 @@ export function useSessionStore(
         visible_removed_sessions: projection.visibleRemovedSessions,
         visible_new_sessions: visibleNewSessions,
       });
-      queryClient.setQueryData<SessionProjection>(activeProjectionKey, {
-        ...currentProjection,
-        sessions: projection.sessions,
-      });
+      if (projection.sessions !== currentProjection.sessions) {
+        queryClient.setQueryData<SessionProjection>(activeProjectionKey, {
+          ...currentProjection,
+          sessions: projection.sessions,
+        });
+      }
     }
     await Promise.all([
       invalidateLiveSessionDerivedQueries(queryClient, event),

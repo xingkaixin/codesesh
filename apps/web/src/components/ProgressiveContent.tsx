@@ -153,32 +153,46 @@ export function ProgressiveText(props: ProgressiveTextProps): JSX.Element {
     }),
   );
 
-  const match = createMemo(() => buildHighlightPattern(props.highlightQuery)?.exec(props.text));
-  const preview = createMemo(() => {
-    const currentBudget = budgetState.budget;
-    const text = props.text;
-    const m = match();
-    const prefix = buildTextRenderPreview(text, currentBudget);
-    if (!m || !prefix.truncated || m.index + m[0].length <= prefix.renderedCharacters) {
-      return prefix;
-    }
-    const earliest = Math.max(0, m.index - Math.floor(currentBudget.maxCharacters / 2));
-    let start = m.index;
-    let lines = 0;
-    while (start > earliest) {
-      if (text.charAt(start - 1) === "\n" && ++lines >= Math.ceil(currentBudget.maxLines / 2)) {
-        break;
+  const match = createMemo(
+    () => buildHighlightPattern(props.highlightQuery)?.exec(props.text) ?? null,
+  );
+  const prefix = createMemo(() => buildTextRenderPreview(props.text, budgetState.budget));
+  const preview = createMemo(
+    () => {
+      const base = prefix();
+      if (!base.truncated) return base;
+      const m = match();
+      if (!m || m.index + m[0].length <= base.renderedCharacters) {
+        return base;
       }
-      start--;
-    }
-    if (start > 0 && text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start++;
-    const excerpt = buildTextRenderPreview(text.slice(start), currentBudget);
-    return {
-      ...excerpt,
-      text: (start > 0 ? "…" : "") + excerpt.text,
-      truncated: start > 0 || excerpt.truncated,
-    };
-  });
+      const currentBudget = budgetState.budget;
+      const text = props.text;
+      const earliest = Math.max(0, m.index - Math.floor(currentBudget.maxCharacters / 2));
+      let start = m.index;
+      let lines = 0;
+      while (start > earliest) {
+        if (text.charAt(start - 1) === "\n" && ++lines >= Math.ceil(currentBudget.maxLines / 2)) {
+          break;
+        }
+        start--;
+      }
+      if (start > 0 && text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) {
+        start++;
+      }
+      const excerpt = buildTextRenderPreview(text.slice(start), currentBudget);
+      return {
+        ...excerpt,
+        text: (start > 0 ? "…" : "") + excerpt.text,
+        truncated: start > 0 || excerpt.truncated,
+      };
+    },
+    {
+      equals: (prev, next) =>
+        prev.text === next.text &&
+        prev.renderedCharacters === next.renderedCharacters &&
+        prev.truncated === next.truncated,
+    },
+  );
 
   let previewEl: HTMLDivElement | undefined;
   let readingOffset: number | null = null;

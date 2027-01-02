@@ -112,7 +112,10 @@ function callEventHandler<T, E extends Event>(
 // Single shared requestAnimationFrame loop across all mounted ScrollAreas (032 #9)
 // ---------------------------------------------------------------------------
 
-type FrameSubscriber = (dtSeconds: number) => boolean;
+interface FrameSubscriber {
+  read: (dtSeconds: number) => void;
+  write: () => boolean;
+}
 
 const activeFrameSubscribers = new Set<FrameSubscriber>();
 let sharedRafId = 0;
@@ -123,8 +126,14 @@ function runSharedFrame(now: number): void {
   const dt = lastFrameTime ? Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000)) : 0.016;
   lastFrameTime = now;
 
-  for (const subscriber of activeFrameSubscribers) {
-    if (!subscriber(dt)) {
+  const batch = Array.from(activeFrameSubscribers);
+  // Batch all DOM layout reads across mounted ScrollAreas before any writes to avoid reflow thrashing.
+  for (let i = 0; i < batch.length; i += 1) {
+    batch[i]!.read(dt);
+  }
+  for (let i = 0; i < batch.length; i += 1) {
+    const subscriber = batch[i]!;
+    if (!subscriber.write()) {
       activeFrameSubscribers.delete(subscriber);
     }
   }
@@ -239,6 +248,14 @@ export function ScrollArea(props: ScrollAreaProps): JSX.Element {
     dragStartScroll: 0,
     idleTimer: 0,
     pagingCancel: 0,
+    isActive: false,
+    lastVOverflow: "false" as "true" | "false",
+    lastVThumbHeight: "",
+    lastVThumbTransform: "",
+    lastBubbleTop: "",
+    lastHOverflow: "false" as "true" | "false",
+    lastHThumbWidth: "",
+    lastHThumbTransform: "",
   };
 
   const [viewportEl, setViewportEl] = createSignal<HTMLElement | null>(null);
@@ -256,7 +273,7 @@ export function ScrollArea(props: ScrollAreaProps): JSX.Element {
   let pendingPointerY: number | null = null;
   let pointerFrame = 0;
   let trackTop: number | null = null;
-  let syncFrame: FrameSubscriber | null = null;
+  let pendingAllowLengthEase = false;
 
   const emitOverlayPointerY = (nextY: number | null) => {
     pendingPointerY = nextY;
@@ -279,38 +296,120 @@ export function ScrollArea(props: ScrollAreaProps): JSX.Element {
 
   const revealTemporary = () => {
     if (mode() !== "when-scrolling") return;
-    vZoneEl?.classList.add("is-active");
-    hZoneEl?.classList.add("is-active");
+    if (!metrics.isActive) {
+      metrics.isActive = true;
+      vZoneEl?.classList.add("is-active");
+      hZoneEl?.classList.add("is-active");
+    }
     window.clearTimeout(metrics.idleTimer);
     metrics.idleTimer = window.setTimeout(() => {
       if (!metrics.draggingV) vZoneEl?.classList.remove("is-active");
       if (!metrics.draggingH) hZoneEl?.classList.remove("is-active");
+      if (!metrics.draggingV && !metrics.draggingH) metrics.isActive = false;
     }, IDLE_FADE_MS);
   };
 
-  const syncScrollbars = (allowLengthEase: boolean) => {
-    const subscriber: FrameSubscriber = (dt) => {
+  let pendingSync: {
+    hasV: boolean;
+    vOverflow: boolean;
+    vTrackH: number;
+    vClientH: number;
+    vScrollH: number;
+    vScrollTop: number;
+    vMaxScroll: number;
+    hasH: boolean;
+    hOverflow: boolean;
+    hTrackW: number;
+    hClientW: number;
+    hScrollW: number;
+    hScrollLeft: number;
+    hMaxScroll: number;
+    dt: number;
+    valid: boolean;
+  } = {
+    hasV: false,
+    vOverflow: false,
+    vTrackH: 0,
+    vClientH: 0,
+    vScrollH: 0,
+    vScrollTop: 0,
+    vMaxScroll: 0,
+    hasH: false,
+    hOverflow: false,
+    hTrackW: 0,
+    hClientW: 0,
+    hScrollW: 0,
+    hScrollLeft: 0,
+    hMaxScroll: 0,
+    dt: 0.016,
+    valid: false,
+  };
+
+  const syncSubscriber: FrameSubscriber = {
+    read(dt) {
       const vp = localViewportEl;
-      const vZone = vZoneEl;
-      const vTrack = vTrackEl;
-      const vThumb = vThumbEl;
-      if (!vp) return false;
+      if (!vp) {
+        pendingSync.valid = false;
+        return;
+      }
+      pendingSync.valid = true;
+      pendingSync.dt = dt;
 
-      let needsMoreFrames = false;
-
-      // Vertical axis
-      if (vZone && vTrack && vThumb) {
+      const hasV = Boolean(vZoneEl && vTrackEl && vThumbEl);
+      pendingSync.hasV = hasV;
+      if (hasV) {
         const clientH = vp.clientHeight;
         const scrollH = vp.scrollHeight;
         const maxScroll = Math.max(0, scrollH - clientH);
+        const overflow = maxScroll > 1 && clientH > 0;
+        pendingSync.vClientH = clientH;
+        pendingSync.vScrollH = scrollH;
+        pendingSync.vMaxScroll = maxScroll;
+        pendingSync.vOverflow = overflow;
+        if (overflow) {
+          pendingSync.vTrackH = vTrackEl!.clientHeight;
+          pendingSync.vScrollTop = vp.scrollTop;
+        }
+      }
 
-        if (maxScroll <= 1 || clientH <= 0) {
-          vZone.dataset.overflow = "false";
+      const hasH = Boolean(props.horizontal && hZoneEl && hTrackEl && hThumbEl);
+      pendingSync.hasH = hasH;
+      if (hasH) {
+        const clientW = vp.clientWidth;
+        const scrollW = vp.scrollWidth;
+        const maxScrollX = Math.max(0, scrollW - clientW);
+        const overflow = maxScrollX > 1 && clientW > 0;
+        pendingSync.hClientW = clientW;
+        pendingSync.hScrollW = scrollW;
+        pendingSync.hMaxScroll = maxScrollX;
+        pendingSync.hOverflow = overflow;
+        if (overflow) {
+          pendingSync.hTrackW = hTrackEl!.clientWidth;
+          pendingSync.hScrollLeft = vp.scrollLeft;
+        }
+      }
+    },
+    write() {
+      const vp = localViewportEl;
+      if (!pendingSync.valid || !vp) return false;
+
+      let needsMoreFrames = false;
+      const allowLengthEase = pendingAllowLengthEase;
+
+      if (pendingSync.hasV && vZoneEl && vThumbEl) {
+        const nextOverflow: "true" | "false" = pendingSync.vOverflow ? "true" : "false";
+        if (metrics.lastVOverflow !== nextOverflow) {
+          metrics.lastVOverflow = nextOverflow;
+          vZoneEl.dataset.overflow = nextOverflow;
+        }
+
+        if (!pendingSync.vOverflow) {
           metrics.hasInitializedLength = false;
         } else {
-          vZone.dataset.overflow = "true";
-          const trackH = vTrack.clientHeight;
+          const trackH = pendingSync.vTrackH;
           if (trackH > 0) {
+            const clientH = pendingSync.vClientH;
+            const scrollH = pendingSync.vScrollH;
             const rawRatio = clientH / scrollH;
             const ratio = props.capThumb ? Math.min(rawRatio, CAPPED_THUMB_RATIO) : rawRatio;
             const targetLen = Math.max(MIN_THUMB_PX, Math.min(trackH, trackH * ratio));
@@ -322,7 +421,7 @@ export function ScrollArea(props: ScrollAreaProps): JSX.Element {
             } else {
               const diff = targetLen - metrics.thumbLength;
               if (Math.abs(diff) > 0.35) {
-                metrics.thumbLength += diff * (1 - Math.exp(-14 * dt));
+                metrics.thumbLength += diff * (1 - Math.exp(-14 * pendingSync.dt));
                 needsMoreFrames = true;
               } else {
                 metrics.thumbLength = targetLen;
@@ -331,21 +430,34 @@ export function ScrollArea(props: ScrollAreaProps): JSX.Element {
 
             const thumbLen = metrics.thumbLength;
             const travel = Math.max(1, trackH - thumbLen);
-            const progress = Math.min(1, Math.max(0, vp.scrollTop / maxScroll));
+            const progress = Math.min(
+              1,
+              Math.max(0, pendingSync.vScrollTop / pendingSync.vMaxScroll),
+            );
             const top = progress * travel;
             metrics.thumbTop = top;
 
-            vThumb.style.height = `${thumbLen.toFixed(1)}px`;
-            vThumb.style.transform = `translate3d(0, ${(top + TRACK_INSET_PX).toFixed(1)}px, 0)`;
+            const heightStr = `${thumbLen.toFixed(1)}px`;
+            if (metrics.lastVThumbHeight !== heightStr) {
+              metrics.lastVThumbHeight = heightStr;
+              vThumbEl.style.height = heightStr;
+            }
+            const transformStr = `translate3d(0, ${(top + TRACK_INSET_PX).toFixed(1)}px, 0)`;
+            if (metrics.lastVThumbTransform !== transformStr) {
+              metrics.lastVThumbTransform = transformStr;
+              vThumbEl.style.transform = transformStr;
+            }
 
             if (metrics.draggingV && props.resolveGroupLabel) {
               const centerY = top + TRACK_INSET_PX + thumbLen / 2;
               const clampedY = Math.max(20, Math.min(clientH - 20, centerY));
-              if (bubbleEl) {
-                bubbleEl.style.top = `${clampedY.toFixed(1)}px`;
+              const bubbleTopStr = `${clampedY.toFixed(1)}px`;
+              if (bubbleEl && metrics.lastBubbleTop !== bubbleTopStr) {
+                metrics.lastBubbleTop = bubbleTopStr;
+                bubbleEl.style.top = bubbleTopStr;
               }
               const nextLabel = props.resolveGroupLabel(
-                vp.scrollTop,
+                pendingSync.vScrollTop,
                 centerY / Math.max(1, clientH),
                 vp,
               );
@@ -354,7 +466,7 @@ export function ScrollArea(props: ScrollAreaProps): JSX.Element {
 
             if (props.renderTrackOverlay) {
               overlayScrollBus.emit({
-                scrollTop: vp.scrollTop,
+                scrollTop: pendingSync.vScrollTop,
                 scrollHeight: scrollH,
                 clientHeight: clientH,
                 trackHeight: trackH,
@@ -381,41 +493,50 @@ export function ScrollArea(props: ScrollAreaProps): JSX.Element {
         }
       }
 
-      // Optional horizontal axis
-      if (props.horizontal && hZoneEl && hTrackEl && hThumbEl) {
-        const hZone = hZoneEl;
-        const hTrack = hTrackEl;
-        const hThumb = hThumbEl;
-        const clientW = vp.clientWidth;
-        const scrollW = vp.scrollWidth;
-        const maxScrollX = Math.max(0, scrollW - clientW);
+      if (pendingSync.hasH && hZoneEl && hThumbEl) {
+        const nextOverflow: "true" | "false" = pendingSync.hOverflow ? "true" : "false";
+        if (metrics.lastHOverflow !== nextOverflow) {
+          metrics.lastHOverflow = nextOverflow;
+          hZoneEl.dataset.overflow = nextOverflow;
+        }
 
-        if (maxScrollX <= 1 || clientW <= 0) {
-          hZone.dataset.overflow = "false";
-        } else {
-          hZone.dataset.overflow = "true";
-          const trackW = hTrack.clientWidth;
+        if (pendingSync.hOverflow) {
+          const trackW = pendingSync.hTrackW;
           if (trackW > 0) {
-            const rawRatio = clientW / scrollW;
+            const rawRatio = pendingSync.hClientW / pendingSync.hScrollW;
             const ratio = props.capThumb ? Math.min(rawRatio, CAPPED_THUMB_RATIO) : rawRatio;
             const thumbW = Math.max(MIN_THUMB_PX, Math.min(trackW, trackW * ratio));
             const travel = Math.max(1, trackW - thumbW);
-            const progress = Math.min(1, Math.max(0, vp.scrollLeft / maxScrollX));
+            const progress = Math.min(
+              1,
+              Math.max(0, pendingSync.hScrollLeft / pendingSync.hMaxScroll),
+            );
             const left = progress * travel;
             metrics.hThumbLength = thumbW;
             metrics.hThumbLeft = left;
-            hThumb.style.width = `${thumbW.toFixed(1)}px`;
-            hThumb.style.transform = `translate3d(${(left + TRACK_INSET_PX).toFixed(1)}px, 0, 0)`;
+
+            const widthStr = `${thumbW.toFixed(1)}px`;
+            if (metrics.lastHThumbWidth !== widthStr) {
+              metrics.lastHThumbWidth = widthStr;
+              hThumbEl.style.width = widthStr;
+            }
+            const transformStr = `translate3d(${(left + TRACK_INSET_PX).toFixed(1)}px, 0, 0)`;
+            if (metrics.lastHThumbTransform !== transformStr) {
+              metrics.lastHThumbTransform = transformStr;
+              hThumbEl.style.transform = transformStr;
+            }
           }
         }
       }
 
+      if (!needsMoreFrames) pendingAllowLengthEase = false;
       return needsMoreFrames;
-    };
+    },
+  };
 
-    if (syncFrame) cancelSharedFrame(syncFrame);
-    syncFrame = subscriber;
-    scheduleSharedFrame(subscriber);
+  const syncScrollbars = (allowLengthEase: boolean) => {
+    if (allowLengthEase) pendingAllowLengthEase = true;
+    scheduleSharedFrame(syncSubscriber);
   };
 
   createEffect(
@@ -475,7 +596,7 @@ export function ScrollArea(props: ScrollAreaProps): JSX.Element {
     window.clearTimeout(metrics.idleTimer);
     window.cancelAnimationFrame(metrics.pagingCancel);
     if (pointerFrame) window.cancelAnimationFrame(pointerFrame);
-    if (syncFrame) cancelSharedFrame(syncFrame);
+    cancelSharedFrame(syncSubscriber);
     assignRef(props.viewportRef, null);
     assignRef(props.viewportProps?.ref, null);
   });

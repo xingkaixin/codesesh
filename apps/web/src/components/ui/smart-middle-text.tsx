@@ -4,6 +4,10 @@ import { cn } from "../../lib/utils";
 
 type SplitResult = { head: string; tail: string } | null;
 
+// Heads of 8+ characters are always wider than 2.5ch in both mono and proportional fonts,
+// so min(headWidth, 2.5ch) resolves to 2.5ch without DOM measurement.
+const SHORT_HEAD_MEASURE_THRESHOLD = 8;
+
 function splitPath(value: string, trailingSegments: 1 | 2): SplitResult {
   const separator = value.includes("/") ? "/" : value.includes("\\") ? "\\" : null;
   if (!separator) return null;
@@ -38,6 +42,70 @@ function measureIntrinsicWidth(element: HTMLElement): number | null {
   return element.scrollWidth;
 }
 
+const pendingMeasures = new Map<HTMLElement, (width: number) => void>();
+const fontReadyTargets = new Map<HTMLElement, (width: number) => void>();
+let measureRafId = 0;
+let fontsReadyBound = false;
+
+function flushPendingMeasures(): void {
+  measureRafId = 0;
+  if (pendingMeasures.size === 0) return;
+
+  const entries = Array.from(pendingMeasures.entries());
+  pendingMeasures.clear();
+
+  // Phase 1: Batch all DOM reads before any reactive signal writes.
+  const results: Array<{ apply: (width: number) => void; width: number }> = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const [el, apply] = entries[i]!;
+    if (!el.isConnected) continue;
+    const width = measureIntrinsicWidth(el);
+    if (width !== null) results.push({ apply, width });
+  }
+
+  // Phase 2: Apply all writes after reads finish.
+  for (let i = 0; i < results.length; i += 1) {
+    const item = results[i]!;
+    item.apply(item.width);
+  }
+}
+
+function enqueueBatchedMeasure(el: HTMLElement, apply: (width: number) => void): void {
+  pendingMeasures.set(el, apply);
+  if (measureRafId || typeof window === "undefined") return;
+  measureRafId = window.requestAnimationFrame(flushPendingMeasures);
+}
+
+function subscribeShortHeadMeasure(el: HTMLElement, apply: (width: number) => void): () => void {
+  enqueueBatchedMeasure(el, apply);
+
+  const waitingForFonts =
+    typeof document !== "undefined" &&
+    Boolean(document.fonts?.ready) &&
+    document.fonts.status !== "loaded";
+
+  if (waitingForFonts) {
+    fontReadyTargets.set(el, apply);
+    if (!fontsReadyBound) {
+      fontsReadyBound = true;
+      void document.fonts.ready.then(() => {
+        fontsReadyBound = false;
+        const targets = Array.from(fontReadyTargets.entries());
+        fontReadyTargets.clear();
+        for (let i = 0; i < targets.length; i += 1) {
+          const [target, cb] = targets[i]!;
+          enqueueBatchedMeasure(target, cb);
+        }
+      });
+    }
+  }
+
+  return () => {
+    pendingMeasures.delete(el);
+    fontReadyTargets.delete(el);
+  };
+}
+
 export function SmartMiddleText(props: {
   value: string;
   mode?: "path" | "suffix";
@@ -56,24 +124,15 @@ export function SmartMiddleText(props: {
   createEffect(
     () => ({ headText: split()?.head ?? null, className: props.class }),
     ({ headText }) => {
-      if (!headText) return;
+      if (!headText || headText.length >= SHORT_HEAD_MEASURE_THRESHOLD) {
+        setHeadWidthPx(null);
+        return;
+      }
       const el = headEl;
       if (!el) return;
-
-      let active = true;
-      const measure = () => {
-        if (!active) return;
-        const width = measureIntrinsicWidth(el);
-        if (width !== null) {
-          setHeadWidthPx((current) => (current === width ? current : width));
-        }
-      };
-
-      measure();
-      void document.fonts?.ready.then(measure);
-      return () => {
-        active = false;
-      };
+      return subscribeShortHeadMeasure(el, (width) => {
+        setHeadWidthPx((current) => (current === width ? current : width));
+      });
     },
   );
 

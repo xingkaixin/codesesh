@@ -8,6 +8,7 @@
 @import "tailwindcss";
 @import "./lib/fluid-hover.css";
 @import "./styles/tactile-icons.css";
+@import "./styles/prism-theme.css";
 
 @plugin "tailwindcss-animate";
 
