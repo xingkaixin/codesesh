@@ -191,6 +191,9 @@ export function useBookmarks() {
     get bookmarkedSessions(): BookmarkView[] {
       return bookmarks();
     },
+    get bookmarkKeySet(): ReadonlySet<string> {
+      return bookmarkKeySet();
+    },
     get loading(): boolean {
       return bookmarksQuery.isPending;
     },

@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Menu } from "./ui/popup-menu";
-import { buildSessionTree, type SessionHead, type SessionTreeNode } from "@codesesh/contract";
+import { getSessionReferenceKey, type SessionHead } from "@codesesh/contract";
 import { useLocale } from "../hooks/useLocale";
 import { t } from "../i18n/translate";
 import {
@@ -50,13 +50,99 @@ export interface SessionTreeModel {
   itemBySessionReference: Map<string, SessionTreeItem>;
 }
 
+interface LightTreeNode {
+  key: string;
+  session: SessionHead;
+  children: LightTreeNode[];
+}
+
 interface PendingTreeFrame {
-  node: SessionTreeNode;
+  node: LightTreeNode;
   targetList: SessionTreeItem[];
   ancestorIds: readonly string[];
   siblingTitleCounts: Map<string, number>;
   depth: number;
   flattened: boolean;
+}
+
+function countDescendants(node: LightTreeNode): number {
+  let total = 0;
+  const stack = [...node.children];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    total += 1;
+    for (let i = 0; i < current.children.length; i += 1) {
+      stack.push(current.children[i]!);
+    }
+  }
+  return total;
+}
+
+/** Lightweight parent/child tree avoiding inclusive stat rollups that the sidebar never displays. */
+function buildLightSessionTree(sessions: SessionHead[]): {
+  roots: LightTreeNode[];
+  orphans: LightTreeNode[];
+} {
+  const byRouteKey = new Map<string, LightTreeNode>();
+  const nodes: LightTreeNode[] = [];
+  for (let i = 0; i < sessions.length; i += 1) {
+    const session = sessions[i]!;
+    const key = getSessionHeadReferenceKey(session);
+    if (byRouteKey.has(key)) continue;
+    const node: LightTreeNode = { key, session, children: [] };
+    byRouteKey.set(key, node);
+    nodes.push(node);
+  }
+
+  const chainTerminates = new Map<string, boolean>();
+  const reachesRoot = (startKey: string): boolean => {
+    const cached = chainTerminates.get(startKey);
+    if (cached !== undefined) return cached;
+    const path: string[] = [];
+    const onPath = new Set<string>();
+    let key: string | null = startKey;
+    let terminates = true;
+    while (key !== null) {
+      const memo = chainTerminates.get(key);
+      if (memo !== undefined) {
+        terminates = memo;
+        break;
+      }
+      if (onPath.has(key)) {
+        terminates = false;
+        break;
+      }
+      onPath.add(key);
+      path.push(key);
+      const currentNode: LightTreeNode | undefined = byRouteKey.get(key);
+      const parentRef = currentNode?.session.parent_reference;
+      const parentKey: string | null = parentRef ? getSessionReferenceKey(parentRef) : null;
+      key = parentKey !== null && byRouteKey.has(parentKey) ? parentKey : null;
+    }
+    for (let i = 0; i < path.length; i += 1) {
+      chainTerminates.set(path[i]!, terminates);
+    }
+    return terminates;
+  };
+
+  const roots: LightTreeNode[] = [];
+  const orphans: LightTreeNode[] = [];
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!;
+    const parentRef = node.session.parent_reference;
+    if (!parentRef) {
+      roots.push(node);
+      continue;
+    }
+    const parentKey = getSessionReferenceKey(parentRef);
+    const parentNode = byRouteKey.get(parentKey);
+    if (parentNode && reachesRoot(node.key)) {
+      parentNode.children.push(node);
+    } else {
+      orphans.push(node);
+    }
+  }
+  return { roots, orphans };
 }
 
 interface VisibleTreeRow {
@@ -147,10 +233,10 @@ export function buildSessionTreeModel(
 ): SessionTreeModel {
   const ancestorIdsBySessionReference = new Map<string, readonly string[]>();
   const itemBySessionReference = new Map<string, SessionTreeItem>();
-  const tree = buildSessionTree(sessions);
+  const tree = buildLightSessionTree(sessions);
   const groups = new Map<
     string,
-    { key: string; label: string; nodes: SessionTreeNode[]; maxTime: number }
+    { key: string; label: string; nodes: LightTreeNode[]; maxTime: number }
   >();
 
   for (const node of tree.roots) {
@@ -181,7 +267,7 @@ export function buildSessionTreeModel(
   const orderedGroups: Array<{
     key: string | null;
     label: string | null;
-    nodes: SessionTreeNode[];
+    nodes: LightTreeNode[];
   }> = groupByProject
     ? [...groups.values()].sort((a, b) => {
         if (a.label === "(unknown)") return 1;
@@ -243,7 +329,7 @@ export function buildSessionTreeModel(
       siblingTitleCounts.set(baseTitle, nextCount);
       const label =
         nextCount > 1 ? `${baseTitle} #${session.reference.sessionId.slice(0, 8)}` : baseTitle;
-      const reference = getSessionHeadReferenceKey(session);
+      const reference = node.key;
       const id = `session:${reference}`;
       const hasNestedChildren = !frame.flattened && node.children.length > 0;
 
@@ -297,7 +383,7 @@ export function buildSessionTreeModel(
         id: overflowId,
         kind: "overflow",
         label: t(DEEP_SESSION_GROUP_LABEL),
-        count: node.descendantCount,
+        count: countDescendants(node),
         children: [],
       };
       item.children.push(overflowItem);

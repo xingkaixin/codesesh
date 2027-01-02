@@ -269,7 +269,16 @@ export function AppSidebar(props: {
     const nodes = sourceNodes();
     return (session: SessionHead) => sourceName(session.reference.sourceNodeId ?? "local", nodes);
   });
-  const projectDisplayNames = createMemo(() => buildProjectDisplayNameMap(projects()));
+  const projectDisplayNames = createMemo(() => buildProjectDisplayNameMap(projects()), {
+    equals: (prev, next) => {
+      if (prev === next) return true;
+      if (prev.size !== next.size) return false;
+      for (const [key, value] of prev) {
+        if (next.get(key) !== value) return false;
+      }
+      return true;
+    },
+  });
   const keyboardNav = useSidebarKeyboardNavigation({
     get viewState() {
       return props.model.viewState;

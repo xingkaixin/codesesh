@@ -532,8 +532,26 @@ export default function App(): JSX.Element {
     return [...projects, lookedUp];
   });
 
+  // Only re-index sessions when agent keys or project display names actually change,
+  // not when background /api/agents or /api/projects refreshes return fresh array objects.
+  const indexAgents = createMemo(() => sessionStore.activeAgents, {
+    equals: (prev, next) =>
+      prev.length === next.length &&
+      prev.every((agent, i) => agent.name.toLowerCase() === next[i]!.name.toLowerCase()),
+  });
+  const indexProjects = createMemo(() => resolvedProjects(), {
+    equals: (prev, next) =>
+      prev.length === next.length &&
+      prev.every(
+        (project, i) =>
+          project.identityKind === next[i]!.identityKind &&
+          project.identityKey === next[i]!.identityKey &&
+          project.displayName === next[i]!.displayName,
+      ),
+  });
+
   const sessionIndexes = createMemo(() =>
-    buildSessionIndexes(sessionStore.sessions, sessionStore.activeAgents, resolvedProjects()),
+    buildSessionIndexes(sessionStore.sessions, indexAgents(), indexProjects()),
   );
 
   const search = useSessionSearch(
@@ -729,6 +747,9 @@ export default function App(): JSX.Element {
     },
     get selectedProjectAgent() {
       return selectedProjectAgent();
+    },
+    get bookmarkedSessionKeys() {
+      return bookmarks.bookmarkKeySet;
     },
     isSessionBookmarked: bookmarks.isSessionBookmarked,
   });
