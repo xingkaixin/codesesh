@@ -1,9 +1,9 @@
 use async_compression::{
     Level,
-    tokio::bufread::{GzipEncoder, ZlibEncoder},
+    tokio::bufread::{GzipEncoder, ZlibEncoder, ZstdEncoder},
 };
 use axum::{
-    body::{Body, HttpBody, to_bytes},
+    body::{Body, Bytes, HttpBody, to_bytes},
     extract::Request,
     http::{HeaderValue, Method, StatusCode, header},
     middleware::Next,
@@ -16,19 +16,23 @@ use flate2::{
 use futures_util::TryStreamExt;
 use regex::Regex;
 use std::{
-    cell::RefCell,
     io::{self, Write},
-    sync::LazyLock,
+    sync::{LazyLock, Mutex},
 };
 use tokio_util::io::{ReaderStream, StreamReader};
 
 const MIN_COMPRESS_BYTES: usize = 512;
 const IN_MEMORY_COMPRESS_LIMIT: usize = 8 * 1024 * 1024;
-const ZSTD_DYNAMIC_LEVEL: i32 = 6;
+const SPAWN_BLOCKING_COMPRESS_THRESHOLD: usize = 128 * 1024;
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+const ZSTD_DYNAMIC_LEVEL: i32 = 1;
+const ZSTD_POOL_CAP: usize = 4;
 
-thread_local! {
-    static ZSTD_COMPRESSOR: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
-}
+static ZSTD_POOL: Mutex<Vec<zstd::bulk::Compressor<'static>>> = Mutex::new(Vec::new());
+
+/// Carries an already-contiguous in-memory body so compression can read it without re-buffering chunks.
+#[derive(Clone)]
+pub(super) struct InMemoryBytes(pub(super) Bytes);
 
 static COMPRESSIBLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*(?:text/(?:[^;\s]+)|application/(?:javascript|json|xml|xml-dtd|ecmascript|dart|msgpack|postscript|rtf|tar|toml|vnd\.dart|vnd\.ms-fontobject|vnd\.ms-opentype|vnd\.msgpack|wasm|x-httpd-php|x-javascript|x-msgpack|x-ns-proxy-autoconfig|x-sh|x-tar|x-virtualbox-hdd|x-virtualbox-ova|x-virtualbox-ovf|x-virtualbox-vbox|x-virtualbox-vdi|x-virtualbox-vhd|x-virtualbox-vmdk|x-www-form-urlencoded)|font/(?:otf|ttf)|image/(?:bmp|vnd\.adobe\.photoshop|vnd\.microsoft\.icon|vnd\.ms-dds|x-icon|x-ms-bmp)|message/rfc822|model/gltf-binary|x-shader/x-fragment|x-shader/x-vertex|[^;\s]+?\+(?:json|text|xml|yaml|msgpack))(?:[;\s]|$)").unwrap()
@@ -80,11 +84,7 @@ pub async fn middleware(request: Request, next: Next) -> Response {
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse::<usize>().ok())
         });
-    let allow_zstd = exact_len.is_some_and(|len| len <= IN_MEMORY_COMPRESS_LIMIT);
-    let Some(encoding) = accepted
-        .as_deref()
-        .and_then(|header| select_dynamic_encoding(header, allow_zstd))
-    else {
+    let Some(encoding) = accepted.as_deref().and_then(select_dynamic_encoding) else {
         return response;
     };
     let (mut parts, body) = response.into_parts();
@@ -92,8 +92,14 @@ pub async fn middleware(request: Request, next: Next) -> Response {
     if let Some(len) = exact_len
         && len <= IN_MEMORY_COMPRESS_LIMIT
     {
-        let Ok(raw) = to_bytes(body, IN_MEMORY_COMPRESS_LIMIT).await else {
-            return Response::from_parts(parts, Body::empty());
+        let raw = if let Some(InMemoryBytes(bytes)) = parts.extensions.remove::<InMemoryBytes>() {
+            drop(body);
+            bytes
+        } else {
+            let Ok(bytes) = to_bytes(body, IN_MEMORY_COMPRESS_LIMIT).await else {
+                return Response::from_parts(parts, Body::empty());
+            };
+            bytes
         };
         if raw.len() < MIN_COMPRESS_BYTES {
             parts
@@ -101,9 +107,17 @@ pub async fn middleware(request: Request, next: Next) -> Response {
                 .insert(header::CONTENT_LENGTH, HeaderValue::from(raw.len()));
             return Response::from_parts(parts, Body::from(raw));
         }
-        let compressed = match compress_slice(&raw, encoding) {
-            Ok(bytes) if bytes.len() < raw.len() => Some(bytes),
-            _ => None,
+        let compressed = if raw.len() >= SPAWN_BLOCKING_COMPRESS_THRESHOLD {
+            let input = raw.clone();
+            tokio::task::spawn_blocking(move || compress_slice(&input, encoding))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .filter(|bytes| bytes.len() < raw.len())
+        } else {
+            compress_slice(&raw, encoding)
+                .ok()
+                .filter(|bytes| bytes.len() < raw.len())
         };
         if let Some(bytes) = compressed {
             parts
@@ -119,20 +133,25 @@ pub async fn middleware(request: Request, next: Next) -> Response {
             .insert(header::CONTENT_LENGTH, HeaderValue::from(raw.len()));
         return Response::from_parts(parts, Body::from(raw));
     }
+    parts.extensions.remove::<InMemoryBytes>();
     parts.headers.remove(header::CONTENT_LENGTH);
     parts
         .headers
         .insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
     let source = StreamReader::new(body.into_data_stream().map_err(io::Error::other));
     let body = match encoding {
-        "gzip" => Body::from_stream(ReaderStream::new(GzipEncoder::with_quality(
-            source,
-            Level::Fastest,
-        ))),
-        "deflate" => Body::from_stream(ReaderStream::new(ZlibEncoder::with_quality(
-            source,
-            Level::Fastest,
-        ))),
+        "zstd" => Body::from_stream(ReaderStream::with_capacity(
+            ZstdEncoder::with_quality(source, Level::Fastest),
+            STREAM_CHUNK_BYTES,
+        )),
+        "gzip" => Body::from_stream(ReaderStream::with_capacity(
+            GzipEncoder::with_quality(source, Level::Fastest),
+            STREAM_CHUNK_BYTES,
+        )),
+        "deflate" => Body::from_stream(ReaderStream::with_capacity(
+            ZlibEncoder::with_quality(source, Level::Fastest),
+            STREAM_CHUNK_BYTES,
+        )),
         _ => unreachable!(),
     };
     Response::from_parts(parts, body)
@@ -149,13 +168,19 @@ fn weaken_etag(headers: &mut axum::http::HeaderMap) {
 
 fn compress_slice(raw: &[u8], encoding: &str) -> io::Result<Vec<u8>> {
     match encoding {
-        "zstd" => ZSTD_COMPRESSOR.with_borrow_mut(|slot| {
-            let compressor = match slot {
+        "zstd" => {
+            let mut compressor = match ZSTD_POOL.lock().ok().and_then(|mut pool| pool.pop()) {
                 Some(compressor) => compressor,
-                None => slot.insert(zstd::bulk::Compressor::new(ZSTD_DYNAMIC_LEVEL)?),
+                None => zstd::bulk::Compressor::new(ZSTD_DYNAMIC_LEVEL)?,
             };
-            compressor.compress(raw)
-        }),
+            let compressed = compressor.compress(raw)?;
+            if let Ok(mut pool) = ZSTD_POOL.lock()
+                && pool.len() < ZSTD_POOL_CAP
+            {
+                pool.push(compressor);
+            }
+            Ok(compressed)
+        }
         "gzip" => {
             let mut encoder =
                 SyncGzEncoder::new(Vec::with_capacity(raw.len() / 3), Compression::fast());
@@ -246,12 +271,8 @@ pub(super) fn select_static_encoding(
     select_from(header, &candidates)
 }
 
-fn select_dynamic_encoding(header: &str, allow_zstd: bool) -> Option<&'static str> {
-    if allow_zstd {
-        select_from(header, &["zstd", "gzip", "deflate"])
-    } else {
-        select_from(header, &["gzip", "deflate"])
-    }
+fn select_dynamic_encoding(header: &str) -> Option<&'static str> {
+    select_from(header, &["zstd", "gzip", "deflate"])
 }
 
 fn select_from(header: &str, supported: &[&'static str]) -> Option<&'static str> {
@@ -355,4 +376,142 @@ fn split_quoted(value: &str, delimiter: char) -> Vec<&str> {
     }
     result.push(&value[start..]);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, middleware as axum_middleware, routing::get};
+    use tower::ServiceExt;
+
+    fn app_with_routes() -> Router {
+        Router::new()
+            .route(
+                "/chunked",
+                get(|| async {
+                    let payload = "hello-zstd-chunked-".repeat(2000);
+                    let stream = async_stream::stream! {
+                        for chunk in payload.as_bytes().chunks(4096) {
+                            yield Ok::<_, io::Error>(Bytes::copy_from_slice(chunk));
+                        }
+                    };
+                    Response::builder()
+                        .header(header::CONTENT_TYPE, "application/json; charset=UTF-8")
+                        .body(Body::from_stream(stream))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/large-in-memory",
+                get(|| async {
+                    let bytes = Bytes::from("large-in-memory-payload-".repeat(8000));
+                    let len = bytes.len();
+                    let mut response = Response::builder()
+                        .header(header::CONTENT_TYPE, "application/json; charset=UTF-8")
+                        .header(header::CONTENT_LENGTH, HeaderValue::from(len))
+                        .body(Body::empty())
+                        .unwrap();
+                    // Verify middleware uses InMemoryBytes without reading the placeholder body.
+                    response.extensions_mut().insert(InMemoryBytes(bytes));
+                    response
+                }),
+            )
+            .route(
+                "/over-limit",
+                get(|| async {
+                    let total = IN_MEMORY_COMPRESS_LIMIT + 65_536;
+                    let chunk = Bytes::from(vec![b'a'; 65_536]);
+                    let count = total / chunk.len();
+                    let stream = async_stream::stream! {
+                        for _ in 0..count {
+                            yield Ok::<_, io::Error>(chunk.clone());
+                        }
+                    };
+                    Response::builder()
+                        .header(header::CONTENT_TYPE, "application/json; charset=UTF-8")
+                        .header(header::CONTENT_LENGTH, HeaderValue::from(total))
+                        .body(Body::from_stream(stream))
+                        .unwrap()
+                }),
+            )
+            .layer(axum_middleware::from_fn(middleware))
+    }
+
+    #[tokio::test]
+    async fn streams_zstd_for_chunked_and_over_limit_responses() {
+        let app = app_with_routes();
+
+        let chunked = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/chunked")
+                    .header(header::ACCEPT_ENCODING, "gzip, zstd")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(chunked.status(), StatusCode::OK);
+        assert_eq!(
+            chunked
+                .headers()
+                .get(header::CONTENT_ENCODING)
+                .and_then(|v| v.to_str().ok()),
+            Some("zstd")
+        );
+        let compressed = to_bytes(chunked.into_body(), usize::MAX).await.unwrap();
+        let decoded = zstd::stream::decode_all(compressed.as_ref()).unwrap();
+        assert_eq!(decoded, "hello-zstd-chunked-".repeat(2000).as_bytes());
+
+        let over = app
+            .oneshot(
+                Request::builder()
+                    .uri("/over-limit")
+                    .header(header::ACCEPT_ENCODING, "zstd, gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(over.status(), StatusCode::OK);
+        assert_eq!(
+            over.headers()
+                .get(header::CONTENT_ENCODING)
+                .and_then(|v| v.to_str().ok()),
+            Some("zstd")
+        );
+        assert!(over.headers().get(header::CONTENT_LENGTH).is_none());
+        let compressed = to_bytes(over.into_body(), usize::MAX).await.unwrap();
+        let decoded = zstd::stream::decode_all(compressed.as_ref()).unwrap();
+        assert_eq!(decoded.len(), IN_MEMORY_COMPRESS_LIMIT + 65_536);
+        assert!(decoded.iter().all(|&b| b == b'a'));
+    }
+
+    #[tokio::test]
+    async fn uses_in_memory_bytes_fast_path_and_bounds_zstd_pool() {
+        let app = app_with_routes();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/large-in-memory")
+                    .header(header::ACCEPT_ENCODING, "zstd")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_ENCODING)
+                .and_then(|v| v.to_str().ok()),
+            Some("zstd")
+        );
+        let compressed = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let decoded = zstd::stream::decode_all(compressed.as_ref()).unwrap();
+        assert_eq!(decoded, "large-in-memory-payload-".repeat(8000).as_bytes());
+        assert!(ZSTD_POOL.lock().unwrap().len() <= ZSTD_POOL_CAP);
+    }
 }

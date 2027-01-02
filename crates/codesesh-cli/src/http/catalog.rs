@@ -907,6 +907,32 @@ pub async fn dashboard(
         apply_revision_header(&mut response, published_revision);
         return response;
     }
+    let cached = cache
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.get(published_analytics_revision, &key));
+    if let Some(mut value) = cached {
+        value.window.to = to;
+        for row in &mut value.aggregate.recent_sessions {
+            decorate_wire(&mut row.session, &aliases);
+        }
+        for row in &mut value.recent_file_activities {
+            decorate_wire(&mut row.session, &aliases);
+        }
+        log_query(
+            context,
+            "/api/dashboard",
+            started,
+            QueryTimings {
+                cache_hit: true,
+                ..Default::default()
+            },
+        );
+        let mut response = Json(value).into_response();
+        apply_revision_header(&mut response, published_revision);
+        etag::apply_headers(&mut response, &fast_tag);
+        return response;
+    }
     let result = state
         .runtime
         .read(move |conn| {

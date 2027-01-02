@@ -297,26 +297,34 @@ pub async fn detail_with_etag(
             );
         }
     };
-    let content_length = match &data {
-        tempfile::SpooledData::InMemory(cursor) => Some(cursor.get_ref().len()),
-        tempfile::SpooledData::OnDisk(file) => file.metadata().ok().map(|m| m.len() as usize),
-    };
-    let stream = async_stream::stream! {
-        match data {
-            tempfile::SpooledData::InMemory(cursor) => {
-                let bytes = Bytes::from(cursor.into_inner());
+    let (content_length, in_memory_bytes, body) = match data {
+        tempfile::SpooledData::InMemory(cursor) => {
+            let bytes = Bytes::from(cursor.into_inner());
+            let len = bytes.len();
+            let stream_bytes = bytes.clone();
+            let stream = async_stream::stream! {
                 let mut offset = 0;
-                while offset < bytes.len() {
-                    let end = (offset + CHUNK_BYTES).min(bytes.len());
-                    yield Ok::<_, io::Error>(bytes.slice(offset..end));
+                while offset < stream_bytes.len() {
+                    let end = (offset + CHUNK_BYTES).min(stream_bytes.len());
+                    yield Ok::<_, io::Error>(stream_bytes.slice(offset..end));
                     offset = end;
                 }
-            }
-            tempfile::SpooledData::OnDisk(file) => {
+            };
+            (Some(len), Some(bytes), Body::from_stream(stream))
+        }
+        tempfile::SpooledData::OnDisk(file) => {
+            let len = file.metadata().ok().map(|m| m.len() as usize);
+            let stream = async_stream::stream! {
                 use futures_util::StreamExt;
-                let mut chunks = tokio_util::io::ReaderStream::with_capacity(tokio::fs::File::from_std(file), CHUNK_BYTES);
-                while let Some(chunk) = chunks.next().await { yield chunk; }
-            }
+                let mut chunks = tokio_util::io::ReaderStream::with_capacity(
+                    tokio::fs::File::from_std(file),
+                    CHUNK_BYTES,
+                );
+                while let Some(chunk) = chunks.next().await {
+                    yield chunk;
+                }
+            };
+            (len, None, Body::from_stream(stream))
         }
     };
     let mut builder =
@@ -324,7 +332,12 @@ pub async fn detail_with_etag(
     if let Some(len) = content_length {
         builder = builder.header(header::CONTENT_LENGTH, HeaderValue::from(len));
     }
-    let mut response = builder.body(Body::from_stream(stream)).unwrap();
+    let mut response = builder.body(body).unwrap();
+    if let Some(bytes) = in_memory_bytes {
+        response
+            .extensions_mut()
+            .insert(super::compression::InMemoryBytes(bytes));
+    }
     if let Some(tag) = etag {
         super::etag::apply_headers(&mut response, &tag);
     }

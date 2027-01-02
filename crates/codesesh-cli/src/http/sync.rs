@@ -236,106 +236,7 @@ pub async fn upload(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let encoding = headers
-        .get(header::CONTENT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim().to_ascii_lowercase());
-    let payload_result = match encoding.as_deref() {
-        None | Some("") | Some("identity") => {
-            if body.len() > 16 * 1024 {
-                tokio::task::spawn_blocking(move || serde_json::from_slice::<UploadPayload>(&body))
-                    .await
-                    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Upload decode failed"))
-                    .and_then(|parsed| {
-                        parsed.map_err(|err| {
-                            let status = if err.is_data() {
-                                StatusCode::UNPROCESSABLE_ENTITY
-                            } else {
-                                StatusCode::BAD_REQUEST
-                            };
-                            error(status, &format!("Invalid upload payload: {err}"))
-                        })
-                    })
-            } else {
-                serde_json::from_slice::<UploadPayload>(&body).map_err(|err| {
-                    let status = if err.is_data() {
-                        StatusCode::UNPROCESSABLE_ENTITY
-                    } else {
-                        StatusCode::BAD_REQUEST
-                    };
-                    error(status, &format!("Invalid upload payload: {err}"))
-                })
-            }
-        }
-        Some("zstd") => tokio::task::spawn_blocking(move || {
-            let raw = decompress_zstd_bounded(
-                &body,
-                MAX_UPLOAD_BODY_UNCOMPRESSED_BYTES,
-                UPLOAD_BODY_ZSTD_WINDOW_LOG_MAX,
-            )
-            .map_err(|err| match err {
-                DecompressError::TooLarge => (
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Decompressed upload body too large".to_owned(),
-                ),
-                DecompressError::Invalid(io_err) => (
-                    StatusCode::BAD_REQUEST,
-                    format!("Invalid zstd upload body: {io_err}"),
-                ),
-            })?;
-            serde_json::from_slice::<UploadPayload>(&raw).map_err(|err| {
-                let status = if err.is_data() {
-                    StatusCode::UNPROCESSABLE_ENTITY
-                } else {
-                    StatusCode::BAD_REQUEST
-                };
-                (status, format!("Invalid upload payload: {err}"))
-            })
-        })
-        .await
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Upload decode failed"))
-        .and_then(|parsed| parsed.map_err(|(status, msg)| error(status, &msg))),
-        Some(_) => Err(error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "Unsupported Content-Encoding; expected identity or zstd",
-        )),
-    };
-    let payload = match payload_result {
-        Ok(payload) => payload,
-        Err(response) => return response,
-    };
-
-    let version = headers
-        .get("x-codesesh-worker-version")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let protocol = headers
-        .get("x-codesesh-protocol-version")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    let request = match payload {
-        UploadPayload::Single(upload) => {
-            if let Some(response) = compatibility(version, protocol, upload.payload_version) {
-                return response;
-            }
-            upload
-        }
-        UploadPayload::Batch(batch) => {
-            if batch.uploads.is_empty() || batch.uploads.len() > MAX_BATCH_UPLOADS {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    "Upload batch must contain between 1 and 128 items",
-                );
-            }
-            for item in &batch.uploads {
-                if let Some(response) = compatibility(version, protocol, item.payload_version) {
-                    return response;
-                }
-            }
-            Upload::batch(batch.epoch, batch.stream_id, batch.uploads)
-        }
-    };
+    // Authenticate headers and acquire upload permits before decompressing up to 16 MiB.
     let Some((credential, instance)) = worker_headers(&headers) else {
         return error(StatusCode::UNAUTHORIZED, "Worker credential required");
     };
@@ -345,6 +246,33 @@ pub async fn upload(
             &WorkerAuthRejection::InvalidCredentialOrInstance.to_string(),
         );
     }
+    let version = headers
+        .get("x-codesesh-worker-version")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let protocol = headers
+        .get("x-codesesh-protocol-version")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if let Some(response) = compatibility(&version, protocol, PAYLOAD_VERSION) {
+        return response;
+    }
+    let encoding = headers
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().to_ascii_lowercase());
+    let is_zstd = match encoding.as_deref() {
+        None | Some("") | Some("identity") => false,
+        Some("zstd") => true,
+        Some(_) => {
+            return error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Unsupported Content-Encoding; expected identity or zstd",
+            );
+        }
+    };
     let Ok(_global) = state.upload_slots.clone().try_acquire_owned() else {
         return retry("Hub upload capacity is busy");
     };
@@ -356,6 +284,76 @@ pub async fn upload(
         Ok(pricing) => pricing,
         Err(_) => return retry("Pricing is temporarily unavailable"),
     };
+
+    let decoded = tokio::task::spawn_blocking(move || -> Result<_, Response> {
+        let payload = if is_zstd {
+            let raw = decompress_zstd_bounded(
+                &body,
+                MAX_UPLOAD_BODY_UNCOMPRESSED_BYTES,
+                UPLOAD_BODY_ZSTD_WINDOW_LOG_MAX,
+            )
+            .map_err(|err| match err {
+                DecompressError::TooLarge => error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Decompressed upload body too large",
+                ),
+                DecompressError::Invalid(io_err) => error(
+                    StatusCode::BAD_REQUEST,
+                    &format!("Invalid zstd upload body: {io_err}"),
+                ),
+            })?;
+            serde_json::from_slice::<UploadPayload>(&raw).map_err(|err| {
+                let status = if err.is_data() {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                error(status, &format!("Invalid upload payload: {err}"))
+            })?
+        } else {
+            serde_json::from_slice::<UploadPayload>(&body).map_err(|err| {
+                let status = if err.is_data() {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                error(status, &format!("Invalid upload payload: {err}"))
+            })?
+        };
+        let request = match payload {
+            UploadPayload::Single(upload) => {
+                if let Some(response) = compatibility(&version, protocol, upload.payload_version) {
+                    return Err(response);
+                }
+                upload
+            }
+            UploadPayload::Batch(batch) => {
+                if batch.uploads.is_empty() || batch.uploads.len() > MAX_BATCH_UPLOADS {
+                    return Err(error(
+                        StatusCode::BAD_REQUEST,
+                        "Upload batch must contain between 1 and 128 items",
+                    ));
+                }
+                for item in &batch.uploads {
+                    if let Some(response) = compatibility(&version, protocol, item.payload_version)
+                    {
+                        return Err(response);
+                    }
+                }
+                Upload::batch(batch.epoch, batch.stream_id, batch.uploads)
+            }
+        };
+        let prepared_guard = request.prepare_for_hub();
+        Ok((request, prepared_guard))
+    })
+    .await;
+
+    let (request, _prepared_guard) = match decoded {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(response)) => return response,
+        Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "Upload decode failed"),
+    };
+
     match state
         .runtime
         .receive_worker_upload(credential, instance, request, pricing)
@@ -372,24 +370,41 @@ pub async fn upload(
     }
 }
 
-pub async fn nodes(AxumState(state): AxumState<Arc<State>>) -> Response {
+fn weak_etag_from_bytes(namespace: uuid::Uuid, body: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let mut hasher = Sha256::new();
+    hasher.update(namespace.as_bytes());
+    hasher.update(body);
+    let digest = hasher.finalize();
+    let mut tag = String::with_capacity(3 + 32 + 1);
+    tag.push_str("W/\"");
+    for byte in &digest[..16] {
+        let _ = write!(&mut tag, "{byte:02x}");
+    }
+    tag.push('"');
+    tag
+}
+
+pub async fn nodes(AxumState(state): AxumState<Arc<State>>, headers: HeaderMap) -> Response {
     if !state.hub_enabled {
         return error(StatusCode::NOT_FOUND, "Hub mode is not enabled");
     }
     let snapshot = state.runtime.snapshot();
-    let local_sessions = snapshot
-        .iter()
-        .filter(|head| head.reference.source_node_id == "local")
-        .count();
+    let mut local_sessions = 0usize;
     let mut activity: std::collections::HashMap<
         &str,
-        std::collections::BTreeMap<String, codesesh_core::sync::NodeAgentActivity>,
+        std::collections::HashMap<&str, codesesh_core::sync::NodeAgentActivity>,
     > = std::collections::HashMap::new();
     for head in snapshot.iter() {
+        let node_id = head.reference.source_node_id.as_str();
+        if node_id == "local" {
+            local_sessions += 1;
+        }
         let entry = activity
-            .entry(head.reference.source_node_id.as_str())
+            .entry(node_id)
             .or_default()
-            .entry(head.reference.agent_name.clone())
+            .entry(head.reference.agent_name.as_str())
             .or_default();
         entry.sessions += 1;
         entry.last_activity = Some(
@@ -405,21 +420,42 @@ pub async fn nodes(AxumState(state): AxumState<Arc<State>>) -> Response {
     });
     match state
         .runtime
-        .hub_control(|cache| Ok((cache.nodes()?, cache.rescan_tasks()?)))
+        .read(move |conn| {
+            codesesh_core::sync::HubNodes::load_from_connection(
+                conn,
+                local,
+                env!("CARGO_PKG_VERSION").into(),
+                MINIMUM_WORKER_VERSION.into(),
+            )
+        })
         .await
     {
-        Ok((mut nodes, tasks)) => {
-            for node in &mut nodes {
-                node.agents = activity.remove(node.id.as_str()).unwrap_or_default();
+        Ok(mut hub_nodes) => {
+            for node in &mut hub_nodes.nodes {
+                if let Some(agents) = activity.remove(node.id.as_str()) {
+                    node.agents = agents
+                        .into_iter()
+                        .map(|(agent, stats)| (agent.to_owned(), stats))
+                        .collect();
+                }
             }
-            Json(codesesh_core::sync::HubNodes {
-                local: local.filter(|_| !nodes.iter().any(|node| node.id == "local")),
-                nodes,
-                tasks,
-                version: env!("CARGO_PKG_VERSION").into(),
-                minimum_worker_version: MINIMUM_WORKER_VERSION.into(),
-            })
-            .into_response()
+            let Ok(body) = serde_json::to_vec(&hub_nodes) else {
+                return error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to serialize node state",
+                );
+            };
+            let tag = weak_etag_from_bytes(state.etag_namespace, &body);
+            if super::etag::matches_if_none_match(&headers, &tag) {
+                return super::etag::not_modified(&tag);
+            }
+            let mut response = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(body))
+                .expect("nodes response");
+            super::etag::apply_headers(&mut response, &tag);
+            response
         }
         Err(_) => retry("Node state is temporarily unavailable"),
     }

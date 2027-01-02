@@ -220,4 +220,39 @@ describe("NodePanel", () => {
       expect(api.removeNode).toHaveBeenCalledWith("revoked-empty");
     });
   });
+
+  it("pauses node polling and clock ticks while the tab is hidden", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(node.lastSeen);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    vi.mocked(api.fetchNodes).mockResolvedValue({
+      nodes: [node],
+      tasks: [],
+      local: null,
+      version: "1.6.1",
+      minimumWorkerVersion: "1.1.1",
+    });
+
+    const { client, Wrapper } = createQueryWrapper();
+    client.setQueryData(["config"], { window: {}, hubEnabled: true });
+    render(() => <NodeSummary onManage={vi.fn()} />, { wrapper: Wrapper });
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    flush();
+    expect(api.fetchNodes).not.toHaveBeenCalled();
+
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(10);
+    flush();
+    expect(api.fetchNodes).toHaveBeenCalledTimes(1);
+
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(20_000);
+    flush();
+    expect(api.fetchNodes).toHaveBeenCalledTimes(1);
+
+    visibility.mockRestore();
+  });
 });
