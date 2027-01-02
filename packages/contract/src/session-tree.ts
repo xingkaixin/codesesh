@@ -401,7 +401,155 @@ export interface SessionWindowChangeResult {
   visibleRemovedSessions: number;
 }
 
-export function applySessionWindowChanges(
+interface BaseWindowIndex {
+  byKey: Map<string, SessionHead>;
+  childrenByParent: Map<string, Set<string>>;
+}
+
+interface CachedWindowProjection {
+  base: BaseWindowIndex;
+  byKeyOverlay: Map<string, SessionHead | null>;
+  childrenOverlay: Map<string, Set<string>>;
+  from: number | undefined;
+  to: number | undefined;
+  length: number;
+  first: SessionHead | undefined;
+  last: SessionHead | undefined;
+}
+
+const INCREMENTAL_MIN_SESSIONS = 64;
+const INCREMENTAL_MAX_BATCH = 256;
+const INCREMENTAL_MAX_OVERLAY = 128;
+const INCREMENTAL_MAX_TIE_BAND = 64;
+
+const windowProjectionCache = new WeakMap<SessionHead[], CachedWindowProjection>();
+
+function readCachedSession(proj: CachedWindowProjection, key: string): SessionHead | undefined {
+  if (proj.byKeyOverlay.has(key)) {
+    return proj.byKeyOverlay.get(key) ?? undefined;
+  }
+  return proj.base.byKey.get(key);
+}
+
+function isCacheValid(
+  sessions: SessionHead[],
+  proj: CachedWindowProjection | undefined,
+  from: number | undefined,
+  to: number | undefined,
+): proj is CachedWindowProjection {
+  return (
+    proj !== undefined &&
+    proj.from === from &&
+    proj.to === to &&
+    proj.length === sessions.length &&
+    proj.first === sessions[0] &&
+    proj.last === sessions[sessions.length - 1]
+  );
+}
+
+function buildBaseWindowProjection(
+  sessions: SessionHead[],
+  from: number | undefined,
+  to: number | undefined,
+): CachedWindowProjection {
+  const byKey = new Map<string, SessionHead>();
+  const childrenByParent = new Map<string, Set<string>>();
+  for (let i = 0; i < sessions.length; i += 1) {
+    const session = sessions[i]!;
+    const key = sessionKey(session);
+    if (byKey.has(key)) continue;
+    byKey.set(key, session);
+    const parent = parentKey(session);
+    if (parent !== null) {
+      let children = childrenByParent.get(parent);
+      if (!children) {
+        children = new Set();
+        childrenByParent.set(parent, children);
+      }
+      children.add(key);
+    }
+  }
+  return {
+    base: { byKey, childrenByParent },
+    byKeyOverlay: new Map(),
+    childrenOverlay: new Map(),
+    from,
+    to,
+    length: sessions.length,
+    first: sessions[0],
+    last: sessions[sessions.length - 1],
+  };
+}
+
+function inspectColdSessionsForCache(
+  sessions: SessionHead[],
+  from: number | undefined,
+  to: number | undefined,
+): CachedWindowProjection | null {
+  const byKey = new Map<string, SessionHead>();
+  const childrenByParent = new Map<string, Set<string>>();
+  const checkWindow = from != null || to != null;
+  let prevActivity = Infinity;
+
+  for (let i = 0; i < sessions.length; i += 1) {
+    const session = sessions[i]!;
+    const activity = activityTime(session);
+    if (activity > prevActivity) return null;
+    prevActivity = activity;
+    if (checkWindow && !hasActivityInWindow(session, from, to)) return null;
+
+    const key = sessionKey(session);
+    if (byKey.has(key)) return null;
+    byKey.set(key, session);
+
+    const parent = parentKey(session);
+    if (parent !== null) {
+      let children = childrenByParent.get(parent);
+      if (!children) {
+        children = new Set();
+        childrenByParent.set(parent, children);
+      }
+      children.add(key);
+    }
+  }
+
+  return {
+    base: { byKey, childrenByParent },
+    byKeyOverlay: new Map(),
+    childrenOverlay: new Map(),
+    from,
+    to,
+    length: sessions.length,
+    first: sessions[0],
+    last: sessions[sessions.length - 1],
+  };
+}
+
+/** Finds an existing key's index in a descending-by-activity array via binary search on its old timestamp. */
+function findSessionIndexInSorted(
+  sessions: SessionHead[],
+  targetKey: string,
+  targetActivity: number,
+): number {
+  let lo = 0;
+  let hi = sessions.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (activityTime(sessions[mid]!) > targetActivity) lo = mid + 1;
+    else hi = mid;
+  }
+  let scanned = 0;
+  for (let i = lo; i < sessions.length; i += 1) {
+    const item = sessions[i]!;
+    if (activityTime(item) !== targetActivity) break;
+    if (sessionKey(item) === targetKey) return i;
+    scanned += 1;
+    if (scanned > INCREMENTAL_MAX_TIE_BAND) return -2;
+  }
+  return -1;
+}
+
+function applySessionWindowChangesFull(
   sessions: SessionHead[],
   changes: SessionWindowChanges,
 ): SessionWindowChangeResult {
@@ -440,5 +588,335 @@ export function applySessionWindowChanges(
   for (const key of previousKeys) {
     if (!nextKeys.has(key)) visibleRemovedSessions += 1;
   }
+  if (projected.length >= INCREMENTAL_MIN_SESSIONS) {
+    windowProjectionCache.set(
+      projected,
+      buildBaseWindowProjection(projected, changes.from, changes.to),
+    );
+  }
   return { sessions: projected, visibleAddedSessions, visibleRemovedSessions };
+}
+
+export function applySessionWindowChanges(
+  sessions: SessionHead[],
+  changes: SessionWindowChanges,
+): SessionWindowChangeResult {
+  const related = changes.projectionRelatedSessionHeads ?? [];
+  const orderRefs = changes.projectionSessionOrder ?? [];
+  const batchSize =
+    changes.changedSessionHeads.length +
+    related.length +
+    changes.removedSessionRefs.length +
+    orderRefs.length;
+
+  if (
+    sessions.length < INCREMENTAL_MIN_SESSIONS ||
+    batchSize > INCREMENTAL_MAX_BATCH ||
+    batchSize * 8 >= sessions.length
+  ) {
+    return applySessionWindowChangesFull(sessions, changes);
+  }
+
+  const { from, to } = changes;
+  let proj = windowProjectionCache.get(sessions);
+  if (!isCacheValid(sessions, proj, from, to)) {
+    const inspected = inspectColdSessionsForCache(sessions, from, to);
+    if (!inspected) {
+      return applySessionWindowChangesFull(sessions, changes);
+    }
+    windowProjectionCache.set(sessions, inspected);
+    proj = inspected;
+  }
+
+  // Deduplicate upserts (changedSessionHeads wins over projectionRelatedSessionHeads).
+  const upsertsByKey = new Map<string, SessionHeadChange>();
+  for (let i = 0; i < related.length; i += 1) {
+    const change = related[i]!;
+    upsertsByKey.set(getSessionReferenceKey(change.reference), change);
+  }
+  for (let i = 0; i < changes.changedSessionHeads.length; i += 1) {
+    const change = changes.changedSessionHeads[i]!;
+    upsertsByKey.set(getSessionReferenceKey(change.reference), change);
+  }
+
+  // Match Map insertion semantics: deduplicate orderedUpserts keeping first order slot, last value.
+  const orderedUpsertMap = new Map<string, SessionHead>();
+  const reorderedKeySet = new Set<string>();
+  for (let i = 0; i < orderRefs.length; i += 1) {
+    const reference = orderRefs[i]!;
+    const key = getSessionReferenceKey(reference);
+    const change = upsertsByKey.get(key);
+    const session = change?.session ?? readCachedSession(proj, key);
+    if (!session) continue;
+    orderedUpsertMap.set(key, session);
+    reorderedKeySet.add(key);
+    upsertsByKey.delete(key);
+  }
+  for (const [key, change] of upsertsByKey) {
+    orderedUpsertMap.set(key, change.session);
+  }
+
+  const removedKeySet = new Set<string>();
+  for (let i = 0; i < changes.removedSessionRefs.length; i += 1) {
+    removedKeySet.add(getSessionReferenceKey(changes.removedSessionRefs[i]!));
+  }
+
+  // Build copy-on-write overlays so prevSessions' cached index stays immutable.
+  const nextByKeyOverlay = new Map(proj.byKeyOverlay);
+  const nextChildrenOverlay = new Map<string, Set<string>>();
+  for (const [parent, children] of proj.childrenOverlay) {
+    nextChildrenOverlay.set(parent, children);
+  }
+  const clonedChildSets = new Set<string>();
+
+  const getNextSession = (key: string): SessionHead | undefined => {
+    if (nextByKeyOverlay.has(key)) return nextByKeyOverlay.get(key) ?? undefined;
+    return proj.base.byKey.get(key);
+  };
+  const getNextChildren = (parent: string): ReadonlySet<string> | undefined =>
+    nextChildrenOverlay.get(parent) ?? proj.base.childrenByParent.get(parent);
+  const ensureMutableChildren = (parent: string): Set<string> => {
+    if (clonedChildSets.has(parent)) return nextChildrenOverlay.get(parent)!;
+    const existing = getNextChildren(parent);
+    const copy = existing ? new Set(existing) : new Set<string>();
+    nextChildrenOverlay.set(parent, copy);
+    clonedChildSets.add(parent);
+    return copy;
+  };
+
+  const seedKeys = new Set<string>();
+  const detachParent = (key: string, session: SessionHead) => {
+    const parent = parentKey(session);
+    if (parent === null) return;
+    ensureMutableChildren(parent).delete(key);
+    seedKeys.add(parent);
+  };
+  const attachParent = (key: string, session: SessionHead) => {
+    const parent = parentKey(session);
+    if (parent === null) return;
+    ensureMutableChildren(parent).add(key);
+    seedKeys.add(parent);
+  };
+
+  for (const key of removedKeySet) {
+    const existing = getNextSession(key);
+    if (existing) {
+      detachParent(key, existing);
+      nextByKeyOverlay.set(key, null);
+    }
+    seedKeys.add(key);
+  }
+  for (const [key, session] of orderedUpsertMap) {
+    const existing = getNextSession(key);
+    if (existing) detachParent(key, existing);
+    nextByKeyOverlay.set(key, session);
+    attachParent(key, session);
+    seedKeys.add(key);
+  }
+
+  // Recompute window visibility strictly on the weakly connected components of touched keys.
+  const affectedKeys = new Set<string>();
+  if (from != null || to != null) {
+    const queue: string[] = [];
+    const enqueue = (key: string) => {
+      if (affectedKeys.has(key)) return;
+      affectedKeys.add(key);
+      queue.push(key);
+    };
+    for (const seed of seedKeys) enqueue(seed);
+
+    const maxComponent = Math.max(INCREMENTAL_MAX_BATCH, sessions.length >> 2);
+    for (let head = 0; head < queue.length; head += 1) {
+      const key = queue[head]!;
+      const session = getNextSession(key);
+      if (session) {
+        const parent = parentKey(session);
+        if (parent !== null && getNextSession(parent)) enqueue(parent);
+      }
+      const children = getNextChildren(key);
+      if (children) {
+        for (const childKey of children) {
+          if (getNextSession(childKey)) enqueue(childKey);
+        }
+      }
+      if (affectedKeys.size > maxComponent) {
+        return applySessionWindowChangesFull(sessions, changes);
+      }
+    }
+
+    const componentSessions: SessionHead[] = [];
+    for (const key of affectedKeys) {
+      const session = getNextSession(key);
+      if (session) componentSessions.push(session);
+    }
+    const visibleComponentKeys = new Set<string>();
+    if (componentSessions.length > 0) {
+      const tree = buildSessionTree(componentSessions);
+      const pending = filterSessionTreeEntriesByActivityWindow(tree, from, to);
+      while (pending.length > 0) {
+        const node = pending.pop()!;
+        const key = sessionKey(node.session);
+        if (visibleComponentKeys.has(key)) continue;
+        visibleComponentKeys.add(key);
+        for (const child of node.children) pending.push(child);
+      }
+    }
+    for (const key of affectedKeys) {
+      const session = getNextSession(key);
+      if (session && !visibleComponentKeys.has(key)) {
+        detachParent(key, session);
+        nextByKeyOverlay.set(key, null);
+      }
+    }
+  } else {
+    for (const key of removedKeySet) affectedKeys.add(key);
+    for (const key of orderedUpsertMap.keys()) affectedKeys.add(key);
+  }
+
+  let visibleAddedSessions = 0;
+  let visibleRemovedSessions = 0;
+  const dropKeyToPrevSession = new Map<string, SessionHead>();
+  const inPlaceByIndex = new Map<number, SessionHead>();
+  const insertions: Array<{
+    session: SessionHead;
+    activity: number;
+    appendAfterTies: boolean;
+    tieOrder: number;
+  }> = [];
+
+  for (const key of affectedKeys) {
+    const prev = readCachedSession(proj, key);
+    const next = getNextSession(key);
+    if (prev && !next) {
+      visibleRemovedSessions += 1;
+      dropKeyToPrevSession.set(key, prev);
+    } else if (!prev && next) {
+      visibleAddedSessions += 1;
+    }
+  }
+
+  let upsertOrder = 0;
+  for (const [key, session] of orderedUpsertMap) {
+    upsertOrder += 1;
+    const next = getNextSession(key);
+    if (!next) continue;
+    const prev = readCachedSession(proj, key);
+    const nextActivity = activityTime(next);
+    if (prev) {
+      const prevActivity = activityTime(prev);
+      const isReordered = reorderedKeySet.has(key) || removedKeySet.has(key);
+      const prevIdx = findSessionIndexInSorted(sessions, key, prevActivity);
+      if (prevIdx < 0) {
+        return applySessionWindowChangesFull(sessions, changes);
+      }
+      if (!isReordered && nextActivity === prevActivity) {
+        inPlaceByIndex.set(prevIdx, session);
+      } else {
+        dropKeyToPrevSession.set(key, prev);
+        const appendAfterTies = isReordered || nextActivity > prevActivity;
+        insertions.push({
+          session,
+          activity: nextActivity,
+          appendAfterTies,
+          tieOrder: appendAfterTies ? upsertOrder : prevIdx,
+        });
+      }
+    } else {
+      insertions.push({
+        session,
+        activity: nextActivity,
+        appendAfterTies: true,
+        tieOrder: upsertOrder,
+      });
+    }
+  }
+
+  if (dropKeyToPrevSession.size === 0 && insertions.length === 0 && inPlaceByIndex.size === 0) {
+    return { sessions, visibleAddedSessions: 0, visibleRemovedSessions: 0 };
+  }
+
+  const dropIndices = new Set<number>();
+  for (const [key, prev] of dropKeyToPrevSession) {
+    const idx = findSessionIndexInSorted(sessions, key, activityTime(prev));
+    if (idx < 0) {
+      return applySessionWindowChangesFull(sessions, changes);
+    }
+    dropIndices.add(idx);
+  }
+
+  let nextSessions: SessionHead[];
+  if (dropIndices.size === 0 && insertions.length === 0) {
+    nextSessions = sessions.slice();
+    for (const [idx, session] of inPlaceByIndex) {
+      nextSessions[idx] = session;
+    }
+  } else {
+    insertions.sort(
+      (a, b) =>
+        b.activity - a.activity ||
+        (a.appendAfterTies ? 1 : 0) - (b.appendAfterTies ? 1 : 0) ||
+        a.tieOrder - b.tieOrder,
+    );
+    const sortedDrops = [...dropIndices].sort((a, b) => a - b);
+    let dropCursor = 0;
+    let nextDrop = sortedDrops[0] ?? -1;
+    const hasInPlace = inPlaceByIndex.size > 0;
+    nextSessions = [];
+    let insIdx = 0;
+    const insLen = insertions.length;
+
+    for (let i = 0; i < sessions.length; i += 1) {
+      if (i === nextDrop) {
+        dropCursor += 1;
+        nextDrop = sortedDrops[dropCursor] ?? -1;
+        continue;
+      }
+      // Once all insertions, drops, and in-place updates are exhausted, copy the remaining tail directly.
+      if (insIdx === insLen && nextDrop === -1 && !hasInPlace) {
+        for (let k = i; k < sessions.length; k += 1) {
+          nextSessions.push(sessions[k]!);
+        }
+        break;
+      }
+      const current = hasInPlace ? (inPlaceByIndex.get(i) ?? sessions[i]!) : sessions[i]!;
+      if (insIdx < insLen) {
+        const curActivity = activityTime(current);
+        while (insIdx < insLen) {
+          const ins = insertions[insIdx]!;
+          if (
+            ins.activity > curActivity ||
+            (ins.activity === curActivity && !ins.appendAfterTies)
+          ) {
+            nextSessions.push(ins.session);
+            insIdx += 1;
+          } else {
+            break;
+          }
+        }
+      }
+      nextSessions.push(current);
+    }
+    while (insIdx < insLen) {
+      nextSessions.push(insertions[insIdx++]!.session);
+    }
+  }
+
+  if (nextSessions.length >= INCREMENTAL_MIN_SESSIONS) {
+    const nextProj =
+      nextByKeyOverlay.size >= INCREMENTAL_MAX_OVERLAY
+        ? buildBaseWindowProjection(nextSessions, from, to)
+        : {
+            base: proj.base,
+            byKeyOverlay: nextByKeyOverlay,
+            childrenOverlay: nextChildrenOverlay,
+            from,
+            to,
+            length: nextSessions.length,
+            first: nextSessions[0],
+            last: nextSessions[nextSessions.length - 1],
+          };
+    windowProjectionCache.set(nextSessions, nextProj);
+  }
+
+  return { sessions: nextSessions, visibleAddedSessions, visibleRemovedSessions };
 }
