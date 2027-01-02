@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::{HashMap, HashSet};
 
 pub(super) const MAX_SNAPSHOT_CHUNK_BASE64_LEN: usize = 350_000;
 pub(super) const MAX_SNAPSHOT_CHUNK_BYTES: usize = crate::sync::worker_store::CHUNK_BYTES;
@@ -8,25 +9,98 @@ pub(super) const MAX_PENDING_TRANSFERS_PER_NODE: i64 = 4;
 pub(super) const MAX_PENDING_BYTES_PER_NODE: i64 = 64 * 1024 * 1024;
 const SNAPSHOT_ZSTD_WINDOW_LOG_MAX: u32 = 26;
 
-struct Sha256Writer(sha2::Sha256);
-
-impl std::io::Write for Sha256Writer {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        use sha2::Digest;
-        self.0.update(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
+/// Transaction-scoped cache of `hub_chunks` counts and byte totals for one node so
+/// multi-chunk uploads avoid O(chunks^2) aggregate scans inside a batch.
+struct ChunkLedger {
+    loaded: bool,
+    by_transfer: HashMap<(String, String), (i64, i64)>,
+    started_in_tx: HashSet<(String, String)>,
+    pending_bytes: i64,
 }
 
-fn digest_operation(operation: &Operation) -> Result<String> {
-    use sha2::Digest;
-    let mut writer = Sha256Writer(sha2::Sha256::new());
-    serde_json::to_writer(&mut writer, operation)?;
-    Ok(crate::hash::hex(&writer.0.finalize()))
+impl ChunkLedger {
+    fn new() -> Self {
+        Self {
+            loaded: false,
+            by_transfer: HashMap::new(),
+            started_in_tx: HashSet::new(),
+            pending_bytes: 0,
+        }
+    }
+
+    fn ensure_loaded(&mut self, tx: &Transaction<'_>, node: &str) -> Result<()> {
+        if self.loaded {
+            return Ok(());
+        }
+        let mut query = tx.prepare_cached(
+            "SELECT stream_id, transfer_id, COUNT(*), COALESCE(SUM(length(data)), 0) \
+             FROM hub_chunks WHERE node_id=? GROUP BY stream_id, transfer_id",
+        )?;
+        let rows = query
+            .query_map([node], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (stream_id, transfer_id, chunks, bytes) in rows {
+            self.pending_bytes = self.pending_bytes.saturating_add(bytes);
+            self.by_transfer
+                .insert((stream_id, transfer_id), (chunks, bytes));
+        }
+        self.loaded = true;
+        Ok(())
+    }
+
+    fn transfer_stats(&self, stream: &str, transfer_id: &str) -> (i64, i64) {
+        self.by_transfer
+            .iter()
+            .find(|((s, t), _)| s == stream && t == transfer_id)
+            .map(|(_, stats)| *stats)
+            .unwrap_or((0, 0))
+    }
+
+    fn active_transfer_count(&self) -> i64 {
+        let distinct: HashSet<&str> = self
+            .by_transfer
+            .keys()
+            .map(|(_, transfer_id)| transfer_id.as_str())
+            .collect();
+        distinct.len() as i64
+    }
+
+    fn record_chunk(&mut self, stream: &str, transfer_id: &str, chunk_bytes: i64) {
+        let key = (stream.to_owned(), transfer_id.to_owned());
+        let entry = self.by_transfer.entry(key.clone()).or_insert((0, 0));
+        if entry.0 == 0 {
+            self.started_in_tx.insert(key);
+        }
+        entry.0 += 1;
+        entry.1 = entry.1.saturating_add(chunk_bytes);
+        self.pending_bytes = self.pending_bytes.saturating_add(chunk_bytes);
+    }
+
+    fn started_in_this_tx(&self, stream: &str, transfer_id: &str) -> bool {
+        self.started_in_tx
+            .iter()
+            .any(|(s, t)| s == stream && t == transfer_id)
+    }
+
+    fn remove_transfer(&mut self, stream: &str, transfer_id: &str) {
+        if let Some(key) = self
+            .by_transfer
+            .keys()
+            .find(|(s, t)| s == stream && t == transfer_id)
+            .cloned()
+            && let Some((_, bytes)) = self.by_transfer.remove(&key)
+        {
+            self.pending_bytes = self.pending_bytes.saturating_sub(bytes);
+            self.started_in_tx.remove(&key);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -97,10 +171,12 @@ impl Cache {
             upload.sequence > 0 && upload.sequence <= 9_007_199_254_740_991,
             "Invalid sequence"
         );
-        ensure!(
-            digest_operation(&upload.operation)? == upload.digest,
-            "Payload checksum mismatch"
-        );
+        Upload::verify_operation_digest(
+            &upload.stream_id,
+            upload.sequence,
+            &upload.digest,
+            &upload.operation,
+        )?;
         let tx = self.connection.transaction()?;
         let epoch: String =
             tx.query_row("SELECT value FROM hub_meta WHERE key='epoch'", [], |r| {
@@ -127,11 +203,15 @@ impl Cache {
             return Ok(receipt);
         }
         ensure!(upload.sequence == confirmed + 1, "UPLOAD_SEQUENCE_GAP");
+        let mut ledger = ChunkLedger::new();
         receipt.changed = match apply_operation(
             &tx,
             node,
             &upload.stream_id,
+            upload.sequence,
+            &upload.digest,
             &upload.operation,
+            &mut ledger,
             pricing,
             &self.reclaim_connection,
             &self.facts_cache,
@@ -186,10 +266,12 @@ impl Cache {
                     "UPLOAD_SEQUENCE_GAP"
                 );
             }
-            ensure!(
-                digest_operation(&item.operation)? == item.digest,
-                "Payload checksum mismatch"
-            );
+            Upload::verify_operation_digest(
+                stream_id,
+                item.sequence,
+                &item.digest,
+                &item.operation,
+            )?;
         }
 
         let tx = self.connection.transaction()?;
@@ -247,12 +329,16 @@ impl Cache {
 
         let mut changed_refs = Vec::new();
         let mut last_changed = None;
+        let mut ledger = ChunkLedger::new();
         for item in &items[start_index..] {
             let changed = match apply_operation(
                 &tx,
                 node,
                 stream_id,
+                item.sequence,
+                &item.digest,
                 &item.operation,
+                &mut ledger,
                 pricing,
                 &self.reclaim_connection,
                 &self.facts_cache,
@@ -296,7 +382,10 @@ fn apply_operation(
     tx: &Transaction<'_>,
     node: &str,
     stream: &str,
+    sequence: i64,
+    op_digest: &str,
     operation: &Operation,
+    ledger: &mut ChunkLedger,
     pricing: &Pricing,
     reclaim_connection: &std::cell::Cell<bool>,
     facts_cache: &crate::storage::facts::FactsCache,
@@ -307,21 +396,24 @@ fn apply_operation(
             index,
             data,
         } => {
-            uuid::Uuid::parse_str(transfer_id).context("Invalid transfer ID")?;
-            ensure!(
-                data.len() <= MAX_SNAPSHOT_CHUNK_BASE64_LEN,
-                "Snapshot chunk exceeds transport limit"
-            );
-            let bytes = STANDARD.decode(data)?;
-            ensure!(
-                bytes.len() <= MAX_SNAPSHOT_CHUNK_BYTES,
-                "Snapshot chunk exceeds transport limit"
-            );
-            let (stored_chunks, stored_bytes): (i64, i64) = tx.query_row(
-                "SELECT COUNT(*), COALESCE(SUM(length(data)), 0) FROM hub_chunks WHERE node_id=? AND stream_id=? AND transfer_id=?",
-                params![node, stream, transfer_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
+            let bytes = match Upload::take_prepared_chunk(stream, sequence, op_digest) {
+                Some(result) => result?,
+                None => {
+                    uuid::Uuid::parse_str(transfer_id).context("Invalid transfer ID")?;
+                    ensure!(
+                        data.len() <= MAX_SNAPSHOT_CHUNK_BASE64_LEN,
+                        "Snapshot chunk exceeds transport limit"
+                    );
+                    let bytes = STANDARD.decode(data)?;
+                    ensure!(
+                        bytes.len() <= MAX_SNAPSHOT_CHUNK_BYTES,
+                        "Snapshot chunk exceeds transport limit"
+                    );
+                    bytes
+                }
+            };
+            ledger.ensure_loaded(tx, node)?;
+            let (stored_chunks, stored_bytes) = ledger.transfer_stats(stream, transfer_id);
             ensure!(i64::from(*index) == stored_chunks, "SNAPSHOT_CHUNK_GAP");
             let chunk_bytes = i64::try_from(bytes.len())?;
             ensure!(
@@ -334,11 +426,8 @@ fn apply_operation(
                     .is_some_and(|total| total <= MAX_SNAPSHOT_BYTES),
                 "Snapshot transfer exceeds size limit"
             );
-            let (active_transfers, pending_bytes): (i64, i64) = tx.query_row(
-                "SELECT COUNT(DISTINCT transfer_id), COALESCE(SUM(length(data)), 0) FROM hub_chunks WHERE node_id=?",
-                [node],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
+            let active_transfers = ledger.active_transfer_count();
+            let pending_bytes = ledger.pending_bytes;
             let next_transfers = if stored_chunks == 0 {
                 active_transfers.saturating_add(1)
             } else {
@@ -358,6 +447,7 @@ fn apply_operation(
                 "INSERT INTO hub_chunks VALUES(?,?,?,?,?)",
                 params![node, stream, transfer_id, index, bytes],
             )?;
+            ledger.record_chunk(stream, transfer_id, chunk_bytes);
             Ok(None)
         }
         Operation::SnapshotCommit {
@@ -370,75 +460,108 @@ fn apply_operation(
             messages,
             compression,
         } => {
-            let payload = if let Some(encoded) = data {
-                uuid::Uuid::parse_str(transfer_id).context("Invalid transfer ID")?;
-                ensure!(*chunks == 0, "SNAPSHOT_INCOMPLETE");
-                ensure!(
-                    encoded.len() <= MAX_SNAPSHOT_CHUNK_BASE64_LEN,
-                    "Snapshot chunk exceeds transport limit"
-                );
-                let payload = STANDARD.decode(encoded)?;
-                ensure!(
-                    payload.len() <= MAX_SNAPSHOT_CHUNK_BYTES,
-                    "Snapshot chunk exceeds transport limit"
-                );
-                ensure!(!payload.is_empty(), "SNAPSHOT_INCOMPLETE");
-                ensure!(payload.len() as u64 == *bytes, "SNAPSHOT_CHECKSUM_MISMATCH");
-                payload
-            } else {
-                let (stored_chunks, stored_bytes): (i64, i64) = tx.query_row(
-                    "SELECT COUNT(*), COALESCE(SUM(length(data)), 0) FROM hub_chunks WHERE node_id=? AND stream_id=? AND transfer_id=?",
-                    params![node, stream, transfer_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?;
-                ensure!(
-                    stored_chunks > 0 && stored_chunks == i64::from(*chunks),
-                    "SNAPSHOT_INCOMPLETE"
-                );
-                ensure!(
-                    stored_chunks <= MAX_SNAPSHOT_CHUNKS,
-                    "Snapshot transfer exceeds chunk limit"
-                );
-                ensure!(
-                    (0..=MAX_SNAPSHOT_BYTES).contains(&stored_bytes),
-                    "Snapshot transfer exceeds size limit"
-                );
-                ensure!(stored_bytes as u64 == *bytes, "SNAPSHOT_CHECKSUM_MISMATCH");
-                let mut payload = Vec::new();
-                payload.try_reserve_exact(usize::try_from(stored_bytes)?)?;
-                {
-                    let mut query = tx.prepare("SELECT data FROM hub_chunks WHERE node_id=? AND stream_id=? AND transfer_id=? ORDER BY chunk_index")?;
-                    let mut rows = query.query(params![node, stream, transfer_id])?;
-                    while let Some(row) = rows.next()? {
-                        payload.extend_from_slice(row.get_ref(0)?.as_blob()?);
+            let started_in_tx = data.is_none() && ledger.started_in_this_tx(stream, transfer_id);
+            let mut session = match Upload::take_prepared_commit(
+                stream,
+                sequence,
+                op_digest,
+                data.is_some(),
+                *chunks,
+                *bytes,
+                started_in_tx,
+            ) {
+                Some(result) => {
+                    let parsed = *result?;
+                    if data.is_none() {
+                        ledger.ensure_loaded(tx, node)?;
+                        let (stored_chunks, stored_bytes) =
+                            ledger.transfer_stats(stream, transfer_id);
+                        ensure!(
+                            stored_chunks > 0 && stored_chunks == i64::from(*chunks),
+                            "SNAPSHOT_INCOMPLETE"
+                        );
+                        ensure!(
+                            stored_chunks <= MAX_SNAPSHOT_CHUNKS,
+                            "Snapshot transfer exceeds chunk limit"
+                        );
+                        ensure!(
+                            (0..=MAX_SNAPSHOT_BYTES).contains(&stored_bytes),
+                            "Snapshot transfer exceeds size limit"
+                        );
+                        ensure!(stored_bytes as u64 == *bytes, "SNAPSHOT_CHECKSUM_MISMATCH");
                     }
+                    parsed
                 }
-                payload
-            };
-            ensure!(digest(&payload) == *expected, "SNAPSHOT_CHECKSUM_MISMATCH");
-            let json_bytes = match compression {
-                Some(crate::sync::SnapshotCompression::Zstd) => {
-                    let decompressed = crate::sync::decompress_zstd_bounded(
-                        &payload,
-                        usize::try_from(MAX_SNAPSHOT_BYTES)?,
-                        SNAPSHOT_ZSTD_WINDOW_LOG_MAX,
-                    )
-                    .map_err(|error| match error {
-                        crate::sync::DecompressError::TooLarge => {
-                            anyhow::anyhow!("Snapshot transfer exceeds size limit")
+                None => {
+                    let payload = if let Some(encoded) = data {
+                        uuid::Uuid::parse_str(transfer_id).context("Invalid transfer ID")?;
+                        ensure!(*chunks == 0, "SNAPSHOT_INCOMPLETE");
+                        ensure!(
+                            encoded.len() <= MAX_SNAPSHOT_CHUNK_BASE64_LEN,
+                            "Snapshot chunk exceeds transport limit"
+                        );
+                        let payload = STANDARD.decode(encoded)?;
+                        ensure!(
+                            payload.len() <= MAX_SNAPSHOT_CHUNK_BYTES,
+                            "Snapshot chunk exceeds transport limit"
+                        );
+                        ensure!(!payload.is_empty(), "SNAPSHOT_INCOMPLETE");
+                        ensure!(payload.len() as u64 == *bytes, "SNAPSHOT_CHECKSUM_MISMATCH");
+                        payload
+                    } else {
+                        ledger.ensure_loaded(tx, node)?;
+                        let (stored_chunks, stored_bytes) =
+                            ledger.transfer_stats(stream, transfer_id);
+                        ensure!(
+                            stored_chunks > 0 && stored_chunks == i64::from(*chunks),
+                            "SNAPSHOT_INCOMPLETE"
+                        );
+                        ensure!(
+                            stored_chunks <= MAX_SNAPSHOT_CHUNKS,
+                            "Snapshot transfer exceeds chunk limit"
+                        );
+                        ensure!(
+                            (0..=MAX_SNAPSHOT_BYTES).contains(&stored_bytes),
+                            "Snapshot transfer exceeds size limit"
+                        );
+                        ensure!(stored_bytes as u64 == *bytes, "SNAPSHOT_CHECKSUM_MISMATCH");
+                        let mut payload = Vec::new();
+                        payload.try_reserve_exact(usize::try_from(stored_bytes)?)?;
+                        {
+                            let mut query = tx.prepare("SELECT data FROM hub_chunks WHERE node_id=? AND stream_id=? AND transfer_id=? ORDER BY chunk_index")?;
+                            let mut rows = query.query(params![node, stream, transfer_id])?;
+                            while let Some(row) = rows.next()? {
+                                payload.extend_from_slice(row.get_ref(0)?.as_blob()?);
+                            }
                         }
-                        crate::sync::DecompressError::Invalid(io_err) => {
-                            anyhow::anyhow!("Invalid compressed snapshot: {io_err}")
+                        payload
+                    };
+                    ensure!(digest(&payload) == *expected, "SNAPSHOT_CHECKSUM_MISMATCH");
+                    let json_bytes = match compression {
+                        Some(crate::sync::SnapshotCompression::Zstd) => {
+                            let decompressed = crate::sync::decompress_zstd_bounded(
+                                &payload,
+                                usize::try_from(MAX_SNAPSHOT_BYTES)?,
+                                SNAPSHOT_ZSTD_WINDOW_LOG_MAX,
+                            )
+                            .map_err(|error| match error {
+                                crate::sync::DecompressError::TooLarge => {
+                                    anyhow::anyhow!("Snapshot transfer exceeds size limit")
+                                }
+                                crate::sync::DecompressError::Invalid(io_err) => {
+                                    anyhow::anyhow!("Invalid compressed snapshot: {io_err}")
+                                }
+                            })?;
+                            drop(payload);
+                            decompressed
                         }
-                    })?;
-                    drop(payload);
-                    decompressed
+                        None => payload,
+                    };
+                    let captured = serde_json::from_slice::<CapturedSession>(&json_bytes)?;
+                    drop(json_bytes);
+                    captured.into_parsed()?
                 }
-                None => payload,
             };
-            let captured = serde_json::from_slice::<CapturedSession>(&json_bytes)?;
-            drop(json_bytes);
-            let mut session = captured.into_parsed()?;
             namespace(&mut session.head, node)?;
             session.detail.head = session.head.clone();
             for activity in &mut session.detail.file_activity {
@@ -463,6 +586,7 @@ fn apply_operation(
                                 "DELETE FROM hub_chunks WHERE node_id=? AND stream_id=? AND transfer_id=?",
                                 params![node, stream, transfer_id],
                             )?;
+                            ledger.remove_transfer(stream, transfer_id);
                         }
                         return Ok(None);
                     }
@@ -514,6 +638,7 @@ fn apply_operation(
                             "DELETE FROM hub_chunks WHERE node_id=? AND stream_id=? AND transfer_id=?",
                             params![node, stream, transfer_id],
                         )?;
+                        ledger.remove_transfer(stream, transfer_id);
                     }
                     return Ok(None);
                 }
@@ -560,6 +685,7 @@ fn apply_operation(
                     "DELETE FROM hub_chunks WHERE node_id=? AND stream_id=? AND transfer_id=?",
                     params![node, stream, transfer_id],
                 )?;
+                ledger.remove_transfer(stream, transfer_id);
             }
             Ok(Some(reference))
         }
@@ -568,6 +694,7 @@ fn apply_operation(
             cost_inputs,
             source_path,
         } => {
+            Upload::take_prepared_error(stream, sequence, op_digest)?;
             let mut head = head.as_ref().clone();
             namespace(&mut head, node)?;
             if crate::storage::head_from_connection(tx, &head.reference)?.is_none() {
@@ -841,11 +968,30 @@ fn update_metadata(
     let head_metadata = crate::storage::snapshot::HeadMetadata::encode(head)?;
     tx.execute("UPDATE sessions SET message_count=?,title=?,source_path=?,directory=?,project_identity_kind=?,project_identity_key=?,project_display_name=?,project_identity_resolver_revision=?,project_identity_input_signature=?,time_created=?,time_updated=?,activity_time=?,parent_agent_name=?,parent_session_id=?,total_input_tokens=?,total_output_tokens=?,total_cache_read_tokens=?,total_cache_create_tokens=?,total_tokens=?,total_cost=?,cost_source=?,model_usage_json=?,smart_tags_json=?,smart_tags_source_updated_at=?,smart_tags_classifier_revision=?,meta_json=?,head_meta_json=?,has_unmatched_pricing_meta=?,has_head_pricing_inputs=? WHERE source_node_id=? AND agent_name=? AND session_id=?",
         params![head.stats.message_count as i64,head.title,source,head.directory,head.project_identity.kind,head.project_identity.key,head.project_identity.display_name,head.project_identity_resolver_revision,head.project_identity_input_signature,head.time_created,head.time_updated,head.time_updated,head.parent_reference.as_ref().map(|p|&p.agent_name),head.parent_reference.as_ref().map(|p|&p.session_id),head.stats.total_input_tokens,head.stats.total_output_tokens,head.stats.total_cache_read_tokens,head.stats.total_cache_create_tokens,head.stats.total_tokens,head.stats.total_cost,head.stats.cost_source.as_ref().map(|v|v.as_str()),head.model_usage.as_ref().map(serde_json::to_string).transpose()?,serde_json::to_string(&head.smart_tags)?,head.smart_tags_source_updated_at,head.smart_tags_classifier_revision,serde_json::to_string(&metadata)?,head_metadata,has_unmatched_pricing_meta,has_head_pricing_inputs,reference.source_node_id,reference.agent_name,reference.session_id])?;
+    let content_hash = crate::storage::facts::content_hash(head)?;
     if previous_title != head.title {
         crate::storage::search_text::index_title_for_reference(tx, reference, &head.title)?;
+        tx.execute(
+            "UPDATE session_documents SET content_hash=?,title=? WHERE source_node_id=? AND agent_name=? AND session_id=?",
+            params![
+                content_hash,
+                head.title,
+                reference.source_node_id,
+                reference.agent_name,
+                reference.session_id
+            ],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE session_documents SET content_hash=? WHERE source_node_id=? AND agent_name=? AND session_id=?",
+            params![
+                content_hash,
+                reference.source_node_id,
+                reference.agent_name,
+                reference.session_id
+            ],
+        )?;
     }
-    tx.execute("UPDATE session_documents SET content_hash=? WHERE source_node_id=? AND agent_name=? AND session_id=?",params![crate::storage::facts::content_hash(head)?,reference.source_node_id,reference.agent_name,reference.session_id])?;
-    tx.execute("UPDATE session_documents SET title=?1 WHERE source_node_id=?2 AND agent_name=?3 AND session_id=?4 AND title IS NOT ?1",params![head.title,reference.source_node_id,reference.agent_name,reference.session_id])?;
     tx.execute("UPDATE session_file_activity SET project_identity_key=? WHERE source_node_id=? AND agent_name=? AND session_id=?",params![head.project_identity.key,reference.source_node_id,reference.agent_name,reference.session_id])?;
     tx.execute("INSERT INTO cache_meta VALUES('analytics_revision','1') ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1",[])?;
     Ok(())

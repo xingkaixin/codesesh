@@ -17,7 +17,13 @@ use std::time::{Duration, Instant};
 const HISTORY_IMPORT_BATCH_SIZE: usize = 64;
 const DEFAULT_MAX_WIRE_BYTES: usize = 900 * 1024;
 const MAX_BATCH_RAW_JSON_BYTES: usize = 4 * 1024 * 1024;
-const ZSTD_WIRE_LEVEL: i32 = 3;
+const ZSTD_WIRE_LEVEL: i32 = 1;
+const DEFAULT_WIRE_RATIO: f64 = 0.80;
+const MIN_WIRE_RATIO: f64 = 0.25;
+const MAX_WIRE_RATIO: f64 = 1.0;
+const WIRE_BUDGET_MARGIN: f64 = 0.98;
+const WIRE_ITEM_ENVELOPE_BYTES: usize = 128;
+const DRAIN_HELLO_MIN_GAP: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy)]
 struct HubCapabilities {
@@ -86,16 +92,39 @@ struct RawUploadBatch<'a> {
     uploads: &'a [RawBatchUploadItem<'a>],
 }
 
-fn encode_upload_request(
-    epoch: &str,
-    stream_id: &str,
-    items: &[PendingRawUpload],
-    caps: HubCapabilities,
-) -> Result<(Vec<u8>, bool, usize)> {
-    let mut count = items.len().max(1);
-    loop {
+struct BatchSizer {
+    wire_ratio: f64,
+    compressor: Option<zstd::bulk::Compressor<'static>>,
+}
+
+impl Default for BatchSizer {
+    fn default() -> Self {
+        Self {
+            wire_ratio: DEFAULT_WIRE_RATIO,
+            compressor: None,
+        }
+    }
+}
+
+impl BatchSizer {
+    fn raw_budget(&self, caps: HubCapabilities) -> usize {
+        if !caps.supports_zstd {
+            return caps.max_batch_bytes.saturating_sub(256).max(1);
+        }
+        let target =
+            ((caps.max_batch_bytes as f64) * WIRE_BUDGET_MARGIN / self.wire_ratio) as usize;
+        target.clamp(caps.max_batch_bytes, MAX_BATCH_RAW_JSON_BYTES)
+    }
+
+    fn serialize_prefix(
+        epoch: &str,
+        stream_id: &str,
+        items: &[PendingRawUpload],
+        count: usize,
+        caps: HubCapabilities,
+    ) -> Result<Vec<u8>> {
         let slice = &items[..count];
-        let json_bytes = if caps.max_batch_uploads > 1 && (count > 1 || caps.supports_zstd) {
+        if caps.max_batch_uploads > 1 && (count > 1 || caps.supports_zstd) {
             let batch_items: Vec<_> = slice
                 .iter()
                 .map(|item| RawBatchUploadItem {
@@ -105,34 +134,150 @@ fn encode_upload_request(
                     operation: item.operation_json.as_ref(),
                 })
                 .collect();
-            serde_json::to_vec(&RawUploadBatch {
+            Ok(serde_json::to_vec(&RawUploadBatch {
                 epoch,
                 stream_id,
                 uploads: &batch_items,
-            })?
+            })?)
         } else {
             let item = &slice[0];
-            serde_json::to_vec(&RawSingleUpload {
+            Ok(serde_json::to_vec(&RawSingleUpload {
                 epoch,
                 stream_id,
                 sequence: item.sequence,
                 payload_version: item.payload_version,
                 digest: &item.digest,
                 operation: item.operation_json.as_ref(),
-            })?
-        };
-        if caps.supports_zstd {
-            let compressed = zstd::bulk::compress(&json_bytes, ZSTD_WIRE_LEVEL)?;
-            if compressed.len() <= caps.max_batch_bytes || count == 1 {
-                let use_zstd = compressed.len() < json_bytes.len();
-                let body = if use_zstd { compressed } else { json_bytes };
-                return Ok((body, use_zstd, count));
-            }
-        } else if json_bytes.len() <= caps.max_batch_bytes || count == 1 {
-            return Ok((json_bytes, false, count));
+            })?)
         }
-        count = (count / 2).max(1);
     }
+
+    fn encode_prefix(
+        &mut self,
+        epoch: &str,
+        stream_id: &str,
+        items: &[PendingRawUpload],
+        count: usize,
+        caps: HubCapabilities,
+    ) -> Result<(Vec<u8>, bool, usize)> {
+        let json_bytes = Self::serialize_prefix(epoch, stream_id, items, count, caps)?;
+        let raw_len = json_bytes.len();
+        if caps.supports_zstd {
+            let compressor = match &mut self.compressor {
+                Some(compressor) => compressor,
+                None => self
+                    .compressor
+                    .insert(zstd::bulk::Compressor::new(ZSTD_WIRE_LEVEL)?),
+            };
+            let compressed = compressor.compress(&json_bytes)?;
+            let use_zstd = compressed.len() < raw_len;
+            let body = if use_zstd { compressed } else { json_bytes };
+            Ok((body, use_zstd, raw_len))
+        } else {
+            Ok((json_bytes, false, raw_len))
+        }
+    }
+
+    fn observe_ratio(&mut self, wire_len: usize, raw_len: usize, overflowed: bool) {
+        if raw_len < 32 * 1024 {
+            return;
+        }
+        let observed = (wire_len as f64 / raw_len as f64).clamp(MIN_WIRE_RATIO, MAX_WIRE_RATIO);
+        self.wire_ratio = if overflowed {
+            self.wire_ratio.max(observed)
+        } else {
+            (self.wire_ratio * 0.5 + observed * 0.5).clamp(MIN_WIRE_RATIO, MAX_WIRE_RATIO)
+        };
+    }
+
+    fn encode(
+        &mut self,
+        epoch: &str,
+        stream_id: &str,
+        items: &[PendingRawUpload],
+        caps: HubCapabilities,
+    ) -> Result<(Vec<u8>, bool, usize)> {
+        let total_items = items.len().max(1);
+        let (body, used_zstd, raw_len) =
+            self.encode_prefix(epoch, stream_id, items, total_items, caps)?;
+        if body.len() <= caps.max_batch_bytes || total_items == 1 {
+            if caps.supports_zstd {
+                self.observe_ratio(body.len(), raw_len, false);
+            }
+            return Ok((body, used_zstd, total_items));
+        }
+
+        let mut observed_ratio = (body.len() as f64 / raw_len.max(1) as f64).max(0.1);
+        if caps.supports_zstd {
+            self.observe_ratio(body.len(), raw_len, true);
+        }
+
+        let base_overhead = epoch.len() + stream_id.len() + 64;
+        let mut prefix_raw = Vec::with_capacity(total_items + 1);
+        prefix_raw.push(base_overhead);
+        for item in items.iter().take(total_items) {
+            let next = prefix_raw
+                .last()
+                .copied()
+                .unwrap_or(base_overhead)
+                .saturating_add(item.operation_json.get().len())
+                .saturating_add(WIRE_ITEM_ENVELOPE_BYTES);
+            prefix_raw.push(next);
+        }
+
+        let mut lo = 1usize;
+        let mut hi = total_items - 1;
+        let mut best: Option<(Vec<u8>, bool, usize)> = None;
+        while lo <= hi {
+            let target_raw = ((caps.max_batch_bytes as f64) * 0.96 / observed_ratio) as usize;
+            let proportional = (lo..=hi)
+                .rev()
+                .find(|&count| prefix_raw[count] <= target_raw)
+                .unwrap_or(lo);
+            let guess = if best.is_some() {
+                // Once a fitting candidate exists, binary-search upper counts so we converge in O(log N).
+                (lo + hi).div_ceil(2)
+            } else {
+                proportional
+            };
+            let (cand_body, cand_zstd, cand_raw) =
+                self.encode_prefix(epoch, stream_id, items, guess, caps)?;
+            observed_ratio = (cand_body.len() as f64 / cand_raw.max(1) as f64).max(0.1);
+            if cand_body.len() <= caps.max_batch_bytes {
+                if caps.supports_zstd {
+                    self.observe_ratio(cand_body.len(), cand_raw, false);
+                }
+                if guess == hi || cand_body.len() >= caps.max_batch_bytes * 85 / 100 {
+                    return Ok((cand_body, cand_zstd, guess));
+                }
+                best = Some((cand_body, cand_zstd, guess));
+                lo = guess + 1;
+            } else {
+                if caps.supports_zstd {
+                    self.observe_ratio(cand_body.len(), cand_raw, true);
+                }
+                if guess == 1 {
+                    return Ok((cand_body, cand_zstd, 1));
+                }
+                hi = guess - 1;
+            }
+        }
+        if let Some(found) = best {
+            return Ok(found);
+        }
+        let (single_body, single_zstd, _) = self.encode_prefix(epoch, stream_id, items, 1, caps)?;
+        Ok((single_body, single_zstd, 1))
+    }
+}
+
+#[cfg(test)]
+fn encode_upload_request(
+    epoch: &str,
+    stream_id: &str,
+    items: &[PendingRawUpload],
+    caps: HubCapabilities,
+) -> Result<(Vec<u8>, bool, usize)> {
+    BatchSizer::default().encode(epoch, stream_id, items, caps)
 }
 
 struct Collector {
@@ -419,6 +564,10 @@ pub async fn run(
     let mut auth_retry_seconds = 60u64;
     let mut hub_caps = HubCapabilities::default();
     let mut batch_limit = 1usize;
+    let mut batch_sizer = BatchSizer::default();
+    let mut uploaded_since_hello = false;
+    let mut last_hello_at = Instant::now() - Duration::from_secs(60);
+    let mut last_reported_collection_complete = false;
     let mut shutdown = Box::pin(crate::ShutdownSignals::install()?.wait());
     let wake = collector.scanning.notifier();
     loop {
@@ -522,10 +671,12 @@ pub async fn run(
                     continue;
                 }
             }
+            let worker_hello = collector.hello()?;
+            let reported_complete = worker_hello.collection_complete;
             let result = client
                 .post(origin.join("api/worker/hello")?)
                 .bearer_auth(&grant.credential)
-                .json(&collector.hello()?)
+                .json(&worker_hello)
                 .send()
                 .await;
             match result {
@@ -608,6 +759,9 @@ pub async fn run(
                         } else {
                             hello.heartbeat_seconds.clamp(5, 60) as u64
                         });
+                    uploaded_since_hello = false;
+                    last_hello_at = Instant::now();
+                    last_reported_collection_complete = reported_complete;
                     retry_seconds = 1;
                 }
                 Ok(response)
@@ -658,25 +812,35 @@ pub async fn run(
         {
             outbox_may_have_items = true;
         }
+        if link == Link::Connected
+            && !outbox_may_have_items
+            && !last_reported_collection_complete
+            && collector.store.collection_complete(&collector.agents)?
+        {
+            next_hello = Instant::now();
+        }
         if link == Link::Connected && outbox_may_have_items && Instant::now() >= next_upload {
             let max_ops = if hub_caps.max_batch_uploads > 1 {
                 batch_limit.clamp(1, hub_caps.max_batch_uploads)
             } else {
                 1
             };
-            let max_raw_bytes = if hub_caps.supports_zstd {
-                MAX_BATCH_RAW_JSON_BYTES
-            } else {
-                hub_caps.max_batch_bytes
-            };
+            let max_raw_bytes = batch_sizer.raw_budget(hub_caps);
             let pending = collector.store.next_upload_batch(max_ops, max_raw_bytes)?;
             if pending.is_empty() {
                 outbox_may_have_items = false;
+                let now_complete = collector.store.collection_complete(&collector.agents)?;
+                if (uploaded_since_hello
+                    && (now_complete || last_hello_at.elapsed() >= DRAIN_HELLO_MIN_GAP))
+                    || (now_complete && !last_reported_collection_complete)
+                {
+                    next_hello = Instant::now();
+                }
                 continue;
             }
             let stream_id = collector.store.stream_id()?;
             let (body, used_zstd, sent_count) =
-                encode_upload_request(&grant.epoch, &stream_id, &pending, hub_caps)?;
+                batch_sizer.encode(&grant.epoch, &stream_id, &pending, hub_caps)?;
             let mut request_builder = client
                 .post(origin.join("api/worker/upload")?)
                 .bearer_auth(&grant.credential)
@@ -721,6 +885,7 @@ pub async fn run(
                         )?;
                     }
                     retry_seconds = 1;
+                    uploaded_since_hello = true;
                     if hub_caps.max_batch_uploads > 1 {
                         batch_limit = (batch_limit * 2).min(hub_caps.max_batch_uploads);
                     }
@@ -955,5 +1120,50 @@ mod tests {
         let decompressed = zstd::stream::decode_all(batch_body.as_slice()).unwrap();
         let parsed: serde_json::Value = serde_json::from_slice(&decompressed).unwrap();
         assert_eq!(parsed["uploads"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn batch_sizer_picks_three_chunks_instead_of_halving_to_two_and_adapts_budget() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+
+        // Build 4 high-entropy Base64 chunks (~340 KiB each), matching real Zstd-compressed chunks.
+        let mut sizer = BatchSizer::default();
+        let mut items = Vec::new();
+        for seq in 1..=4i64 {
+            let mut state = (seq as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut raw = vec![0u8; 255 * 1024];
+            for byte in &mut raw {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                *byte = (state & 0xff) as u8;
+            }
+            let b64 = STANDARD.encode(&raw);
+            let json = format!(
+                "{{\"type\":\"snapshot-chunk\",\"transfer_id\":\"00000000-0000-4000-8000-000000000001\",\"index\":{},\"data\":\"{}\"}}",
+                seq - 1,
+                b64
+            );
+            items.push(PendingRawUpload {
+                sequence: seq,
+                payload_version: PAYLOAD_VERSION,
+                digest: "0".repeat(64),
+                operation_json: serde_json::value::RawValue::from_string(json).unwrap(),
+            });
+        }
+
+        let caps = HubCapabilities {
+            max_batch_uploads: 64,
+            max_batch_bytes: DEFAULT_MAX_WIRE_BYTES,
+            supports_zstd: true,
+        };
+        let (body, used_zstd, sent_count) = sizer.encode("ep", "stream", &items, caps).unwrap();
+        assert!(used_zstd);
+        assert!(body.len() <= caps.max_batch_bytes);
+        // Must pick 3 chunks (~800 KiB compressed), not halve 4 -> 2!
+        assert_eq!(sent_count, 3);
+        // Subsequent raw budget should now fit ~3 chunks on the first try without overfetching 4 MiB.
+        let next_budget = sizer.raw_budget(caps);
+        assert!((900 * 1024..1_300 * 1024).contains(&next_budget));
     }
 }

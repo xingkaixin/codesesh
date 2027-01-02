@@ -236,106 +236,7 @@ pub async fn upload(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let encoding = headers
-        .get(header::CONTENT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim().to_ascii_lowercase());
-    let payload_result = match encoding.as_deref() {
-        None | Some("") | Some("identity") => {
-            if body.len() > 16 * 1024 {
-                tokio::task::spawn_blocking(move || serde_json::from_slice::<UploadPayload>(&body))
-                    .await
-                    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Upload decode failed"))
-                    .and_then(|parsed| {
-                        parsed.map_err(|err| {
-                            let status = if err.is_data() {
-                                StatusCode::UNPROCESSABLE_ENTITY
-                            } else {
-                                StatusCode::BAD_REQUEST
-                            };
-                            error(status, &format!("Invalid upload payload: {err}"))
-                        })
-                    })
-            } else {
-                serde_json::from_slice::<UploadPayload>(&body).map_err(|err| {
-                    let status = if err.is_data() {
-                        StatusCode::UNPROCESSABLE_ENTITY
-                    } else {
-                        StatusCode::BAD_REQUEST
-                    };
-                    error(status, &format!("Invalid upload payload: {err}"))
-                })
-            }
-        }
-        Some("zstd") => tokio::task::spawn_blocking(move || {
-            let raw = decompress_zstd_bounded(
-                &body,
-                MAX_UPLOAD_BODY_UNCOMPRESSED_BYTES,
-                UPLOAD_BODY_ZSTD_WINDOW_LOG_MAX,
-            )
-            .map_err(|err| match err {
-                DecompressError::TooLarge => (
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Decompressed upload body too large".to_owned(),
-                ),
-                DecompressError::Invalid(io_err) => (
-                    StatusCode::BAD_REQUEST,
-                    format!("Invalid zstd upload body: {io_err}"),
-                ),
-            })?;
-            serde_json::from_slice::<UploadPayload>(&raw).map_err(|err| {
-                let status = if err.is_data() {
-                    StatusCode::UNPROCESSABLE_ENTITY
-                } else {
-                    StatusCode::BAD_REQUEST
-                };
-                (status, format!("Invalid upload payload: {err}"))
-            })
-        })
-        .await
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Upload decode failed"))
-        .and_then(|parsed| parsed.map_err(|(status, msg)| error(status, &msg))),
-        Some(_) => Err(error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "Unsupported Content-Encoding; expected identity or zstd",
-        )),
-    };
-    let payload = match payload_result {
-        Ok(payload) => payload,
-        Err(response) => return response,
-    };
-
-    let version = headers
-        .get("x-codesesh-worker-version")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let protocol = headers
-        .get("x-codesesh-protocol-version")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    let request = match payload {
-        UploadPayload::Single(upload) => {
-            if let Some(response) = compatibility(version, protocol, upload.payload_version) {
-                return response;
-            }
-            upload
-        }
-        UploadPayload::Batch(batch) => {
-            if batch.uploads.is_empty() || batch.uploads.len() > MAX_BATCH_UPLOADS {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    "Upload batch must contain between 1 and 128 items",
-                );
-            }
-            for item in &batch.uploads {
-                if let Some(response) = compatibility(version, protocol, item.payload_version) {
-                    return response;
-                }
-            }
-            Upload::batch(batch.epoch, batch.stream_id, batch.uploads)
-        }
-    };
+    // Authenticate headers and acquire upload permits before decompressing up to 16 MiB.
     let Some((credential, instance)) = worker_headers(&headers) else {
         return error(StatusCode::UNAUTHORIZED, "Worker credential required");
     };
@@ -345,6 +246,33 @@ pub async fn upload(
             &WorkerAuthRejection::InvalidCredentialOrInstance.to_string(),
         );
     }
+    let version = headers
+        .get("x-codesesh-worker-version")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let protocol = headers
+        .get("x-codesesh-protocol-version")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if let Some(response) = compatibility(&version, protocol, PAYLOAD_VERSION) {
+        return response;
+    }
+    let encoding = headers
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().to_ascii_lowercase());
+    let is_zstd = match encoding.as_deref() {
+        None | Some("") | Some("identity") => false,
+        Some("zstd") => true,
+        Some(_) => {
+            return error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Unsupported Content-Encoding; expected identity or zstd",
+            );
+        }
+    };
     let Ok(_global) = state.upload_slots.clone().try_acquire_owned() else {
         return retry("Hub upload capacity is busy");
     };
@@ -356,6 +284,76 @@ pub async fn upload(
         Ok(pricing) => pricing,
         Err(_) => return retry("Pricing is temporarily unavailable"),
     };
+
+    let decoded = tokio::task::spawn_blocking(move || -> Result<_, Response> {
+        let payload = if is_zstd {
+            let raw = decompress_zstd_bounded(
+                &body,
+                MAX_UPLOAD_BODY_UNCOMPRESSED_BYTES,
+                UPLOAD_BODY_ZSTD_WINDOW_LOG_MAX,
+            )
+            .map_err(|err| match err {
+                DecompressError::TooLarge => error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Decompressed upload body too large",
+                ),
+                DecompressError::Invalid(io_err) => error(
+                    StatusCode::BAD_REQUEST,
+                    &format!("Invalid zstd upload body: {io_err}"),
+                ),
+            })?;
+            serde_json::from_slice::<UploadPayload>(&raw).map_err(|err| {
+                let status = if err.is_data() {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                error(status, &format!("Invalid upload payload: {err}"))
+            })?
+        } else {
+            serde_json::from_slice::<UploadPayload>(&body).map_err(|err| {
+                let status = if err.is_data() {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                error(status, &format!("Invalid upload payload: {err}"))
+            })?
+        };
+        let request = match payload {
+            UploadPayload::Single(upload) => {
+                if let Some(response) = compatibility(&version, protocol, upload.payload_version) {
+                    return Err(response);
+                }
+                upload
+            }
+            UploadPayload::Batch(batch) => {
+                if batch.uploads.is_empty() || batch.uploads.len() > MAX_BATCH_UPLOADS {
+                    return Err(error(
+                        StatusCode::BAD_REQUEST,
+                        "Upload batch must contain between 1 and 128 items",
+                    ));
+                }
+                for item in &batch.uploads {
+                    if let Some(response) = compatibility(&version, protocol, item.payload_version)
+                    {
+                        return Err(response);
+                    }
+                }
+                Upload::batch(batch.epoch, batch.stream_id, batch.uploads)
+            }
+        };
+        let prepared_guard = request.prepare_for_hub();
+        Ok((request, prepared_guard))
+    })
+    .await;
+
+    let (request, _prepared_guard) = match decoded {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(response)) => return response,
+        Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "Upload decode failed"),
+    };
+
     match state
         .runtime
         .receive_worker_upload(credential, instance, request, pricing)

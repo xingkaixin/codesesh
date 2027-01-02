@@ -2969,7 +2969,10 @@ async fn nodes_endpoint_supports_etag_304_and_reads_without_blocking_on_writer()
         &app,
         Method::GET,
         "/api/nodes",
-        &[("authorization", "Bearer secret"), ("if-none-match", &etag1)],
+        &[
+            ("authorization", "Bearer secret"),
+            ("if-none-match", &etag1),
+        ],
         "",
     )
     .await;
@@ -3005,5 +3008,27 @@ async fn nodes_endpoint_supports_etag_304_and_reads_without_blocking_on_writer()
 
     let _ = release_tx.send(());
     blocker.await.unwrap();
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn worker_upload_checks_auth_headers_before_zstd_decompression() {
+    let (app, runtime, _dir) = app_mode(true).await;
+    // Invalid zstd body with missing auth must fail with 401 before attempting decompression (which would be 400).
+    let (status, _, _) = raw_http(
+        &app,
+        Method::POST,
+        "/api/worker/upload",
+        &[
+            ("content-type", "application/json"),
+            ("content-encoding", "zstd"),
+            ("x-codesesh-worker-version", env!("CARGO_PKG_VERSION")),
+            ("x-codesesh-protocol-version", "1"),
+        ],
+        "not-valid-zstd-bytes",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
     runtime.shutdown().await.unwrap();
 }
