@@ -9,11 +9,12 @@ use std::{collections::HashSet, fmt};
 
 const TOOL_TEXT_EDGE_LIMIT_BYTES: u64 = 128 * 1024;
 const FTS_NARROW_MIN_MESSAGES: i64 = 64;
-const PARALLEL_BATCH_MAX_ROWS: usize = 2048;
-const PARALLEL_BATCH_MAX_BYTES: usize = 4 * 1024 * 1024;
-const PARALLEL_MIN_ROWS: usize = 256;
-const PARALLEL_MIN_BYTES: usize = 512 * 1024;
+const STREAM_CHUNK_MAX_ROWS: usize = 64;
+const STREAM_CHUNK_MAX_BYTES: usize = 1024 * 1024;
+const PARALLEL_MIN_ROWS: usize = 128;
+const PARALLEL_MIN_BYTES: usize = 256 * 1024;
 const PARALLEL_MAX_THREADS: usize = 8;
+const CANDIDATE_FETCH_CHUNK: usize = 200;
 
 fn append_find_value(value: &serde_json::Value, fields: &mut Vec<String>, depth: u8) {
     use serde_json::Value;
@@ -82,24 +83,43 @@ fn is_unmapped_caseless_non_ascii(ch: char) -> bool {
     )
 }
 
-// Prefilterable terms exclude ASCII control chars, so `\u0000`..`\u001f` escapes (such as
-// ANSI `\u001b` in tool output) can never decode into a matching character.
-fn is_ascii_control_unicode_escape(bytes: &[u8], after_backslash_u: usize) -> bool {
-    after_backslash_u + 4 <= bytes.len()
-        && bytes[after_backslash_u] == b'0'
-        && bytes[after_backslash_u + 1] == b'0'
-        && matches!(bytes[after_backslash_u + 2], b'0' | b'1')
-        && bytes[after_backslash_u + 3].is_ascii_hexdigit()
+fn parse_hex4(bytes: &[u8], start: usize) -> Option<u16> {
+    if start + 4 > bytes.len() {
+        return None;
+    }
+    let mut val = 0u16;
+    for &b in &bytes[start..start + 4] {
+        let digit = match b {
+            b'0'..=b'9' => (b - b'0') as u16,
+            b'a'..=b'f' => (b - b'a' + 10) as u16,
+            b'A'..=b'F' => (b - b'A' + 10) as u16,
+            _ => return None,
+        };
+        val = (val << 4) | digit;
+    }
+    Some(val)
 }
 
-fn has_prefilter_escape(bytes: &[u8], escape_re: &regex::bytes::Regex) -> bool {
-    let mut offset = 0;
-    while let Some(hit) = escape_re.find_at(bytes, offset) {
+// Only treat `\uXXXX` as a prefilter escape hazard if the decoded UTF-16 code unit can
+// actually appear in `term` (or case-fold into it), avoiding false fallbacks on `\u2014`, `\u003c`, etc.
+fn has_prefilter_escape(
+    bytes: &[u8],
+    escape_re: &regex::bytes::Regex,
+    ascii_u16_mask: u128,
+    extra_u16s: &[u16],
+) -> bool {
+    for hit in escape_re.find_iter(bytes) {
         if &bytes[hit.start()..hit.end()] == b"\\u"
-            && is_ascii_control_unicode_escape(bytes, hit.end())
+            && let Some(code) = parse_hex4(bytes, hit.end())
         {
-            offset = hit.end() + 4;
-            continue;
+            let matches_term = if code < 128 {
+                ((ascii_u16_mask >> code) & 1) != 0
+            } else {
+                extra_u16s.contains(&code)
+            };
+            if !matches_term {
+                continue;
+            }
         }
         return true;
     }
@@ -115,6 +135,8 @@ enum PrefilterMatcher {
 struct TermPrefilter {
     matcher: PrefilterMatcher,
     escape_re: Option<regex::bytes::Regex>,
+    ascii_u16_mask: u128,
+    extra_u16s: Vec<u16>,
 }
 
 impl TermPrefilter {
@@ -147,6 +169,29 @@ impl TermPrefilter {
                 Err(_) => PrefilterMatcher::None,
             }
         };
+        let mut ascii_u16_mask = 0u128;
+        let mut extra_u16s = Vec::new();
+        if !matches!(matcher, PrefilterMatcher::None) {
+            for ch in term.chars() {
+                let mut buf = [0u16; 2];
+                for &u in ch.encode_utf16(&mut buf).iter() {
+                    if u < 128 {
+                        ascii_u16_mask |= 1u128 << u;
+                    } else if !extra_u16s.contains(&u) {
+                        extra_u16s.push(u);
+                    }
+                }
+                if ch.is_ascii_lowercase() {
+                    ascii_u16_mask |= 1u128 << (ch.to_ascii_uppercase() as u16);
+                }
+            }
+            if term.as_bytes().contains(&b'i') && !extra_u16s.contains(&0x0130) {
+                extra_u16s.push(0x0130);
+            }
+            if term.as_bytes().contains(&b'k') && !extra_u16s.contains(&0x212a) {
+                extra_u16s.push(0x212a);
+            }
+        }
         let escape_re = (!matches!(matcher, PrefilterMatcher::None))
             .then(|| {
                 let mut pattern = String::from(r"\\u");
@@ -166,7 +211,12 @@ impl TermPrefilter {
                     .ok()
             })
             .flatten();
-        Self { matcher, escape_re }
+        Self {
+            matcher,
+            escape_re,
+            ascii_u16_mask,
+            extra_u16s,
+        }
     }
 
     fn is_enabled(&self) -> bool {
@@ -191,7 +241,7 @@ impl TermPrefilter {
                 re.is_match(raw)
             }
         };
-        !matched && !has_prefilter_escape(raw, escape_re)
+        !matched && !has_prefilter_escape(raw, escape_re, self.ascii_u16_mask, &self.extra_u16s)
     }
 }
 
@@ -334,41 +384,6 @@ fn fallback_err<E: de::Error>() -> E {
 enum StreamOutcome {
     Matched(bool),
     Fallback,
-}
-
-struct PartsSeqSeed<'a, 'b> {
-    state: &'b mut StreamMatchState<'a>,
-}
-
-impl<'de> DeserializeSeed<'de> for PartsSeqSeed<'_, '_> {
-    type Value = ();
-
-    fn deserialize<D: Deserializer<'de>>(
-        self,
-        deserializer: D,
-    ) -> std::result::Result<(), D::Error> {
-        deserializer.deserialize_seq(self)
-    }
-}
-
-impl<'de> Visitor<'de> for PartsSeqSeed<'_, '_> {
-    type Value = ();
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("message parts array")
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<(), A::Error> {
-        while seq
-            .next_element_seed(PartSeed { state: self.state })?
-            .is_some()
-        {
-            if self.state.is_satisfied() {
-                return Err(early_match_err());
-            }
-        }
-        Ok(())
-    }
 }
 
 struct PartSeed<'a, 'b> {
@@ -845,22 +860,146 @@ impl<'de> Visitor<'de> for StrictStringOrFail {
     }
 }
 
-fn match_parts_json_streaming(
+#[inline]
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+        i += 1;
+    }
+    i
+}
+
+#[inline]
+fn word_has_quote_or_backslash(word: u64) -> bool {
+    let q = word ^ 0x2222_2222_2222_2222;
+    let b = word ^ 0x5c5c_5c5c_5c5c_5c5c;
+    let q_hit = q.wrapping_sub(0x0101_0101_0101_0101) & !q & 0x8080_8080_8080_8080;
+    let b_hit = b.wrapping_sub(0x0101_0101_0101_0101) & !b & 0x8080_8080_8080_8080;
+    (q_hit | b_hit) != 0
+}
+
+#[inline]
+fn skip_json_string(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut i = start + 1;
+    while i < bytes.len() {
+        while i + 8 <= bytes.len() {
+            let word = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
+            if word_has_quote_or_backslash(word) {
+                break;
+            }
+            i += 8;
+        }
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => return Some(i + 1),
+                b'\\' => {
+                    i += 2;
+                    break;
+                }
+                _ => i += 1,
+            }
+        }
+    }
+    None
+}
+
+fn skip_json_object(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'{') {
+        return None;
+    }
+    let mut i = start + 1;
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => i = skip_json_string(bytes, i)?,
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth -= 1;
+                let close = bytes[i];
+                i += 1;
+                if depth == 0 {
+                    return (close == b'}').then_some(i);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+// Fast top-level part dispatcher: skips huge `"image"` base64 objects in raw bytes and
+// narrows individual `"tool"`/`"text"` parts with `TermPrefilter` before invoking `serde_json`.
+fn match_parts_json_fast(
     raw: &[u8],
+    prefilters: &[TermPrefilter],
+    can_prefilter_any: bool,
     matchers: &[FieldTermMatcher<'_>],
     any: bool,
 ) -> StreamOutcome {
+    let mut i = skip_ws(raw, 0);
+    if raw.get(i) != Some(&b'[') {
+        return StreamOutcome::Fallback;
+    }
+    i = skip_ws(raw, i + 1);
+    if raw.get(i) == Some(&b']') {
+        return if skip_ws(raw, i + 1) == raw.len() {
+            StreamOutcome::Matched(false)
+        } else {
+            StreamOutcome::Fallback
+        };
+    }
+
     let mut state = StreamMatchState::new(matchers, any);
-    let mut deserializer = serde_json::Deserializer::from_slice(raw);
-    match (PartsSeqSeed { state: &mut state }).deserialize(&mut deserializer) {
-        Ok(()) => StreamOutcome::Matched(state.is_satisfied()),
-        Err(err) => {
-            let msg = err.to_string();
-            if msg.contains(EARLY_MATCH_MARKER) {
-                StreamOutcome::Matched(true)
+    loop {
+        let obj_start = i;
+        let Some(obj_end) = skip_json_object(raw, obj_start) else {
+            return StreamOutcome::Fallback;
+        };
+        let slice = &raw[obj_start..obj_end];
+        if !slice.starts_with(b"{\"type\":\"image\"") {
+            let part_skip = if any {
+                can_prefilter_any && prefilters.iter().all(|pf| pf.definitely_absent(slice))
             } else {
-                StreamOutcome::Fallback
+                // For multi-term AND, only skip a single part if NONE of the still-needed terms can appear in it.
+                let needed_mask = state.target_mask & !state.matched;
+                can_prefilter_any
+                    && prefilters.iter().enumerate().all(|(idx, pf)| {
+                        (needed_mask & (1u64 << idx)) == 0 || pf.definitely_absent(slice)
+                    })
+            };
+            if !part_skip {
+                let mut deserializer = serde_json::Deserializer::from_slice(slice);
+                match (PartSeed { state: &mut state }).deserialize(&mut deserializer) {
+                    Ok(()) => {
+                        if state.is_satisfied() {
+                            return StreamOutcome::Matched(true);
+                        }
+                    }
+                    Err(err) => {
+                        if err.to_string().contains(EARLY_MATCH_MARKER) {
+                            return StreamOutcome::Matched(true);
+                        }
+                        return StreamOutcome::Fallback;
+                    }
+                }
             }
+        }
+        i = skip_ws(raw, obj_end);
+        match raw.get(i) {
+            Some(&b',') => i = skip_ws(raw, i + 1),
+            Some(&b']') => {
+                return if skip_ws(raw, i + 1) == raw.len() {
+                    StreamOutcome::Matched(state.is_satisfied())
+                } else {
+                    StreamOutcome::Fallback
+                };
+            }
+            _ => return StreamOutcome::Fallback,
         }
     }
 }
@@ -893,70 +1032,130 @@ struct PendingMessage {
     format_version: i64,
 }
 
-fn eval_batch(
-    batch: &[PendingMessage],
+fn eval_rows_stream(
+    mut feed: impl FnMut(&mut dyn FnMut(PendingMessage) -> Result<()>) -> Result<()>,
     evaluate_row: &(impl Fn(&[u8], i64) -> Result<bool> + Sync),
-    indices: &mut Vec<usize>,
-) -> Result<()> {
-    if batch.is_empty() {
-        return Ok(());
-    }
-    let total_bytes: usize = batch.iter().map(|m| m.payload.len()).sum();
-    let threads = if batch.len() >= PARALLEL_MIN_ROWS || total_bytes >= PARALLEL_MIN_BYTES {
-        std::thread::available_parallelism()
-            .map(std::num::NonZeroUsize::get)
-            .unwrap_or(1)
-            .min(PARALLEL_MAX_THREADS)
-            .min(batch.len())
-    } else {
-        1
-    };
+) -> Result<Vec<usize>> {
+    // Buffer the first small chunk so short sessions run inline without spawning worker threads.
+    let mut initial: Vec<PendingMessage> = Vec::with_capacity(PARALLEL_MIN_ROWS);
+    let mut initial_bytes = 0usize;
+    let mut switched_to_parallel = false;
+    let mut indices = Vec::new();
 
-    if threads <= 1 {
+    let max_threads = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(PARALLEL_MAX_THREADS);
+
+    if max_threads <= 1 {
         let mut decompressor = zstd::bulk::Decompressor::new()?;
         let mut scratch = Vec::with_capacity(64 * 1024);
-        for item in batch {
+        feed(&mut |item| {
             let raw = unpack_bytes(&item.payload, item.is_blob, &mut decompressor, &mut scratch)?;
             if evaluate_row(raw, item.format_version)? {
                 indices.push(item.index);
             }
-        }
-        return Ok(());
+            Ok(())
+        })?;
+        return Ok(indices);
     }
 
-    let chunk_size = batch.len().div_ceil(threads);
-    let results: Vec<Result<Vec<usize>>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = batch
-            .chunks(chunk_size)
-            .map(|chunk| {
-                scope.spawn(move || -> Result<Vec<usize>> {
-                    let mut decompressor = zstd::bulk::Decompressor::new()?;
-                    let mut scratch = Vec::with_capacity(64 * 1024);
-                    let mut local = Vec::new();
-                    for item in chunk {
-                        let raw = unpack_bytes(
-                            &item.payload,
-                            item.is_blob,
-                            &mut decompressor,
-                            &mut scratch,
-                        )?;
-                        if evaluate_row(raw, item.format_version)? {
-                            local.push(item.index);
+    // Stream micro-batches into a single persistent scoped worker pool so SQLite row reads
+    // overlap with multi-core zstd decompression and scanning instead of respawning threads per batch.
+    let mut cur_batch: Vec<PendingMessage> = Vec::with_capacity(STREAM_CHUNK_MAX_ROWS);
+    let mut cur_bytes = 0usize;
+
+    let result: Result<Vec<usize>> = std::thread::scope(|scope| {
+        let mut senders: Vec<std::sync::mpsc::SyncSender<Vec<PendingMessage>>> = Vec::new();
+        let mut handles = Vec::new();
+        let mut next_worker = 0usize;
+
+        feed(&mut |item| {
+            if !switched_to_parallel {
+                initial_bytes += item.payload.len();
+                initial.push(item);
+                if initial.len() >= PARALLEL_MIN_ROWS || initial_bytes >= PARALLEL_MIN_BYTES {
+                    switched_to_parallel = true;
+                    for _ in 0..max_threads {
+                        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<PendingMessage>>(4);
+                        senders.push(tx);
+                        handles.push(scope.spawn(move || -> Result<Vec<usize>> {
+                            let mut decompressor = zstd::bulk::Decompressor::new()?;
+                            let mut scratch = Vec::with_capacity(64 * 1024);
+                            let mut local = Vec::new();
+                            while let Ok(chunk) = rx.recv() {
+                                for item in chunk {
+                                    let raw = unpack_bytes(
+                                        &item.payload,
+                                        item.is_blob,
+                                        &mut decompressor,
+                                        &mut scratch,
+                                    )?;
+                                    if evaluate_row(raw, item.format_version)? {
+                                        local.push(item.index);
+                                    }
+                                }
+                            }
+                            Ok(local)
+                        }));
+                    }
+                    let drained = std::mem::take(&mut initial);
+                    for item in drained {
+                        cur_bytes += item.payload.len();
+                        cur_batch.push(item);
+                        if cur_batch.len() >= STREAM_CHUNK_MAX_ROWS
+                            || cur_bytes >= STREAM_CHUNK_MAX_BYTES
+                        {
+                            let full = std::mem::replace(
+                                &mut cur_batch,
+                                Vec::with_capacity(STREAM_CHUNK_MAX_ROWS),
+                            );
+                            cur_bytes = 0;
+                            let _ = senders[next_worker % senders.len()].send(full);
+                            next_worker += 1;
                         }
                     }
-                    Ok(local)
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("session find worker panicked"))
-            .collect()
+                }
+            } else {
+                cur_bytes += item.payload.len();
+                cur_batch.push(item);
+                if cur_batch.len() >= STREAM_CHUNK_MAX_ROWS || cur_bytes >= STREAM_CHUNK_MAX_BYTES {
+                    let full = std::mem::replace(
+                        &mut cur_batch,
+                        Vec::with_capacity(STREAM_CHUNK_MAX_ROWS),
+                    );
+                    cur_bytes = 0;
+                    let _ = senders[next_worker % senders.len()].send(full);
+                    next_worker += 1;
+                }
+            }
+            Ok(())
+        })?;
+
+        if !switched_to_parallel {
+            let mut decompressor = zstd::bulk::Decompressor::new()?;
+            let mut scratch = Vec::with_capacity(64 * 1024);
+            for item in initial {
+                let raw =
+                    unpack_bytes(&item.payload, item.is_blob, &mut decompressor, &mut scratch)?;
+                if evaluate_row(raw, item.format_version)? {
+                    indices.push(item.index);
+                }
+            }
+            return Ok(indices);
+        }
+
+        if !cur_batch.is_empty() {
+            let _ = senders[next_worker % senders.len()].send(std::mem::take(&mut cur_batch));
+        }
+        drop(senders);
+        for handle in handles {
+            indices.extend(handle.join().expect("session find worker panicked")?);
+        }
+        indices.sort_unstable();
+        Ok(indices)
     });
-    for chunk_res in results {
-        indices.extend(chunk_res?);
-    }
-    Ok(())
+    result
 }
 
 fn pure_han_fts_candidates(
@@ -1071,9 +1270,13 @@ fn pure_han_fts_candidates(
     let mut candidates = fts_set.unwrap_or_default();
 
     // `search_text::edges()` truncates tool outputs >128 KiB and legacy rows may diverge from
-    // `message_fts`; inspect only the 18-byte zstd frame header so overflow pages stay untouched.
+    // `message_fts`; gate `substr(parts_json, 1, 18)` on compressed length <=128 KiB so SQLite
+    // never materializes overflow chains of multi-MB blobs just to check their frame header.
     let mut edge_stmt = connection.prepare_cached(
-        "SELECT message_index, typeof(parts_json), length(parts_json), substr(parts_json, 1, 18), parts_format_version \
+        "SELECT message_index, typeof(parts_json), length(parts_json), \
+                CASE WHEN typeof(parts_json) = 'blob' AND length(parts_json) <= 131072 \
+                     THEN substr(parts_json, 1, 18) END, \
+                parts_format_version \
          FROM messages \
          WHERE source_node_id=? AND agent_name=? AND session_id=?",
     )?;
@@ -1093,8 +1296,9 @@ fn pure_han_fts_candidates(
             continue;
         }
         let kind: String = row.get(1)?;
-        let uncompressed_len = if kind == "text" {
-            row.get::<_, i64>(2)?.max(0) as u64
+        let stored_len = row.get::<_, i64>(2)?.max(0) as u64;
+        let uncompressed_len = if kind == "text" || stored_len > TOOL_TEXT_EDGE_LIMIT_BYTES {
+            stored_len
         } else {
             let header = row.get_ref(3)?;
             match header {
@@ -1131,10 +1335,11 @@ pub fn find_session_message_matches(
     if terms.is_empty() {
         return Ok(Vec::new());
     }
-    let mut prefilters: Vec<_> = terms.iter().map(|term| TermPrefilter::new(term)).collect();
+    let prefilters: Vec<_> = terms.iter().map(|term| TermPrefilter::new(term)).collect();
+    let mut prefilter_order: Vec<usize> = (0..terms.len()).collect();
     // For AND queries, test exact-byte (e.g. CJK) terms first to reject misses earliest.
     if !any {
-        prefilters.sort_by_key(TermPrefilter::priority);
+        prefilter_order.sort_by_key(|&i| prefilters[i].priority());
     }
     let can_prefilter_any = prefilters.iter().all(TermPrefilter::is_enabled);
     let can_stream_json = terms.len() <= 64 && terms.iter().all(|term| !term.contains('\n'));
@@ -1151,13 +1356,15 @@ pub fn find_session_message_matches(
         let skip = if any {
             can_prefilter_any && prefilters.iter().all(|pf| pf.definitely_absent(raw))
         } else {
-            prefilters.iter().any(|pf| pf.definitely_absent(raw))
+            prefilter_order
+                .iter()
+                .any(|&i| prefilters[i].definitely_absent(raw))
         };
         if skip {
             return Ok(false);
         }
         if can_stream_json && format_version >= 1 {
-            match match_parts_json_streaming(raw, &field_matchers, any) {
+            match match_parts_json_fast(raw, &prefilters, can_prefilter_any, &field_matchers, any) {
                 StreamOutcome::Matched(matched) => return Ok(matched),
                 StreamOutcome::Fallback => {}
             }
@@ -1178,84 +1385,94 @@ pub fn find_session_message_matches(
         if candidates.is_empty() {
             return Ok(Vec::new());
         }
-        let mut stmt = connection.prepare_cached(
-            "SELECT parts_json, parts_format_version FROM messages WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index=?",
-        )?;
-        let mut decompressor = zstd::bulk::Decompressor::new()?;
-        let mut scratch = Vec::with_capacity(64 * 1024);
-        let mut indices = Vec::new();
-        for index in candidates {
-            let mut rows = stmt.query(params![
+        return eval_rows_stream(
+            |emit| {
+                for chunk in candidates.chunks(CANDIDATE_FETCH_CHUNK) {
+                    let placeholders = vec!["?"; chunk.len()].join(",");
+                    let sql = format!(
+                        "SELECT message_index, parts_json, parts_format_version FROM messages \
+                         WHERE source_node_id=? AND agent_name=? AND session_id=? \
+                           AND message_index IN ({placeholders}) \
+                         ORDER BY message_index"
+                    );
+                    let mut stmt = connection.prepare(&sql)?;
+                    let mut bind: Vec<rusqlite::types::Value> = Vec::with_capacity(3 + chunk.len());
+                    bind.push(rusqlite::types::Value::Text(
+                        reference.source_node_id.clone(),
+                    ));
+                    bind.push(rusqlite::types::Value::Text(reference.agent_name.clone()));
+                    bind.push(rusqlite::types::Value::Text(reference.session_id.clone()));
+                    bind.extend(chunk.iter().copied().map(rusqlite::types::Value::Integer));
+                    let mut rows = stmt.query(rusqlite::params_from_iter(bind))?;
+                    while let Some(row) = rows.next()? {
+                        let index: i64 = row.get(0)?;
+                        if index < 0 {
+                            continue;
+                        }
+                        let (bytes, is_blob) = match row.get_ref(1)? {
+                            ValueRef::Text(b) => (b, false),
+                            ValueRef::Blob(b) => (b, true),
+                            other => {
+                                return Err(rusqlite::Error::InvalidColumnType(
+                                    1,
+                                    "message body".into(),
+                                    other.data_type(),
+                                )
+                                .into());
+                            }
+                        };
+                        let format_version: i64 = row.get(2)?;
+                        emit(PendingMessage {
+                            index: index as usize,
+                            payload: bytes.to_vec(),
+                            is_blob,
+                            format_version,
+                        })?;
+                    }
+                }
+                Ok(())
+            },
+            &evaluate_row,
+        );
+    }
+
+    eval_rows_stream(
+        |emit| {
+            let mut statement = connection.prepare_cached(
+                "SELECT message_index, parts_json, parts_format_version FROM messages WHERE source_node_id=? AND agent_name=? AND session_id=? ORDER BY message_index",
+            )?;
+            let mut rows = statement.query(params![
                 reference.source_node_id,
                 reference.agent_name,
-                reference.session_id,
-                index
+                reference.session_id
             ])?;
-            if let Some(row) = rows.next()? {
-                let (bytes, is_blob) = match row.get_ref(0)? {
+            while let Some(row) = rows.next()? {
+                let index: i64 = row.get(0)?;
+                if index < 0 {
+                    continue;
+                }
+                let (bytes, is_blob) = match row.get_ref(1)? {
                     ValueRef::Text(b) => (b, false),
                     ValueRef::Blob(b) => (b, true),
                     other => {
                         return Err(rusqlite::Error::InvalidColumnType(
-                            0,
+                            1,
                             "message body".into(),
                             other.data_type(),
                         )
                         .into());
                     }
                 };
-                let raw = unpack_bytes(bytes, is_blob, &mut decompressor, &mut scratch)?;
-                let format_version: i64 = row.get(1)?;
-                if index >= 0 && evaluate_row(raw, format_version)? {
-                    indices.push(index as usize);
-                }
+                let format_version: i64 = row.get(2)?;
+                emit(PendingMessage {
+                    index: index as usize,
+                    payload: bytes.to_vec(),
+                    is_blob,
+                    format_version,
+                })?;
             }
-        }
-        return Ok(indices);
-    }
-
-    let mut statement = connection.prepare_cached(
-        "SELECT message_index, parts_json, parts_format_version FROM messages WHERE source_node_id=? AND agent_name=? AND session_id=? ORDER BY message_index",
-    )?;
-    let mut rows = statement.query(params![
-        reference.source_node_id,
-        reference.agent_name,
-        reference.session_id
-    ])?;
-    let mut indices = Vec::new();
-    let mut batch: Vec<PendingMessage> = Vec::with_capacity(PARALLEL_BATCH_MAX_ROWS);
-    let mut batch_bytes = 0usize;
-    while let Some(row) = rows.next()? {
-        let index: i64 = row.get(0)?;
-        if index < 0 {
-            continue;
-        }
-        let (bytes, is_blob) = match row.get_ref(1)? {
-            ValueRef::Text(b) => (b, false),
-            ValueRef::Blob(b) => (b, true),
-            other => {
-                return Err(rusqlite::Error::InvalidColumnType(
-                    1,
-                    "message body".into(),
-                    other.data_type(),
-                )
-                .into());
-            }
-        };
-        let format_version: i64 = row.get(2)?;
-        batch_bytes += bytes.len();
-        batch.push(PendingMessage {
-            index: index as usize,
-            payload: bytes.to_vec(),
-            is_blob,
-            format_version,
-        });
-        if batch.len() >= PARALLEL_BATCH_MAX_ROWS || batch_bytes >= PARALLEL_BATCH_MAX_BYTES {
-            eval_batch(&batch, &evaluate_row, &mut indices)?;
-            batch.clear();
-            batch_bytes = 0;
-        }
-    }
-    eval_batch(&batch, &evaluate_row, &mut indices)?;
-    Ok(indices)
+            Ok(())
+        },
+        &evaluate_row,
+    )
 }

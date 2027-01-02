@@ -1022,9 +1022,11 @@ pub(crate) fn model_entry_refs(
         }
     }
 
-    // Path B: unreconciled fallback candidates using sessions.model_usage_json.
+    // Path B: unreconciled fallback candidates using session_unreconciled_model_usage + model_usage_json.
     let mut matched_fallback_candidates: Vec<SessionReference> = Vec::new();
     {
+        let model_needle = serde_json::to_string(model).unwrap_or_else(|_| format!("\"{model}\""));
+        // CROSS JOIN drives from the tiny trigger-maintained unreconciled set instead of scanning sessions.
         let sql = format!(
             "SELECT s.source_node_id,s.agent_name,s.session_id,\
                     s.parent_agent_name,s.parent_session_id,s.project_identity_kind,s.project_identity_key,s.time_updated,\
@@ -1033,28 +1035,21 @@ pub(crate) fn model_entry_refs(
                     c.session_id,\
                     c.input_tokens,c.output_tokens,c.reasoning_tokens,c.cache_read_tokens,c.cache_create_tokens,\
                     c.untimed_input_tokens,c.untimed_output_tokens,c.untimed_reasoning_tokens,c.untimed_cache_read_tokens,c.untimed_cache_create_tokens \
-             FROM sessions s \
+             FROM session_unreconciled_model_usage u \
+             CROSS JOIN sessions s \
+               ON s.source_node_id=u.source_node_id AND s.agent_name=u.agent_name AND s.session_id=u.session_id \
              LEFT JOIN session_cost_summary c \
                ON c.source_node_id=s.source_node_id AND c.agent_name=s.agent_name AND c.session_id=s.session_id \
              WHERE s.publication_id IS NULL \
                AND s.model_usage_json IS NOT NULL \
-               {query_scope_where} \
-               AND (\
-                 c.session_id IS NULL \
-                 OR c.untimed_input_tokens>0 \
-                 OR c.untimed_output_tokens>0 \
-                 OR c.untimed_reasoning_tokens>0 \
-                 OR c.untimed_cache_read_tokens>0 \
-                 OR c.untimed_cache_create_tokens>0 \
-                 OR MAX(c.input_tokens,0)<>MAX(s.total_input_tokens,0) \
-                 OR (MAX(c.output_tokens,0)<>MAX(s.total_output_tokens,0) AND MAX(c.output_tokens,0)+MAX(c.reasoning_tokens,0)<>MAX(s.total_output_tokens,0)) \
-                 OR MAX(c.cache_read_tokens,0)<>MAX(COALESCE(s.total_cache_read_tokens,0),0) \
-                 OR MAX(c.cache_create_tokens,0)<>MAX(COALESCE(s.total_cache_create_tokens,0),0) \
-                 OR MAX(c.input_tokens,0)+MAX(s.total_output_tokens,0)<>MAX(COALESCE(s.total_tokens,MAX(s.total_input_tokens,0)+MAX(s.total_output_tokens,0)),0)\
-               )"
+               AND instr(s.model_usage_json, ?) > 0 \
+               {query_scope_where}"
         );
+        let mut params = Vec::with_capacity(1 + query_scope_params.len());
+        params.push(Value::Text(model_needle));
+        params.extend(query_scope_params.iter().cloned());
         let mut stmt = connection.prepare_cached(&sql)?;
-        let mut rows = stmt.query(rusqlite::params_from_iter(query_scope_params.iter()))?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
         while let Some(row) = rows.next()? {
             let (session_tokens, summary_tokens) = read_session_and_summary_tokens(row, 8, 14)?;
             if attribution::reconcile_tokens(session_tokens, summary_tokens).is_some() {

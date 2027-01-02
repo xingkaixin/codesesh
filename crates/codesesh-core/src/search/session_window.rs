@@ -291,24 +291,26 @@ fn load_without_tools(
     total_messages: usize,
     request: &SessionWindowRequest,
 ) -> Result<(usize, bool, Vec<SessionWindowMessage>)> {
-    let sql = if request.role.is_some() {
-        format!(
-            "SELECT {MESSAGE_SELECT_COLUMNS} FROM messages \
-             WHERE source_node_id=? AND agent_name=? AND session_id=? \
-               AND message_index>=0 AND message_index<? AND role=? \
-             ORDER BY message_index"
-        )
+    // Pass 1 reads only small scalar flags (`has_tools`, `has_non_tool_parts`) from leaf pages
+    // without touching `parts_json` overflow pages; legacy NULL rows fall back to decoding parts.
+    let meta_sql = if request.role.is_some() {
+        "SELECT message_index, has_tools, has_non_tool_parts FROM messages \
+         WHERE source_node_id=? AND agent_name=? AND session_id=? \
+           AND message_index>=0 AND message_index<? AND role=? \
+         ORDER BY message_index"
     } else {
-        format!(
-            "SELECT {MESSAGE_SELECT_COLUMNS} FROM messages \
-             WHERE source_node_id=? AND agent_name=? AND session_id=? \
-               AND message_index>=0 AND message_index<? \
-             ORDER BY message_index"
-        )
+        "SELECT message_index, has_tools, has_non_tool_parts FROM messages \
+         WHERE source_node_id=? AND agent_name=? AND session_id=? \
+           AND message_index>=0 AND message_index<? \
+         ORDER BY message_index"
     };
-    let mut stmt = connection.prepare_cached(&sql)?;
+    let mut meta_stmt = connection.prepare_cached(meta_sql)?;
+    let mut legacy_parts_stmt = connection.prepare_cached(
+        "SELECT parts_json, parts_format_version FROM messages \
+         WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index=?",
+    )?;
     let mut rows = if let Some(role) = &request.role {
-        stmt.query(params![
+        meta_stmt.query(params![
             reference.source_node_id,
             reference.agent_name,
             reference.session_id,
@@ -316,7 +318,7 @@ fn load_without_tools(
             role_name(role)
         ])?
     } else {
-        stmt.query(params![
+        meta_stmt.query(params![
             reference.source_node_id,
             reference.agent_name,
             reference.session_id,
@@ -328,48 +330,80 @@ fn load_without_tools(
         .limit
         .map(|limit| request.offset.saturating_add(limit));
     let mut matched_messages = 0usize;
-    let mut messages = Vec::new();
+    let mut window_indices: Vec<(i64, bool)> = Vec::new();
     while let Some(row) = rows.next()? {
+        let message_index: i64 = row.get(0)?;
+        let has_tools: Option<i64> = row.get(1)?;
+        let has_non_tool_parts: Option<i64> = row.get(2)?;
+        let (is_tool_only, may_have_tools) = match (has_tools, has_non_tool_parts) {
+            (Some(ht), Some(hnt)) => (ht != 0 && hnt == 0, ht != 0),
+            _ => {
+                let (is_tool_only, had_tools) = legacy_parts_stmt.query_row(
+                    params![
+                        reference.source_node_id,
+                        reference.agent_name,
+                        reference.session_id,
+                        message_index
+                    ],
+                    |parts_row| {
+                        let raw_parts = crate::storage::body::unpack(parts_row.get_ref(0)?)?;
+                        if !raw_parts.contains("\"tool\"") {
+                            return Ok((false, false));
+                        }
+                        let parts_format_version: i64 = parts_row.get(1)?;
+                        let parts =
+                            crate::storage::body::decode_parts(&raw_parts, parts_format_version)?;
+                        let mut had_tools = false;
+                        let mut kept = 0usize;
+                        for part in parts {
+                            if matches!(part, MessagePart::Tool { .. }) {
+                                had_tools = true;
+                            } else {
+                                kept += 1;
+                            }
+                        }
+                        Ok((had_tools && kept == 0, had_tools))
+                    },
+                )?;
+                (is_tool_only, had_tools)
+            }
+        };
+        if is_tool_only {
+            continue;
+        }
         let in_window =
             matched_messages >= request.offset && want_end.is_none_or(|end| matched_messages < end);
-        if !in_window {
-            let raw_parts = crate::storage::body::unpack(row.get_ref(12)?)?;
-            let is_tool_only = if raw_parts.contains("\"tool\"") {
-                let parts_format_version: i64 = row.get(13)?;
-                let parts = crate::storage::body::decode_parts(&raw_parts, parts_format_version)?;
-                let mut had_tools = false;
-                let mut kept = 0usize;
-                for part in parts {
-                    if matches!(part, MessagePart::Tool { .. }) {
-                        had_tools = true;
-                    } else {
-                        kept += 1;
-                    }
-                }
-                had_tools && kept == 0
-            } else {
-                false
-            };
-            if !is_tool_only {
-                matched_messages += 1;
-            }
-            continue;
-        }
-        let (index, mut message) = decode_message_row(row)?;
-        let mut had_tools = false;
-        message.parts.retain(|part| {
-            if matches!(part, MessagePart::Tool { .. }) {
-                had_tools = true;
-                false
-            } else {
-                true
-            }
-        });
-        if had_tools && message.parts.is_empty() {
-            continue;
+        if in_window {
+            window_indices.push((message_index, may_have_tools));
         }
         matched_messages += 1;
-        messages.push(SessionWindowMessage { index, message });
+    }
+    drop(rows);
+
+    let mut messages = Vec::with_capacity(window_indices.len());
+    if !window_indices.is_empty() {
+        let fetch_sql = format!(
+            "SELECT {MESSAGE_SELECT_COLUMNS} FROM messages \
+             WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index=?"
+        );
+        let mut fetch_stmt = connection.prepare_cached(&fetch_sql)?;
+        for (message_index, may_have_tools) in window_indices {
+            let (index, mut message) = fetch_stmt.query_row(
+                params![
+                    reference.source_node_id,
+                    reference.agent_name,
+                    reference.session_id,
+                    message_index
+                ],
+                decode_message_row,
+            )?;
+            if may_have_tools {
+                message
+                    .parts
+                    .retain(|part| !matches!(part, MessagePart::Tool { .. }));
+            }
+            messages.push(SessionWindowMessage { index, message });
+        }
     }
 
     let start = request.offset.min(matched_messages);

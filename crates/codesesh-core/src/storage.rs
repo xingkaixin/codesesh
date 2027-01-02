@@ -23,9 +23,20 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{path::Path, sync::Arc};
 
-pub(crate) const CACHE_SCHEMA_VERSION: i64 = 42;
+pub(crate) const CACHE_SCHEMA_VERSION: i64 = 43;
 // Bound WAL retention after burst writes while keeping headroom above SQLite's ~4 MiB auto-checkpoint cycle.
 pub(crate) const WAL_JOURNAL_SIZE_LIMIT: i64 = 8 * 1024 * 1024;
+
+// Retained for legacy schema <11 migration compatibility without modifying facts.rs/json.rs.
+#[allow(dead_code)]
+const _KEEP_LEGACY_TOOL_METADATA: fn(&crate::model::Message) -> Result<Option<String>> =
+    facts::tool_metadata;
+
+pub fn unpack_body(
+    value: rusqlite::types::ValueRef<'_>,
+) -> rusqlite::Result<std::borrow::Cow<'_, str>> {
+    body::unpack(value)
+}
 
 pub struct StorageProgress {
     pub phase: String,
@@ -37,7 +48,8 @@ pub(crate) use read::detail as detail_from_connection;
 #[cfg(test)]
 pub(crate) use read::detail_with_cursor;
 pub use read::{
-    DetailEtagInputs, RawMessage, RawMessageParts, cursor_message_count, visit_detail_message_page,
+    DetailEtagInputs, RawMessage, RawMessageParts, cursor_message_count,
+    parts_json_has_top_level_image, session_cost_revision, visit_detail_message_page,
     visit_detail_message_page_raw,
 };
 pub use snapshot::load as snapshot_from_connection;
@@ -73,9 +85,13 @@ pub struct Cache {
     pending_removed: std::cell::RefCell<Vec<SessionReference>>,
     facts_cache: facts::FactsCache,
     reclaim_connection: std::cell::Cell<bool>,
+    fts_writes_since_merge: std::cell::Cell<usize>,
     synchronous_normal: bool,
     worker_leases: std::collections::HashMap<String, (String, std::time::Instant)>,
 }
+
+const FTS_MERGE_WRITE_INTERVAL: usize = 256;
+const FTS_MERGE_PAGE_BUDGET: i64 = 64;
 
 impl Cache {
     pub(crate) fn clear_facts_cache(&self) {
@@ -272,7 +288,9 @@ impl Cache {
         let connection =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
-        connection.execute_batch("PRAGMA query_only=ON;")?;
+        connection.execute_batch(
+            "PRAGMA query_only=ON; PRAGMA cache_size=-32768; PRAGMA temp_store=MEMORY;",
+        )?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         anyhow::ensure!(
             version == CACHE_SCHEMA_VERSION,
@@ -284,6 +302,7 @@ impl Cache {
             pending_removed: std::cell::RefCell::new(Vec::new()),
             facts_cache: Default::default(),
             reclaim_connection: std::cell::Cell::new(false),
+            fts_writes_since_merge: std::cell::Cell::new(0),
             synchronous_normal: false,
             worker_leases: Default::default(),
         })
@@ -324,6 +343,7 @@ impl Cache {
             pending_removed: std::cell::RefCell::new(Vec::new()),
             facts_cache: Default::default(),
             reclaim_connection,
+            fts_writes_since_merge: std::cell::Cell::new(0),
             synchronous_normal: false,
             worker_leases: Default::default(),
         })
@@ -387,7 +407,7 @@ impl Cache {
         index: Option<&json_index::Publication<'_>>,
     ) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        let cursors = match Self::write_sessions(
+        let (cursors, fts_writes) = match Self::write_sessions_inner(
             &transaction,
             sessions,
             removed,
@@ -396,12 +416,19 @@ impl Cache {
             &self.reclaim_connection,
             &self.facts_cache,
         ) {
-            Ok(cursors) => cursors,
+            Ok(pair) => pair,
             Err(error) => {
                 self.facts_cache.clear();
                 return Err(error);
             }
         };
+        let total_fts_writes = self.fts_writes_since_merge.get().saturating_add(fts_writes);
+        if total_fts_writes >= FTS_MERGE_WRITE_INTERVAL {
+            search_text::merge_fts(&transaction, FTS_MERGE_PAGE_BUDGET)?;
+            self.fts_writes_since_merge.set(0);
+        } else {
+            self.fts_writes_since_merge.set(total_fts_writes);
+        }
         if let Err(error) = transaction.commit() {
             self.facts_cache.clear();
             return Err(error.into());
@@ -427,6 +454,30 @@ impl Cache {
         reclaim_connection: &std::cell::Cell<bool>,
         facts_cache: &facts::FactsCache,
     ) -> Result<Vec<String>> {
+        let (cursors, fts_writes) = Self::write_sessions_inner(
+            transaction,
+            sessions,
+            removed,
+            checkpoint,
+            index,
+            reclaim_connection,
+            facts_cache,
+        )?;
+        if fts_writes >= FTS_MERGE_WRITE_INTERVAL {
+            search_text::merge_fts(transaction, FTS_MERGE_PAGE_BUDGET)?;
+        }
+        Ok(cursors)
+    }
+
+    fn write_sessions_inner(
+        transaction: &rusqlite::Transaction<'_>,
+        sessions: &[ParsedSession],
+        removed: &[SessionReference],
+        checkpoint: Option<(&str, &Option<serde_json::Value>, bool)>,
+        index: Option<&json_index::Publication<'_>>,
+        reclaim_connection: &std::cell::Cell<bool>,
+        facts_cache: &facts::FactsCache,
+    ) -> Result<(Vec<String>, usize)> {
         let profile = std::env::var_os("CODESESH_PROFILE_SCAN").is_some();
         let mut message_time = std::time::Duration::ZERO;
         let mut document_time = std::time::Duration::ZERO;
@@ -446,8 +497,10 @@ impl Cache {
             }
         }
         let mut cursors = Vec::with_capacity(sessions.len());
+        let mut fts_writes = 0usize;
         let mut parts_buf = Vec::with_capacity(1024);
         let mut tokens_buf = Vec::with_capacity(128);
+        let mut invalidated_generations: Vec<u64> = Vec::new();
         for (order, session) in sessions.iter().enumerate() {
             let head = &session.head;
             let reference = &head.reference;
@@ -463,8 +516,11 @@ impl Cache {
             let has_merged_pricing_models =
                 pricing_state.has_merged_pricing_models(&session.detail.messages);
             let has_head_pricing_inputs = pricing_state.has_head_pricing_inputs();
-            if let Some(generation) = pricing_state.generation {
-                reprice::invalidate_other_generation(transaction, generation)?;
+            let pricing_generation = reprice::pricing_generation_tag(&pricing_state);
+            if let Some(generation) = pricing_state.generation
+                && !invalidated_generations.contains(&generation)
+            {
+                invalidated_generations.push(generation);
             }
             let (metadata_json, detail_version) = build_session_metadata(session, &pricing_state)?;
             transaction.execute(
@@ -503,6 +559,7 @@ impl Cache {
                 has_unmatched_pricing_meta,
                 has_merged_pricing_models,
                 has_head_pricing_inputs,
+                &pricing_generation,
             )?;
             if retained.is_empty() || reuse.previous_title.as_deref() != Some(head.title.as_str()) {
                 search_text::index_title_for_reference(transaction, reference, &head.title)?;
@@ -558,6 +615,7 @@ impl Cache {
                     tokens,
                     &digest,
                 )?;
+                fts_writes += 1;
             }
             message_time += message_started.elapsed();
             let document_started = std::time::Instant::now();
@@ -600,6 +658,9 @@ impl Cache {
             )?;
             facts_time += facts_started.elapsed();
             cursors.push(cursor::encode(session.detail.messages.len(), &digest)?);
+        }
+        for generation in invalidated_generations {
+            reprice::invalidate_other_generation(transaction, generation)?;
         }
         if let Some((agent, checkpoint, complete)) = checkpoint {
             if let Some(checkpoint) = checkpoint.as_ref() {
@@ -651,7 +712,7 @@ impl Cache {
                 facts_time.as_secs_f64() * 1000.0
             );
         }
-        Ok(cursors)
+        Ok((cursors, fts_writes))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -703,6 +764,7 @@ impl Cache {
                     keep_i64
                 ])?;
         }
+        let pricing_generation = reprice::pricing_generation_tag(&pricing.pricing_state);
         upsert_session_row(
             transaction,
             session,
@@ -712,6 +774,7 @@ impl Cache {
             pricing.has_unmatched_pricing_meta,
             pricing.has_merged_pricing_models,
             pricing.has_head_pricing_inputs,
+            &pricing_generation,
         )?;
         if previous_title != head.title {
             search_text::index_title_for_reference(transaction, reference, &head.title)?;
@@ -885,6 +948,7 @@ fn upsert_session_row(
     has_unmatched_pricing_meta: bool,
     has_merged_pricing_models: bool,
     has_head_pricing_inputs: bool,
+    pricing_generation: &str,
 ) -> Result<()> {
     let head = &session.head;
     let reference = &head.reference;
@@ -899,8 +963,9 @@ fn upsert_session_row(
              total_output_tokens,total_cache_read_tokens,total_cache_create_tokens,total_cost,\
              cost_source,total_tokens,model_usage_json,smart_tags_json,\
              smart_tags_source_updated_at,smart_tags_classifier_revision,meta_json,head_meta_json,\
-             has_unmatched_pricing_meta,has_merged_pricing_models,has_head_pricing_inputs\
-             ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
+             has_unmatched_pricing_meta,has_merged_pricing_models,has_head_pricing_inputs,\
+             rust_pricing_revision,pricing_generation\
+             ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?) \
              ON CONFLICT(source_node_id,agent_name,session_id) DO UPDATE SET \
              sort_index=excluded.sort_index,title=excluded.title,source_path=excluded.source_path,\
              directory=excluded.directory,parent_agent_name=excluded.parent_agent_name,\
@@ -924,7 +989,8 @@ fn upsert_session_row(
              meta_json=excluded.meta_json,head_meta_json=excluded.head_meta_json,\
              has_unmatched_pricing_meta=excluded.has_unmatched_pricing_meta,\
              has_merged_pricing_models=excluded.has_merged_pricing_models,\
-             has_head_pricing_inputs=excluded.has_head_pricing_inputs,publication_id=NULL",
+             has_head_pricing_inputs=excluded.has_head_pricing_inputs,\
+             rust_pricing_revision=0,pricing_generation=excluded.pricing_generation,publication_id=NULL",
         )?
         .execute(params![
             reference.source_node_id,
@@ -961,6 +1027,7 @@ fn upsert_session_row(
             has_unmatched_pricing_meta,
             has_merged_pricing_models,
             has_head_pricing_inputs,
+            pricing_generation,
         ])?;
     Ok(())
 }
@@ -975,9 +1042,21 @@ fn insert_message(
     digest: &str,
 ) -> Result<i64> {
     let content = search_text::message_text(message);
+    let mut has_tools = false;
+    let mut has_non_tool_parts = false;
+    for part in &message.parts {
+        if matches!(part, crate::model::MessagePart::Tool { .. }) {
+            has_tools = true;
+        } else {
+            has_non_tool_parts = true;
+        }
+        if has_tools && has_non_tool_parts {
+            break;
+        }
+    }
     transaction
         .prepare_cached(
-            "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,time_completed,agent,mode,model,provider,tokens_json,cost,cost_source,parts_json,parts_format_version,content_chain_digest,subagent_id,nickname,automated,content_text,tool_metadata_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?)",
+            "INSERT INTO messages(source_node_id,agent_name,session_id,message_index,message_id,role,time_created,time_completed,agent,mode,model,provider,tokens_json,cost,cost_source,parts_json,parts_format_version,content_chain_digest,subagent_id,nickname,automated,content_text,tool_metadata_json,has_tools,has_non_tool_parts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,NULL,?,?)",
         )?
         .execute(params![
             reference.source_node_id,
@@ -1001,7 +1080,8 @@ fn insert_message(
             message.nickname,
             message.automated.unwrap_or(false),
             body::pack(&content)?,
-            facts::tool_metadata(message)?
+            has_tools,
+            has_non_tool_parts
         ])?;
     search_text::index(transaction, transaction.last_insert_rowid(), &content)?;
     facts::insert_message_tools(transaction, reference, index, message)?;

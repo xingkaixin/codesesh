@@ -10,7 +10,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use codesesh_core::model::{
     CostSource, Message, Role, SessionFileActivity, SessionHead, SessionReference,
 };
-use codesesh_core::wire::{SessionMessageMatches, WireSessionListPage};
+use codesesh_core::wire::SessionMessageMatches;
 use codesesh_core::{
     projects,
     session_list::{SessionFilter, filter_sessions_indexed_shared, filter_sessions_shared},
@@ -434,7 +434,7 @@ pub async fn list(
             Ok(v) => v,
             Err(response) => return response,
         };
-        return session_page(&items, &live_aliases, None, &tag, pinned_revision, true);
+        return session_page_stream(items, live_aliases, None, &tag, pinned_revision);
     }
 
     let (items, aliases) = if let Some(entry) = retained {
@@ -503,7 +503,6 @@ pub async fn list(
         next_cursor,
         &tag,
         pinned_revision,
-        false,
     )
 }
 
@@ -788,16 +787,8 @@ async fn detail_targeted_with_etag(
                 return Ok(TargetedDetailOutcome::Fallback);
             }
 
-            let cost_revision: u64 = connection.query_row(
-                "SELECT COALESCE(json_extract(meta_json,'$.rustPricingRevision'),0) \
-                 FROM sessions WHERE source_node_id=? AND agent_name=? AND session_id=?",
-                (
-                    reference.source_node_id.as_str(),
-                    reference.agent_name.as_str(),
-                    reference.session_id.as_str(),
-                ),
-                |row| row.get::<_, i64>(0),
-            )? as u64;
+            let cost_revision =
+                codesesh_core::storage::session_cost_revision(connection, &reference)?;
 
             let pending = connection
                 .prepare_cached(
@@ -909,9 +900,7 @@ async fn detail_targeted_with_etag(
 
             let mut stmt = connection.prepare_cached(
                 "SELECT message_index,message_id,role,time_created,time_completed,agent,mode,\
-                 model,provider,tokens_json,cost,cost_source,\
-                 CASE WHEN typeof(parts_json)='blob' THEN parts_json ELSE NULL END,\
-                 CASE WHEN typeof(parts_json)='text' THEN parts_json ELSE NULL END,\
+                 model,provider,tokens_json,cost,cost_source,parts_json,\
                  parts_format_version,content_chain_digest,subagent_id,nickname,automated \
                  FROM messages \
                  WHERE source_node_id=? AND agent_name=? AND session_id=? \
@@ -940,13 +929,12 @@ async fn detail_targeted_with_etag(
                         row.get::<_, Option<String>>(9)?,
                         row.get::<_, Option<f64>>(10)?,
                         row.get::<_, Option<String>>(11)?,
-                        row.get::<_, Option<Vec<u8>>>(12)?,
-                        row.get::<_, Option<String>>(13)?,
-                        row.get::<_, i64>(14)?,
+                        codesesh_core::storage::unpack_body(row.get_ref(12)?)?.into_owned(),
+                        row.get::<_, i64>(13)?,
+                        row.get::<_, Option<String>>(14)?,
                         row.get::<_, Option<String>>(15)?,
                         row.get::<_, Option<String>>(16)?,
-                        row.get::<_, Option<String>>(17)?,
-                        row.get::<_, bool>(18)?,
+                        row.get::<_, bool>(17)?,
                     ))
                 },
             )?;
@@ -971,8 +959,7 @@ async fn detail_targeted_with_etag(
                     tokens_json,
                     cost,
                     cost_source_str,
-                    blob_parts,
-                    text_parts,
+                    raw_parts,
                     parts_format_version,
                     next_digest,
                     subagent_id,
@@ -987,12 +974,6 @@ async fn detail_targeted_with_etag(
                     message_index == (start + emitted) as i64,
                     "materialized message index is inconsistent"
                 );
-                let raw_parts = if let Some(blob) = blob_parts {
-                    let bytes = zstd::stream::decode_all(blob.as_slice())?;
-                    String::from_utf8(bytes)?
-                } else {
-                    text_parts.unwrap_or_else(|| "[]".to_owned())
-                };
                 let role = match role_str.as_str() {
                     "user" => Role::User,
                     "assistant" => Role::Assistant,
@@ -1035,7 +1016,7 @@ async fn detail_targeted_with_etag(
                 first = false;
 
                 let parts_len = raw_parts.len();
-                if !raw_parts.contains("\"image\"") {
+                if !codesesh_core::storage::parts_json_has_top_level_image(&raw_parts) {
                     let raw_value = serde_json::value::RawValue::from_string(raw_parts)?;
                     let wire_msg = TargetedWireMessageRawParts {
                         id: &message.id,
@@ -1085,11 +1066,12 @@ async fn detail_targeted_with_etag(
             };
             let end_count = start + emitted;
 
+            // Unary `+` keeps SQLite on the session primary key instead of scanning idx_file_activity_agent_latest.
             let mut file_stmt = connection.prepare_cached(
                 "SELECT project_identity_key,path,kind,count,latest_time \
                  FROM session_file_activity \
                  WHERE source_node_id=? AND agent_name=? AND session_id=? \
-                 ORDER BY latest_time DESC,path",
+                 ORDER BY +latest_time DESC,path",
             )?;
             let file_activity = file_stmt
                 .query_map(
@@ -1185,13 +1167,15 @@ async fn detail_targeted_with_etag(
             ));
         }
     };
+    // Release the SQLite/spooling concurrency permit before streaming over the network
+    // so slow-draining clients cannot starve other detail requests into HTTP 503.
+    drop(guard);
 
     let content_length = match &data {
         tempfile::SpooledData::InMemory(cursor) => Some(cursor.get_ref().len()),
         tempfile::SpooledData::OnDisk(file) => file.metadata().ok().map(|m| m.len() as usize),
     };
     let stream = async_stream::stream! {
-        let _guard = guard;
         match data {
             tempfile::SpooledData::InMemory(cursor) => {
                 let bytes = Bytes::from(cursor.into_inner());
@@ -1296,6 +1280,21 @@ struct BorrowedWireProjectIdentity<'a> {
     display_name: &'a str,
 }
 
+struct BorrowedSmartTags<'a>(&'a [String]);
+
+impl Serialize for BorrowedSmartTags<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for raw_tag in self.0 {
+            let parsed = parse_smart_tag(raw_tag)
+                .ok_or_else(|| serde::ser::Error::custom("invalid smart tag"))?;
+            seq.serialize_element(&parsed)?;
+        }
+        seq.end()
+    }
+}
+
 #[derive(Serialize)]
 struct BorrowedWireSessionHead<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1313,7 +1312,7 @@ struct BorrowedWireSessionHead<'a> {
     time_created: f64,
     time_updated: f64,
     stats: &'a codesesh_core::model::SessionStats,
-    smart_tags: Vec<codesesh_core::model::SmartTag>,
+    smart_tags: BorrowedSmartTags<'a>,
 }
 
 #[derive(Serialize)]
@@ -1321,6 +1320,88 @@ struct BorrowedSessionListPage<'a> {
     sessions: Vec<BorrowedWireSessionHead<'a>>,
     #[serde(rename = "nextCursor", skip_serializing_if = "Option::is_none")]
     next_cursor: Option<&'a str>,
+}
+
+struct StreamingSessionSeq<'a> {
+    items: &'a [Arc<SessionHead>],
+    aliases: &'a HashMap<SessionReference, String>,
+}
+
+impl Serialize for StreamingSessionSeq<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.items.len()))?;
+        for head in self.items {
+            let borrowed = borrow_wire_head(head, self.aliases)
+                .ok_or_else(|| serde::ser::Error::custom("invalid session contract"))?;
+            seq.serialize_element(&borrowed)?;
+        }
+        seq.end()
+    }
+}
+
+struct StreamingSessionListPage {
+    items: Vec<Arc<SessionHead>>,
+    aliases: Arc<HashMap<SessionReference, String>>,
+    next_cursor: Option<String>,
+}
+
+impl Serialize for StreamingSessionListPage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let len = 1 + usize::from(self.next_cursor.is_some());
+        let mut map = serializer.serialize_map(Some(len))?;
+        map.serialize_entry(
+            "sessions",
+            &StreamingSessionSeq {
+                items: &self.items,
+                aliases: &self.aliases,
+            },
+        )?;
+        if let Some(cursor) = &self.next_cursor {
+            map.serialize_entry("nextCursor", cursor)?;
+        }
+        map.end()
+    }
+}
+
+fn borrow_wire_head<'a>(
+    head: &'a SessionHead,
+    aliases: &'a HashMap<SessionReference, String>,
+) -> Option<BorrowedWireSessionHead<'a>> {
+    let kind = parse_project_kind(&head.project_identity.kind)?;
+    let display_title = aliases
+        .get(&head.reference)
+        .map(String::as_str)
+        .or(head.display_title.as_deref());
+    Some(BorrowedWireSessionHead {
+        version: head.version.as_deref(),
+        summary_files: head.summary_files.as_ref(),
+        reference: &head.reference,
+        title: &head.title,
+        display_title,
+        directory: &head.directory,
+        parent_reference: head.parent_reference.as_ref(),
+        project_identity: BorrowedWireProjectIdentity {
+            kind,
+            key: &head.project_identity.key,
+            display_name: &head.project_identity.display_name,
+        },
+        time_created: head.time_created,
+        time_updated: head.time_updated,
+        stats: &head.stats,
+        smart_tags: BorrowedSmartTags(&head.smart_tags),
+    })
+}
+
+fn validate_session_heads(items: &[Arc<SessionHead>]) -> bool {
+    items.iter().all(|head| {
+        parse_project_kind(&head.project_identity.kind).is_some()
+            && head
+                .smart_tags
+                .iter()
+                .all(|raw_tag| parse_smart_tag(raw_tag).is_some())
+    })
 }
 
 fn parse_project_kind(raw: &str) -> Option<codesesh_core::model::ProjectIdentityKind> {
@@ -1352,84 +1433,54 @@ fn parse_smart_tag(raw: &str) -> Option<codesesh_core::model::SmartTag> {
     }
 }
 
+fn session_page_stream(
+    items: Vec<Arc<SessionHead>>,
+    aliases: Arc<HashMap<SessionReference, String>>,
+    next_cursor: Option<String>,
+    tag: &str,
+    revision: u64,
+) -> Response {
+    if !validate_session_heads(&items) {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Invalid session contract",
+        );
+    }
+    let payload = StreamingSessionListPage {
+        items,
+        aliases,
+        next_cursor,
+    };
+    let mut response = super::streaming::json_stream_with_guard(payload, ());
+    if let Ok(value) = axum::http::HeaderValue::from_str(&revision.to_string()) {
+        response.headers_mut().insert("x-codesesh-revision", value);
+    }
+    etag::apply_headers(&mut response, tag);
+    response
+}
+
 fn session_page(
     items: &[Arc<SessionHead>],
     aliases: &HashMap<SessionReference, String>,
     next_cursor: Option<String>,
     tag: &str,
     revision: u64,
-    stream: bool,
 ) -> Response {
-    if stream {
-        return match items
-            .iter()
-            .map(|head| {
-                let mut item = (**head).clone();
-                if let Some(alias) = aliases.get(&item.reference) {
-                    item.display_title = Some(alias.clone());
-                }
-                super::wire::head(item.public())
-            })
-            .collect::<Result<Vec<_>, _>>()
-        {
-            Ok(sessions) => {
-                let payload = WireSessionListPage {
-                    sessions,
-                    next_cursor,
-                };
-                let mut response = super::streaming::json_stream_with_guard(payload, ());
-                if let Ok(value) = axum::http::HeaderValue::from_str(&revision.to_string()) {
-                    response.headers_mut().insert("x-codesesh-revision", value);
-                }
-                etag::apply_headers(&mut response, tag);
-                response
-            }
-            Err(_) => error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Invalid session contract",
-            ),
-        };
+    if !validate_session_heads(items) {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Invalid session contract",
+        );
     }
     let mut borrowed = Vec::with_capacity(items.len());
     for head in items {
-        let Some(kind) = parse_project_kind(&head.project_identity.kind) else {
+        let Some(wire_head) = borrow_wire_head(head, aliases) else {
             return error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Invalid session contract",
             );
         };
-        let mut smart_tags = Vec::with_capacity(head.smart_tags.len());
-        for raw_tag in &head.smart_tags {
-            let Some(parsed) = parse_smart_tag(raw_tag) else {
-                return error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Invalid session contract",
-                );
-            };
-            smart_tags.push(parsed);
-        }
-        let display_title = aliases
-            .get(&head.reference)
-            .map(String::as_str)
-            .or(head.display_title.as_deref());
-        borrowed.push(BorrowedWireSessionHead {
-            version: head.version.as_deref(),
-            summary_files: head.summary_files.as_ref(),
-            reference: &head.reference,
-            title: &head.title,
-            display_title,
-            directory: &head.directory,
-            parent_reference: head.parent_reference.as_ref(),
-            project_identity: BorrowedWireProjectIdentity {
-                kind,
-                key: &head.project_identity.key,
-                display_name: &head.project_identity.display_name,
-            },
-            time_created: head.time_created,
-            time_updated: head.time_updated,
-            stats: &head.stats,
-            smart_tags,
-        });
+        borrowed.push(wire_head);
     }
     let payload = BorrowedSessionListPage {
         sessions: borrowed,
@@ -1600,5 +1651,115 @@ mod tests {
             next_body["messages"].as_array().unwrap().len(),
             450 - (offset + 20)
         );
+    }
+
+    #[tokio::test]
+    async fn targeted_detail_releases_semaphore_before_streaming_and_unpaginated_list_matches_paginated()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("rollout.jsonl");
+        let mut lines = String::from(
+            "{\"timestamp\":\"2026-09-01T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/fixture\"}}\n",
+        );
+        for index in 0..450 {
+            let minute = index / 60;
+            let second = index % 60;
+            let _ = writeln!(
+                lines,
+                "{{\"timestamp\":\"2026-09-01T10:{minute:02}:{second:02}Z\",\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"text\":\"Message {index}\"}}]}}}}"
+            );
+        }
+        std::fs::write(&source, lines).unwrap();
+        let data = parse_codex(&source, &Default::default(), &Pricing::bundled())
+            .unwrap()
+            .unwrap();
+        let reference = data.head.reference.clone();
+        let mut sessions = [ParsedSession {
+            head: data.head.clone(),
+            detail: data,
+            source,
+        }];
+        let path = dir.path().join("cache.db");
+        let mut writer = Cache::open(Some(&path)).unwrap();
+        writer.publish(&mut sessions).unwrap();
+        let runtime = Runtime::start(path, vec![], 2).await.unwrap();
+        let state = Arc::new(State::new(
+            runtime.clone(),
+            codesesh_core::pricing::PricingController::load(dir.path()),
+            Some(StateStore::memory().unwrap()),
+            super::super::Options {
+                token: None,
+                hosts: vec!["127.0.0.1".into()],
+                port: 0,
+                tls: false,
+                trust_proxy: false,
+                public_origin: None,
+                loopback_authority: true,
+                default_from: None,
+                default_to: None,
+                default_days: Some(0),
+                enabled_agents: vec!["codex".into()],
+                cwd: None,
+            },
+        ));
+
+        let make_path = || -> super::super::params::SessionPath {
+            serde_json::from_value(json!({
+                "agent": reference.agent_name,
+                "id": reference.session_id,
+            }))
+            .unwrap()
+        };
+
+        // Hold two targeted detail response bodies unread (matching Semaphore::new(2));
+        // a 3rd request must still return 200 OK instead of 503.
+        let r1 = detail(
+            AxumState(state.clone()),
+            Path(make_path()),
+            RawQuery(Some("messageTarget=420&messageLimit=20".into())),
+            HeaderMap::new(),
+        )
+        .await;
+        let r2 = detail(
+            AxumState(state.clone()),
+            Path(make_path()),
+            RawQuery(Some("messageTarget=420&messageLimit=20".into())),
+            HeaderMap::new(),
+        )
+        .await;
+        let r3 = detail(
+            AxumState(state.clone()),
+            Path(make_path()),
+            RawQuery(Some("messageTarget=420&messageLimit=20".into())),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(r1.status(), StatusCode::OK);
+        assert_eq!(r2.status(), StatusCode::OK);
+        assert_eq!(r3.status(), StatusCode::OK);
+        drop((r1, r2, r3));
+
+        // Unpaginated streaming list must produce byte-identical JSON to paginated list.
+        let unpaginated = list(
+            AxumState(state.clone()),
+            RawQuery(Some("days=0".into())),
+            HeaderMap::new(),
+        )
+        .await;
+        let paginated = list(
+            AxumState(state),
+            RawQuery(Some("days=0&limit=50".into())),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(unpaginated.status(), StatusCode::OK);
+        assert_eq!(paginated.status(), StatusCode::OK);
+        let b1 = axum::body::to_bytes(unpaginated.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let b2 = axum::body::to_bytes(paginated.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(b1, b2);
     }
 }

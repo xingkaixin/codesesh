@@ -89,7 +89,9 @@ fn migrate(
                 saved.push(table);
             }
         }
-        db.execute_batch("DROP TABLE IF EXISTS message_locator;")?;
+        db.execute_batch(
+            "DROP TABLE IF EXISTS message_locator; DROP TABLE IF EXISTS session_unreconciled_model_usage;",
+        )?;
         db.execute_batch(include_str!("schema.sql"))?;
         if !saved.contains(&"sessions") && exists(db, "cached_sessions")? {
             restore_legacy_heads(db)?;
@@ -127,7 +129,7 @@ fn migrate(
         }
         // A full table migration drops the indexes installed by this patch and resets derived flags.
         db.execute(
-            "DELETE FROM cache_meta WHERE key IN ('covering_read_indexes_v1','visible_sessions_index_v1','unmatched_pricing_meta_index_v1','unmatched_pricing_meta_v1','unmatched_pricing_meta_v1_cursor','message_locator_v1','unpriced_bucket_index_v1','model_usage_bucket_index_v1','message_tools_filter_index_v2','file_activity_kind_index_v2','pricing_flags_v1','pricing_flags_v1_cursor','source_fingerprints_v1')",
+            "DELETE FROM cache_meta WHERE key IN ('covering_read_indexes_v1','visible_sessions_index_v1','unmatched_pricing_meta_index_v1','unmatched_pricing_meta_v1','unmatched_pricing_meta_v1_cursor','message_locator_v1','unpriced_bucket_index_v1','model_usage_bucket_index_v1','message_tools_filter_index_v2','file_activity_kind_index_v2','pricing_flags_v1','pricing_flags_v1_cursor','source_fingerprints_v1','file_activity_path_au_trigger_v2','sessions_agent_activity_partial_v1','dead_indexes_retired_v1','sessions_pricing_state_index_v1','file_activity_non_ascii_index_v1','unreconciled_model_usage_v1')",
             [],
         )?;
         super::search_text::reset_index(db)?;
@@ -224,10 +226,8 @@ pub fn ensure_with_progress(
             [super::CACHE_SCHEMA_VERSION.to_string()],
         )?;
         db.execute_batch("COMMIT")?;
-    } else if matches!(version, 36..=41) {
-        // Schemas 37-42 add compressed message bodies/search text, usage buckets,
-        // code-token FTS, unmatched pricing metadata indexing, message_locator,
-        // and source_fingerprints in place below.
+    } else if matches!(version, 36..=42) {
+        // Schemas 37-43 upgrade in place below without rebuilding tables.
     } else if version < super::CACHE_SCHEMA_VERSION {
         if let Some(path) = path {
             let backup = path.with_extension(format!(
@@ -286,16 +286,29 @@ pub fn ensure_with_progress(
     }
     // Ensure new in-place columns exist before `missing_objects_schema()` can create indexes over them.
     let session_cols = columns(db, "sessions")?;
-    for col in [
-        "has_unmatched_pricing_meta",
-        "has_merged_pricing_models",
-        "has_head_pricing_inputs",
+    for (col, ddl) in [
+        ("has_unmatched_pricing_meta", "INTEGER NOT NULL DEFAULT 0"),
+        ("has_merged_pricing_models", "INTEGER NOT NULL DEFAULT 0"),
+        ("has_head_pricing_inputs", "INTEGER NOT NULL DEFAULT 0"),
+        ("rust_pricing_revision", "INTEGER"),
+        ("pricing_generation", "TEXT"),
     ] {
         if !session_cols.contains(col) {
             db.execute_batch("BEGIN IMMEDIATE")?;
-            let altered = db.execute_batch(&format!(
-                "ALTER TABLE sessions ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0"
-            ));
+            let altered = db.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {col} {ddl}"));
+            if altered.is_err() {
+                let _ = db.execute_batch("ROLLBACK");
+            } else {
+                db.execute_batch("COMMIT")?;
+            }
+            altered?;
+        }
+    }
+    let message_cols = columns(db, "messages")?;
+    for (col, ddl) in [("has_tools", "INTEGER"), ("has_non_tool_parts", "INTEGER")] {
+        if !message_cols.contains(col) {
+            db.execute_batch("BEGIN IMMEDIATE")?;
+            let altered = db.execute_batch(&format!("ALTER TABLE messages ADD COLUMN {col} {ddl}"));
             if altered.is_err() {
                 let _ = db.execute_batch("ROLLBACK");
             } else {
@@ -326,6 +339,7 @@ pub fn ensure_with_progress(
         if !exists(db, "session_usage_bucket")?
             || !exists(db, "message_locator")?
             || !exists(db, "source_fingerprints")?
+            || !exists(db, "session_unreconciled_model_usage")?
         {
             db.execute_batch(&missing_objects_schema())?;
         }
@@ -386,6 +400,60 @@ pub fn ensure_with_progress(
             (
                 "file_activity_kind_index_v2",
                 "DROP INDEX IF EXISTS idx_file_activity_kind; CREATE INDEX IF NOT EXISTS idx_file_activity_kind ON session_file_activity(kind,latest_time DESC,count DESC,path);",
+            ),
+            (
+                "file_activity_path_au_trigger_v2",
+                "DROP TRIGGER IF EXISTS session_file_activity_path_au; \
+                 CREATE TRIGGER session_file_activity_path_au \
+                 AFTER UPDATE OF path ON session_file_activity BEGIN \
+                   INSERT INTO session_file_activity_path_fts(session_file_activity_path_fts, rowid, path) \
+                   VALUES ('delete', old.rowid, old.path); \
+                   INSERT INTO session_file_activity_path_fts(rowid, path) \
+                   VALUES (new.rowid, new.path); \
+                 END;",
+            ),
+            (
+                "sessions_agent_activity_partial_v1",
+                "DROP INDEX IF EXISTS idx_sessions_agent_activity_order; \
+                 CREATE INDEX IF NOT EXISTS idx_sessions_agent_activity_order \
+                 ON sessions(agent_name,activity_time DESC,session_id) WHERE publication_id IS NULL; \
+                 DROP INDEX IF EXISTS idx_sessions_unmatched_pricing_meta; \
+                 CREATE INDEX IF NOT EXISTS idx_sessions_unmatched_pricing_meta \
+                 ON sessions(has_unmatched_pricing_meta,activity_time) WHERE publication_id IS NULL AND has_unmatched_pricing_meta=1;",
+            ),
+            (
+                "dead_indexes_retired_v1",
+                "DROP INDEX IF EXISTS idx_session_documents_state; DROP INDEX IF EXISTS idx_file_activity_path;",
+            ),
+            (
+                "sessions_pricing_state_index_v1",
+                "CREATE INDEX IF NOT EXISTS idx_sessions_pricing_state \
+                 ON sessions(source_node_id,agent_name,session_id,publication_id,rust_pricing_revision,pricing_generation);",
+            ),
+            (
+                "file_activity_non_ascii_index_v1",
+                "CREATE INDEX IF NOT EXISTS idx_file_activity_non_ascii_latest \
+                 ON session_file_activity(latest_time DESC,count DESC,path) WHERE path GLOB '*[^ -~]*';",
+            ),
+            (
+                "unreconciled_model_usage_v1",
+                "DELETE FROM session_unreconciled_model_usage; \
+                 INSERT OR IGNORE INTO session_unreconciled_model_usage(source_node_id,agent_name,session_id) \
+                 SELECT s.source_node_id,s.agent_name,s.session_id \
+                 FROM sessions s \
+                 LEFT JOIN session_cost_summary c \
+                   ON c.source_node_id=s.source_node_id AND c.agent_name=s.agent_name AND c.session_id=s.session_id \
+                 WHERE s.publication_id IS NULL AND s.model_usage_json IS NOT NULL \
+                   AND ( \
+                     c.session_id IS NULL \
+                     OR c.untimed_input_tokens>0 OR c.untimed_output_tokens>0 OR c.untimed_reasoning_tokens>0 \
+                     OR c.untimed_cache_read_tokens>0 OR c.untimed_cache_create_tokens>0 \
+                     OR MAX(c.input_tokens,0)<>MAX(s.total_input_tokens,0) \
+                     OR (MAX(c.output_tokens,0)<>MAX(s.total_output_tokens,0) AND MAX(c.output_tokens,0)+MAX(c.reasoning_tokens,0)<>MAX(s.total_output_tokens,0)) \
+                     OR MAX(c.cache_read_tokens,0)<>MAX(COALESCE(s.total_cache_read_tokens,0),0) \
+                     OR MAX(c.cache_create_tokens,0)<>MAX(COALESCE(s.total_cache_create_tokens,0),0) \
+                     OR MAX(c.input_tokens,0)+MAX(s.total_output_tokens,0)<>MAX(COALESCE(s.total_tokens,MAX(s.total_input_tokens,0)+MAX(s.total_output_tokens,0)),0) \
+                   );",
             ),
             (
                 "pi_automated_messages_v1",
@@ -1138,6 +1206,163 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("sqlite_autoindex_session_file_activity_1")),
             "{detail_plan:?}"
+        );
+    }
+
+    #[test]
+    fn upgrades_schema42_to_schema43_in_place_without_rebuilding_messages() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("cache.db");
+        let mut session = super::super::tests::source(root.path(), "v42");
+        session.detail.messages.push(serde_json::from_value(serde_json::json!({
+            "id": "tool-only",
+            "role": "assistant",
+            "time_created": 200.0,
+            "parts": [{"type": "tool", "tool": "Read", "state": {"status": "completed", "output": "ok"}}]
+        })).unwrap());
+        session
+            .detail
+            .file_activity
+            .push(crate::model::SessionFileActivity {
+                reference: session.head.reference.clone(),
+                project_identity_key: session.head.project_identity.key.clone(),
+                path: "src/测试.rs".into(),
+                kind: "edit".into(),
+                count: 1,
+                latest_time: 100.0,
+            });
+        let mut cache = super::super::Cache::open(Some(&path)).unwrap();
+        cache.publish(std::slice::from_mut(&mut session)).unwrap();
+
+        // Simulate a v42 database: old indexes/triggers, missing v43 columns & table, user_version=42.
+        let db = cache.connection();
+        db.execute_batch(
+            "DROP INDEX IF EXISTS idx_sessions_pricing_state;
+             DROP INDEX IF EXISTS idx_file_activity_non_ascii_latest;
+             DROP INDEX IF EXISTS idx_sessions_agent_activity_order;
+             CREATE INDEX idx_sessions_agent_activity_order ON sessions(agent_name, activity_time DESC, session_id);
+             CREATE INDEX idx_session_documents_state ON session_documents(agent_name, session_id, content_hash, indexed_message_count, detail_version);
+             CREATE INDEX idx_file_activity_path ON session_file_activity(path);
+             DROP TRIGGER IF EXISTS session_file_activity_path_au;
+             CREATE TRIGGER session_file_activity_path_au AFTER UPDATE ON session_file_activity BEGIN
+               INSERT INTO session_file_activity_path_fts(session_file_activity_path_fts, rowid, path) VALUES('delete', old.rowid, old.path);
+               INSERT INTO session_file_activity_path_fts(rowid, path) VALUES(new.rowid, new.path);
+             END;
+             DROP TRIGGER IF EXISTS session_unreconciled_s_ai;
+             DROP TRIGGER IF EXISTS session_unreconciled_s_au;
+             DROP TRIGGER IF EXISTS session_unreconciled_c_ai;
+             DROP TRIGGER IF EXISTS session_unreconciled_c_au;
+             DROP TRIGGER IF EXISTS session_unreconciled_c_ad;
+             DROP TABLE IF EXISTS session_unreconciled_model_usage;
+             ALTER TABLE sessions DROP COLUMN rust_pricing_revision;
+             ALTER TABLE sessions DROP COLUMN pricing_generation;
+             ALTER TABLE messages DROP COLUMN has_tools;
+             ALTER TABLE messages DROP COLUMN has_non_tool_parts;
+             UPDATE sessions SET meta_json = json_set(meta_json, '$.rustPricingRevision', 7);
+             UPDATE messages SET tool_metadata_json = '[{\"type\":\"tool\",\"tool\":\"Read\"}]' WHERE message_index = 1;
+             DELETE FROM cache_meta WHERE key IN (
+               'file_activity_path_au_trigger_v2',
+               'sessions_agent_activity_partial_v1',
+               'dead_indexes_retired_v1',
+               'sessions_pricing_state_index_v1',
+               'file_activity_non_ascii_index_v1',
+               'unreconciled_model_usage_v1'
+             );
+             PRAGMA user_version = 42;
+             UPDATE cache_meta SET value = '42' WHERE key = 'version';
+             CREATE TRIGGER reject_messages_delete BEFORE DELETE ON messages BEGIN
+               SELECT RAISE(ABORT, 'v42->v43 must not rebuild messages');
+             END;",
+        )
+        .unwrap();
+
+        ensure(db, Some(&path)).unwrap();
+        db.execute_batch("DROP TRIGGER reject_messages_delete")
+            .unwrap();
+
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            super::super::CACHE_SCHEMA_VERSION
+        );
+        let dead_indexes: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_session_documents_state','idx_file_activity_path')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(dead_indexes, 0);
+        let trigger_sql: String = db
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='session_file_activity_path_au'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(trigger_sql.contains("UPDATE OF path"), "{trigger_sql}");
+        let agent_idx_sql: String = db
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_sessions_agent_activity_order'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            agent_idx_sql.contains("WHERE publication_id IS NULL"),
+            "{agent_idx_sql}"
+        );
+
+        // Legacy NULL rows keep full parity via fallbacks.
+        assert_eq!(
+            super::super::read::session_cost_revision(db, &session.head.reference).unwrap(),
+            7
+        );
+        let window = crate::search::load_session_window(
+            db,
+            &session.head.reference,
+            &crate::search::SessionWindowRequest {
+                offset: 0,
+                limit: Some(10),
+                role: None,
+                include_tools: false,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(window.matched_messages, 1);
+        assert_eq!(window.messages[0].index, 0);
+
+        // Updating file activity count/time must not fire the FTS path trigger.
+        let before_fts_changes = db.total_changes();
+        db.execute(
+            "UPDATE session_file_activity SET count = 9, latest_time = 999.0 WHERE path = 'src/测试.rs'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(db.total_changes() - before_fts_changes, 1);
+
+        // Newly written rows populate v43 scalar columns and omit tool_metadata_json.
+        let mut fresh = super::super::tests::source(root.path(), "v43");
+        fresh.detail.messages.push(serde_json::from_value(serde_json::json!({
+            "id": "tool-only-v43",
+            "role": "assistant",
+            "time_created": 300.0,
+            "parts": [{"type": "tool", "tool": "Bash", "state": {"status": "completed", "output": "ok"}}]
+        })).unwrap());
+        cache.publish(std::slice::from_mut(&mut fresh)).unwrap();
+        let (has_tools, has_non_tool, legacy_meta): (Option<i64>, Option<i64>, Option<String>) =
+            cache
+                .connection()
+                .query_row(
+                    "SELECT has_tools, has_non_tool_parts, tool_metadata_json FROM messages WHERE session_id=? AND message_index=1",
+                    [&fresh.head.reference.session_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+        assert_eq!(
+            (has_tools, has_non_tool, legacy_meta),
+            (Some(1), Some(0), None)
         );
     }
 }

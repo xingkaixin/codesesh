@@ -1570,4 +1570,176 @@ fn load_session_window_matches_role_offset_limit_and_tool_filtering() {
             .collect::<Vec<_>>(),
         vec![(2, 1), (3, 1)]
     );
+
+    // Populated v43 flags (`has_tools`, `has_non_tool_parts`) must produce identical results
+    // without touching `parts_json` for skipped tool-only rows.
+    for (idx, ht, hnt) in [(0, 0, 1), (1, 1, 0), (2, 1, 1), (3, 0, 1), (4, 0, 0)] {
+        db.execute(
+            "UPDATE messages SET has_tools=?, has_non_tool_parts=? WHERE session_id='win' AND message_index=?",
+            params![ht, hnt, idx],
+        )
+        .unwrap();
+    }
+    let no_tools_v43 = load_session_window(
+        &db,
+        &reference,
+        &SessionWindowRequest {
+            offset: 1,
+            limit: Some(2),
+            role: None,
+            include_tools: false,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(no_tools_v43.matched_messages, 4);
+    assert!(no_tools_v43.has_more);
+    assert_eq!(
+        no_tools_v43
+            .messages
+            .iter()
+            .map(|m| (m.index, m.message.parts.len()))
+            .collect::<Vec<_>>(),
+        vec![(2, 1), (3, 1)]
+    );
+}
+
+#[test]
+fn rare_plus_common_and_diacritic_direct_scan_preserve_exact_parity() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../storage/schema.sql"))
+        .unwrap();
+    db.execute_batch("BEGIN").unwrap();
+    for i in 0..520i64 {
+        let sid = format!("bulk-{i:04}");
+        let time = 1000 + i;
+        let body = if i % 2 == 0 {
+            "generic error café Über İstanbul"
+        } else {
+            "generic error plain"
+        };
+        db.execute(
+            "INSERT INTO sessions(agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('codex',?,'bulk','/bulk','path','/bulk','bulk',10,?,?,1,0,0,0)",
+            params![sid, time, time],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO messages(agent_name,session_id,message_index,message_id,role,time_created,parts_json,content_text) VALUES('codex',?,0,'m0','assistant',10,'[]',?)",
+            params![sid, body],
+        )
+        .unwrap();
+    }
+    for (sid, time, body) in [
+        ("rare-both", 3000, "unique_needle_xyz plus error"),
+        ("rare-only", 3001, "unique_needle_xyz without common"),
+        ("rare-diacritic", 3002, "unique_needle_xyz plus érror"),
+        ("top-diacritic-miss", 4000, "café Über İstanbul nothing"),
+        ("top-rust-hit", 3999, "café rust hit"),
+    ] {
+        db.execute(
+            "INSERT INTO sessions(agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('codex',?,'t','/bulk','path','/bulk','bulk',10,?,?,1,0,0,0)",
+            params![sid, time, time],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO messages(agent_name,session_id,message_index,message_id,role,time_created,parts_json,content_text) VALUES('codex',?,0,'m0','user',10,'[]',?)",
+            params![sid, body],
+        )
+        .unwrap();
+    }
+    db.execute_batch("COMMIT").unwrap();
+    index(&db);
+
+    // Rare + common AND narrows via unique_needle_xyz and must match both literal and diacritic FTS hits.
+    let and_ids: Vec<_> = execute(&db, "unique_needle_xyz error", &SearchOptions::default())
+        .unwrap()
+        .into_iter()
+        .map(|r| r.reference.session_id)
+        .collect();
+    assert_eq!(and_ids, vec!["rare-diacritic", "rare-both"]);
+
+    // Diacritics in top recent sessions must not break direct scan for common term "error".
+    let top_err: Vec<_> = execute(
+        &db,
+        "error",
+        &SearchOptions {
+            limit: Some(3),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .into_iter()
+    .map(|r| r.reference.session_id)
+    .collect();
+    assert_eq!(top_err, vec!["rare-diacritic", "rare-both", "bulk-0519"]);
+}
+
+#[test]
+fn list_file_activity_handles_high_frequency_selective_and_short_cjk_paths() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../storage/schema.sql"))
+        .unwrap();
+    db.execute_batch("BEGIN").unwrap();
+    db.execute(
+        "INSERT INTO sessions(agent_name,session_id,title,directory,project_identity_kind,project_identity_key,project_display_name,time_created,time_updated,activity_time,message_count,total_input_tokens,total_output_tokens,total_cost) VALUES('codex','s1','t','/work','path','/work','work',10,100,100,1,0,0,0)",
+        [],
+    )
+    .unwrap();
+    for i in 0..2100i64 {
+        db.execute(
+            "INSERT INTO session_file_activity VALUES('local','codex','s1','/work',?,'read',1,?)",
+            params![format!("src/file_{i:04}.rs"), 1000 + i],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO session_file_activity VALUES('local','codex','s1','/work','docs/测试说明.md','edit',3,9999)",
+        [],
+    )
+    .unwrap();
+    db.execute_batch("COMMIT").unwrap();
+
+    // High-frequency path (>2000 FTS hits) walks idx_file_activity_latest in order.
+    let high_freq = list_file_activity(
+        &db,
+        &FileActivityOptions {
+            path: Some("src".into()),
+            limit: Some(3),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        high_freq
+            .iter()
+            .map(|r| r.activity.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["src/file_2099.rs", "src/file_2098.rs", "src/file_2097.rs"]
+    );
+
+    // Selective path (<=2000 FTS hits) resolves directly via trigram rowids.
+    let selective = list_file_activity(
+        &db,
+        &FileActivityOptions {
+            path: Some("file_0042".into()),
+            limit: Some(5),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(selective.len(), 1);
+    assert_eq!(selective[0].activity.path, "src/file_0042.rs");
+
+    // Short 2-char CJK path resolves via idx_file_activity_non_ascii_latest without missing matches.
+    let short_cjk = list_file_activity(
+        &db,
+        &FileActivityOptions {
+            path: Some("测试".into()),
+            limit: Some(5),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(short_cjk.len(), 1);
+    assert_eq!(short_cjk[0].activity.path, "docs/测试说明.md");
 }

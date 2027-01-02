@@ -633,7 +633,7 @@ async fn standalone_and_hub_configure_expected_sqlite_pragmas() {
         .read(|conn| Ok(conn.pragma_query_value(None, "cache_size", |row| row.get(0))?))
         .await
         .unwrap();
-    assert_eq!(reader_cache_size, -4096);
+    assert_eq!(reader_cache_size, -32768);
     standalone.shutdown().await.unwrap();
 
     let hub = Runtime::start_hub(dir.path().join("hub.db"), vec![], 1)

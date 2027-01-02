@@ -22,6 +22,10 @@ const DENSE_ROWID_LIMIT: usize = 2_000_000;
 const DIRECT_PROBE_LIMIT: usize = 500;
 const DIRECT_SCAN_MSG_BUDGET: usize = 1_500;
 const DIRECT_SCAN_BYTE_BUDGET: usize = 12 * 1024 * 1024;
+const DIRECT_SCAN_MAX_FTS_VERIFY: usize = 8;
+const NARROW_DIRECT_SESSION_LIMIT: usize = 256;
+const NARROW_DIRECT_MSG_BUDGET: usize = 8_000;
+const NARROW_DIRECT_BYTE_BUDGET: usize = 32 * 1024 * 1024;
 const ROWID_BOUNDS_SESSION_LIMIT: usize = 2_000;
 
 enum ActivityIndex {
@@ -430,29 +434,165 @@ fn matches_ascii_token(text: &str, re: &regex::bytes::Regex, exact: bool) -> Dir
     }
 }
 
-// Conservative guard for SQLite FTS5 unicode61 diacritic/compatibility folding into ASCII
-// alphanumeric tokens (Latin diacritics, combining marks, Kelvin/Angstrom, fullwidth alnum).
-fn has_ascii_foldable_non_ascii(text: &str) -> bool {
-    if text.is_ascii() {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unicode61Fold {
+    None,
+    Ascii(u8),
+    Stripped,
+    Unknown,
+}
+
+// Exact SQLite FTS5 `unicode61(remove_diacritics=1)` ASCII folding for Latin-1 and
+// Latin-Extended-A; remaining foldable Unicode blocks return `Unknown` for single-session FTS verification.
+fn fold_unicode61_ascii(ch: char) -> Unicode61Fold {
+    match ch as u32 {
+        0x00C0..=0x00C5 | 0x00E0..=0x00E5 | 0x0100..=0x0105 => Unicode61Fold::Ascii(b'a'),
+        0x00C7 | 0x00E7 | 0x0106..=0x010D => Unicode61Fold::Ascii(b'c'),
+        0x010E..=0x010F => Unicode61Fold::Ascii(b'd'),
+        0x00C8..=0x00CB | 0x00E8..=0x00EB | 0x0112..=0x011B => Unicode61Fold::Ascii(b'e'),
+        0x011C..=0x0123 => Unicode61Fold::Ascii(b'g'),
+        0x0124..=0x0125 => Unicode61Fold::Ascii(b'h'),
+        0x00CC..=0x00CF | 0x00EC..=0x00EF | 0x0128..=0x0130 => Unicode61Fold::Ascii(b'i'),
+        0x0134..=0x0135 => Unicode61Fold::Ascii(b'j'),
+        0x0136..=0x0137 => Unicode61Fold::Ascii(b'k'),
+        0x0139..=0x013E => Unicode61Fold::Ascii(b'l'),
+        0x00D1 | 0x00F1 | 0x0143..=0x0148 => Unicode61Fold::Ascii(b'n'),
+        0x00D2..=0x00D6 | 0x00F2..=0x00F6 | 0x014C..=0x0151 => Unicode61Fold::Ascii(b'o'),
+        0x0154..=0x0159 => Unicode61Fold::Ascii(b'r'),
+        0x015A..=0x0161 | 0x017F => Unicode61Fold::Ascii(b's'),
+        0x0162..=0x0165 => Unicode61Fold::Ascii(b't'),
+        0x00D9..=0x00DC | 0x00F9..=0x00FC | 0x0168..=0x0173 => Unicode61Fold::Ascii(b'u'),
+        0x0174..=0x0175 => Unicode61Fold::Ascii(b'w'),
+        0x00DD | 0x00FD | 0x00FF | 0x0176..=0x0178 => Unicode61Fold::Ascii(b'y'),
+        0x0179..=0x017E => Unicode61Fold::Ascii(b'z'),
+        0x0300..=0x036F => Unicode61Fold::Stripped,
+        0x0180..=0x02FF | 0x1E00..=0x1EFF | 0x2100..=0x21FF => Unicode61Fold::Unknown,
+        _ => Unicode61Fold::None,
+    }
+}
+
+fn ascii_query_char_mask(terms: &[QueryTerm], direct_terms: &[DirectTerm]) -> u128 {
+    let mut mask = 0u128;
+    for (term, dt) in terms.iter().zip(direct_terms) {
+        if dt.is_ascii() {
+            for b in term.text.bytes() {
+                let lower = b.to_ascii_lowercase();
+                if lower < 128 {
+                    mask |= 1u128 << lower;
+                }
+            }
+        }
+    }
+    mask
+}
+
+fn is_token_separator(ch: char) -> bool {
+    if ch.is_ascii() {
+        !ch.is_ascii_alphanumeric()
+    } else {
+        ch.is_whitespace() || is_han_char(ch)
+    }
+}
+
+fn message_may_match_via_diacritics(
+    text: &str,
+    direct_terms: &[DirectTerm],
+    query_mask: u128,
+    folded_buf: &mut String,
+) -> bool {
+    if text.is_ascii() || query_mask == 0 {
         return false;
     }
-    text.chars().any(|ch| {
-        matches!(
-            ch as u32,
-            0x00C0..=0x00D6
-                | 0x00D8..=0x00F6
-                | 0x00F8..=0x024F
-                | 0x0300..=0x036F
-                | 0x1E00..=0x1EFF
-                | 0x212A..=0x212B
-                | 0x2C60..=0x2C7F
-                | 0xA720..=0xA7FF
-                | 0xAB30..=0xAB6F
-                | 0xFF10..=0xFF19
-                | 0xFF21..=0xFF3A
-                | 0xFF41..=0xFF5A
-        )
-    })
+    let mut skip_until = 0usize;
+    for (byte_idx, ch) in text.char_indices() {
+        if byte_idx < skip_until || ch.is_ascii() {
+            continue;
+        }
+        match fold_unicode61_ascii(ch) {
+            Unicode61Fold::None => continue,
+            Unicode61Fold::Unknown => return true,
+            Unicode61Fold::Ascii(b) if ((query_mask >> b) & 1) == 0 => continue,
+            Unicode61Fold::Ascii(_) | Unicode61Fold::Stripped => {}
+        }
+        let mut tok_start = byte_idx;
+        for (idx, prev) in text[..byte_idx].char_indices().rev() {
+            if is_token_separator(prev) {
+                break;
+            }
+            tok_start = idx;
+        }
+        let mut tok_end = byte_idx + ch.len_utf8();
+        for (offset, next) in text[tok_end..].char_indices() {
+            if is_token_separator(next) {
+                break;
+            }
+            tok_end = byte_idx + ch.len_utf8() + offset + next.len_utf8();
+        }
+        skip_until = tok_end;
+        folded_buf.clear();
+        for c in text[tok_start..tok_end].chars() {
+            if c.is_ascii() {
+                folded_buf.push(c);
+            } else {
+                match fold_unicode61_ascii(c) {
+                    Unicode61Fold::Ascii(b) => folded_buf.push(b as char),
+                    Unicode61Fold::Stripped => {}
+                    Unicode61Fold::Unknown => return true,
+                    Unicode61Fold::None => folded_buf.push(c),
+                }
+            }
+        }
+        if direct_terms
+            .iter()
+            .any(|dt| dt.is_ascii() && dt.matches(folded_buf) != DirectMatch::NoMatch)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn verify_session_fts_terms(
+    connection: &Connection,
+    terms: &[QueryTerm],
+    session_rowid: i64,
+    source_node_id: &str,
+    agent_name: &str,
+    session_id: &str,
+    cap: usize,
+) -> Result<Vec<(i64, i64)>> {
+    let (lo, hi): (Option<i64>, Option<i64>) = connection
+        .prepare_cached(
+            "SELECT MIN(rowid), MAX(rowid) FROM messages \
+             WHERE source_node_id=? AND agent_name=? AND session_id=?",
+        )?
+        .query_row(
+            rusqlite::params![source_node_id, agent_name, session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+    let (Some(lo), Some(hi)) = (lo, hi) else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = connection.prepare_cached(
+        "SELECT l.message_index, l.message_rowid \
+         FROM message_fts \
+         CROSS JOIN message_locator l ON l.message_rowid = message_fts.rowid \
+         WHERE message_fts MATCH ? AND message_fts.rowid >= ? AND message_fts.rowid <= ? AND l.session_rowid = ?",
+    )?;
+    let mut hits = Vec::new();
+    for term in terms {
+        let query = fts_expr(term, "content_text");
+        let mut rows = stmt.query(rusqlite::params![query.as_str(), lo, hi, session_rowid])?;
+        while let Some(row) = rows.next()? {
+            hits.push((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?));
+        }
+    }
+    hits.sort_unstable();
+    hits.dedup();
+    if hits.len() > cap {
+        hits.truncate(cap);
+    }
+    Ok(hits)
 }
 
 fn fts_term_is_common(connection: &Connection, probe_query: &str) -> Result<bool> {
@@ -698,9 +838,11 @@ fn try_direct_scan(
          ORDER BY message_index",
     )?;
 
-    let any_ascii = direct_terms.iter().any(DirectTerm::is_ascii);
+    let ascii_mask = ascii_query_char_mask(unique_terms, &direct_terms);
+    let mut folded_buf = String::new();
     let mut scanned_messages = 0usize;
     let mut scanned_bytes = 0usize;
+    let mut fts_verifications = 0usize;
     let mut body_matches: Vec<(i64, Vec<(i64, i64)>)> = Vec::with_capacity(remaining);
 
     for (session_rowid, _) in ordered {
@@ -716,7 +858,7 @@ fn try_direct_scan(
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?;
         let mut rows =
-            messages_stmt.query(rusqlite::params![source_node_id, agent_name, session_id])?;
+            messages_stmt.query(rusqlite::params![&source_node_id, &agent_name, &session_id])?;
         let mut session_matched = false;
         let mut session_uncertain = false;
 
@@ -740,18 +882,26 @@ fn try_direct_scan(
                 }
             }
             if msg_matched {
-                if session_uncertain {
-                    return Ok(None);
+                if !session_uncertain {
+                    body_matches.push((session_rowid, vec![(msg_index, msg_rowid)]));
+                    session_matched = true;
                 }
-                body_matches.push((session_rowid, vec![(msg_index, msg_rowid)]));
-                session_matched = true;
                 break;
             }
             if msg_uncertain {
-                return Ok(None);
-            }
-            if any_ascii && !session_uncertain && has_ascii_foldable_non_ascii(&text) {
                 session_uncertain = true;
+                break;
+            }
+            if !session_uncertain
+                && message_may_match_via_diacritics(
+                    &text,
+                    &direct_terms,
+                    ascii_mask,
+                    &mut folded_buf,
+                )
+            {
+                session_uncertain = true;
+                break;
             }
             if scanned_messages >= DIRECT_SCAN_MSG_BUDGET
                 || scanned_bytes >= DIRECT_SCAN_BYTE_BUDGET
@@ -759,9 +909,25 @@ fn try_direct_scan(
                 return Ok(None);
             }
         }
+        drop(rows);
 
         if !session_matched && session_uncertain {
-            return Ok(None);
+            fts_verifications += 1;
+            if fts_verifications > DIRECT_SCAN_MAX_FTS_VERIFY {
+                return Ok(None);
+            }
+            let hits = verify_session_fts_terms(
+                connection,
+                unique_terms,
+                session_rowid,
+                &source_node_id,
+                &agent_name,
+                &session_id,
+                MESSAGE_MATCH_SCAN_LIMIT,
+            )?;
+            if !hits.is_empty() {
+                body_matches.push((session_rowid, hits));
+            }
         }
         if body_matches.len() >= remaining {
             break;
@@ -971,7 +1137,43 @@ pub(super) fn search_candidates(
         }
 
         let mut narrowed_sessions: Option<HashSet<i64>> = None;
-        for &idx in &ordered {
+        for (pos, &idx) in ordered.iter().enumerate() {
+            if term_data[idx].is_none()
+                && let Some(allowed) = narrowed_sessions
+                    .as_ref()
+                    .filter(|s| !s.is_empty() && s.len() <= NARROW_DIRECT_SESSION_LIMIT)
+            {
+                let rem_indices: Vec<usize> = ordered[pos..]
+                    .iter()
+                    .copied()
+                    .filter(|&i| term_data[i].is_none() && term_group_count[i] == 1)
+                    .collect();
+                let rem_direct: Option<Vec<DirectTerm>> = rem_indices
+                    .iter()
+                    .map(|&i| DirectTerm::from_query_term(&unique_terms[i]))
+                    .collect();
+                if let Some(rem_direct) = rem_direct
+                    && !rem_direct.is_empty()
+                    && let Some(batch_hits) = scan_narrowed_sessions_direct(
+                        connection,
+                        allowed,
+                        &rem_indices,
+                        unique_terms.as_slice(),
+                        &rem_direct,
+                        &verified_title_matches,
+                        &eligible,
+                        &han_patterns_opt,
+                    )?
+                {
+                    for (rem_idx, hits) in rem_indices.into_iter().zip(batch_hits) {
+                        term_data[rem_idx] = Some(TermData {
+                            title_hits: title_hits_opt[rem_idx].take().unwrap_or_default(),
+                            message_hits: hits,
+                            han_pattern: han_patterns_opt[rem_idx].take(),
+                        });
+                    }
+                }
+            }
             if term_data[idx].is_none() {
                 let message_query = fts_expr(&unique_terms[idx], "content_text");
                 let han_pattern = han_patterns_opt[idx].take();
@@ -1374,6 +1576,139 @@ fn probe_term_selectivity(
         }
     };
     Ok((count, is_exact_query))
+}
+
+type SessionHitsMap = HashMap<i64, Vec<MessageHit>>;
+
+#[allow(clippy::too_many_arguments)]
+fn scan_narrowed_sessions_direct(
+    connection: &Connection,
+    allowed: &HashSet<i64>,
+    term_indices: &[usize],
+    unique_terms: &[QueryTerm],
+    direct_terms: &[DirectTerm],
+    verified_title_matches: &HashSet<i64>,
+    eligible: &EligibleSessions,
+    han_patterns: &[Option<Regex>],
+) -> Result<Option<Vec<SessionHitsMap>>> {
+    let mut session_key_stmt = connection.prepare_cached(
+        "SELECT source_node_id, agent_name, session_id FROM sessions WHERE rowid=?",
+    )?;
+    let mut messages_stmt = connection.prepare_cached(
+        "SELECT rowid, message_index, content_text \
+         FROM messages \
+         WHERE source_node_id=? AND agent_name=? AND session_id=? \
+         ORDER BY message_index",
+    )?;
+    let term_masks: Vec<u128> = term_indices
+        .iter()
+        .zip(direct_terms)
+        .map(|(&idx, dt)| {
+            if !dt.is_ascii() {
+                return 0;
+            }
+            let mut mask = 0u128;
+            for b in unique_terms[idx].text.bytes() {
+                let lower = b.to_ascii_lowercase();
+                if lower < 128 {
+                    mask |= 1u128 << lower;
+                }
+            }
+            mask
+        })
+        .collect();
+    let mut ordered_sessions: Vec<(f64, i64)> = allowed
+        .iter()
+        .filter_map(|&sid| eligible.activity_time(sid).map(|t| (t, sid)))
+        .collect();
+    ordered_sessions.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    let mut per_term_hits: Vec<HashMap<i64, Vec<(i64, i64)>>> =
+        (0..term_indices.len()).map(|_| HashMap::new()).collect();
+    let mut scanned_messages = 0usize;
+    let mut scanned_bytes = 0usize;
+    let mut fts_verifications = 0usize;
+    let mut folded_buf = String::new();
+
+    for (_, session_rowid) in ordered_sessions {
+        if verified_title_matches.contains(&session_rowid) {
+            continue;
+        }
+        let (source_node_id, agent_name, session_id): (String, String, String) =
+            session_key_stmt.query_row([session_rowid], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        let mut rows =
+            messages_stmt.query(rusqlite::params![&source_node_id, &agent_name, &session_id])?;
+        let mut uncertain = vec![false; term_indices.len()];
+        while let Some(row) = rows.next()? {
+            let msg_rowid: i64 = row.get(0)?;
+            let msg_index: i64 = row.get(1)?;
+            let text = crate::storage::body::unpack(row.get_ref(2)?)?;
+            scanned_messages += 1;
+            scanned_bytes += text.len();
+            if scanned_messages > NARROW_DIRECT_MSG_BUDGET
+                || scanned_bytes > NARROW_DIRECT_BYTE_BUDGET
+            {
+                return Ok(None);
+            }
+            for (k, dt) in direct_terms.iter().enumerate() {
+                if uncertain[k] {
+                    continue;
+                }
+                match dt.matches(&text) {
+                    DirectMatch::Match => {
+                        let cap_hits = han_patterns[term_indices[k]].is_none();
+                        let entry = per_term_hits[k].entry(session_rowid).or_default();
+                        if !cap_hits || entry.len() < NON_HAN_HIT_CAP {
+                            entry.push((msg_index, msg_rowid));
+                        }
+                    }
+                    DirectMatch::Uncertain => uncertain[k] = true,
+                    DirectMatch::NoMatch => {
+                        if message_may_match_via_diacritics(
+                            &text,
+                            std::slice::from_ref(dt),
+                            term_masks[k],
+                            &mut folded_buf,
+                        ) {
+                            uncertain[k] = true;
+                        }
+                    }
+                }
+            }
+        }
+        drop(rows);
+        for (k, &is_uncertain) in uncertain.iter().enumerate() {
+            if !is_uncertain {
+                continue;
+            }
+            fts_verifications += 1;
+            if fts_verifications > DIRECT_SCAN_MAX_FTS_VERIFY {
+                return Ok(None);
+            }
+            let cap = if han_patterns[term_indices[k]].is_none() {
+                NON_HAN_HIT_CAP
+            } else {
+                usize::MAX
+            };
+            let hits = verify_session_fts_terms(
+                connection,
+                std::slice::from_ref(&unique_terms[term_indices[k]]),
+                session_rowid,
+                &source_node_id,
+                &agent_name,
+                &session_id,
+                cap,
+            )?;
+            if hits.is_empty() {
+                per_term_hits[k].remove(&session_rowid);
+            } else {
+                per_term_hits[k].insert(session_rowid, hits);
+            }
+        }
+    }
+    Ok(Some(per_term_hits))
 }
 
 fn query_message_hits(

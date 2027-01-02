@@ -29,13 +29,21 @@ enum RepriceCheckpoint {
 }
 
 pub(super) fn invalidate_other_generation(connection: &Connection, generation: u64) -> Result<()> {
-    connection.execute(
-        "DELETE FROM cache_meta \
-         WHERE (key=?1 OR key LIKE 'repriced_generation:%') \
-           AND coalesce(json_extract(value,'$.generation'), cast(value AS INTEGER))<>?2",
-        params![REPRICED_GENERATION, generation as i64],
-    )?;
+    connection
+        .prepare_cached(
+            "DELETE FROM cache_meta \
+             WHERE (key=?1 OR key LIKE 'repriced_generation:%') \
+               AND coalesce(json_extract(value,'$.generation'), cast(value AS INTEGER))<>?2",
+        )?
+        .execute(params![REPRICED_GENERATION, generation as i64])?;
     Ok(())
+}
+
+pub(super) fn pricing_generation_tag(state: &PricingState) -> String {
+    match state.generation {
+        Some(generation) => format!("[1,{generation}]"),
+        None => "[1,null]".to_owned(),
+    }
 }
 
 fn is_agent_repriced(connection: &Connection, agent: &str, generation: u64) -> Result<bool> {
@@ -639,22 +647,28 @@ impl Cache {
             return Ok(Vec::new());
         }
         let current_tag = format!("[1,{generation}]");
-        let changed = {
+        let candidates: Vec<(SessionReference, Option<String>)> = {
             let mut query = transaction.prepare_cached(
-                "SELECT source_node_id, agent_name, session_id, meta_json \
-                 FROM ( \
-                     SELECT source_node_id, agent_name, session_id, meta_json, \
-                         CASE WHEN meta_json IS NOT NULL \
-                              THEN json_extract(meta_json,'$.rustPricing.version','$.rustPricing.generation') \
-                         END AS pricing_tag \
-                     FROM sessions \
-                     WHERE agent_name=?1 AND publication_id IS NULL \
-                 ) \
-                 WHERE pricing_tag LIKE '[1,%' AND pricing_tag<>'[1,null]' AND pricing_tag<>?2",
+                "SELECT source_node_id, agent_name, session_id, pricing_generation \
+                 FROM sessions INDEXED BY idx_sessions_pricing_state \
+                 WHERE agent_name=?1 AND publication_id IS NULL \
+                   AND (pricing_generation IS NULL \
+                        OR (pricing_generation LIKE '[1,%' AND pricing_generation<>'[1,null]' AND pricing_generation<>?2))",
             )?;
-            let rows = query.query(params![agent, current_tag])?;
-            reprice_rows(&transaction, pricing, rows)?.0
+            query
+                .query_map(params![agent, current_tag], |row| {
+                    Ok((
+                        SessionReference {
+                            source_node_id: row.get(0)?,
+                            agent_name: row.get(1)?,
+                            session_id: row.get(2)?,
+                        },
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
         };
+        let changed = reprice_candidates(&transaction, pricing, candidates, &current_tag, false)?.0;
         if !changed.is_empty() {
             invalidate_other_generation(&transaction, generation)?;
         }
@@ -677,41 +691,63 @@ fn reprice_page(
     after: Option<&SessionReference>,
 ) -> Result<(Vec<SessionReference>, Option<SessionReference>)> {
     let current_tag = format!("[1,{}]", pricing.generation());
-    let mut query = transaction.prepare_cached(
-        "SELECT source_node_id, agent_name, session_id, \
-            CASE WHEN pricing_tag LIKE '[1,%' AND pricing_tag<>'[1,null]' AND pricing_tag<>?1 \
-                 THEN meta_json END \
-         FROM ( \
-             SELECT source_node_id, agent_name, session_id, meta_json, \
-                 CASE WHEN meta_json IS NOT NULL \
-                      THEN json_extract(meta_json,'$.rustPricing.version','$.rustPricing.generation') \
-                 END AS pricing_tag \
-             FROM sessions \
-             WHERE (source_node_id,agent_name,session_id)>(?2,?3,?4) \
+    let candidates: Vec<(SessionReference, Option<String>)> = {
+        let mut query = transaction.prepare_cached(
+            "SELECT source_node_id, agent_name, session_id, pricing_generation \
+             FROM sessions INDEXED BY idx_sessions_pricing_state \
+             WHERE (source_node_id,agent_name,session_id)>(?1,?2,?3) \
                AND publication_id IS NULL \
-             ORDER BY source_node_id,agent_name,session_id LIMIT ?5 \
-         )",
-    )?;
-    let rows = query.query(params![
-        current_tag,
-        after.map_or("", |r| &r.source_node_id),
-        after.map_or("", |r| &r.agent_name),
-        after.map_or("", |r| &r.session_id),
-        REPRICE_BATCH_SIZE as i64
-    ])?;
-    reprice_rows(transaction, pricing, rows)
+             ORDER BY source_node_id,agent_name,session_id LIMIT ?4",
+        )?;
+        query
+            .query_map(
+                params![
+                    after.map_or("", |r| &r.source_node_id),
+                    after.map_or("", |r| &r.agent_name),
+                    after.map_or("", |r| &r.session_id),
+                    REPRICE_BATCH_SIZE as i64
+                ],
+                |row| {
+                    Ok((
+                        SessionReference {
+                            source_node_id: row.get(0)?,
+                            agent_name: row.get(1)?,
+                            session_id: row.get(2)?,
+                        },
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    reprice_candidates(transaction, pricing, candidates, &current_tag, true)
 }
 
-fn reprice_rows(
+fn reprice_candidates(
     transaction: &Connection,
     pricing: &Pricing,
-    mut rows: rusqlite::Rows<'_>,
+    candidates: Vec<(SessionReference, Option<String>)>,
+    current_tag: &str,
+    paginated: bool,
 ) -> Result<(Vec<SessionReference>, Option<SessionReference>)> {
+    let mut select_meta = transaction.prepare_cached(
+        "SELECT meta_json FROM sessions WHERE source_node_id=? AND agent_name=? AND session_id=?",
+    )?;
+    let mut select_legacy_meta = transaction.prepare_cached(
+        "SELECT CASE \
+             WHEN meta_json IS NOT NULL \
+              AND json_extract(meta_json,'$.rustPricing.version','$.rustPricing.generation') LIKE '[1,%' \
+              AND json_extract(meta_json,'$.rustPricing.version','$.rustPricing.generation')<>'[1,null]' \
+              AND json_extract(meta_json,'$.rustPricing.version','$.rustPricing.generation')<>?1 \
+             THEN meta_json \
+         END \
+         FROM sessions WHERE source_node_id=?2 AND agent_name=?3 AND session_id=?4",
+    )?;
     let mut update_message = transaction.prepare_cached(
         "UPDATE messages SET cost=?,cost_source=? WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index=?",
     )?;
     let mut update_session = transaction.prepare_cached(
-        "UPDATE sessions SET total_cost=?,cost_source=?,meta_json=?,has_unmatched_pricing_meta=? WHERE source_node_id=? AND agent_name=? AND session_id=?",
+        "UPDATE sessions SET total_cost=?,cost_source=?,meta_json=?,has_unmatched_pricing_meta=?,rust_pricing_revision=?,pricing_generation=? WHERE source_node_id=? AND agent_name=? AND session_id=?",
     )?;
     let select_head_sql = format!(
         "SELECT {} FROM sessions WHERE source_node_id=? AND agent_name=? AND session_id=?",
@@ -721,27 +757,31 @@ fn reprice_rows(
     let mut update_document = transaction.prepare_cached(
         "UPDATE session_documents SET content_hash=? WHERE source_node_id=? AND agent_name=? AND session_id=?",
     )?;
+    let next = (paginated && candidates.len() == REPRICE_BATCH_SIZE)
+        .then(|| candidates.last().unwrap().0.clone());
     let mut changed = Vec::new();
-    let mut next = None;
-    let mut count = 0;
-    while let Some(row) = rows.next()? {
-        let reference = SessionReference {
-            source_node_id: row.get(0)?,
-            agent_name: row.get(1)?,
-            session_id: row.get(2)?,
-        };
-        count += 1;
-        if count == REPRICE_BATCH_SIZE {
-            next = Some(reference.clone());
-        }
-        let Some(raw) = row.get::<_, Option<String>>(3)? else {
-            continue;
-        };
+    for (reference, pricing_generation) in candidates {
         let SessionReference {
             source_node_id: node,
             agent_name: agent,
             session_id: id,
         } = &reference;
+        let raw = match pricing_generation.as_deref() {
+            Some(tag) => {
+                if !tag.starts_with("[1,") || tag == "[1,null]" || tag == current_tag {
+                    continue;
+                }
+                select_meta.query_row(params![node, agent, id], |row| {
+                    row.get::<_, Option<String>>(0)
+                })?
+            }
+            None => select_legacy_meta.query_row(params![current_tag, node, agent, id], |row| {
+                row.get::<_, Option<String>>(0)
+            })?,
+        };
+        let Some(raw) = raw else {
+            continue;
+        };
         let mut metadata = serde_json::from_str::<StoredMeta>(&raw)?;
         let state = &mut metadata.rust_pricing;
         let mut updated = state.head.reprice(pricing);
@@ -783,6 +823,8 @@ fn reprice_rows(
             cost_source,
             serde_json::to_string(&metadata)?,
             has_unmatched,
+            next_revision as i64,
+            current_tag,
             node,
             agent,
             id
