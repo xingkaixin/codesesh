@@ -487,7 +487,7 @@ impl Runtime {
                     )?;
                     connection.busy_timeout(Duration::from_secs(5))?;
                     connection.execute_batch(
-                        "PRAGMA query_only=ON; PRAGMA cache_size=-4096; PRAGMA temp_store=MEMORY;",
+                        "PRAGMA query_only=ON; PRAGMA cache_size=-32768; PRAGMA temp_store=MEMORY;",
                     )?;
                     connection
                 }

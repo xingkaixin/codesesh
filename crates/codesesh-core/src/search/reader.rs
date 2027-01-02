@@ -103,7 +103,7 @@ pub(super) fn search_prepared(
     let matched = cjk::search_candidates(connection, query, options, limit)?;
     let terms = snippet::Terms::parse(query);
     let mut message_stmt = connection.prepare_cached(
-        "SELECT message_index,role,mode,tool_metadata_json,content_text FROM messages WHERE rowid=?",
+        "SELECT message_index,role,mode,COALESCE(has_tools, tool_metadata_json IS NOT NULL AND tool_metadata_json<>''),content_text FROM messages WHERE rowid=?",
     )?;
     let mut result = Vec::with_capacity(matched.len());
     for entry in matched {
@@ -160,22 +160,19 @@ fn scan_message_hits(
     covering: &mut Vec<String>,
 ) -> Result<Option<MessageMatch>> {
     for &(_, rowid) in list.iter().take(MESSAGE_MATCH_SCAN_LIMIT) {
-        let (index, role, mode, tools, text) = message_stmt.query_row([rowid], |row| {
+        let (index, role, mode, has_tools, text) = message_stmt.query_row([rowid], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<String>>(3)?,
+                row.get::<_, bool>(3)?,
                 crate::storage::body::unpack(row.get_ref(4)?)?.into_owned(),
             ))
         })?;
         if let Some(hit) = terms.satisfied_match(&text) {
             let kind = if role == "user" {
                 "user_message"
-            } else if role == "tool"
-                || mode.as_deref() == Some("tool")
-                || tools.is_some_and(|s| !s.is_empty())
-            {
+            } else if role == "tool" || mode.as_deref() == Some("tool") || has_tools {
                 "tool_output"
             } else {
                 "assistant_reply"
