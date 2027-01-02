@@ -23,7 +23,7 @@ import {
   getSessionRoutePath,
   sessionRoutePath,
 } from "./lib/session-indexes";
-import { viewStateFromRouteMatches } from "./lib/view-state";
+import { viewStateFromRouteMatches, type ViewState } from "./lib/view-state";
 import { useQueryClient } from "./lib/solid-query";
 import { Link } from "./lib/router-link";
 import { findAgent } from "./lib/agents";
@@ -459,20 +459,61 @@ export default function App(): JSX.Element {
   const resolvedTheme = useTheme(() => uiPrefs.theme);
   const copyMarkdown = useCopySessionAsMarkdown();
 
-  const viewState = createMemo(() =>
-    viewStateFromRouteMatches(routeMatches(), sessionStore.validAgentKeys),
+  const directSessionViewState = createMemo<ViewState | null>(
+    () => {
+      if (!isSessionRoute()) return null;
+      const agentKey = routeAgentKey();
+      const sessionId = routeSessionId();
+      if (!agentKey || !sessionId) return null;
+      const sourceNodeId = routeSourceNodeId();
+      return {
+        mode: "session",
+        activeAgentKey: agentKey,
+        activeSessionId: sessionId,
+        ...(sourceNodeId ? { sourceNodeId } : {}),
+      };
+    },
+    {
+      equals: (left, right) =>
+        left === right ||
+        (left !== null &&
+          right !== null &&
+          left.mode === "session" &&
+          right.mode === "session" &&
+          left.activeAgentKey === right.activeAgentKey &&
+          left.activeSessionId === right.activeSessionId &&
+          left.sourceNodeId === right.sourceNodeId),
+    },
   );
+
+  // Start fetching direct session details immediately without waiting on /api/config or /api/agents;
+  // once agents load, fall back to viewStateFromRouteMatches so unknown agents still surface missingAgent.
+  const sessionFetchViewState = createMemo<ViewState>(() => {
+    const direct = directSessionViewState();
+    if (direct && loading()) return direct;
+    return viewStateFromRouteMatches(routeMatches(), sessionStore.validAgentKeys);
+  });
 
   const targetMessageIndexFromHash = createMemo(() =>
     /^#message-\d+$/.test(location.hash)
       ? Number(location.hash.slice("#message-".length))
       : undefined,
   );
-  const sessionDetail = useSessionDetail(viewState, targetMessageIndexFromHash);
+  const sessionDetail = useSessionDetail(sessionFetchViewState, targetMessageIndexFromHash);
   const sessionPhase = () => sessionDetail.phase;
   const session = createMemo(() => {
     const phase = sessionDetail.phase;
     return phase.kind === "ready" ? phase.session : null;
+  });
+
+  const sessionReadyBeforeStore = createMemo(
+    () => directSessionViewState() !== null && sessionPhase().kind === "ready",
+  );
+
+  const viewState = createMemo<ViewState>(() => {
+    const direct = directSessionViewState();
+    if (direct && (loading() || sessionReadyBeforeStore())) return direct;
+    return viewStateFromRouteMatches(routeMatches(), sessionStore.validAgentKeys);
   });
 
   const routeTelemetry = createMemo(
@@ -913,10 +954,10 @@ export default function App(): JSX.Element {
 
   const routeLoadModel = {
     get loading() {
-      return loading();
+      return loading() && !sessionReadyBeforeStore();
     },
     get error() {
-      return error();
+      return sessionReadyBeforeStore() ? null : error();
     },
     retry: () => void retryLoad(),
   };

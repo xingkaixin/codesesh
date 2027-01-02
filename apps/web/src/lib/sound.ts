@@ -1,15 +1,34 @@
 import { createSoundEngine, type SharedSoundId } from "@codesesh/sound";
-import bookmarkAdd from "../sounds/bookmark-add.wav?inline";
-import bookmarkRemove from "../sounds/bookmark-remove.wav?inline";
-import receiptFeed from "../sounds/receipt-feed.wav?inline";
 
-const SAMPLES = {
-  "bookmark.add": bookmarkAdd,
-  "bookmark.remove": bookmarkRemove,
-  "receipt.feed": receiptFeed,
+type SampleSoundId = "bookmark.add" | "bookmark.remove" | "receipt.feed";
+
+const SAMPLE_LOADERS: Record<SampleSoundId, () => Promise<{ default: string }>> = {
+  "bookmark.add": () => import("../sounds/bookmark-add.wav?inline"),
+  "bookmark.remove": () => import("../sounds/bookmark-remove.wav?inline"),
+  "receipt.feed": () => import("../sounds/receipt-feed.wav?inline"),
 };
 
-type WebOnlySoundId = keyof typeof SAMPLES | "action.success";
+const loadedSamples = new Map<SampleSoundId, string>();
+const inflightSamples = new Map<SampleSoundId, Promise<string>>();
+
+function loadSampleUrl(id: SampleSoundId): Promise<string> {
+  const cached = loadedSamples.get(id);
+  if (cached !== undefined) return Promise.resolve(cached);
+  const existing = inflightSamples.get(id);
+  if (existing) return existing;
+  const promise = SAMPLE_LOADERS[id]()
+    .then((mod) => {
+      loadedSamples.set(id, mod.default);
+      return mod.default;
+    })
+    .finally(() => {
+      inflightSamples.delete(id);
+    });
+  inflightSamples.set(id, promise);
+  return promise;
+}
+
+type WebOnlySoundId = SampleSoundId | "action.success";
 
 export type SoundId = SharedSoundId | WebOnlySoundId;
 
@@ -34,7 +53,14 @@ const engine = createSoundEngine<WebOnlySoundId>({
   extraCooldowns: WEB_COOLDOWN_MS,
   playExtra: (id, { t, playSample, playTone }) => {
     if (id !== "action.success") {
-      playSample(SAMPLES[id]);
+      const cached = loadedSamples.get(id);
+      if (cached !== undefined) {
+        playSample(cached);
+      } else {
+        void loadSampleUrl(id)
+          .then((url) => playSample(url))
+          .catch(() => undefined);
+      }
       return;
     }
     playTone({
@@ -71,6 +97,8 @@ export function isSoundEnabled(): boolean {
 
 export function resetSoundEngineForTests(): void {
   soundEnabled = true;
+  loadedSamples.clear();
+  inflightSamples.clear();
   engine.resetForTests();
 }
 
