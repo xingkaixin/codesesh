@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.4] - 2027-01-02
+
+This hotfix release prevents a UTF-8 character-boundary panic in `search_text::scrub_blobs()` that could crash the SQLite writer thread and cause Hub write endpoints (including Worker `/api/worker/hello`) to return HTTP 503 when indexing messages containing `"data:"` near multi-byte UTF-8 text. (#1099)
+
+### Bug Fixes
+
+- Search the bounded byte slice `bytes[i + 5..bytes.len().min(i.saturating_add(70))]` with `.windows(8)` instead of slicing `&str` directly in `storage/search_text.rs::scrub_blobs()`, preventing panics when `"data:"` appears within 70 bytes of CJK, ellipsis, or other multi-byte UTF-8 characters during FTS text preparation, and add alignment regression tests covering multi-byte boundaries, trailing `"data:"`, and mixed UTF-8 `data:image/png;base64,...` URIs. (#1099)
+
 ## [1.6.3] - 2027-01-02
 
 This release expands multi-root discovery and parser accuracy across Claude Code, Factory Droid, Kimi-Code, Pi, and DSH, delivers broad end-to-end performance improvements across incremental scanning, Solid 2 Web UI rendering, SQLite schema v43/v44 storage and search, CLI/MCP cold-start and `codesesh usage`, streaming Zstd HTTP/SSE delivery, and Worker-to-Hub uploads, and strips inline base64 images on capture with a one-time resumable schema v44 cleanup to reclaim cache disk space. (#1075, #1077, #1079–#1097)
