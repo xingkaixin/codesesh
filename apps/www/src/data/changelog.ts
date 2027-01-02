@@ -101,6 +101,27 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.6.5",
+        date: "2027-01-02",
+        title: "Dim multi-channel session support and rich tool replay",
+        summary:
+          "CodeSesh 1.6.5 adds read-only support for Dim (dimcode) across stable, alpha, and nightly SQLite stores with dedicated Web UI tool rendering and subagent trees, bringing supported coding agents to 22.",
+        direction:
+          "Keep local coding history unified as new agents and release channels emerge, with faithful read-only parsing, accurate token accounting, and clear tool replay.",
+        highlights: [
+          {
+            title: "Multi-channel Dim SQLite discovery and accurate usage (22 agents)",
+            description:
+              "Automatically discovers Rust channel SQLite databases under ~/.dimcode, ~/.dimcode-alpha, and ~/.dimcode-nightly (or a custom DIMCODE_HOME), decodes both event and streamed timeline records across schema versions, splits reasoning tokens from output to prevent double-counting, and links subagent session trees.",
+          },
+          {
+            title: "Dedicated Dim tool visualization in the Web console",
+            description:
+              "Adds the Dim agent icon and tailored renderers for shell execution metadata, syntax-highlighted reads and structured file diffs, grep/glob searches, interactive ask_user answers, JavaScript runs, subagent handoffs, and browser or web tools.",
+          },
+        ],
+      },
+      {
         version: "1.6.4",
         date: "2027-01-02",
         title: "Fix writer crash when indexing multilingual text containing data: prefixes",
@@ -1399,6 +1420,27 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.6.5",
+        date: "2027-01-02",
+        title: "支持 Dim 多渠道会话接入与专属工具回放",
+        summary:
+          "CodeSesh 1.6.5 新增只读的 Dim（dimcode）多渠道 SQLite 会话发现与 Web 端专属工具卡片展示，覆盖正式版、alpha 与 nightly 通道及子代理会话树，累计支持 22 款本地编码 Agent。",
+        direction:
+          "随着新的编码 Agent 与多渠道版本不断出现，持续以严格只读、口径准确的解析和清晰的工具回放，把所有本地会话统一纳管。",
+        highlights: [
+          {
+            title: "多渠道 Dim SQLite 发现、会话树与准确计费（已支持 22 款 Agent）",
+            description:
+              "自动发现 ~/.dimcode、~/.dimcode-alpha 与 ~/.dimcode-nightly 下的 Rust SQLite 存储（支持 DIMCODE_HOME 覆盖），跨存储版本同时解码事件与流式输出记录，拆分推理与输出 Token 避免重复计费，并完整还原主从子代理会话树。",
+          },
+          {
+            title: "Web 控制台新增 Dim 图标与专属工具可视化",
+            description:
+              "为 Dim 的命令行执行状态、去行号代码阅读与结构化 diff、文件检索、问答交互、JS 执行、子代理任务及网页/浏览器工具提供清晰的可视化卡片。",
+          },
+        ],
+      },
+      {
         version: "1.6.4",
         date: "2027-01-02",
         title: "修复多语言文本包含 data: 前缀时的索引写入崩溃",
@@ -2669,6 +2711,27 @@ export const changelogCopy = {
       itemsOne: "{count} 件",
     },
     releases: [
+      {
+        version: "1.6.5",
+        date: "2027-01-02",
+        title: "Dim マルチチャネル履歴の取り込みと専用ツール表示に対応",
+        summary:
+          "CodeSesh 1.6.5 では、Dim（dimcode）の安定版・alpha・nightly 各チャネルの SQLite 履歴を読み取り専用で取り込めるようになり、Web コンソール向けの専用ツール表示とサブエージェントツリーを追加しました（対応エージェントは計 22 種）。",
+        direction:
+          "新しいコーディングエージェントや複数チャネルが登場しても、読み取り専用の正確な解析と分かりやすいツール再生でローカル履歴を一元管理し続けます。",
+        highlights: [
+          {
+            title: "Dim の複数チャネル SQLite 検出と正確なトークン集計（22 エージェント）",
+            description:
+              "~/.dimcode・~/.dimcode-alpha・~/.dimcode-nightly 配下の SQLite ストア（および DIMCODE_HOME 指定先）を自動検出し、複数スキーマ世代のイベント・ストリーム記録を復元します。推論トークンと出力トークンの重複計上を防ぎつつ、サブエージェントのツリー構造も再現します。",
+          },
+          {
+            title: "Web コンソールに Dim アイコンと専用ツール表示を追加",
+            description:
+              "シェル実行の終了コードや所要時間、行番号を除いたコード閲覧と構造化 diff、検索、ask_user の応答、JavaScript 実行、サブエージェント連携、ブラウザ・Web ツールなどを読みやすく表示します。",
+          },
+        ],
+      },
       {
         version: "1.6.4",
         date: "2027-01-02",

@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.6.5] - 2027-01-02
+
+本版新增只读的 **Dim**（`arcships/dim` / `dimcode`）多渠道 Rust SQLite 会话接入与 Web 端专属工具可视化，受支持 Agent 增至 22 款。（#1101）
+
+### 功能
+
+- 新增 **Dim**（`dim`）多渠道 Rust SQLite 发现与解析：默认同时发现 `~/.dimcode/rust/dimcode.sqlite`、`~/.dimcode-alpha/rust/dimcode.sqlite` 与 `~/.dimcode-nightly/rust/dimcode.sqlite`（支持 `DIMCODE_HOME` 指定单目录并在后台服务中透传）；严格只读兼容多版本 schema（如 v68 / v75，不依赖 `archived_at_ms` 等可选列），同时解码 `encoding: "event"` 与流式 `encoding: "output"` 时间线记录，剥离 `<dim-*>` 运行时注入块与 T3 Code ACP 包装标签（含截断自动标题），按 `request_id` 聚合推理、正文与去重工具调用，拆分 `output = completionTokens - reasoningTokens` 避免重复计费，保留正值 USD 记录费用或按模型单价估算，并关联 `leader_session_id` 与单目标 `agent` 子代理会话树。（#1101）
+- 在 `apps/web` 与 `apps/www` 新增 Dim 图标，并实现 Web 端专属工具可视化策略（`tool-strategy/dim.ts`），支持 `exec`/`exec_stop`（命令、非默认工作目录、退出码、信号、耗时与后台任务 ID）、`read`/`write`/`edit`（去行号、语法高亮与基于 `structuredContent` hunks / `edits[]` 的结构化 diff）、`grep`/`glob`、`ask_user`（兼容数组/对象答案及超时/拒绝状态）、`run_js`、`agent`/`member_approval_*`、`todo_write`、`skill`、`web_search`/`web_fetch`、`branch`、`goal_update`、`recall`、`wait`、`request_resource_access`、`browser` 与 `generate_image` 等工具展示。（#1101）
+
+### 文档
+
+- 在 `docs/agents/dim.md`、`docs/README.md`、`docs/architecture.md`、`README.md`、`README_CN.md`、`crates/codesesh-cli/README.md` 与 `apps/www/public/{index.md,llms.txt,llms-full.txt}` 中同步补充 Dim 接入说明、多渠道存储路径、`DIMCODE_HOME` 与兼容边界。（#1101）
+
 ## [1.6.4] - 2027-01-02
 
 本版为紧急修复版本，修复了索引包含 `data:` 与多字节 UTF-8 字符的消息时 `search_text::scrub_blobs()` 触发 UTF-8 字符边界 panic、导致 SQLite 写入线程退出及 Hub 写接口（含 Worker `/api/worker/hello`）持续返回 HTTP 503 的问题。（#1099）
