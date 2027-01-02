@@ -124,6 +124,14 @@ fn part(value: core::MessagePart) -> Result<wire::WireMessagePart> {
                 mime_type,
                 time_created,
             }),
+            (None, Some(mime_type), None) => {
+                wire::WireImagePart::Omitted(wire::WireImageOmittedPart {
+                    mime_type,
+                    url: None,
+                    data: None,
+                    time_created,
+                })
+            }
             _ => return Err(serde::de::Error::custom("image has no supported content")),
         }),
     })

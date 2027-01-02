@@ -377,3 +377,69 @@ async fn detail_etag_invalidates_when_directory_or_pricing_changes() {
     assert_eq!(after_pricing.status(), axum::http::StatusCode::OK);
     runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn detail_stream_serializes_omitted_top_level_image_part() {
+    use codesesh_core::{
+        agents::{ParsedSession, parse_codex},
+        model::MessagePart,
+        pricing::Pricing,
+        storage::Cache,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("rollout-img.jsonl");
+    std::fs::write(&source, concat!(
+        "{\"timestamp\":\"2026-09-01T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/fixture\"}}\n",
+        "{\"timestamp\":\"2026-09-01T10:00:01Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"text\":\"look\"}]}}\n"
+    )).unwrap();
+    let mut data = parse_codex(&source, &Default::default(), &Pricing::bundled())
+        .unwrap()
+        .unwrap();
+    data.messages[0].parts.push(MessagePart::Image {
+        url: None,
+        data: None,
+        mime_type: Some("image/png".into()),
+        time_created: Some(1000.0),
+    });
+    let reference = data.head.reference.clone();
+    let path = root.path().join("cache.db");
+    let mut cache = Cache::open(Some(&path)).unwrap();
+    cache
+        .publish(&mut [ParsedSession {
+            head: data.head.clone(),
+            detail: data,
+            source,
+        }])
+        .unwrap();
+    drop(cache);
+
+    let runtime = codesesh_core::runtime::Runtime::start(path, vec![], 1)
+        .await
+        .unwrap();
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(1));
+    let response = detail_with_etag(
+        runtime.clone(),
+        Pricing::bundled(),
+        reference,
+        None,
+        None,
+        Arc::new(HashMap::new()),
+        HeaderMap::new(),
+        uuid::Uuid::new_v4(),
+        semaphore.acquire_owned().await.unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let detail: codesesh_core::wire::WireSessionDetail = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(detail.messages[0].parts.len(), 2);
+    assert!(matches!(
+        &detail.messages[0].parts[1],
+        codesesh_core::wire::WireMessagePart::Image(codesesh_core::wire::WireImagePart::Omitted(
+            part
+        )) if part.mime_type == "image/png" && part.url.is_none() && part.data.is_none()
+    ));
+    runtime.shutdown().await.unwrap();
+}
