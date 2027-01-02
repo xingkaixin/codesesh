@@ -370,8 +370,12 @@ pub(crate) fn inventory_with_antigravity_summaries(
             let (mut activity, mut fingerprint) = file_stamp(&metadata)?;
             let mut bytes = metadata.len();
             if source.agent == "pi" {
+                let (parent_id, own_id_hash) =
+                    crate::agents::pi::fingerprint_parts(entry.path(), root)?;
                 fingerprint.push(':');
-                fingerprint.push_str(&crate::agents::pi::parent_fingerprint(entry.path(), root)?);
+                fingerprint.push_str(&parent_id);
+                fingerprint.push(':');
+                fingerprint.push_str(&own_id_hash);
             }
             if let Some(antigravity_context) = &antigravity_context {
                 let id = entry
@@ -400,19 +404,7 @@ pub(crate) fn inventory_with_antigravity_summaries(
                 entry.path().to_owned()
             };
             if source.agent == "grok" {
-                if let Ok(value) =
-                    serde_json::from_slice::<serde_json::Value>(&std::fs::read(entry.path())?)
-                {
-                    activity = ["last_active_at", "updated_at", "created_at"]
-                        .iter()
-                        .find_map(|key| {
-                            value[*key]
-                                .as_str()
-                                .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-                                .map(|value| value.timestamp_millis() as f64)
-                        })
-                        .unwrap_or(activity);
-                }
+                grok_summary_activity(entry.path(), &mut activity);
                 let updates = path.with_file_name("updates.jsonl");
                 if updates.try_exists()? {
                     fingerprint.push_str(&stamp(&updates)?.1);
@@ -631,13 +623,29 @@ fn path_under_root(root: &Path, path: &Path) -> Option<PathBuf> {
     pushed.then_some(joined)
 }
 
+fn grok_summary_activity(summary_path: &Path, activity: &mut f64) {
+    if let Ok(bytes) = std::fs::read(summary_path)
+        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+    {
+        *activity = ["last_active_at", "updated_at", "created_at"]
+            .iter()
+            .find_map(|key| {
+                value[*key]
+                    .as_str()
+                    .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+                    .map(|value| value.timestamp_millis() as f64)
+            })
+            .unwrap_or(*activity);
+    }
+}
+
 /// Builds inventory items for a small batch of modified regular session files without walking the
 /// full source tree. Returns `Ok(None)` when any path requires a full inventory scan (deletions,
 /// directories, companion/index files, or agents with cross-file dependencies).
 pub fn targeted_items(
     source: &AgentSource,
     paths: &[PathBuf],
-    known_keys: &std::collections::HashSet<&str>,
+    known_fingerprints: &HashMap<String, String>,
 ) -> Result<Option<Vec<Item>>> {
     if paths.is_empty()
         || (!matches!(source.agent.as_str(), "antigravity" | "antigravity-cli")
@@ -781,7 +789,7 @@ pub fn targeted_items(
                     return Ok(None);
                 };
                 let key = logical.to_string_lossy().into_owned();
-                if in_archived && !known_keys.contains(key.as_str()) {
+                if in_archived && !known_fingerprints.contains_key(key.as_str()) {
                     return Ok(None);
                 }
                 let Some(physical) = rollout::physical_path(&logical)? else {
@@ -887,7 +895,7 @@ pub fn targeted_items(
                         }
                         Ok(meta) if meta.file_type().is_symlink() => return Ok(None),
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            if known_keys.contains(key.as_str()) {
+                            if known_fingerprints.contains_key(key.as_str()) {
                                 return Ok(None);
                             }
                         }
@@ -912,6 +920,105 @@ pub fn targeted_items(
                     fingerprint,
                     target: false,
                     bytes: metadata.len(),
+                });
+            }
+            Ok(Some(items))
+        }
+        "pi" => {
+            let root = crate::agents::session_root(&source.agent, &source.scan_path);
+            for path in paths {
+                let Some(path) = path_under_root(&root, path) else {
+                    return Ok(None);
+                };
+                let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                    return Ok(None);
+                };
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if !metadata.file_type().is_file() || !name.ends_with(".jsonl") {
+                    return Ok(None);
+                }
+                let key = path.to_string_lossy().into_owned();
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
+                // New files or header ID changes can link/unlink cached children; require full walk.
+                let Some(previous) = known_fingerprints.get(key.as_str()) else {
+                    return Ok(None);
+                };
+                let (parent_id, own_id_hash) = crate::agents::pi::fingerprint_parts(&path, &root)?;
+                let Some(without_context) = previous.strip_suffix(&empty_context) else {
+                    return Ok(None);
+                };
+                if !without_context.ends_with(&format!(":{own_id_hash}")) {
+                    return Ok(None);
+                }
+                let (activity, mut fingerprint) = file_stamp(&metadata)?;
+                fingerprint.push(':');
+                fingerprint.push_str(&parent_id);
+                fingerprint.push(':');
+                fingerprint.push_str(&own_id_hash);
+                fingerprint.push_str(&empty_context);
+                items.push(Item {
+                    cursor_composer_key: None,
+                    key,
+                    path: Some(path),
+                    activity,
+                    fingerprint,
+                    target: false,
+                    bytes: metadata.len(),
+                });
+            }
+            Ok(Some(items))
+        }
+        "grok" => {
+            let root = crate::agents::session_root(&source.agent, &source.scan_path);
+            for path in paths {
+                let Some(path) = path_under_root(&root, path) else {
+                    return Ok(None);
+                };
+                let Ok(path_meta) = std::fs::symlink_metadata(&path) else {
+                    return Ok(None);
+                };
+                if !path_meta.file_type().is_file() {
+                    return Ok(None);
+                }
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                let summary_path = match name {
+                    "summary.json" => path,
+                    "updates.jsonl" => path.with_file_name("summary.json"),
+                    _ => return Ok(None),
+                };
+                let Ok(summary_meta) = std::fs::symlink_metadata(&summary_path) else {
+                    return Ok(None);
+                };
+                if !summary_meta.file_type().is_file() {
+                    return Ok(None);
+                }
+                let key = summary_path.to_string_lossy().into_owned();
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
+                let (mut activity, mut fingerprint) = file_stamp(&summary_meta)?;
+                let mut bytes = summary_meta.len();
+                grok_summary_activity(&summary_path, &mut activity);
+                let updates = summary_path.with_file_name("updates.jsonl");
+                match std::fs::symlink_metadata(&updates) {
+                    Ok(updates_meta) if updates_meta.file_type().is_file() => {
+                        fingerprint.push_str(&file_stamp(&updates_meta)?.1);
+                        bytes = bytes.saturating_add(updates_meta.len());
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => return Ok(None),
+                }
+                fingerprint.push_str(&empty_context);
+                items.push(Item {
+                    cursor_composer_key: None,
+                    key,
+                    path: Some(summary_path),
+                    activity,
+                    fingerprint,
+                    target: false,
+                    bytes,
                 });
             }
             Ok(Some(items))

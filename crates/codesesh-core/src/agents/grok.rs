@@ -287,6 +287,19 @@ pub fn scan_changed(
     changed_paths: &[PathBuf],
     previous: &[crate::agents::SessionRecord],
 ) -> anyhow::Result<super::ScanDelta> {
+    scan_changed_with_baseline(root, pricing, changed_paths, previous, None)
+}
+
+pub(crate) type BaselineIndex =
+    HashMap<SessionReference, (Option<SessionReference>, Option<PathBuf>)>;
+
+pub(crate) fn scan_changed_with_baseline(
+    root: &Path,
+    pricing: &Pricing,
+    changed_paths: &[PathBuf],
+    previous: &[crate::agents::SessionRecord],
+    baseline: Option<&BaselineIndex>,
+) -> anyhow::Result<super::ScanDelta> {
     let sessions = root.join("sessions");
     let base = if sessions.is_dir() {
         sessions.as_path()
@@ -371,18 +384,34 @@ pub fn scan_changed(
         .iter()
         .map(|reference| reference.session_id.as_str())
         .collect();
+    let existing_child = |child_id: &str| -> Option<(Option<&str>, &Path)> {
+        if let Some(prev_child) = previous_by_id.get(child_id) {
+            return Some((
+                prev_child
+                    .head
+                    .parent_reference
+                    .as_ref()
+                    .map(|r| r.session_id.as_str()),
+                prev_child.source.as_path(),
+            ));
+        }
+        let reference = grok_reference(child_id.to_owned());
+        baseline
+            .and_then(|map| map.get(&reference))
+            .and_then(|(parent, source)| {
+                Some((
+                    parent.as_ref().map(|r| r.session_id.as_str()),
+                    source.as_deref()?,
+                ))
+            })
+    };
     let mut pending_sources = Vec::new();
     for (child_id, parent_id) in &child_to_parent {
         if !parsed_ids.contains(child_id)
-            && let Some(prev_child) = previous_by_id.get(child_id.as_str())
-            && prev_child
-                .head
-                .parent_reference
-                .as_ref()
-                .map(|r| r.session_id.as_str())
-                != Some(parent_id.as_str())
+            && let Some((prev_parent, prev_source)) = existing_child(child_id)
+            && prev_parent != Some(parent_id.as_str())
         {
-            pending_sources.push(prev_child.source.clone());
+            pending_sources.push(prev_source.to_path_buf());
         }
     }
     for prev_child in previous {
@@ -408,15 +437,10 @@ pub fn scan_changed(
                         .entry(child_id.clone())
                         .or_insert_with(|| parent_id.clone());
                     if !parsed_ids.contains(child_id)
-                        && let Some(prev_child) = previous_by_id.get(child_id.as_str())
-                        && prev_child
-                            .head
-                            .parent_reference
-                            .as_ref()
-                            .map(|r| r.session_id.as_str())
-                            != Some(parent_id.as_str())
+                        && let Some((prev_parent, prev_source)) = existing_child(child_id)
+                        && prev_parent != Some(parent_id.as_str())
                     {
-                        pending_sources.push(prev_child.source.clone());
+                        pending_sources.push(prev_source.to_path_buf());
                     }
                 }
                 parsed_ids.insert(item.session.head.reference.session_id.clone());

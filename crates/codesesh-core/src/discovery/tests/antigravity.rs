@@ -408,7 +408,7 @@ fn antigravity_cli_watch_roots_scope_profiles_and_targeted_items_skip_non_db_fil
         fs::write(&extra, "m").unwrap();
         many_meta.push(extra);
     }
-    let known = std::collections::HashSet::new();
+    let known = std::collections::HashMap::new();
     let ignored = super::super::backfill::targeted_items(&source, &many_meta, &known).unwrap();
     assert_eq!(ignored.as_ref().map(Vec::len), Some(0));
 
@@ -508,7 +508,7 @@ fn targeted_items_batch_matches_inventory_and_falls_back_for_parents() {
         .into_iter()
         .map(|item| (item.key, item.fingerprint))
         .collect();
-    let known = std::collections::HashSet::new();
+    let known = std::collections::HashMap::new();
     let child_a_wal = PathBuf::from(format!("{}-wal", child_a_db.display()));
     let batch = super::super::backfill::targeted_items(
         &source,

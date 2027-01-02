@@ -635,23 +635,45 @@ fn session_id(path: &Path, header: &Value, agent: &str) -> String {
         .to_owned()
 }
 
-pub(crate) fn parent_fingerprint(path: &Path, root: &Path) -> Result<String> {
+pub(crate) fn fingerprint_parts(path: &Path, root: &Path) -> Result<(String, String)> {
+    use sha2::{Digest, Sha256};
+
     let mut lines = super::jsonl::JsonLines::new(File::open(path)?);
+    let mut own_linkable_id = String::new();
+    let mut parent_id = String::new();
+    let mut first = true;
     while let Some(line) = lines.next_line()? {
+        let is_first = first;
+        first = false;
+        if is_first
+            && let Ok(header) = serde_json::from_str::<Value>(line)
+            && header["type"] == "session"
+            && let Some(id) = header["id"].as_str().map(str::trim)
+            && !id.is_empty()
+            && session_id(path, &header, "pi") == id
+        {
+            own_linkable_id = id.to_owned();
+        }
         if line.trim().is_empty() {
             continue;
         }
         let Ok(header) = serde_json::from_str::<Value>(line) else {
-            return Ok(String::new());
+            break;
         };
         if header.is_object() && header["type"] == "session" {
-            return Ok(parent_reference(&header, path, root)
+            parent_id = parent_reference(&header, path, root)
                 .map(|parent| parent.session_id)
-                .unwrap_or_default());
+                .unwrap_or_default();
         }
-        return Ok(String::new());
+        break;
     }
-    Ok(String::new())
+    let own_hash = crate::hash::hex(&Sha256::digest(own_linkable_id.as_bytes()));
+    Ok((parent_id, own_hash))
+}
+
+#[cfg(test)]
+pub(crate) fn parent_fingerprint(path: &Path, root: &Path) -> Result<String> {
+    Ok(fingerprint_parts(path, root)?.0)
 }
 
 fn parent_reference(header: &Value, path: &Path, root: &Path) -> Option<SessionReference> {

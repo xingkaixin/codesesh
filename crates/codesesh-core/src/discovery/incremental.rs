@@ -205,12 +205,12 @@ impl TrackedFingerprints {
         };
     }
 
-    fn file(&self, key: &str) -> Option<&str> {
-        self.files.get(key).map(String::as_str)
+    fn files(&self) -> &HashMap<String, String> {
+        &self.files
     }
 
-    fn file_keys(&self) -> impl Iterator<Item = &str> {
-        self.files.keys().map(String::as_str)
+    fn file(&self, key: &str) -> Option<&str> {
+        self.files.get(key).map(String::as_str)
     }
 
     fn database(&self, key: &str) -> Option<&str> {
@@ -1148,12 +1148,11 @@ impl AgentScanner {
     fn read_dirty(&mut self, dirty: &BTreeSet<PathBuf>) -> Result<ScanDelta> {
         if !self.source.is_database_source() && !dirty.is_empty() {
             let dirty_paths: Vec<PathBuf> = dirty.iter().cloned().collect();
-            let known: HashSet<&str> = self.fingerprints.file_keys().collect();
             let expanded = if matches!(
                 self.source.agent.as_str(),
                 "antigravity" | "antigravity-cli"
             ) {
-                self.expand_antigravity_summary_paths(&dirty_paths, &known)?
+                self.expand_antigravity_summary_paths(&dirty_paths, self.fingerprints.files())?
             } else {
                 Some(AntigravitySummaryExpansion {
                     paths: dirty_paths,
@@ -1171,9 +1170,11 @@ impl AgentScanner {
                     }
                     return Ok(ScanDelta::default());
                 }
-                if let Some(targeted) =
-                    super::backfill::targeted_items(&self.source, &effective_paths, &known)?
-                {
+                if let Some(targeted) = super::backfill::targeted_items(
+                    &self.source,
+                    &effective_paths,
+                    self.fingerprints.files(),
+                )? {
                     if targeted.is_empty() {
                         for (store, map) in updated_summaries {
                             self.antigravity_summaries.insert(store, map);
@@ -1387,7 +1388,7 @@ impl AgentScanner {
     fn expand_antigravity_summary_paths(
         &self,
         paths: &[PathBuf],
-        known: &HashSet<&str>,
+        known: &HashMap<String, String>,
     ) -> Result<Option<AntigravitySummaryExpansion>> {
         let store_to_conversations: HashMap<PathBuf, PathBuf> = self
             .source
@@ -1462,7 +1463,7 @@ impl AgentScanner {
                     Ok(meta) if meta.file_type().is_file() => expanded.push(db_path),
                     // Child sessions follow symlinks to parent DBs, so fall back to full inventory.
                     Ok(meta) if meta.file_type().is_symlink() => return Ok(None),
-                    _ if known.contains(db_path.to_string_lossy().as_ref()) => return Ok(None),
+                    _ if known.contains_key(db_path.to_string_lossy().as_ref()) => return Ok(None),
                     _ => {}
                 }
             }
@@ -1508,12 +1509,11 @@ impl AgentScanner {
         if let Some(paths) = paths
             && !paths.is_empty()
         {
-            let known: HashSet<&str> = self.fingerprints.file_keys().collect();
             let expanded = if matches!(
                 self.source.agent.as_str(),
                 "antigravity" | "antigravity-cli"
             ) {
-                self.expand_antigravity_summary_paths(paths, &known)?
+                self.expand_antigravity_summary_paths(paths, self.fingerprints.files())?
             } else {
                 Some(AntigravitySummaryExpansion {
                     paths: paths.to_vec(),
@@ -1531,9 +1531,11 @@ impl AgentScanner {
                     }
                     return Ok((ScanDelta::default(), None, true));
                 }
-                if let Some(targeted) =
-                    super::backfill::targeted_items(&self.source, &effective_paths, &known)?
-                {
+                if let Some(targeted) = super::backfill::targeted_items(
+                    &self.source,
+                    &effective_paths,
+                    self.fingerprints.files(),
+                )? {
                     if targeted.is_empty() {
                         for (store, map) in updated_summaries {
                             self.antigravity_summaries.insert(store, map);
@@ -1903,7 +1905,7 @@ impl AgentScanner {
         }
         if matches!(
             self.source.agent.as_str(),
-            "claudecode" | "qoder" | "qoder-cn" | "codex"
+            "claudecode" | "qoder" | "qoder-cn" | "codex" | "grok"
         ) && !related_ids.is_empty()
         {
             for (reference, (parent, _)) in &self.baseline {
@@ -2345,9 +2347,13 @@ impl AgentScanner {
             "kimi-code" if paths.is_some() => {
                 agents::kimi_code::scan_changed(root, pricing, paths.unwrap(), &self.previous)
             }
-            "grok" if paths.is_some() => {
-                agents::grok::scan_changed(root, pricing, paths.unwrap(), &self.previous)
-            }
+            "grok" if paths.is_some() => agents::grok::scan_changed_with_baseline(
+                root,
+                pricing,
+                paths.unwrap(),
+                &self.previous,
+                Some(&self.baseline),
+            ),
             "antigravity" | "antigravity-cli" if paths.is_some() => {
                 let paths = paths.unwrap();
                 let upserts = agents::antigravity::scan_paths(pricing, paths, &self.source.agent)?;
