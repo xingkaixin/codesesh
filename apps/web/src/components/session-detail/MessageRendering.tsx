@@ -25,7 +25,12 @@ import type {
   SessionHead,
 } from "@codesesh/contract";
 import { writeToClipboard } from "../../lib/clipboard";
-import { formatMessageDate, formatMessageDateTime, formatMessageIsoTime } from "../../lib/format";
+import {
+  formatMessageDate,
+  formatMessageDateTime,
+  formatMessageIsoTime,
+  getMessageLocalDayKey,
+} from "../../lib/format";
 import { Link } from "../../lib/router-link";
 import { getSessionRoutePath } from "../../lib/session-indexes";
 import { formatMessageAsMarkdown } from "../../lib/session-markdown";
@@ -169,8 +174,10 @@ export function MessageItem(props: {
   const time = () => formatMessageDateTime(props.msg.time_created);
   const timeIso = () => formatMessageIsoTime(props.msg.time_created);
   const date = () => formatMessageDate(props.msg.time_created);
-  const startsDay = () =>
-    date() !== null && date() !== formatMessageDate(props.previousMessageTime);
+  const startsDay = () => {
+    const dayKey = getMessageLocalDayKey(props.msg.time_created);
+    return dayKey !== null && dayKey !== getMessageLocalDayKey(props.previousMessageTime);
+  };
   const childSession = () =>
     props.msg.subagent_id ? props.childSessionById?.get(props.msg.subagent_id) : undefined;
 

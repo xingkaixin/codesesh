@@ -5,6 +5,60 @@ import { t } from "../i18n/translate";
  * Pure functions consumed across Dashboard, Projects, DetailLanding, and session-detail views.
  */
 
+const MAX_CACHED_MESSAGE_DAYS = 512;
+
+const numberFormatters = new Map<string, Intl.NumberFormat>();
+const usdFormatters = new Map<string, Intl.NumberFormat>();
+const messageDateFormatters = new Map<string, Intl.DateTimeFormat>();
+const messageDateDayCaches = new Map<string, Map<number, string>>();
+
+function getNumberFormatter(locale: string): Intl.NumberFormat {
+  let formatter = numberFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale);
+    numberFormatters.set(locale, formatter);
+  }
+  return formatter;
+}
+
+function getUsdFormatter(locale: string): Intl.NumberFormat {
+  let formatter = usdFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    usdFormatters.set(locale, formatter);
+  }
+  return formatter;
+}
+
+function getMessageDateFormatter(locale: string): Intl.DateTimeFormat {
+  let formatter = messageDateFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    });
+    messageDateFormatters.set(locale, formatter);
+  }
+  return formatter;
+}
+
+function getMessageDateDayCache(locale: string): Map<number, string> {
+  let cache = messageDateDayCaches.get(locale);
+  if (!cache) {
+    cache = new Map();
+    messageDateDayCaches.set(locale, cache);
+  }
+  return cache;
+}
+
+function toLocalDayKey(date: Date): number {
+  return date.getFullYear() * 10000 + date.getMonth() * 100 + date.getDate();
+}
+
 export function formatRelativeTime(timestamp?: number | null) {
   if (!timestamp) return t("unknown");
   const diff = Date.now() - timestamp;
@@ -18,7 +72,7 @@ export function formatRelativeTime(timestamp?: number | null) {
 }
 
 export function formatNumber(value: number) {
-  return value.toLocaleString(getLocale());
+  return getNumberFormatter(getLocale()).format(value);
 }
 
 export function formatMoney(value: number): string {
@@ -41,7 +95,7 @@ export function formatTokens(n: number) {
 }
 
 export function formatInt(value: number): string {
-  return Math.round(value).toLocaleString(getLocale());
+  return getNumberFormatter(getLocale()).format(Math.round(value));
 }
 
 export function formatCompact(value: number): string {
@@ -53,10 +107,7 @@ export function formatCompact(value: number): string {
 
 export function formatUsd(value: number): string {
   if (value > 0 && value < 0.01) return "<$0.01";
-  return `$${value.toLocaleString(getLocale(), {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  return `$${getUsdFormatter(getLocale()).format(value)}`;
 }
 
 /**
@@ -159,14 +210,26 @@ function parseMessageDate(rawTime: number | string | null | undefined): Date | n
   return date;
 }
 
+export function getMessageLocalDayKey(rawTime: number | string | null | undefined): number | null {
+  const date = parseMessageDate(rawTime);
+  return date ? toLocalDayKey(date) : null;
+}
+
 export function formatMessageDate(rawTime: number | string | null | undefined): string | null {
-  return (
-    parseMessageDate(rawTime)?.toLocaleDateString(getLocale(), {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-    }) ?? null
-  );
+  const date = parseMessageDate(rawTime);
+  if (!date) return null;
+  const locale = getLocale();
+  const dayKey = toLocalDayKey(date);
+  const cache = getMessageDateDayCache(locale);
+  const cached = cache.get(dayKey);
+  if (cached !== undefined) return cached;
+  const formatted = getMessageDateFormatter(locale).format(date);
+  if (cache.size >= MAX_CACHED_MESSAGE_DAYS) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(dayKey, formatted);
+  return formatted;
 }
 
 export function formatMessageDateTime(rawTime: number | string | null | undefined): string | null {
