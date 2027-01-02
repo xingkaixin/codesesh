@@ -372,24 +372,41 @@ pub async fn upload(
     }
 }
 
-pub async fn nodes(AxumState(state): AxumState<Arc<State>>) -> Response {
+fn weak_etag_from_bytes(namespace: uuid::Uuid, body: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let mut hasher = Sha256::new();
+    hasher.update(namespace.as_bytes());
+    hasher.update(body);
+    let digest = hasher.finalize();
+    let mut tag = String::with_capacity(3 + 32 + 1);
+    tag.push_str("W/\"");
+    for byte in &digest[..16] {
+        let _ = write!(&mut tag, "{byte:02x}");
+    }
+    tag.push('"');
+    tag
+}
+
+pub async fn nodes(AxumState(state): AxumState<Arc<State>>, headers: HeaderMap) -> Response {
     if !state.hub_enabled {
         return error(StatusCode::NOT_FOUND, "Hub mode is not enabled");
     }
     let snapshot = state.runtime.snapshot();
-    let local_sessions = snapshot
-        .iter()
-        .filter(|head| head.reference.source_node_id == "local")
-        .count();
+    let mut local_sessions = 0usize;
     let mut activity: std::collections::HashMap<
         &str,
-        std::collections::BTreeMap<String, codesesh_core::sync::NodeAgentActivity>,
+        std::collections::HashMap<&str, codesesh_core::sync::NodeAgentActivity>,
     > = std::collections::HashMap::new();
     for head in snapshot.iter() {
+        let node_id = head.reference.source_node_id.as_str();
+        if node_id == "local" {
+            local_sessions += 1;
+        }
         let entry = activity
-            .entry(head.reference.source_node_id.as_str())
+            .entry(node_id)
             .or_default()
-            .entry(head.reference.agent_name.clone())
+            .entry(head.reference.agent_name.as_str())
             .or_default();
         entry.sessions += 1;
         entry.last_activity = Some(
@@ -405,21 +422,42 @@ pub async fn nodes(AxumState(state): AxumState<Arc<State>>) -> Response {
     });
     match state
         .runtime
-        .hub_control(|cache| Ok((cache.nodes()?, cache.rescan_tasks()?)))
+        .read(move |conn| {
+            codesesh_core::sync::HubNodes::load_from_connection(
+                conn,
+                local,
+                env!("CARGO_PKG_VERSION").into(),
+                MINIMUM_WORKER_VERSION.into(),
+            )
+        })
         .await
     {
-        Ok((mut nodes, tasks)) => {
-            for node in &mut nodes {
-                node.agents = activity.remove(node.id.as_str()).unwrap_or_default();
+        Ok(mut hub_nodes) => {
+            for node in &mut hub_nodes.nodes {
+                if let Some(agents) = activity.remove(node.id.as_str()) {
+                    node.agents = agents
+                        .into_iter()
+                        .map(|(agent, stats)| (agent.to_owned(), stats))
+                        .collect();
+                }
             }
-            Json(codesesh_core::sync::HubNodes {
-                local: local.filter(|_| !nodes.iter().any(|node| node.id == "local")),
-                nodes,
-                tasks,
-                version: env!("CARGO_PKG_VERSION").into(),
-                minimum_worker_version: MINIMUM_WORKER_VERSION.into(),
-            })
-            .into_response()
+            let Ok(body) = serde_json::to_vec(&hub_nodes) else {
+                return error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to serialize node state",
+                );
+            };
+            let tag = weak_etag_from_bytes(state.etag_namespace, &body);
+            if super::etag::matches_if_none_match(&headers, &tag) {
+                return super::etag::not_modified(&tag);
+            }
+            let mut response = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(body))
+                .expect("nodes response");
+            super::etag::apply_headers(&mut response, &tag);
+            response
         }
         Err(_) => retry("Node state is temporarily unavailable"),
     }

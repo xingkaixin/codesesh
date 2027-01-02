@@ -19,6 +19,9 @@ async fn body(response: Response) -> Value {
 
 #[tokio::test]
 async fn cached_dashboard_keeps_scopes_windows_zones_aliases_and_publications_distinct() {
+    use codesesh_core::runtime::{AgentSource, ScanBatch};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("rollout.jsonl");
     std::fs::write(&source, concat!(
@@ -29,15 +32,41 @@ async fn cached_dashboard_keeps_scopes_windows_zones_aliases_and_publications_di
         .unwrap()
         .unwrap();
     let reference = data.head.reference.clone();
-    let mut sessions = [ParsedSession {
+    let base_session = ParsedSession {
         head: data.head.clone(),
         detail: data,
         source,
-    }];
+    };
+    let use_new_generation = Arc::new(AtomicBool::new(false));
+    let flag = use_new_generation.clone();
+    let agent_source = AgentSource {
+        name: "codex".into(),
+        roots: Default::default(),
+        release_idle: None,
+        scan: Arc::new(move |_| {
+            let mut session = base_session.clone();
+            if flag.load(Ordering::Acquire) {
+                session.head.title = "New generation".into();
+                session.detail.head.title = "New generation".into();
+            }
+            Ok(ScanBatch {
+                source_presence: None,
+                sessions: vec![session],
+                removed: Vec::new(),
+                checkpoint: None,
+                complete: true,
+                completion: None,
+                on_reject: None,
+                pricing: None,
+            })
+        }),
+    };
     let path = dir.path().join("cache.db");
-    let mut writer = Cache::open(Some(&path)).unwrap();
-    writer.publish(&mut sessions).unwrap();
-    let runtime = Runtime::start(path, vec![], 1).await.unwrap();
+    let runtime = Runtime::start(path, vec![agent_source], 1).await.unwrap();
+    let mut events = runtime.subscribe();
+    while runtime.snapshot_view().heads.is_empty() {
+        let _ = events.recv().await;
+    }
     let state = Arc::new(State::new(
         runtime.clone(),
         codesesh_core::pricing::PricingController::load(dir.path()),
@@ -137,9 +166,12 @@ async fn cached_dashboard_keeps_scopes_windows_zones_aliases_and_publications_di
     )
     .await;
     assert_ne!(first["activeHours"], zone["activeHours"]);
-    sessions[0].head.title = "New generation".into();
-    sessions[0].detail.head.title = "New generation".into();
-    writer.publish(&mut sessions).unwrap();
+    let before_rev = runtime.snapshot_view().analytics_revision;
+    use_new_generation.store(true, Ordering::Release);
+    runtime.refresh_all();
+    while runtime.snapshot_view().analytics_revision == before_rev {
+        let _ = events.recv().await;
+    }
     let updated = body(
         dashboard(
             AxumState(state.clone()),

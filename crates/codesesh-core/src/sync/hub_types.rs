@@ -325,6 +325,92 @@ pub struct HubNodes {
     pub minimum_worker_version: String,
 }
 
+impl HubNodes {
+    pub fn load_from_connection(
+        conn: &rusqlite::Connection,
+        local: Option<LocalNode>,
+        version: String,
+        minimum_worker_version: String,
+    ) -> anyhow::Result<Self> {
+        let mut nodes_query = conn.prepare_cached(
+            "SELECT id,name,version,paired_at,last_seen,revoked,queue,error,\
+             (SELECT COUNT(*) FROM hub_orphans WHERE node_id=hub_nodes.id),\
+             collection_complete,last_confirmed_at,\
+             (SELECT payload FROM hub_node_health WHERE node_id=hub_nodes.id),\
+             (SELECT json_group_array(agent) FROM hub_ignored_sources WHERE node_id=hub_nodes.id) \
+             FROM hub_nodes ORDER BY paired_at,id",
+        )?;
+        let raw_nodes = nodes_query
+            .query_map([], |r| {
+                Ok((
+                    Node {
+                        health: None,
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        version: r.get(2)?,
+                        paired_at: r.get(3)?,
+                        last_seen: r.get(4)?,
+                        last_confirmed_at: r.get(10)?,
+                        revoked: r.get(5)?,
+                        queue: None,
+                        error: r.get(7)?,
+                        incomplete_sessions: r.get(8)?,
+                        collection_complete: r.get(9)?,
+                        agents: Default::default(),
+                        ignored_sources: Vec::new(),
+                    },
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(11)?,
+                    r.get::<_, String>(12)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut nodes = Vec::with_capacity(raw_nodes.len());
+        for (mut node, queue, health, ignored) in raw_nodes {
+            node.health = health.map(|raw| serde_json::from_str(&raw)).transpose()?;
+            node.ignored_sources = serde_json::from_str(&ignored)?;
+            node.ignored_sources.sort();
+            node.queue = queue.map(|raw| serde_json::from_str(&raw)).transpose()?;
+            nodes.push(node);
+        }
+
+        let mut tasks_query = conn.prepare_cached(
+            "SELECT node_id,request,status,progress FROM hub_rescans \
+             WHERE status IN ('waiting','dispatched','running','paused','uploading') \
+             OR rowid IN (SELECT MAX(rowid) FROM hub_rescans \
+             WHERE status NOT IN ('waiting','dispatched','running','paused','uploading') \
+             GROUP BY node_id) ORDER BY rowid DESC",
+        )?;
+        let raw_tasks = tasks_query
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, RescanStatus>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut tasks = Vec::with_capacity(raw_tasks.len());
+        for (node_id, request, status, progress) in raw_tasks {
+            tasks.push(NodeTask {
+                node_id,
+                request: serde_json::from_str(&request)?,
+                status,
+                progress: progress.map(|raw| serde_json::from_str(&raw)).transpose()?,
+            });
+        }
+
+        Ok(Self {
+            local: local.filter(|_| !nodes.iter().any(|node| node.id == "local")),
+            nodes,
+            tasks,
+            version,
+            minimum_worker_version,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RescanHistory {

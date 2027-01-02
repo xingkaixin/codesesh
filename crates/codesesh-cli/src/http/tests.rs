@@ -2950,3 +2950,60 @@ async fn pairing_token_refresh_revokes_previous_token_over_http() {
 
     runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn nodes_endpoint_supports_etag_304_and_reads_without_blocking_on_writer() {
+    let (app, runtime, _dir) = app_mode(true).await;
+    let auth = [("authorization", "Bearer secret")];
+
+    let (status1, headers1, body1) = raw_http(&app, Method::GET, "/api/nodes", &auth, "").await;
+    assert_eq!(status1, StatusCode::OK);
+    let etag1 = headers1
+        .get(axum::http::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .expect("/api/nodes ETag")
+        .to_owned();
+    assert!(etag1.starts_with("W/\""));
+
+    let (status304, _, body304) = raw_http(
+        &app,
+        Method::GET,
+        "/api/nodes",
+        &[("authorization", "Bearer secret"), ("if-none-match", &etag1)],
+        "",
+    )
+    .await;
+    assert_eq!(status304, StatusCode::NOT_MODIFIED);
+    assert!(body304.is_empty());
+
+    // Block the single-threaded SQLite writer; GET /api/nodes must still succeed via read-only pool.
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let writer_runtime = runtime.clone();
+    let blocker = tokio::spawn(async move {
+        let _ = writer_runtime
+            .hub_control(move |_| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+                Ok(())
+            })
+            .await;
+    });
+    tokio::task::spawn_blocking(move || entered_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let (status_while_blocked, _, body_while_blocked) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        raw_http(&app, Method::GET, "/api/nodes", &auth, ""),
+    )
+    .await
+    .expect("/api/nodes must not block on SQLite writer");
+    assert_eq!(status_while_blocked, StatusCode::OK);
+    assert_eq!(body_while_blocked, body1);
+
+    let _ = release_tx.send(());
+    blocker.await.unwrap();
+    runtime.shutdown().await.unwrap();
+}
