@@ -260,6 +260,22 @@ export const AGENT_CATALOG = [
     },
   },
   {
+    name: "dim",
+    displayName: "Dim",
+    icon: "/icon/agent/dim.svg",
+    sourceKind: "sqlite",
+    resumeCommandPrefix: null,
+    toolStrategy: "custom",
+    support: {
+      tier: "full",
+      usage: "full",
+      recordedCost: false,
+      toolResults: true,
+      reasoning: true,
+      sessionTree: true,
+    },
+  },
+  {
     name: "deepchat",
     displayName: "DeepChat",
     icon: "/icon/agent/deepchat.svg",

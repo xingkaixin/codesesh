@@ -85,6 +85,7 @@ CodeSesh currently supports these AI coding agents:
 - OpenCode
 - ZCode
 - DSH
+- Dim
 - DeepChat
 - Cherry Studio
 - MiniMax Code

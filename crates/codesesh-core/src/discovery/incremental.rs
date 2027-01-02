@@ -25,7 +25,7 @@ use std::{
 
 impl AgentSource {
     pub fn is_database_source(&self) -> bool {
-        agents::database_path(&self.agent, &self.scan_path).is_some()
+        agents::database_paths(&self.agent, &self.scan_path).is_some()
     }
 
     pub fn watch_roots(&self) -> Vec<runtime::WatchRoot> {
@@ -96,6 +96,10 @@ impl AgentSource {
             "minimax-code" => vec![runtime::WatchRoot::recursive(
                 root.join("v2/sqlite/runtime-state.sqlite"),
             )],
+            "dim" => agents::dim::database_paths(root)
+                .into_iter()
+                .map(runtime::WatchRoot::recursive)
+                .collect(),
             "zcode" => vec![runtime::WatchRoot::recursive(root.join("cli/db/db.sqlite"))],
             "dsh" => vec![
                 runtime::WatchRoot::recursive(root.join("sessions")),
@@ -1132,7 +1136,7 @@ impl AgentScanner {
                 .and_then(|(_, source)| source.as_ref())
                 .is_some_and(|source| scope.paths.contains(source));
         }
-        if self.source.agent == "deepchat" {
+        if matches!(self.source.agent.as_str(), "deepchat" | "dim") {
             return scope.keys.contains(reference.session_id.as_str());
         }
         let mut current = Some(reference);
@@ -1323,7 +1327,7 @@ impl AgentScanner {
                 self.opencode = Some(snapshot);
                 Ok(delta)
             }
-            "cursor" | "deepchat" | "cherrystudio" | "minimax-code" => {
+            "cursor" | "deepchat" | "cherrystudio" | "minimax-code" | "dim" => {
                 self.desktop_selected(Some(&eligible))
             }
             _ => {
@@ -1661,7 +1665,7 @@ impl AgentScanner {
             if selected.iter().any(|item| item.path.is_none()) {
                 for reference in self.baseline.keys() {
                     let mut root_ref = reference;
-                    if self.source.agent != "deepchat" {
+                    if !matches!(self.source.agent.as_str(), "deepchat" | "dim") {
                         let mut seen = HashSet::new();
                         while seen.insert(root_ref) {
                             let Some((Some(parent), _)) = self.baseline.get(root_ref) else {
@@ -1714,7 +1718,7 @@ impl AgentScanner {
             if selected.iter().any(|item| item.path.is_none()) {
                 for record in &self.previous {
                     let mut reference = &record.head.reference;
-                    if self.source.agent != "deepchat" {
+                    if !matches!(self.source.agent.as_str(), "deepchat" | "dim") {
                         let mut seen = HashSet::new();
                         while seen.insert(reference) {
                             let Some((Some(parent), _)) = self.baseline.get(reference) else {
@@ -1844,7 +1848,7 @@ impl AgentScanner {
                 self.opencode = Some(snapshot);
                 upserts
             }
-            "cursor" | "deepchat" | "cherrystudio" | "minimax-code" => {
+            "cursor" | "deepchat" | "cherrystudio" | "minimax-code" | "dim" => {
                 let (upserts, fingerprints) = match self.source.agent.as_str() {
                     "cursor" => {
                         let keys = selected
@@ -1862,6 +1866,7 @@ impl AgentScanner {
                     }
                     "deepchat" => agents::deepchat::scan_page(root, &self.pricing, &ids)?,
                     "cherrystudio" => agents::cherrystudio::scan_page(root, &self.pricing, &ids)?,
+                    "dim" => agents::dim::scan_page(root, &self.pricing, &ids)?,
                     _ => agents::minimax_code::scan_page(root, &self.pricing, &ids)?,
                 };
                 for (id, hash) in fingerprints {
@@ -2342,7 +2347,7 @@ impl AgentScanner {
                 self.opencode = Some(snapshot);
                 Ok(delta)
             }
-            "cursor" | "deepchat" | "cherrystudio" | "minimax-code" => self.desktop(),
+            "cursor" | "deepchat" | "cherrystudio" | "minimax-code" | "dim" => self.desktop(),
             "kimi" if paths.is_some() => agents::kimi::scan_changed(
                 root,
                 &self.source.data_root,
@@ -2443,6 +2448,7 @@ impl AgentScanner {
                 .collect(),
             "deepchat" => agents::deepchat::fingerprints(root)?,
             "cherrystudio" => agents::cherrystudio::fingerprints(root)?,
+            "dim" => agents::dim::fingerprints(root)?,
             _ => agents::minimax_code::fingerprints(root)?,
         };
         let changed: HashSet<_> = current
@@ -2474,6 +2480,7 @@ impl AgentScanner {
                 "cherrystudio" => {
                     agents::cherrystudio::scan_selected(root, &self.pricing, &changed)?
                 }
+                "dim" => agents::dim::scan_selected(root, &self.pricing, &changed)?,
                 _ => agents::minimax_code::scan_selected(root, &self.pricing, &changed)?,
             }
         };

@@ -28,6 +28,7 @@ import { buildDroidToolStrategy } from "./droid";
 import { buildGrokToolStrategy } from "./grok";
 import { buildPiToolStrategy } from "./pi";
 import { buildDshToolStrategy } from "./dsh";
+import { buildDimToolStrategy } from "./dim";
 import { buildMiniMaxCodeToolStrategy } from "./minimax-code";
 import { buildDefaultToolStrategy } from "./shared";
 import { buildDeepChatToolStrategy } from "./deepchat";
@@ -77,6 +78,7 @@ const TOOL_STRATEGY_BUILDERS: Record<string, ToolStrategyBuilder> = {
   "pi-roam": buildPiToolStrategy,
   omp: buildPiToolStrategy,
   zcode: buildZCodeToolStrategy,
+  dim: buildDimToolStrategy,
   dsh: buildDshToolStrategy,
   deepchat: buildDeepChatToolStrategy,
   antigravity: buildAntigravityToolStrategy,

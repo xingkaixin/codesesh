@@ -6,6 +6,7 @@
 - [design/sqlite-storage.md](./design/sqlite-storage.md)：schema 迁移、恢复、搜索索引与数据目录迁移
 - [design/hub-worker.md](./design/hub-worker.md)：多机采集的数据所有权、协议语义、恢复与安全边界
 - [agents/antigravity-cli.md](./agents/antigravity-cli.md)：Antigravity Desktop / CLI / T3 ACP 逆向格式证据与兼容边界
+- [agents/dim.md](./agents/dim.md)：Dim 多渠道 SQLite 时间线存储、工具解析与兼容边界
 - [agents/minimax-code.md](./agents/minimax-code.md)：MiniMax Code 上游表结构证据与兼容边界
 - [agents/opencode-v2.md](./agents/opencode-v2.md)：OpenCode V2 上游迁移游标与兼容边界
 - [agents/pi-roam.md](./agents/pi-roam.md)：Pi Roam 两层 SQLite 存储、子代理会话树与兼容边界
