@@ -11,9 +11,30 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Component, Path, PathBuf},
+    sync::{LazyLock, Mutex},
 };
 
 const MAX_INLINE_IMAGE_BYTES: u64 = 9 * 1024 * 1024;
+const DEEPCHAT_RELEVANT_TABLES: &[&str] = &[
+    "new_sessions",
+    "deepchat_sessions",
+    "deepchat_usage_stats",
+    "deepchat_messages",
+    "deepchat_assistant_blocks",
+    "deepchat_user_messages",
+    "deepchat_user_message_files",
+    "deepchat_user_message_links",
+    "live_delegations",
+];
+
+struct DeepChatFingerprintCache {
+    wal_state: crate::agents::SqliteWalTableState,
+    base_fingerprints: HashMap<String, String>,
+    referenced_images: Vec<(String, String)>,
+}
+
+static DEEPCHAT_FINGERPRINT_CACHE: LazyLock<Mutex<HashMap<PathBuf, DeepChatFingerprintCache>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn has_table(db: &Connection, name: &str) -> Result<bool> {
     Ok(db.query_row(
@@ -539,20 +560,94 @@ fn scan_connection(
     });
     Ok(result)
 }
+fn mix_image_fingerprints(
+    root: &Path,
+    mut base: HashMap<String, String>,
+    referenced_images: &[(String, String)],
+) -> HashMap<String, String> {
+    if referenced_images.is_empty() {
+        return base;
+    }
+    let mut image_states: HashMap<&str, Vec<(&str, String)>> = HashMap::new();
+    for (session_id, raw) in referenced_images {
+        if let Some(state) = imgcache_fingerprint_state(root, raw) {
+            image_states
+                .entry(session_id.as_str())
+                .or_default()
+                .push((raw.as_str(), state));
+        }
+    }
+    for (session_id, states) in image_states {
+        if let Some(entry) = base.get_mut(session_id) {
+            let mut hash = Sha256::new();
+            hash.update(entry.as_bytes());
+            for (raw, state) in states {
+                hash.update((raw.len() as u64).to_le_bytes());
+                hash.update(raw.as_bytes());
+                hash.update((state.len() as u64).to_le_bytes());
+                hash.update(state.as_bytes());
+            }
+            *entry = crate::hash::hex(&hash.finalize());
+        }
+    }
+    base
+}
+
 pub fn fingerprints(root: &Path) -> Result<HashMap<String, String>> {
     let path = root.join("app_db/agent.db");
     if !path.exists() {
         return Ok(HashMap::new());
     }
-    let db = open_readonly_sqlite(path)?;
+    if let Ok(mut cache) = DEEPCHAT_FINGERPRINT_CACHE.lock()
+        && let Some(entry) = cache.get_mut(&path)
+        && let Some(next_wal) = entry.wal_state.check_unchanged(&path)
+    {
+        entry.wal_state = next_wal;
+        let base = entry.base_fingerprints.clone();
+        let images = entry.referenced_images.clone();
+        drop(cache);
+        return Ok(mix_image_fingerprints(root, base, &images));
+    }
+    let wal_probe = crate::agents::SqliteWalProbe::before_read(&path);
+    let db = open_readonly_sqlite(&path)?;
     db.execute_batch("BEGIN")?;
-    fingerprint_connection(root, &db, None)
+    let (base, referenced_images) = fingerprint_connection_parts(&db, None)?;
+    let wal_captured = wal_probe.and_then(|probe| probe.capture(&db, DEEPCHAT_RELEVANT_TABLES));
+    db.execute_batch("COMMIT")?;
+    let full = mix_image_fingerprints(root, base.clone(), &referenced_images);
+    if let Some(wal_state) = wal_captured.and_then(|captured| captured.verify_after_commit(&path))
+        && let Ok(mut cache) = DEEPCHAT_FINGERPRINT_CACHE.lock()
+    {
+        if cache.len() >= 16 && !cache.contains_key(&path) {
+            cache.clear();
+        }
+        cache.insert(
+            path,
+            DeepChatFingerprintCache {
+                wal_state,
+                base_fingerprints: base,
+                referenced_images,
+            },
+        );
+    }
+    Ok(full)
 }
+
 fn fingerprint_connection(
     root: &Path,
     db: &Connection,
     selected: Option<&std::collections::HashSet<String>>,
 ) -> Result<HashMap<String, String>> {
+    let (base, referenced_images) = fingerprint_connection_parts(db, selected)?;
+    Ok(mix_image_fingerprints(root, base, &referenced_images))
+}
+
+type FingerprintParts = (HashMap<String, String>, Vec<(String, String)>);
+
+fn fingerprint_connection_parts(
+    db: &Connection,
+    selected: Option<&std::collections::HashSet<String>>,
+) -> Result<FingerprintParts> {
     let mut queries = vec![
         (
             "SELECT s.*,d.model_id,d.provider_id FROM new_sessions s LEFT JOIN deepchat_sessions d ON d.id=s.id WHERE s.is_draft=0 ORDER BY s.id",
@@ -593,8 +688,8 @@ fn fingerprint_connection(
             "child_session_id",
         ));
     }
-    let mut result = common::selected_fingerprints(db, &queries, "s.id", selected)?;
-    let mut image_states: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let result = common::selected_fingerprints(db, &queries, "s.id", selected)?;
+    let mut referenced_images = Vec::new();
     for row in rows(
         db,
         &selected_query(
@@ -605,13 +700,11 @@ fn fingerprint_connection(
     )? {
         let session_id = s(&row["session_id"]).unwrap_or_default();
         let extra = parse(&row["extra_json"]);
-        if let Some(raw) = extra["imageData"].as_str()
-            && let Some(state) = imgcache_fingerprint_state(root, raw)
-        {
-            image_states
-                .entry(session_id)
-                .or_default()
-                .push((raw.trim().to_owned(), state));
+        if let Some(raw) = extra["imageData"].as_str() {
+            let trimmed = raw.trim();
+            if trimmed.starts_with("imgcache://") {
+                referenced_images.push((session_id, trimmed.to_owned()));
+            }
         }
     }
     for row in rows(
@@ -627,29 +720,15 @@ fn fingerprint_connection(
         for block in content.as_array().into_iter().flatten() {
             if block["type"] == "image"
                 && let Some(raw) = block["image_data"]["data"].as_str()
-                && let Some(state) = imgcache_fingerprint_state(root, raw)
             {
-                image_states
-                    .entry(session_id.clone())
-                    .or_default()
-                    .push((raw.trim().to_owned(), state));
+                let trimmed = raw.trim();
+                if trimmed.starts_with("imgcache://") {
+                    referenced_images.push((session_id.clone(), trimmed.to_owned()));
+                }
             }
         }
     }
-    for (session_id, states) in image_states {
-        if let Some(base) = result.get_mut(&session_id) {
-            let mut hash = Sha256::new();
-            hash.update(base.as_bytes());
-            for (raw, state) in states {
-                hash.update((raw.len() as u64).to_le_bytes());
-                hash.update(raw.as_bytes());
-                hash.update((state.len() as u64).to_le_bytes());
-                hash.update(state.as_bytes());
-            }
-            *base = crate::hash::hex(&hash.finalize());
-        }
-    }
-    Ok(result)
+    Ok((result, referenced_images))
 }
 
 pub fn scan_page(

@@ -1387,8 +1387,16 @@ fn merge_metadata(target: &mut Option<Value>, extra: Map<String, Value>) {
 }
 
 fn output_mentions_session(output: &Value) -> bool {
-    let text = output.to_string();
-    text.contains("session_id") || text.contains("session ID")
+    match output {
+        Value::String(text) => text.contains("session_id") || text.contains("session ID"),
+        Value::Array(items) => items.iter().any(output_mentions_session),
+        Value::Object(map) => map.iter().any(|(key, value)| {
+            key.contains("session_id")
+                || key.contains("session ID")
+                || output_mentions_session(value)
+        }),
+        _ => false,
+    }
 }
 
 fn extract_session_ids(output: &Value) -> Vec<String> {

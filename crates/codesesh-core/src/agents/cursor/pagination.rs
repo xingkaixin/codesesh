@@ -138,61 +138,102 @@ pub fn enumerate_session_keys(root: &Path) -> Result<Vec<SessionKey>> {
     }
     let db = open_readonly_sqlite(path)?;
     db.execute_batch("BEGIN")?;
-    let mut query = db.prepare(
-        "SELECT key, value, rowid FROM cursorDiskKV WHERE key LIKE 'composerData:%' OR key LIKE 'bubbleId:%' OR key LIKE 'bubble:%' ORDER BY rowid",
-    )?;
-    let mut rows = query.query([])?;
-    let mut composers: HashMap<String, (String, [u8; 32], ComposerIndex)> = HashMap::new();
-    let mut duplicate_has_messages = HashMap::new();
-    let mut bubble_hashers: HashMap<String, Sha256> = HashMap::new();
-    let mut child_hashes: HashMap<String, [u8; 32]> = HashMap::new();
-    while let Some(row) = rows.next()? {
-        let key = row.get_ref(0)?.as_str()?;
-        let raw = row.get_ref(1)?.as_str()?;
-        let hash = super::sync::fingerprint(row.get(2)?, raw);
-        if key.starts_with("composerData:") {
+    let mut composer_rows: Vec<(i64, String, [u8; 32], ComposerIndex)> = Vec::new();
+    {
+        let mut query = db.prepare(
+            "SELECT key, value, rowid FROM cursorDiskKV WHERE key >= 'composerData:' AND key < 'composerData;'",
+        )?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let key = row.get_ref(0)?.as_str()?;
+            let raw = row.get_ref(1)?.as_str()?;
+            let row_id: i64 = row.get(2)?;
             if let Some(entry) = index_entry(raw) {
-                if !entry.has_subagents
-                    && composers
-                        .get(&entry.id)
-                        .is_some_and(|(_, _, previous)| previous.has_subagents)
-                {
-                    let has_messages = match duplicate_has_messages.entry(entry.id.clone()) {
-                        std::collections::hash_map::Entry::Occupied(previous) => *previous.get(),
-                        std::collections::hash_map::Entry::Vacant(slot) => {
-                            *slot.insert(has_own_messages(&db, &entry.id)?)
-                        }
-                    };
-                    if !has_messages {
-                        continue;
-                    }
-                }
-                composers.insert(entry.id.clone(), (key.to_owned(), hash, entry));
+                let hash = super::sync::fingerprint(row_id, raw);
+                composer_rows.push((row_id, key.to_owned(), hash, entry));
             }
-        } else if key.starts_with("bubbleId:") {
-            if let Some(id) = key.split(':').nth(1) {
-                let hasher = if let Some(hasher) = bubble_hashers.get_mut(id) {
-                    hasher
-                } else {
-                    bubble_hashers.entry(id.to_owned()).or_default()
-                };
-                hash_bubble_row(hasher, key, &hash);
-            }
-        } else if let Some(child_id) = key.strip_prefix("bubble:") {
-            child_hashes.insert(child_id.to_owned(), hash);
         }
     }
-    drop(rows);
-    drop(query);
+    composer_rows.sort_by_key(|(row_id, ..)| *row_id);
+    let mut composers: HashMap<String, (String, [u8; 32], ComposerIndex)> =
+        HashMap::with_capacity(composer_rows.len());
+    let mut duplicate_has_messages = HashMap::new();
+    for (_, key, hash, entry) in composer_rows {
+        if !entry.has_subagents
+            && composers
+                .get(&entry.id)
+                .is_some_and(|(_, _, previous)| previous.has_subagents)
+        {
+            let has_messages = match duplicate_has_messages.entry(entry.id.clone()) {
+                std::collections::hash_map::Entry::Occupied(previous) => *previous.get(),
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    *slot.insert(has_own_messages(&db, &entry.id)?)
+                }
+            };
+            if !has_messages {
+                continue;
+            }
+        }
+        composers.insert(entry.id.clone(), (key, hash, entry));
+    }
+
+    let mut session_bubbles: HashMap<String, Vec<(i64, String, [u8; 32])>> = HashMap::new();
+    {
+        let mut query = db.prepare(
+            "SELECT key, value, rowid FROM cursorDiskKV WHERE key >= 'bubbleId:' AND key < 'bubbleId;'",
+        )?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let key = row.get_ref(0)?.as_str()?;
+            let Some(id) = key.split(':').nth(1) else {
+                continue;
+            };
+            let raw = row.get_ref(1)?.as_str()?;
+            let row_id: i64 = row.get(2)?;
+            let hash = super::sync::fingerprint(row_id, raw);
+            if let Some(entries) = session_bubbles.get_mut(id) {
+                entries.push((row_id, key.to_owned(), hash));
+            } else {
+                session_bubbles.entry(id.to_owned()).or_default().push((
+                    row_id,
+                    key.to_owned(),
+                    hash,
+                ));
+            }
+        }
+    }
+
+    let mut child_hashes: HashMap<String, [u8; 32]> = HashMap::new();
+    {
+        let mut query = db.prepare(
+            "SELECT key, value, rowid FROM cursorDiskKV WHERE key >= 'bubble:' AND key < 'bubble;'",
+        )?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let key = row.get_ref(0)?.as_str()?;
+            if let Some(child_id) = key.strip_prefix("bubble:") {
+                let raw = row.get_ref(1)?.as_str()?;
+                let hash = super::sync::fingerprint(row.get(2)?, raw);
+                child_hashes.insert(child_id.to_owned(), hash);
+            }
+        }
+    }
     db.execute_batch("COMMIT")?;
     let directories = workspace_paths(root)?;
     let empty_bubbles: [u8; 32] = Sha256::new().finalize().into();
     let mut keys = Vec::with_capacity(composers.len());
     for (composer_key, composer_hash, entry) in composers.into_values() {
-        let bubbles_digest: [u8; 32] = bubble_hashers
-            .remove(&entry.id)
-            .map(|hasher| hasher.finalize().into())
-            .unwrap_or(empty_bubbles);
+        let bubbles_digest: [u8; 32] = if let Some(mut entries) = session_bubbles.remove(&entry.id)
+        {
+            entries.sort_by_key(|(row_id, ..)| *row_id);
+            let mut hasher = Sha256::new();
+            for (_, key, hash) in &entries {
+                hash_bubble_row(&mut hasher, key, hash);
+            }
+            hasher.finalize().into()
+        } else {
+            empty_bubbles
+        };
         let fingerprint = session_fingerprint(
             &composer_key,
             &composer_hash,

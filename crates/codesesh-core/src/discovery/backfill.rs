@@ -134,6 +134,8 @@ fn append_deepchat_image_stamps(root: &Path, out: &mut String) -> Result<()> {
     }
     let mut entries: Vec<_> = std::fs::read_dir(images)?.collect::<std::io::Result<_>>()?;
     entries.sort_by_key(|entry| entry.file_name());
+    let mut hash = Sha256::new();
+    let mut count = 0u64;
     for entry in entries {
         let Ok(meta) = std::fs::metadata(entry.path()) else {
             continue;
@@ -144,10 +146,18 @@ fn append_deepchat_image_stamps(root: &Path, out: &mut String) -> Result<()> {
         let Ok((_, entry_stamp)) = file_stamp(&meta) else {
             continue;
         };
-        out.push_str("|images/");
-        out.push_str(&entry.file_name().to_string_lossy());
-        out.push(':');
-        out.push_str(&entry_stamp);
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        hash.update((entry_stamp.len() as u64).to_le_bytes());
+        hash.update(entry_stamp.as_bytes());
+        count += 1;
+    }
+    if count > 0 {
+        hash.update(count.to_le_bytes());
+        out.push_str("|images:");
+        out.push_str(&crate::hash::hex(&hash.finalize()));
     }
     Ok(())
 }
@@ -370,8 +380,12 @@ pub(crate) fn inventory_with_antigravity_summaries(
             let (mut activity, mut fingerprint) = file_stamp(&metadata)?;
             let mut bytes = metadata.len();
             if source.agent == "pi" {
+                let (parent_id, own_id_hash) =
+                    crate::agents::pi::fingerprint_parts(entry.path(), root)?;
                 fingerprint.push(':');
-                fingerprint.push_str(&crate::agents::pi::parent_fingerprint(entry.path(), root)?);
+                fingerprint.push_str(&parent_id);
+                fingerprint.push(':');
+                fingerprint.push_str(&own_id_hash);
             }
             if let Some(antigravity_context) = &antigravity_context {
                 let id = entry
@@ -400,19 +414,7 @@ pub(crate) fn inventory_with_antigravity_summaries(
                 entry.path().to_owned()
             };
             if source.agent == "grok" {
-                if let Ok(value) =
-                    serde_json::from_slice::<serde_json::Value>(&std::fs::read(entry.path())?)
-                {
-                    activity = ["last_active_at", "updated_at", "created_at"]
-                        .iter()
-                        .find_map(|key| {
-                            value[*key]
-                                .as_str()
-                                .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-                                .map(|value| value.timestamp_millis() as f64)
-                        })
-                        .unwrap_or(activity);
-                }
+                grok_summary_activity(entry.path(), &mut activity);
                 let updates = path.with_file_name("updates.jsonl");
                 if updates.try_exists()? {
                     fingerprint.push_str(&stamp(&updates)?.1);
@@ -631,13 +633,29 @@ fn path_under_root(root: &Path, path: &Path) -> Option<PathBuf> {
     pushed.then_some(joined)
 }
 
+fn grok_summary_activity(summary_path: &Path, activity: &mut f64) {
+    if let Ok(bytes) = std::fs::read(summary_path)
+        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+    {
+        *activity = ["last_active_at", "updated_at", "created_at"]
+            .iter()
+            .find_map(|key| {
+                value[*key]
+                    .as_str()
+                    .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+                    .map(|value| value.timestamp_millis() as f64)
+            })
+            .unwrap_or(*activity);
+    }
+}
+
 /// Builds inventory items for a small batch of modified regular session files without walking the
 /// full source tree. Returns `Ok(None)` when any path requires a full inventory scan (deletions,
 /// directories, companion/index files, or agents with cross-file dependencies).
 pub fn targeted_items(
     source: &AgentSource,
     paths: &[PathBuf],
-    known_keys: &std::collections::HashSet<&str>,
+    known_fingerprints: &HashMap<String, String>,
 ) -> Result<Option<Vec<Item>>> {
     if paths.is_empty()
         || (!matches!(source.agent.as_str(), "antigravity" | "antigravity-cli")
@@ -781,7 +799,7 @@ pub fn targeted_items(
                     return Ok(None);
                 };
                 let key = logical.to_string_lossy().into_owned();
-                if in_archived && !known_keys.contains(key.as_str()) {
+                if in_archived && !known_fingerprints.contains_key(key.as_str()) {
                     return Ok(None);
                 }
                 let Some(physical) = rollout::physical_path(&logical)? else {
@@ -848,7 +866,53 @@ pub fn targeted_items(
                 }
                 resolved.push((key, db_path, metadata));
             }
+            let mut by_dir: HashMap<PathBuf, Vec<String>> = HashMap::new();
+            for (_, db_path, _) in &resolved {
+                let Some(conversations) = db_path.parent() else {
+                    return Ok(None);
+                };
+                let id = db_path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                by_dir
+                    .entry(conversations.to_path_buf())
+                    .or_default()
+                    .push(id);
+            }
             let mut contexts = crate::agents::antigravity::LeafContextBatch::default();
+            for (conversations, parent_ids) in &by_dir {
+                let max_descendants = BATCH_SIZE.saturating_sub(resolved.len());
+                let Some(descendants) =
+                    contexts.dependent_descendants(conversations, parent_ids, max_descendants)?
+                else {
+                    return Ok(None);
+                };
+                for child_id in descendants {
+                    let child_db = conversations.join(format!("{child_id}.db"));
+                    let key = child_db.to_string_lossy().into_owned();
+                    if seen.contains(&key) {
+                        continue;
+                    }
+                    match std::fs::symlink_metadata(&child_db) {
+                        Ok(meta) if meta.file_type().is_file() => {
+                            if resolved.len() >= BATCH_SIZE {
+                                return Ok(None);
+                            }
+                            seen.insert(key.clone());
+                            resolved.push((key, child_db, meta));
+                        }
+                        Ok(meta) if meta.file_type().is_symlink() => return Ok(None),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            if known_fingerprints.contains_key(key.as_str()) {
+                                return Ok(None);
+                            }
+                        }
+                        _ => return Ok(None),
+                    }
+                }
+            }
             for (key, db_path, metadata) in resolved {
                 let (activity, mut fingerprint) = file_stamp(&metadata)?;
                 let Some(conversations) = db_path.parent() else {
@@ -856,10 +920,7 @@ pub fn targeted_items(
                 };
                 let id = db_path.file_stem().unwrap_or_default().to_string_lossy();
                 fingerprint.push(':');
-                let Some(context) = contexts.fingerprint(conversations, &id)? else {
-                    return Ok(None);
-                };
-                fingerprint.push_str(&context);
+                fingerprint.push_str(&contexts.fingerprint(conversations, &id)?);
                 fingerprint.push_str(&empty_context);
                 items.push(Item {
                     cursor_composer_key: None,
@@ -869,6 +930,105 @@ pub fn targeted_items(
                     fingerprint,
                     target: false,
                     bytes: metadata.len(),
+                });
+            }
+            Ok(Some(items))
+        }
+        "pi" => {
+            let root = crate::agents::session_root(&source.agent, &source.scan_path);
+            for path in paths {
+                let Some(path) = path_under_root(&root, path) else {
+                    return Ok(None);
+                };
+                let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                    return Ok(None);
+                };
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if !metadata.file_type().is_file() || !name.ends_with(".jsonl") {
+                    return Ok(None);
+                }
+                let key = path.to_string_lossy().into_owned();
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
+                // New files or header ID changes can link/unlink cached children; require full walk.
+                let Some(previous) = known_fingerprints.get(key.as_str()) else {
+                    return Ok(None);
+                };
+                let (parent_id, own_id_hash) = crate::agents::pi::fingerprint_parts(&path, &root)?;
+                let Some(without_context) = previous.strip_suffix(&empty_context) else {
+                    return Ok(None);
+                };
+                if !without_context.ends_with(&format!(":{own_id_hash}")) {
+                    return Ok(None);
+                }
+                let (activity, mut fingerprint) = file_stamp(&metadata)?;
+                fingerprint.push(':');
+                fingerprint.push_str(&parent_id);
+                fingerprint.push(':');
+                fingerprint.push_str(&own_id_hash);
+                fingerprint.push_str(&empty_context);
+                items.push(Item {
+                    cursor_composer_key: None,
+                    key,
+                    path: Some(path),
+                    activity,
+                    fingerprint,
+                    target: false,
+                    bytes: metadata.len(),
+                });
+            }
+            Ok(Some(items))
+        }
+        "grok" => {
+            let root = crate::agents::session_root(&source.agent, &source.scan_path);
+            for path in paths {
+                let Some(path) = path_under_root(&root, path) else {
+                    return Ok(None);
+                };
+                let Ok(path_meta) = std::fs::symlink_metadata(&path) else {
+                    return Ok(None);
+                };
+                if !path_meta.file_type().is_file() {
+                    return Ok(None);
+                }
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                let summary_path = match name {
+                    "summary.json" => path,
+                    "updates.jsonl" => path.with_file_name("summary.json"),
+                    _ => return Ok(None),
+                };
+                let Ok(summary_meta) = std::fs::symlink_metadata(&summary_path) else {
+                    return Ok(None);
+                };
+                if !summary_meta.file_type().is_file() {
+                    return Ok(None);
+                }
+                let key = summary_path.to_string_lossy().into_owned();
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
+                let (mut activity, mut fingerprint) = file_stamp(&summary_meta)?;
+                let mut bytes = summary_meta.len();
+                grok_summary_activity(&summary_path, &mut activity);
+                let updates = summary_path.with_file_name("updates.jsonl");
+                match std::fs::symlink_metadata(&updates) {
+                    Ok(updates_meta) if updates_meta.file_type().is_file() => {
+                        fingerprint.push_str(&file_stamp(&updates_meta)?.1);
+                        bytes = bytes.saturating_add(updates_meta.len());
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => return Ok(None),
+                }
+                fingerprint.push_str(&empty_context);
+                items.push(Item {
+                    cursor_composer_key: None,
+                    key,
+                    path: Some(summary_path),
+                    activity,
+                    fingerprint,
+                    target: false,
+                    bytes,
                 });
             }
             Ok(Some(items))

@@ -439,10 +439,9 @@ impl Scanning {
                             let status = self.source_statuses.entry(agent.clone()).or_default();
                             status.error = self.errors.get(agent).cloned();
                             status.complete = false;
-                            scanner = AgentScanner::for_worker(
-                                self.sources[index].clone(),
-                                self.path.clone(),
-                            );
+                            // Retain warm scanner state across transient scan errors; failed commits
+                            // still trigger full rollback via ScanBatch::drop -> on_reject.
+                            scanner.clear_backfill();
                         }
                     }
                     self.scanners[index] = Some(scanner);
@@ -1021,5 +1020,67 @@ mod tests {
         finish(&scanning).await;
         scanning.tick(&mut store, false).await.unwrap();
         assert_eq!(presence(&scanning, &store), SourcePresence::Available);
+    }
+
+    #[tokio::test]
+    async fn transient_scan_error_retains_scanner_and_recovers_without_losing_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("worker.db");
+        let mut store = WorkerStore::open(&path).unwrap();
+        let codex_root = dir.path().join("codex");
+        let sessions = codex_root.join("sessions");
+        let good = write_codex_session(
+            &sessions,
+            "019f0000-0000-0000-0000-000000000101",
+            "Stable session",
+        );
+        let flaky = write_codex_session(
+            &sessions,
+            "019f0000-0000-0000-0000-000000000102",
+            "Flaky session v1",
+        );
+        let source = AgentSource {
+            antigravity_profiles: None,
+            claude_roots: None,
+            agent: "codex".into(),
+            data_root: codex_root,
+            scan_path: sessions.clone(),
+        };
+        let mut scanning = Scanning::new(vec![source], path);
+        scanning.changes = Arc::new([Mutex::new(PendingChange::Full)]);
+
+        // Initial scan collects both sessions.
+        scanning.tick(&mut store, false).await.unwrap();
+        finish(&scanning).await;
+        assert!(scanning.tick(&mut store, false).await.unwrap());
+        assert_eq!(store.queue_status().unwrap().batches, 2);
+
+        // Corrupt `flaky` into an invalid zstd file -> transient scan error.
+        let broken_zst = flaky.with_extension("jsonl.zst");
+        std::fs::remove_file(&flaky).unwrap();
+        std::fs::write(&broken_zst, b"truncated-zstd").unwrap();
+        *scanning.changes[0].lock().unwrap() = PendingChange::Full;
+        scanning.schedules[0].next_scan = Instant::now();
+        scanning.tick(&mut store, false).await.unwrap();
+        finish(&scanning).await;
+        assert!(!scanning.tick(&mut store, false).await.unwrap());
+        assert!(scanning.error().is_some());
+        assert_eq!(store.queue_status().unwrap().batches, 2);
+
+        // Restore `flaky` with updated content; retry recovers cleanly without reparsing `good`.
+        std::fs::remove_file(&broken_zst).unwrap();
+        write_codex_session(
+            &sessions,
+            "019f0000-0000-0000-0000-000000000102",
+            "Flaky session recovered",
+        );
+        let _ = good;
+        scanning.schedules[0].next_scan = Instant::now();
+        scanning.tick(&mut store, false).await.unwrap();
+        finish(&scanning).await;
+        assert!(scanning.tick(&mut store, false).await.unwrap());
+        assert!(scanning.error().is_none());
+        // Only the 1 recovered session enqueued an update (not the untouched `good` session).
+        assert_eq!(store.queue_status().unwrap().batches, 3);
     }
 }

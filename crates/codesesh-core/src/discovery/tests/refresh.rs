@@ -274,7 +274,7 @@ fn targeted_live_refresh_matches_inventory_fingerprints_and_falls_back_on_compan
     let targeted = super::super::backfill::targeted_items(
         &source,
         &[first.clone(), second.clone()],
-        &std::collections::HashSet::new(),
+        &std::collections::HashMap::new(),
     )
     .unwrap()
     .expect("regular Claude transcripts should take targeted fast path");
@@ -288,7 +288,7 @@ fn targeted_live_refresh_matches_inventory_fingerprints_and_falls_back_on_compan
         super::super::backfill::targeted_items(
             &source,
             std::slice::from_ref(&index),
-            &std::collections::HashSet::new(),
+            &std::collections::HashMap::new(),
         )
         .unwrap()
         .is_none()
@@ -297,7 +297,7 @@ fn targeted_live_refresh_matches_inventory_fingerprints_and_falls_back_on_compan
         super::super::backfill::targeted_items(
             &source,
             std::slice::from_ref(&project),
-            &std::collections::HashSet::new(),
+            &std::collections::HashMap::new(),
         )
         .unwrap()
         .is_none()
@@ -984,4 +984,118 @@ fn kimi_code_subagent_wires_update_inventory_and_scanner() {
     std::fs::rename(&state, &backup).unwrap();
     assert!(scanner.refresh(None).is_err());
     std::fs::rename(&backup, &state).unwrap();
+}
+
+#[test]
+fn pi_and_grok_targeted_items_match_inventory_and_preserve_parent_semantics() {
+    let temp = tempfile::tempdir().unwrap();
+    // 1. Pi targeted items: matches inventory on steady header, bails on new/header-changed files.
+    let pi = pi_source(temp.path());
+    std::fs::create_dir_all(&pi.scan_path).unwrap();
+    let parent = pi.scan_path.join("2026-11-01_parent.jsonl");
+    let child = pi.scan_path.join("2026-11-02_child.jsonl");
+    let write_pi_file = |path: &Path, id: &str, parent_path: Option<&Path>, text: &str| {
+        let header = serde_json::json!({
+            "type": "session",
+            "id": id,
+            "cwd": temp.path(),
+            "timestamp": 1000,
+            "parentSession": parent_path,
+        });
+        let msg = serde_json::json!({
+            "type": "message",
+            "id": "u1",
+            "timestamp": 1001,
+            "message": {"role": "user", "content": text},
+        });
+        std::fs::write(path, format!("{header}\n{msg}\n")).unwrap();
+    };
+    write_pi_file(&parent, "parent", None, "Parent v1");
+    write_pi_file(&child, "child", Some(&parent), "Child v1");
+
+    let pi_full: std::collections::HashMap<_, _> = super::super::backfill::inventory(&pi)
+        .unwrap()
+        .into_iter()
+        .map(|item| (item.key, item.fingerprint))
+        .collect();
+    // Unknown file must bail to full inventory so any waiting child can link.
+    assert!(
+        super::super::backfill::targeted_items(
+            &pi,
+            std::slice::from_ref(&parent),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap()
+        .is_none()
+    );
+    // Known file with unchanged header ID stays targeted and matches full inventory fingerprint.
+    let targeted_pi =
+        super::super::backfill::targeted_items(&pi, &[parent.clone(), child.clone()], &pi_full)
+            .unwrap()
+            .expect("known Pi files with unchanged header IDs stay targeted");
+    assert_eq!(targeted_pi.len(), 2);
+    for item in &targeted_pi {
+        assert_eq!(item.fingerprint, pi_full[&item.key]);
+    }
+    // Mutating parent header ID invalidates own_linkable_id_hash -> bails to full inventory.
+    write_pi_file(&parent, "other", None, "Parent header changed");
+    assert!(
+        super::super::backfill::targeted_items(&pi, &[parent], &pi_full)
+            .unwrap()
+            .is_none()
+    );
+
+    // 2. Grok targeted items: summary.json and updates.jsonl map to identical item fingerprints.
+    let grok = environment(temp.path()).source("grok").unwrap();
+    let dir = grok.scan_path.join("%2Ftmp%2Fproj/sess-1");
+    std::fs::create_dir_all(&dir).unwrap();
+    let summary = dir.join("summary.json");
+    let updates = dir.join("updates.jsonl");
+    std::fs::write(
+        &summary,
+        serde_json::json!({
+            "info": {"id": "sess-1", "cwd": "/tmp/proj"},
+            "created_at": "2026-09-01T00:00:00Z",
+            "last_active_at": "2026-09-01T01:00:00Z"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        &updates,
+        serde_json::json!({
+            "method": "session/update",
+            "params": {
+                "update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Hi"}},
+                "_meta": {"agentTimestampMs": 1, "promptId": "p1", "eventId": "e1"}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let grok_full: std::collections::HashMap<_, _> = super::super::backfill::inventory(&grok)
+        .unwrap()
+        .into_iter()
+        .map(|item| (item.key, item.fingerprint))
+        .collect();
+    let targeted_grok = super::super::backfill::targeted_items(
+        &grok,
+        &[updates.clone(), summary.clone()],
+        &grok_full,
+    )
+    .unwrap()
+    .expect("Grok summary.json and updates.jsonl stay targeted");
+    assert_eq!(targeted_grok.len(), 1);
+    assert_eq!(
+        targeted_grok[0].fingerprint,
+        grok_full[&targeted_grok[0].key]
+    );
+    assert_eq!(targeted_grok[0].path.as_deref(), Some(summary.as_path()));
+    // Deleting summary.json bails to full inventory.
+    std::fs::remove_file(&summary).unwrap();
+    assert!(
+        super::super::backfill::targeted_items(&grok, &[updates], &grok_full)
+            .unwrap()
+            .is_none()
+    );
 }

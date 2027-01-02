@@ -70,13 +70,15 @@ impl CursorSync {
         let mut fingerprints = HashMap::new();
         let mut composers = self.composers.clone();
         {
-            let mut query = transaction.prepare("SELECT key, value, rowid FROM cursorDiskKV WHERE key LIKE 'composerData:%' OR key LIKE 'bubbleId:%' OR key LIKE 'bubble:%' ORDER BY rowid")?;
+            let mut query = transaction.prepare(
+                "SELECT key, value, rowid FROM cursorDiskKV WHERE key >= 'composerData:' AND key < 'composerData;'",
+            )?;
             let mut rows = query.query([])?;
             while let Some(row) = rows.next()? {
                 let key: String = row.get(0)?;
                 let raw: String = row.get(1)?;
                 let hash = fingerprint(row.get(2)?, &raw);
-                if key.starts_with("composerData:") && self.fingerprints.get(&key) != Some(&hash) {
+                if self.fingerprints.get(&key) != Some(&hash) {
                     composers.remove(&key);
                     if let Ok(value) = serde_json::from_str::<Value>(&raw)
                         && composer_id(&value).is_some()
@@ -84,6 +86,19 @@ impl CursorSync {
                         composers.insert(key.clone(), metadata(&value));
                     }
                 }
+                fingerprints.insert(key, hash);
+            }
+        }
+        for sql in [
+            "SELECT key, value, rowid FROM cursorDiskKV WHERE key >= 'bubbleId:' AND key < 'bubbleId;'",
+            "SELECT key, value, rowid FROM cursorDiskKV WHERE key >= 'bubble:' AND key < 'bubble;'",
+        ] {
+            let mut query = transaction.prepare(sql)?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let key: String = row.get(0)?;
+                let raw: String = row.get(1)?;
+                let hash = fingerprint(row.get(2)?, &raw);
                 fingerprints.insert(key, hash);
             }
         }
