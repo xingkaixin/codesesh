@@ -48,7 +48,8 @@ pub(crate) use read::detail as detail_from_connection;
 #[cfg(test)]
 pub(crate) use read::detail_with_cursor;
 pub use read::{
-    DetailEtagInputs, RawMessage, RawMessageParts, cursor_message_count, visit_detail_message_page,
+    DetailEtagInputs, RawMessage, RawMessageParts, cursor_message_count,
+    parts_json_has_top_level_image, session_cost_revision, visit_detail_message_page,
     visit_detail_message_page_raw,
 };
 pub use snapshot::load as snapshot_from_connection;

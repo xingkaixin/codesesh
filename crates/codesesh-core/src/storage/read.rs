@@ -59,6 +59,222 @@ pub struct DetailEtagInputs {
     pub pending_reindex: bool,
 }
 
+pub fn session_cost_revision(
+    connection: &Connection,
+    reference: &SessionReference,
+) -> rusqlite::Result<u64> {
+    let cached: Option<i64> = connection
+        .prepare_cached(
+            "SELECT rust_pricing_revision \
+             FROM sessions INDEXED BY idx_sessions_pricing_state \
+             WHERE source_node_id=? AND agent_name=? AND session_id=?",
+        )?
+        .query_row(
+            params![
+                reference.source_node_id,
+                reference.agent_name,
+                reference.session_id
+            ],
+            |row| row.get(0),
+        )?;
+    match cached {
+        Some(revision) => Ok(revision.max(0) as u64),
+        None => Ok(connection
+            .prepare_cached(
+                "SELECT COALESCE(json_extract(meta_json,'$.rustPricingRevision'),0) \
+                 FROM sessions \
+                 WHERE source_node_id=? AND agent_name=? AND session_id=?",
+            )?
+            .query_row(
+                params![
+                    reference.source_node_id,
+                    reference.agent_name,
+                    reference.session_id
+                ],
+                |row| row.get::<_, i64>(0),
+            )?
+            .max(0) as u64),
+    }
+}
+
+/// Returns `true` when a v1 `parts_json` array contains a top-level `MessagePart::Image`
+/// (or malformed JSON that must fall back to full decoding), ignoring nested `"image"`
+/// strings inside tool inputs/outputs or text payloads.
+pub fn parts_json_has_top_level_image(raw: &str) -> bool {
+    if !raw.contains("\"image\"") {
+        return false;
+    }
+    let bytes = raw.as_bytes();
+    let mut i = skip_json_ws(bytes, 0);
+    if bytes.get(i) != Some(&b'[') {
+        return true;
+    }
+    i = skip_json_ws(bytes, i + 1);
+    if bytes.get(i) == Some(&b']') {
+        return skip_json_ws(bytes, i + 1) != bytes.len();
+    }
+    loop {
+        if bytes.get(i) != Some(&b'{') {
+            return true;
+        }
+        i = skip_json_ws(bytes, i + 1);
+        if bytes.get(i) == Some(&b'}') {
+            i = skip_json_ws(bytes, i + 1);
+        } else {
+            loop {
+                let Some((Some(key), next)) = read_simple_json_string(bytes, i) else {
+                    return true;
+                };
+                i = skip_json_ws(bytes, next);
+                if bytes.get(i) != Some(&b':') {
+                    return true;
+                }
+                i = skip_json_ws(bytes, i + 1);
+                if key == b"type" {
+                    match read_simple_json_string(bytes, i) {
+                        Some((Some(b"image"), _)) | Some((None, _)) | None => return true,
+                        Some((Some(_), after_val)) => {
+                            let Some(after_obj) = skip_json_block(bytes, after_val, b'}') else {
+                                return true;
+                            };
+                            i = skip_json_ws(bytes, after_obj);
+                            break;
+                        }
+                    }
+                }
+                let Some(after_val) = skip_json_value(bytes, i) else {
+                    return true;
+                };
+                i = skip_json_ws(bytes, after_val);
+                match bytes.get(i) {
+                    Some(&b',') => i = skip_json_ws(bytes, i + 1),
+                    Some(&b'}') => {
+                        i = skip_json_ws(bytes, i + 1);
+                        break;
+                    }
+                    _ => return true,
+                }
+            }
+        }
+        match bytes.get(i) {
+            Some(&b',') => i = skip_json_ws(bytes, i + 1),
+            Some(&b']') => return skip_json_ws(bytes, i + 1) != bytes.len(),
+            _ => return true,
+        }
+    }
+}
+
+#[inline]
+fn skip_json_ws(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+        i += 1;
+    }
+    i
+}
+
+#[inline]
+fn word_has_quote_or_backslash(word: u64) -> bool {
+    let q = word ^ 0x2222_2222_2222_2222;
+    let b = word ^ 0x5c5c_5c5c_5c5c_5c5c;
+    let q_hit = q.wrapping_sub(0x0101_0101_0101_0101) & !q & 0x8080_8080_8080_8080;
+    let b_hit = b.wrapping_sub(0x0101_0101_0101_0101) & !b & 0x8080_8080_8080_8080;
+    (q_hit | b_hit) != 0
+}
+
+#[inline]
+fn skip_json_string(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut i = start + 1;
+    while i < bytes.len() {
+        while i + 8 <= bytes.len() {
+            let word = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
+            if word_has_quote_or_backslash(word) {
+                break;
+            }
+            i += 8;
+        }
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => return Some(i + 1),
+                b'\\' => {
+                    i += 2;
+                    break;
+                }
+                _ => i += 1,
+            }
+        }
+    }
+    None
+}
+
+#[inline]
+fn read_simple_json_string(bytes: &[u8], start: usize) -> Option<(Option<&[u8]>, usize)> {
+    if bytes.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut i = start + 1;
+    let mut escaped = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                let slice = (!escaped).then_some(&bytes[start + 1..i]);
+                return Some((slice, i + 1));
+            }
+            b'\\' => {
+                escaped = true;
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn skip_json_block(bytes: &[u8], mut i: usize, expected_close: u8) -> Option<usize> {
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => i = skip_json_string(bytes, i)?,
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth -= 1;
+                let close = bytes[i];
+                i += 1;
+                if depth == 0 {
+                    return (close == expected_close).then_some(i);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn skip_json_value(bytes: &[u8], i: usize) -> Option<usize> {
+    match bytes.get(i)? {
+        b'"' => skip_json_string(bytes, i),
+        b'{' => skip_json_block(bytes, i + 1, b'}'),
+        b'[' => skip_json_block(bytes, i + 1, b']'),
+        _ => {
+            let mut end = i;
+            while end < bytes.len()
+                && !matches!(
+                    bytes[end],
+                    b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n'
+                )
+            {
+                end += 1;
+            }
+            (end > i).then_some(end)
+        }
+    }
+}
+
 pub fn visit_detail_message_page(
     connection: &Connection,
     head: SessionHead,
@@ -116,9 +332,7 @@ pub fn visit_detail_message_page_raw(
     } else {
         connection.query_row("SELECT content_chain_digest FROM messages WHERE source_node_id=? AND agent_name=? AND session_id=? AND message_index=?",params![reference.source_node_id,reference.agent_name,reference.session_id,count-1],|row|row.get::<_,Option<String>>(0)).optional()?.flatten()
     };
-    let cost_revision = connection.query_row(
-        "SELECT COALESCE(json_extract(meta_json,'$.rustPricingRevision'),0) FROM sessions WHERE source_node_id=? AND agent_name=? AND session_id=?",
-        params![reference.source_node_id,reference.agent_name,reference.session_id], |row| row.get::<_, i64>(0))? as u64;
+    let cost_revision = session_cost_revision(connection, reference)?;
     let pending = connection
         .query_row(
             "SELECT 1 FROM pending_reindex WHERE source_node_id=? AND agent_name=? AND session_id=?",
@@ -201,18 +415,19 @@ pub fn visit_detail_message_page_raw(
             let raw_parts = super::body::unpack(row.get_ref(12)?)?.into_owned();
             let parts_format_version: i64 = row.get(13)?;
             let next_digest: Option<String> = row.get(14)?;
-            // v1 parts without image variants already match the WireMessagePart JSON schema;
+            // v1 parts without top-level image variants already match the WireMessagePart JSON schema;
             // skip decode+re-encode unless we need image validation or digest fallback.
             let can_passthrough = parts_format_version >= 1
                 && next_digest.is_some()
-                && !raw_parts.contains("\"image\"");
+                && !parts_json_has_top_level_image(&raw_parts);
             let (parts, parts_len, raw_parts_for_digest) = if can_passthrough {
                 let len = raw_parts.len();
                 (RawMessageParts::RawJson(raw_parts), len, None)
             } else {
                 let decoded = super::body::decode_parts(&raw_parts, parts_format_version)?;
                 let len = raw_parts.len();
-                (RawMessageParts::Decoded(decoded), len, Some(raw_parts))
+                let raw_for_digest = next_digest.is_none().then_some(raw_parts);
+                (RawMessageParts::Decoded(decoded), len, raw_for_digest)
             };
             let message = Message {
                 cost_inputs: Vec::new(),
@@ -270,11 +485,7 @@ pub fn visit_detail_message_page_raw(
             index == (start + emitted) as i64,
             "materialized message index is inconsistent"
         );
-        parts_bytes += if let Some(ref raw) = raw_parts_for_digest {
-            raw.len()
-        } else {
-            parts_len
-        };
+        parts_bytes += parts_len;
         digest = match next {
             Some(next) => next,
             None => {

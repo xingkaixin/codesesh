@@ -109,3 +109,72 @@ fn legacy_rows_without_chain_digests_return_a_complete_transcript() {
     assert_eq!(first.messages.len(), total);
     assert_eq!(total, 2);
 }
+
+#[test]
+fn top_level_image_detector_distinguishes_nested_tool_text_from_image_parts() {
+    let nested_tool = serde_json::json!([{
+        "type": "tool",
+        "tool": "Read",
+        "state": {
+            "status": "completed",
+            "input": {"kind": "image"},
+            "output": "literal {\"type\":\"image\",\"data\":\"abc\"}"
+        }
+    }])
+    .to_string();
+    assert!(!parts_json_has_top_level_image(&nested_tool));
+
+    let second_is_image = serde_json::json!([
+        {"type": "text", "text": "look"},
+        {"type": "image", "url": "https://example.com/a.png"}
+    ])
+    .to_string();
+    assert!(parts_json_has_top_level_image(&second_is_image));
+
+    let reordered_image = r#"[{"url":"https://example.com/a.png","type":"image"}]"#;
+    assert!(parts_json_has_top_level_image(reordered_image));
+    assert!(parts_json_has_top_level_image(r#"[{"type":"image""#));
+
+    // Verify `visit_detail_message_page_raw` passes through tool messages with nested `"image"`
+    // as `RawJson` while decoding real top-level `MessagePart::Image` messages.
+    let root = tempfile::tempdir().unwrap();
+    let mut session = source(root.path(), "passthrough-image");
+    session.detail.messages = serde_json::from_value(serde_json::json!([
+        {
+            "id": "m0",
+            "role": "assistant",
+            "time_created": 100.0,
+            "parts": [{
+                "type": "tool",
+                "tool": "Read",
+                "state": {"status": "completed", "output": "{\"type\":\"image\",\"label\":\"image\"}"}
+            }]
+        },
+        {
+            "id": "m1",
+            "role": "user",
+            "time_created": 200.0,
+            "parts": [
+                {"type": "text", "text": "screenshot"},
+                {"type": "image", "url": "https://example.com/pic.png"}
+            ]
+        }
+    ]))
+    .unwrap();
+    let mut cache = Cache::open(None).unwrap();
+    cache.publish(std::slice::from_mut(&mut session)).unwrap();
+    let mut kinds = Vec::new();
+    visit_detail_message_page_raw(
+        cache.connection(),
+        session.head,
+        None,
+        None,
+        |_, _| false,
+        |raw| {
+            kinds.push(matches!(raw.parts, RawMessageParts::RawJson(_)));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(kinds, vec![true, false]);
+}
