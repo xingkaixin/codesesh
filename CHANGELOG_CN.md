@@ -1,5 +1,45 @@
 # Changelog
 
+## [1.6.3] - 2027-01-02
+
+本版扩展了 Claude Code、Factory Droid、Kimi-Code、Pi 与 DSH 的多目录发现与解析准确度，覆盖增量扫描、Solid 2 界面渲染、SQLite schema v43/v44 存储与检索、CLI/MCP 与 `codesesh usage` 冷启动、流式 Zstd HTTP/SSE 传输及 Worker-Hub 上传的全链路性能优化，并在采集与写入阶段剥离内联 Base64 图片载荷、配合一次性可断点续跑的 schema v44 清理回收历史缓存空间。（#1075、#1077、#1079–#1097）
+
+### 功能
+
+- 扩展 Claude Code 多目录发现与用量统计：支持 `CLAUDE_CONFIG_DIRS`（兼容以 `/projects` 结尾的路径，避免拼出 `projects/projects`），显式配置 `CLAUDE_CONFIG_DIR` 或 `CLAUDE_CONFIG_DIRS` 时保持路径隔离，未配置时自动发现 `~/.claude*/projects` 同级目录、`$XDG_CONFIG_HOME/claude/projects` 与 macOS Claude Desktop `local-agent-mode-sessions`（结合 `local_<id>.json` 读取标题并忽略 `journal.jsonl`）；在缺失顶层 `cache_creation_input_tokens` 时回退累加 `ephemeral_5m_input_tokens + ephemeral_1h_input_tokens`，并按各自模型独立计价 `usage.iterations` 中的 `advisor_message`（`rust-parser-v8`）。（#1090）
+- 增强 Factory Droid 支持：当 `.settings.json` 缺失或不含有效用量时，解析 Droid 1.38.0+ `agent_turn_figures`（优先 `figures.tokenUsage.byModel` 并解析自定义模型，回退顶层 `figures.tokenUsage` 且排除 `childTokenUsage`）；在 `~/.factory/sessions` 之外同步发现与监听 `~/.factory/projects`；兼容 `workingDirectory`/`working_directory`、`type: "system"` 会话头、顶层 `tool_call`/`tool_result` 记录、大小写无关角色名及显式 `isError` / 非零 `exitCode` 标记（`rust-parser-v7`）。（#1089）
+- 支持 Kimi-Code 子代理会话、`forkedFrom` 父子谱系与注入消息识别：自动发现并跟踪会话目录下全部 `agents/<agent_id>/wire.jsonl` 子代理记录（以 `<session>:<agent_id>` 挂接至 `main` 并优先从 `state.json` 读取标题），将 `state.json` 中的 `forkedFrom` 解析为 `parent_reference`，把 `origin.kind == "injection"` 的用户消息标记为自动注入以避免污染兜底标题，并在 Agent 目录中启用 `sessionTree`（`rust-parser-v8`）。（#1088）
+
+### 修复
+
+- 遵循 Pi 1.5.0+ 的费用来源语义：当 `usage.cost.totalFromProvider` 为 `false` 时忽略本地目录估算值，使 CodeSesh 定价表、用户覆写与未匹配模型统计准确生效，同时保留提供商上报费用与旧版 Pi 记录；要求 Pi 记录首条非空行必须为 `type="session"` 会话头以直接过滤非会话扩展日志，并保持 OMP 可选首行标题记录兼容（Pi `rust-parser-v11`、oh-my-pi `rust-parser-v8`、Pi Roam `rust-parser-v7`）。（#1087）
+- DSH 优先读取并校验 `parentSessionId` 再回退至 `parentSession`（去除空白与自引用），按 `(version, !compressed, mtime)` 选择日志以确保同代明文稳定优先于 `.zstd`（`rust-parser-v7`）。（#1086）
+
+### 性能
+
+- **增量扫描、Worker 回填与 SQLite Agent**：跨页回填保持 baseline-only 模式以彻底消除冷会话重复解析，在 `read_dirty()` 中启用 `targeted_items()`，升级到分页扫描时复用 `read_live()` 盘点结果，并在瞬时扫描出错时保留预热的 `AgentScanner` 状态；Worker 实时增量改为按主键点查 `WorkerStore::load_sessions_by_ids()` 并跳过无变化 `worker_sessions` 写入；为 Pi 和 Grok 补齐定向增量发现，将 Antigravity 父子指纹收窄至存在工作区依赖的子孙会话；以 B-tree 范围查询替代 Cursor `LIKE` 全表扫描，对 DeepChat 图片指纹做 SHA-256 摘要，通过 `dbstat` 页探测快速跳过无关 OpenCode/DeepChat WAL 写入，并消除 Codex `exec` 的 `O(N^2)` 扫描与 `smart_tags` 中的大块 Base64 扫描。（#1092）
+- **Solid 2 前端渲染、内存上限与首屏加载**：为会话内查找增加短路判断并将 Prism 高亮由内联样式切换为 CSS 类；将 `ExpandedItemsRegistry` 展开状态收窄至按条目的细粒度信号；缓存 `Intl` 日期与数字格式化器并分批执行 `ScrollArea` 读写以消除布局抖动；在 `@codesesh/contract` 为 `applySessionWindowChanges` 增加增量快路径并减少 SSE 冗余树/索引重建与费用过滤扫描；会话详情追加改为增量更新视图模型、高度索引、目录与文件变更，按画布像素分桶绘制时间轴缩略图，并为非活跃会话详情缓存加上 48 MiB 估算内存上限；移除 `SmartMiddleText` 同步 `Range` 重排，按需懒加载 WAV 音效块，解除详情直达链接的串行请求瀑布，并记忆化 `solid-query` 属性读取。（#1093）
+- **SQLite schema v43 存储、FTS/CJK 检索、会话内查找与详情流式输出**：新增 `idx_sessions_pricing_state`、局部索引 `idx_sessions_agent_activity_order`、`idx_file_activity_non_ascii_latest` 与 `WITHOUT ROWID` 的 `session_unreconciled_model_usage` 表，将 `session_file_activity_path_au` 触发器收窄为 `AFTER UPDATE OF path`，移除冗余索引，将只读连接 `cache_size` 提升至 `-32768` 并启用 `temp_store=MEMORY`，将 `invalidate_other_generation` 提至批外；详情接口在流式发送前释放信号量许可避免慢客户端引发 HTTP 503 饥饿，使用 SWAR 顶层图片检测替代子串误判，并以零克隆方式流式输出未分页 `/api/sessions`；优化 `file_activity` 三元组探测与短 CJK 路径检索、`cjk.rs` 折叠直扫与窄集 `AND` 查询、FTS 写入阶段剥离 Base64/Hex 并限制单条 128 KiB 索引长度、`session_find` 的 UTF-16 转义预过滤与 `parts_json` 长度门控，以及 `show --no-tools` 基于 `has_tools`/`has_non_tool_parts` 的无解压跳过。（#1094）
+- **启动速度、定价缓存、CLI/MCP 冷启动与 `codesesh usage`**：流式反序列化 `models-dev-pricing.json` 避免构造大型 DOM，并持久化代际与校验和元数据使未变更的官方定价目录启动免完整解码；以 `INDEXED BY idx_sessions_heads` 覆盖 `json_index` 会话头与身份查询；独立 CLI 与 MCP 命令优先以只读方式打开 `QueryCache`，无变更时不再打开可写库或解码定价目录；`codesesh usage` 按时间窗与过滤条件直接查询所需会话层级与用量桶；单次 CLI 命令跳过 macOS `MallocSpaceEfficient=1` 自重启与多线程 Tokio 初始化，服务启动避免重复开关 SQLite。（#1095、#1097）
+- **HTTP 压缩、SSE 抗堆积、Hub 读路径与 Worker 打包**：复用 1 级 Zstd 压缩器池、将 `>=128 KiB` 压缩移入 `spawn_blocking` 并为分块与 `>8 MiB` 响应启用流式 Zstd；在 `sessions-updated` 中携带 `revision`、将 `projectionRelatedSessionHeads` 收窄至层级关联会话，并在滞后时把堆积 SSE 缓冲折叠为单帧 `connected` 重同步信号而非断开慢连接；将 `GET /api/nodes` 移至只读连接并支持弱 ETag/304，为 `/api/dashboard` 补齐无锁缓存快路径，隐藏标签页时暂停节点轮询；引入自适应 `BatchSizer` 打包与队列清空后立即 `hello` 心跳，Hub 上传先鉴权与拿许可再解压、改用流式 `Visitor` 解析载荷、将校验/解压/解析预处理下沉至 `spawn_blocking`，并以事务级 `ChunkLedger` 消除 `O(chunks^2)` 分片查询。（#1096）
+- **采集期剥离内联 Base64 图片与一次性 schema v44 清理**：在契约中新增 `WireImageOmittedPart` 并在采集与本地/Hub 写入阶段剥离各 Agent 数 MB 的内联 Base64 图片载荷（保留 `https://`/`file://` 远端或文件链接、`mime_type` 与正文内 `<1024` 字符的微小 data URI），同时避免 DeepChat 与 DSH 不必要的图片磁盘读取与 Base64 编码；升级至 schema v44 时执行一次性、可中断可续跑的清理任务（`inline_images_cleanup_v1`），回收历史内联 Base64 图片与废弃 `tool_metadata_json`（保留 `has_tools`），执行一次 `message_fts` 优化与 `VACUUM` 物理收缩。（#1097）
+
+### 构建
+
+- 在不删减检查的前提下提速 CI 与 Vitest：为无 mock 的 Web 单测启用共享 worker 并保持隔离集合独立运行，在 `CODESESH_SKIP_WEB_ASSETS=1` 下避免 `build.rs` 反复重跑，统一工作区 `tokio/process` 特性，CI E2E 复用预装 Chrome 并通过 `CODESESH_E2E_TARGET` 拆分 `web`/`www` 流程，Linux/macOS Rust CI 缓存切回 `Swatinem/rust-cache`，临时 CI 发布构建使用 `opt-level=0`，收窄路径过滤并移除 `mise.toml` 中的项目级 `mbx` 配置。（#1083、#1091）
+- 更新 Rust、npm 与 GitHub Actions 依赖：升级 `zstd` 至 0.14.6、`tokio` 至 1.55.1、`uuid` 至 1.30.0、`async-compression` 至 0.4.56、`flate2` 至 1.2.0、`astro` 至 7.5.3、`@hugeicons/core-free-icons` 至 4.5.2、`vite` 至 8.4.6、`@fontsource/ibm-plex-mono` 至 6.0.1、`@fontsource-variable/montserrat` 至 6.0.1、`diff` 至 10.0.1、`oxlint` 与 `@oxlint/plugins` 至 1.100.0、`oxfmt` 至 0.85.0、`turbo` 至 2.11.18、`@astrojs/markdown-satteri` 至 0.5.1、`typescript-eslint` 至 8.79.0 与 `softprops/action-gh-release` 至 v3.1.1。（#1075、#1077、#1079–#1081、#1084、#1085）
+
+### 文档
+
+- 在 `README.md`、`README_CN.md`、`crates/codesesh-cli/README.md`、`docs/agents/antigravity-cli.md` 以及中、英、日三语 Antigravity 指南中明确说明云端会话限制（云端会话仅在 `backend/cloudproxy` 内存中运行且不落盘到本地 SQLite，只读本地扫描不会导入）。（#1082）
+- 在 `README.md`、`README_CN.md` 与 `crates/codesesh-cli/README.md` 中将 Factory Droid 存储目录说明同步更新为包含 `~/.factory/projects`。
+
+### 兼容性
+
+- `cache.db` 支持从 schema `36..=43` 原地升级至 schema `44`：先无重建安装 schema v43 列与索引，随后执行一次性可断点续跑的清理任务（`inline_images_cleanup_v1`），剥离历史内联 Base64 图片、清空旧 `tool_metadata_json`、优化 `message_fts` 并执行一次 `VACUUM`；若中途退出，重启后会从已保存游标无缝续跑且不丢数据，完成后后续启动不再重复执行。（#1094、#1097）
+- 已缓存的 Claude Code（`rust-parser-v8`）、Droid（`rust-parser-v7`）、Kimi-Code（`rust-parser-v8`）、Pi（`rust-parser-v11`）、oh-my-pi（`rust-parser-v8`）、Pi Roam（`rust-parser-v7`）与 DSH（`rust-parser-v7`）会话将在刷新时自动重新解析以应用新版解析器。（#1086–#1090）
+- Hub v1.6.3 保持向后兼容旧版 Worker，并在接收旧版 Worker 上传时主动剥离内联 Base64 图片载荷，同时保留远端图片链接。（#1097）
+
 ## [1.6.2] - 2026-12-30
 
 本版重构了 Hub/Worker 配对体验（新增内联拓扑图、默认遮罩一次性令牌、刷新旧令牌自动撤销、失效配对文件清理与已撤销空节点移除），完成 Web 应用从 React 到 Solid 2 的完整迁移，修复瞬时空白来源误报“来源缺失”告警的问题并保持 Worker 留存跟踪，同时在产品站新增 Antigravity、Pi、Factory Droid 与 Kimi CLI 三语指南、分语言/分指南 OG 预览图、移动端首屏加载优化及静态 `301` 重定向。（#1069–#1073）
