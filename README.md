@@ -94,7 +94,7 @@ Antigravity CLI supports local SQLite conversations, titles, workspace metadata,
 
 OpenCode supports V1 SQLite history and the V2 `2.0.15` schema. Set `OPENCODE_DB` to select a custom database (relative to `XDG_DATA_HOME/opencode`, or `~/.local/share/opencode` by default). While OpenCode migrates V1 history to V2, sessions not yet copied are read from the V1 tables; session totals prevent copied fork history from being counted again. See the [compatibility design](docs/agents/opencode-v2.md) for supported messages and validation limits.
 
-Droid reads Factory sessions from `~/.factory/sessions`; set `FACTORY_HOME_OVERRIDE` to use another home directory. Droid stores usage per session, so the Dashboard counts a session's tokens and estimated cost, including its subagents, on the root session's last active day. Older sessions without a recorded model or working directory show no cost or project.
+Droid reads Factory sessions from `~/.factory/sessions` and `~/.factory/projects`; set `FACTORY_HOME_OVERRIDE` to use another home directory. Droid stores usage per session, so the Dashboard counts a session's tokens and estimated cost, including its subagents, on the root session's last active day. Older sessions without a recorded model or working directory show no cost or project.
 
 MiniMax Code supports CLI 0.4.12 `v2/sqlite/runtime-state.sqlite`, including session trees, reasoning, tools, and usage. Discovery selects the first database under `~/.minimax` or `~/.minimax-code`; `MINIMAX_DATA_DIR` takes precedence over `MAVIS_DATA_DIR`. Refresh detects updates and removals as well as new messages. Media retains available references; legacy ledger layouts and Desktop compatibility are unverified. See the [integration design](docs/agents/minimax-code.md).
 

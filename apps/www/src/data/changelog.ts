@@ -101,6 +101,38 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.6.3",
+        date: "2027-01-02",
+        title:
+          "Faster end-to-end history, leaner caches, and deeper Claude Code, Droid, Kimi-Code, and Pi support",
+        summary:
+          "CodeSesh 1.6.3 speeds up background scanning, web browsing, local search, CLI/MCP cold starts, usage reports, and Worker-to-Hub sync, strips oversized inline base64 images with a one-time resumable cache cleanup to reclaim disk space, and expands discovery and cost accuracy across Claude Code, Factory Droid, Kimi-Code, Pi, and DSH.",
+        direction:
+          "Keep local coding history fast, compact on disk, and dependable as archives grow, while staying faithful to each agent's evolving storage layout and usage semantics.",
+        highlights: [
+          {
+            title: "Faster scanning, search, CLI cold starts, and Worker sync",
+            description:
+              "Eliminated multi-page backfill re-parse loops and redundant SQLite scans across Cursor, OpenCode, DeepChat, Antigravity, Pi, and Grok. Upgraded SQLite indexes, streaming pricing cache loads, read-only CLI/MCP fast paths, scoped usage queries, streaming Zstd HTTP responses, resilient SSE streams, and adaptive Worker upload packing make both single-machine and multi-machine workflows noticeably snappier.",
+          },
+          {
+            title: "Smoother long-session browsing and bounded browser memory",
+            description:
+              "In-session find, code highlighting, tool expansion, long-transcript scrolling, timeline minimap drawing, and live updates now avoid redundant recalculation and layout thrashing. Incremental session appends, lazy-loaded audio, unblocked direct-link startup, and a memory budget for inactive cached transcripts keep long sessions responsive without growing tab memory unchecked.",
+          },
+          {
+            title: "Compact caches with inline image stripping and one-time cleanup",
+            description:
+              "New captures and Hub uploads strip bulky inline base64 image payloads while preserving image metadata and remote or file links. Existing SQLite caches automatically run a one-time, resumable cleanup and compaction on upgrade to reclaim space from historical inline images and legacy metadata without losing sessions.",
+          },
+          {
+            title: "Richer Claude Code, Factory Droid, Kimi-Code, Pi, and DSH fidelity",
+            description:
+              "Claude Code now discovers multiple config roots, XDG directories, and macOS Desktop sessions while pricing ephemeral cache tiers and advisor turns accurately; Factory Droid scans ~/.factory/projects alongside ~/.factory/sessions and reads turn-figure usage fallbacks; Kimi-Code tracks subagents, forkedFrom lineage, and injected prompts; Pi honors provider cost provenance; and DSH prioritizes parentSessionId and plain logs.",
+          },
+        ],
+      },
+      {
         version: "1.6.2",
         date: "2026-12-30",
         title: "Clearer Worker pairing, Solid 2 web console, cleaner alerts, and expanded guides",
@@ -1346,6 +1378,37 @@ export const changelogCopy = {
     },
     releases: [
       {
+        version: "1.6.3",
+        date: "2027-01-02",
+        title: "全链路提速、缓存瘦身与 Claude Code / Droid / Kimi-Code / Pi 解析补强",
+        summary:
+          "CodeSesh 1.6.3 对后台增量扫描、本地控制台交互、SQLite 检索、CLI/MCP 与用量报表冷启动以及 Worker-Hub 同步完成了全链路加速，新增采集期剥离大体积内联图片与一次性可断点续跑的缓存清理以回收磁盘空间，同时补齐了 Claude Code、Factory Droid、Kimi-Code、Pi 与 DSH 的多目录发现和计费还原。",
+        direction:
+          "随着本地历史会话持续累积、多机协同成为常态，持续把磁盘占用、启动耗时与交互流畅度维持在轻快可靠的水准，同时紧跟各款 Agent 的存储目录与用量口径变化。",
+        highlights: [
+          {
+            title: "扫描、检索、命令行启动与多机同步全链路提速",
+            description:
+              "消除多页回填时的冷会话重复解析以及 Cursor、OpenCode、DeepChat、Antigravity、Pi、Grok 的冗余扫描；配合新版 SQLite 索引、流式定价缓存加载、只读 CLI/MCP 快路径、按范围查询的用量报表、流式 Zstd 压缩、抗堆积 SSE 重同步与自适应 Worker 分批上传，无论单机还是多机场景都更轻快。",
+          },
+          {
+            title: "长会话浏览更跟手，浏览器内存有界可控",
+            description:
+              "会话内查找、代码高亮、工具展开折叠、超长对话滚动、时间轴缩略图绘制与实时推送更新大幅减少重算与布局抖动；详情改为增量追加、音效按需加载、直达链接解除串行阻塞，并为非活跃缓存会话设置内存预算，长时间浏览更稳。",
+          },
+          {
+            title: "剥离大体积内联图片并自动完成一次性缓存瘦身",
+            description:
+              "新采集与多机同步会自动剥离大体积内联 Base64 图片数据，同时保留图片类型与外部或文件链接；旧版缓存升级后会自动执行一次可中断续跑的清理与收缩，回收历史内联图片和过期元数据占用的磁盘空间，完成后不再重复运行。",
+          },
+          {
+            title: "Claude Code、Droid、Kimi-Code、Pi 与 DSH 覆盖更全、计费更准",
+            description:
+              "Claude Code 支持多配置目录、XDG 目录与 macOS Desktop 会话发现，并准确计价分层缓存与 advisor 轮次；Factory Droid 同时发现 ~/.factory/projects 并支持 turn figures 用量兜底；Kimi-Code 补齐子代理会话树、forkedFrom 关联与注入提示识别；Pi 区分原生费用来源；DSH 优先使用 parentSessionId 与明文日志。",
+          },
+        ],
+      },
+      {
         version: "1.6.2",
         date: "2026-12-30",
         title: "更直观的 Worker 配对、Solid 2 控制台、更准确的来源告警与新指南",
@@ -2564,6 +2627,37 @@ export const changelogCopy = {
       itemsOne: "{count} 件",
     },
     releases: [
+      {
+        version: "1.6.3",
+        date: "2027-01-02",
+        title: "全体的な高速化、キャッシュ軽量化、主要エージェントの探索・解析強化",
+        summary:
+          "CodeSesh 1.6.3 では、バックグラウンドの差分スキャン、Web コンソールの描画、SQLite 検索、CLI/MCP や利用量レポートの起動、Worker-Hub 同期までを一貫して高速化しました。大きなインライン画像を収集時に取り除き、既存キャッシュも中断再開可能な一度きりの整理で軽量化するとともに、Claude Code・Factory Droid・Kimi-Code・Pi・DSH の探索範囲と集計精度を引き上げています。",
+        direction:
+          "会話履歴が増えてもディスク容量・起動時間・閲覧の軽快さを保ち続けながら、進化する各エージェントの保存形式や使用量仕様へ着実に追随していきます。",
+        highlights: [
+          {
+            title: "スキャン・検索・CLI 起動・Worker 同期をまとめて高速化",
+            description:
+              "複数ページにわたるバックフィル時の再解析ループや、Cursor・OpenCode・DeepChat・Antigravity・Pi・Grok の無駄な再走査を解消しました。新しい SQLite インデックス、価格キャッシュのストリーミング読込、読み取り専用の CLI/MCP 高速経路、期間絞り込み対応の利用量集計、ストリーミング Zstd、滞留に強い SSE、適応的な Worker バッチ送信で日常操作の待ち時間を減らしています。",
+          },
+          {
+            title: "長いセッションの操作を滑らかに保ち、ブラウザメモリを上限管理",
+            description:
+              "セッション内検索、コードハイライト、ツール開閉、長大セッションのスクロール、タイムライン描画、ライブ更新時の不要な再計算とレイアウト負荷を抑えました。追記時の差分反映、効果音の遅延読み込み、直リンク起動の並列化に加え、非アクティブなキャッシュ詳細のメモリ上限を設けてタブ肥大化を防ぎます。",
+          },
+          {
+            title: "巨大なインライン画像を除外し、既存キャッシュを一度だけ自動整理",
+            description:
+              "新規収集や Hub 受信時に大きなインライン Base64 画像データを取り除き、画像メタデータや外部・ファイル参照は保持します。アップグレード時には中断しても再開できる一度きりの整理とコンパクションを実行し、過去の画像データや旧メタデータが占めていた容量を安全に回収します。",
+          },
+          {
+            title: "Claude Code・Droid・Kimi-Code・Pi・DSH の対応範囲と精度を拡充",
+            description:
+              "Claude Code は複数設定ルート・XDG・macOS Desktop セッションの自動探索とキャッシュ階層・advisor 呼び出しの計上に対応しました。Factory Droid は ~/.factory/projects と turn figures 集計を取り込み、Kimi-Code はサブエージェントのツリー化と forkedFrom 連携・注入プロンプト判別を追加、Pi はプロバイダ実測コストの優先、DSH は parentSessionId と平文ログ優先に対応しています。",
+          },
+        ],
+      },
       {
         version: "1.6.2",
         date: "2026-12-30",
