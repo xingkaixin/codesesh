@@ -41,7 +41,7 @@ sha2.workspace = true
 regex.workspace = true
 libc = "0.2"
 
-async-compression = { version = "0.4", features = ["tokio", "gzip", "zlib"] }
+async-compression = { version = "0.4", features = ["tokio", "gzip", "zlib", "zstd"] }
 flate2 = "1"
 zstd.workspace = true
 tokio-util = { version = "0.7", features = ["io"] }
