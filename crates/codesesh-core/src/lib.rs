@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod app_paths;
 pub mod data_migration;
+pub(crate) mod inline_images;
 pub mod model;
 pub mod projects;
 

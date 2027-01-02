@@ -54,10 +54,13 @@ describe("formatSessionAsMarkdown", () => {
       parts: [
         { type: "reasoning", text: "Check edge cases." },
         { type: "text", text: "Done." },
+        { type: "image", mime_type: "image/png" },
       ],
     });
 
-    expect(markdown).toBe("## Assistant\n\n### Reasoning\n\nCheck edge cases.\n\nDone.");
+    expect(markdown).toBe(
+      "## Assistant\n\n### Reasoning\n\nCheck edge cases.\n\nDone.\n\n_Embedded image (image/png) omitted._",
+    );
   });
 
   it("builds a sanitized .md filename from the session title with sessionId fallback", () => {

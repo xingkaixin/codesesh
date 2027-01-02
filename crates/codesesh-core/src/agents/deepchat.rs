@@ -2,7 +2,6 @@ pub(super) mod common;
 use super::{ParsedSession, open_readonly_sqlite};
 use crate::{model::*, pricing::Pricing};
 use anyhow::Result;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use common::*;
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -64,24 +63,21 @@ fn resolve_imgcache_path(root: &Path, name: &str) -> Option<(PathBuf, fs::Metada
     Some((candidate, meta))
 }
 
-fn resolve_image_data(root: &Path, raw: &str) -> Option<String> {
+fn has_valid_image_data(root: &Path, raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return None;
+        return false;
     }
     if let Some(name) = trimmed.strip_prefix("imgcache://") {
-        let (candidate, _) = resolve_imgcache_path(root, name)?;
-        let bytes = fs::read(&candidate).ok()?;
-        return Some(STANDARD.encode(bytes));
+        return resolve_imgcache_path(root, name).is_some();
     }
     if let Some((_, b64)) = trimmed
         .strip_prefix("data:")
         .and_then(|rest| rest.split_once(";base64,"))
     {
-        let b64 = b64.trim();
-        return (!b64.is_empty()).then(|| b64.to_owned());
+        return !b64.trim().is_empty();
     }
-    Some(trimmed.to_owned())
+    true
 }
 
 fn imgcache_fingerprint_state(root: &Path, raw: &str) -> Option<String> {
@@ -199,12 +195,13 @@ fn assistant_part(block: &Value, root: &Path) -> Option<MessagePart> {
         });
     }
     if kind == "image" {
-        let data = s(&block["image_data"]["data"]).and_then(|raw| resolve_image_data(root, &raw));
+        let valid =
+            s(&block["image_data"]["data"]).is_some_and(|raw| has_valid_image_data(root, &raw));
         let mime = s(&block["image_data"]["mimeType"]).filter(|s| !s.is_empty());
-        if data.is_some() && mime.is_some() {
+        if valid && mime.is_some() {
             return Some(MessagePart::Image {
                 url: None,
-                data,
+                data: None,
                 mime_type: mime,
                 time_created: time,
             });

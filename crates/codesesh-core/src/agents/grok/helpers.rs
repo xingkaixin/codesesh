@@ -69,26 +69,29 @@ pub(super) fn block_text(v: &Value) -> &str {
 }
 pub(super) fn part(v: &Value, time: f64) -> Option<MessagePart> {
     if v["type"] == "image" {
-        let data = v["data"].as_str().map(str::to_owned);
-        let url = v["uri"]
+        let has_data = v["data"].as_str().is_some_and(|s| !s.is_empty());
+        let raw_url = v["uri"]
             .as_str()
             .or_else(|| v["url"].as_str())
-            .map(str::to_owned);
-        let mime = v["mimeType"]
+            .filter(|s| !s.is_empty());
+        let mut mime = v["mimeType"]
             .as_str()
             .or_else(|| v["mime_type"].as_str())
+            .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        if data.as_ref().is_some_and(|s| !s.is_empty())
-            && mime.as_ref().is_some_and(|s| !s.is_empty())
-        {
-            return Some(MessagePart::Image {
-                data,
-                url,
-                mime_type: mime,
-                time_created: Some(time),
-            });
-        }
-        if url.as_ref().is_some_and(|s| !s.is_empty()) {
+        let (url, had_inline_url) = match raw_url {
+            Some(raw) => match crate::inline_images::parse_inline_image_data_uri(raw) {
+                Some(inferred) => {
+                    if mime.is_none() {
+                        mime = Some(inferred.to_ascii_lowercase());
+                    }
+                    (None, true)
+                }
+                None => (Some(raw.to_owned()), false),
+            },
+            None => (None, false),
+        };
+        if ((has_data || had_inline_url) && mime.is_some()) || url.is_some() {
             return Some(MessagePart::Image {
                 data: None,
                 url,

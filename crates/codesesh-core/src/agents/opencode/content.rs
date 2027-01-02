@@ -73,12 +73,24 @@ pub(super) fn part(raw: &Value, time: f64) -> Option<MessagePart> {
             })
         }
         "image" => {
-            let data = nonempty(&raw["data"]);
-            let url = nonempty(&raw["url"]);
-            let mime_type = nonempty(&raw["mime_type"]);
-            ((data.is_some() && mime_type.is_some()) || url.is_some()).then_some(
+            let has_data = raw["data"].as_str().is_some_and(|s| !s.trim().is_empty());
+            let mut mime_type = nonempty(&raw["mime_type"]);
+            let raw_url = nonempty(&raw["url"]);
+            let (url, had_inline_url) = match raw_url {
+                Some(raw) => match crate::inline_images::parse_inline_image_data_uri(&raw) {
+                    Some(inferred) => {
+                        if mime_type.is_none() {
+                            mime_type = Some(inferred.to_ascii_lowercase());
+                        }
+                        (None, true)
+                    }
+                    None => (Some(raw), false),
+                },
+                None => (None, false),
+            };
+            (((has_data || had_inline_url) && mime_type.is_some()) || url.is_some()).then_some(
                 MessagePart::Image {
-                    data,
+                    data: None,
                     url,
                     mime_type,
                     time_created: time,

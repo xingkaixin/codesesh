@@ -601,6 +601,7 @@ fn complete_projections_inner(
         "antigravity" | "antigravity-cli" | "pi-roam"
     );
     tool_calls::settle_interrupted(&mut session.detail.messages, ignore_automated);
+    crate::inline_images::strip_from_messages(&mut session.detail.messages);
     let smart_tags = smart_tags::classify(&session.detail.messages);
     let remotes = crate::projects::normalize_git_remotes(&session.head.recorded_git_remotes);
     let projection = crate::projects::compute_identity_projection_with_context(

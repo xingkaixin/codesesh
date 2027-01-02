@@ -200,10 +200,25 @@ pub struct WireImageUrlPart {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
+pub struct WireImageOmittedPart {
+    pub mime_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub data: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub time_created: Option<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
 #[serde(untagged)]
 pub enum WireImagePart {
     Data(WireImageDataPart),
     Url(WireImageUrlPart),
+    Omitted(WireImageOmittedPart),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]

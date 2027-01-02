@@ -24,6 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     wire::WireToolPart::export_all(&config)?;
     wire::WireImageDataPart::export_all(&config)?;
     wire::WireImageUrlPart::export_all(&config)?;
+    wire::WireImageOmittedPart::export_all(&config)?;
     wire::WireMessage::export_all(&config)?;
     wire::WireSessionDetail::export_all(&config)?;
     wire::SessionWindow::export_all(&config)?;

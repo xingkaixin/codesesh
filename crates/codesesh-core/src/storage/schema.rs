@@ -129,7 +129,7 @@ fn migrate(
         }
         // A full table migration drops the indexes installed by this patch and resets derived flags.
         db.execute(
-            "DELETE FROM cache_meta WHERE key IN ('covering_read_indexes_v1','visible_sessions_index_v1','unmatched_pricing_meta_index_v1','unmatched_pricing_meta_v1','unmatched_pricing_meta_v1_cursor','message_locator_v1','unpriced_bucket_index_v1','model_usage_bucket_index_v1','message_tools_filter_index_v2','file_activity_kind_index_v2','pricing_flags_v1','pricing_flags_v1_cursor','source_fingerprints_v1','file_activity_path_au_trigger_v2','sessions_agent_activity_partial_v1','dead_indexes_retired_v1','sessions_pricing_state_index_v1','file_activity_non_ascii_index_v1','unreconciled_model_usage_v1')",
+            "DELETE FROM cache_meta WHERE key IN ('covering_read_indexes_v1','visible_sessions_index_v1','unmatched_pricing_meta_index_v1','unmatched_pricing_meta_v1','unmatched_pricing_meta_v1_cursor','message_locator_v1','unpriced_bucket_index_v1','model_usage_bucket_index_v1','message_tools_filter_index_v2','file_activity_kind_index_v2','pricing_flags_v1','pricing_flags_v1_cursor','source_fingerprints_v1','file_activity_path_au_trigger_v2','sessions_agent_activity_partial_v1','dead_indexes_retired_v1','sessions_pricing_state_index_v1','file_activity_non_ascii_index_v1','unreconciled_model_usage_v1','inline_images_cleanup_v1','inline_images_cleanup_v1_cursor','inline_images_cleanup_v1_modified')",
             [],
         )?;
         super::search_text::reset_index(db)?;
@@ -174,10 +174,13 @@ fn migrate(
             violations == 0,
             "Migrated cache has {violations} foreign-key violations"
         );
-        db.pragma_update(None, "user_version", super::CACHE_SCHEMA_VERSION)?;
+        // Mark the migrated layout at the latest in-place base version so an interruption
+        // during post-migration batch work resumes in place instead of re-running table migration.
+        let base_version = super::CACHE_SCHEMA_VERSION - 1;
+        db.pragma_update(None, "user_version", base_version)?;
         db.execute(
             "INSERT OR REPLACE INTO cache_meta VALUES('version',?)",
-            [super::CACHE_SCHEMA_VERSION.to_string()],
+            [base_version.to_string()],
         )?;
         db.execute_batch("COMMIT")?;
         Ok(())
@@ -220,14 +223,9 @@ pub fn ensure_with_progress(
             let _ = db.execute_batch("ROLLBACK");
             return Err(error.into());
         }
-        db.pragma_update(None, "user_version", super::CACHE_SCHEMA_VERSION)?;
-        db.execute(
-            "INSERT INTO cache_meta VALUES('version',?)",
-            [super::CACHE_SCHEMA_VERSION.to_string()],
-        )?;
         db.execute_batch("COMMIT")?;
-    } else if matches!(version, 36..=42) {
-        // Schemas 37-43 upgrade in place below without rebuilding tables.
+    } else if matches!(version, 36..=43) {
+        // Schemas 36-43 upgrade in place below without rebuilding tables.
     } else if version < super::CACHE_SCHEMA_VERSION {
         if let Some(path) = path {
             let backup = path.with_extension(format!(
@@ -481,10 +479,6 @@ pub fn ensure_with_progress(
                 db.execute("INSERT INTO cache_meta VALUES(?,'1')", [key])?;
             }
         }
-        db.execute("INSERT INTO cache_meta VALUES('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",params![super::CACHE_SCHEMA_VERSION.to_string()])?;
-        if version != super::CACHE_SCHEMA_VERSION {
-            db.pragma_update(None, "user_version", super::CACHE_SCHEMA_VERSION)?;
-        }
         db.execute_batch("COMMIT")?;
         Ok(())
     })();
@@ -499,8 +493,30 @@ pub fn ensure_with_progress(
     super::search_text::ensure_index(db, progress)?;
     super::body::compress_existing(db, progress)?;
     super::body::compress_existing_content_text(db, progress)?;
+    super::body::cleanup_inline_images(db, progress)?;
     if path.is_some() {
         compact(db, COMPACT_MIN_FREE_PAGES, progress)?;
+    }
+    // Defer advancing user_version until all resumable upgrade work finishes so interrupted
+    // upgrades re-enter cache_open::open with progress UI on the next boot.
+    let current_user_version: i64 =
+        db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version != super::CACHE_SCHEMA_VERSION || current_user_version != super::CACHE_SCHEMA_VERSION
+    {
+        db.execute_batch("BEGIN IMMEDIATE")?;
+        let finalized = (|| -> Result<()> {
+            db.execute(
+                "INSERT INTO cache_meta VALUES('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
+                params![super::CACHE_SCHEMA_VERSION.to_string()],
+            )?;
+            db.pragma_update(None, "user_version", super::CACHE_SCHEMA_VERSION)?;
+            db.execute_batch("COMMIT")?;
+            Ok(())
+        })();
+        if finalized.is_err() {
+            let _ = db.execute_batch("ROLLBACK");
+        }
+        finalized?;
     }
     Ok(())
 }
@@ -1364,5 +1380,518 @@ mod tests {
             (has_tools, has_non_tool, legacy_meta),
             (Some(1), Some(0), None)
         );
+    }
+
+    #[test]
+    fn brand_new_db_marks_inline_images_cleanup_done_without_progress() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fresh.db");
+        let mut events = Vec::new();
+        let cache = super::super::Cache::open_with_progress(Some(&path), |p| {
+            events.push(p.phase);
+            Ok(())
+        })
+        .unwrap();
+        assert!(events.is_empty(), "unexpected startup progress: {events:?}");
+        let db = cache.connection();
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            super::super::CACHE_SCHEMA_VERSION
+        );
+        let done: Option<String> = db
+            .query_row(
+                "SELECT value FROM cache_meta WHERE key='inline_images_cleanup_v1'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(done.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn upgrades_schema43_to_schema44_cleans_images_preserves_digests_and_never_reruns() {
+        use crate::model::{Message, MessagePart, Role, ToolPartStatus, ToolState};
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("v43.db");
+        let mut media_session = super::super::tests::source(root.path(), "media-v43");
+        let plain_session = super::super::tests::source(root.path(), "plain-v43");
+        let base_msg = media_session.detail.messages[0].clone();
+        media_session.detail.messages = vec![
+            Message {
+                id: "m0".into(),
+                role: Role::User,
+                parts: vec![MessagePart::Text {
+                    text: "unchanged prefix".into(),
+                    time_created: Some(100.0),
+                }],
+                ..base_msg.clone()
+            },
+            Message {
+                id: "m1".into(),
+                role: Role::Assistant,
+                parts: vec![MessagePart::Text {
+                    text: "placeholder".into(),
+                    time_created: Some(200.0),
+                }],
+                ..base_msg.clone()
+            },
+            Message {
+                id: "m2".into(),
+                role: Role::Assistant,
+                parts: vec![MessagePart::Text {
+                    text: "tail marker needle_keep_me".into(),
+                    time_created: Some(300.0),
+                }],
+                ..base_msg.clone()
+            },
+        ];
+        media_session.head.stats.message_count = 3;
+        media_session.detail.head.stats.message_count = 3;
+
+        let mut cache = super::super::Cache::open(Some(&path)).unwrap();
+        cache
+            .publish(&mut [media_session.clone(), plain_session.clone()])
+            .unwrap();
+
+        let big_b64 = format!("iVBORw0KGgo{}", "A".repeat(2048));
+        let tiny_svg = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=";
+        let raw_v43_parts = serde_json::json!([
+            {
+                "type": "image",
+                "data": big_b64,
+                "mime_type": "image/png",
+                "time_created": 200
+            },
+            {
+                "type": "image",
+                "url": "https://tracker.invalid/pic.png",
+                "mime_type": "image/png",
+                "time_created": 201
+            },
+            {
+                "type": "tool",
+                "tool": "read_file",
+                "callID": "c1",
+                "state": {
+                    "status": "completed",
+                    "input": [{"type": "input_image", "image_url": format!("data:image/png;base64,{big_b64}")}],
+                    "output": {
+                        "ImageContent": {"data": big_b64, "mimeType": "image/png"},
+                        "attachment": format!("[Attachment] data:image/png;base64,{}", "B".repeat(100))
+                    },
+                    "metadata": {
+                        "display": {"images": [{"base64": "C".repeat(120), "width": 640}]}
+                    }
+                },
+                "time_created": 202
+            },
+            {
+                "type": "text",
+                "text": format!(
+                    "kimi [unsupported content: {{\"type\":\"image_url\",\"image_url\":{{\"url\":\"data:image/png;base64,{big_b64}\"}}}}] css data:image/svg+xml;base64,{tiny_svg}"
+                ),
+                "time_created": 203
+            }
+        ])
+        .to_string();
+
+        let db = cache.connection();
+        let before_media_indexed_at: i64 = db
+            .query_row(
+                "SELECT indexed_at FROM session_documents WHERE session_id=?",
+                [&media_session.head.reference.session_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let before_plain_indexed_at: i64 = db
+            .query_row(
+                "SELECT indexed_at FROM session_documents WHERE session_id=?",
+                [&plain_session.head.reference.session_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let before_m0_digest: String = db
+            .query_row(
+                "SELECT content_chain_digest FROM messages WHERE session_id=? AND message_index=0",
+                [&media_session.head.reference.session_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let before_m2_digest: String = db
+            .query_row(
+                "SELECT content_chain_digest FROM messages WHERE session_id=? AND message_index=2",
+                [&media_session.head.reference.session_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+
+        // Inject raw v43 inline images + legacy tool_metadata_json directly into SQLite and downgrade version to 43.
+        db.execute(
+            "UPDATE messages SET parts_json=?1, tool_metadata_json='[{\"type\":\"tool\",\"tool\":\"read_file\"}]', has_tools=NULL \
+             WHERE session_id=?2 AND message_index=1",
+            params![super::super::body::pack(&raw_v43_parts).unwrap(), &media_session.head.reference.session_id],
+        )
+        .unwrap();
+        db.execute_batch(
+            "DELETE FROM cache_meta WHERE key='inline_images_cleanup_v1';
+             PRAGMA user_version=43;
+             UPDATE cache_meta SET value='43' WHERE key='version';",
+        )
+        .unwrap();
+        drop(cache);
+
+        // First open after upgrade runs cleanup + FTS optimize.
+        let mut first_phases = Vec::new();
+        let mut upgraded = super::super::Cache::open_with_progress(Some(&path), |p| {
+            first_phases.push(p.phase);
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            first_phases
+                .iter()
+                .any(|p| p == "Cleaning inline image payloads"),
+            "{first_phases:?}"
+        );
+        assert!(
+            first_phases.iter().any(|p| p == "Optimizing search index"),
+            "{first_phases:?}"
+        );
+
+        let db = upgraded.connection();
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            super::super::CACHE_SCHEMA_VERSION
+        );
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM pending_reindex", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        let (has_tools, tool_meta): (Option<i64>, Option<String>) = db
+            .query_row(
+                "SELECT has_tools, tool_metadata_json FROM messages WHERE session_id=? AND message_index=1",
+                [&media_session.head.reference.session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((has_tools, tool_meta), (Some(1), None));
+
+        // ETag indexed_at bumped on modified session, untouched on unmodified session.
+        let after_media_indexed_at: i64 = db
+            .query_row(
+                "SELECT indexed_at FROM session_documents WHERE session_id=?",
+                [&media_session.head.reference.session_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let after_plain_indexed_at: i64 = db
+            .query_row(
+                "SELECT indexed_at FROM session_documents WHERE session_id=?",
+                [&plain_session.head.reference.session_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(after_media_indexed_at > before_media_indexed_at);
+        assert_eq!(after_plain_indexed_at, before_plain_indexed_at);
+
+        // Digest before first_changed_idx unchanged; tail digest recomputed and non-NULL.
+        let after_m0_digest: String = db
+            .query_row(
+                "SELECT content_chain_digest FROM messages WHERE session_id=? AND message_index=0",
+                [&media_session.head.reference.session_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let after_m2_digest: String = db
+            .query_row(
+                "SELECT content_chain_digest FROM messages WHERE session_id=? AND message_index=2",
+                [&media_session.head.reference.session_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(after_m0_digest, before_m0_digest);
+        assert_ne!(after_m2_digest, before_m2_digest);
+
+        // Pagination works end-to-end and non-image messages still use RawJson passthrough.
+        let mut cursor = None;
+        let mut updates = Vec::new();
+        let mut passthrough = Vec::new();
+        let mut collected = Vec::new();
+        loop {
+            let mut page_msgs = Vec::new();
+            let (detail, total) = super::super::read::visit_detail_message_page_raw(
+                db,
+                media_session.head.clone(),
+                cursor.as_deref(),
+                Some(1),
+                |_, _| false,
+                |mut raw| {
+                    passthrough.push(matches!(
+                        raw.parts,
+                        super::super::RawMessageParts::RawJson(_)
+                    ));
+                    raw.message.parts = match raw.parts {
+                        super::super::RawMessageParts::Decoded(p) => p,
+                        super::super::RawMessageParts::RawJson(s) => {
+                            super::super::body::decode_parts(&s, 1)?
+                        }
+                    };
+                    page_msgs.push(raw.message);
+                    Ok(())
+                },
+            )
+            .unwrap()
+            .unwrap()
+            .unwrap();
+            assert_eq!(total, 3);
+            updates.push(detail.message_update);
+            cursor = detail.message_cursor;
+            if page_msgs.is_empty() {
+                break;
+            }
+            collected.extend(page_msgs);
+        }
+        assert_eq!(collected.len(), 3);
+        assert_eq!(
+            updates,
+            vec![
+                Some(crate::model::MessageUpdate::Reset),
+                Some(crate::model::MessageUpdate::Append),
+                Some(crate::model::MessageUpdate::Append),
+                Some(crate::model::MessageUpdate::Append),
+            ]
+        );
+        assert_eq!(passthrough, vec![true, false, true]);
+
+        // Verify cleaned content of message 1.
+        assert_eq!(
+            collected[1].parts[0],
+            MessagePart::Image {
+                url: None,
+                data: None,
+                mime_type: Some("image/png".into()),
+                time_created: Some(200.0),
+            }
+        );
+        assert_eq!(
+            collected[1].parts[1],
+            MessagePart::Image {
+                url: Some("https://tracker.invalid/pic.png".into()),
+                data: None,
+                mime_type: Some("image/png".into()),
+                time_created: Some(201.0),
+            }
+        );
+        let MessagePart::Tool { state, .. } = &collected[1].parts[2] else {
+            panic!("expected tool");
+        };
+        assert_eq!(
+            *state,
+            Box::new(ToolState {
+                status: ToolPartStatus::Completed,
+                input: Some(serde_json::json!([{"type": "input_image"}])),
+                output: Some(serde_json::json!({
+                    "ImageContent": {"mimeType": "image/png"},
+                    "attachment": "[Attachment] [inline image omitted]"
+                })),
+                error: None,
+                metadata: Some(serde_json::json!({"display": {"images": [{"width": 640}]}})),
+            })
+        );
+        assert_eq!(
+            collected[1].parts[3],
+            MessagePart::Text {
+                text: format!(
+                    "kimi [unsupported content: {{\"type\":\"image_url\",\"image_url\":{{\"url\":\"[inline image omitted]\"}}}}] css data:image/svg+xml;base64,{tiny_svg}"
+                ),
+                time_created: Some(203.0),
+            }
+        );
+
+        // Re-publishing the cleaned messages + 1 appended message reuses all 3 cleaned digests cleanly!
+        let mut republish = media_session.clone();
+        republish.detail.messages = collected.clone();
+        republish.detail.messages.push(Message {
+            id: "m3".into(),
+            role: Role::User,
+            parts: vec![MessagePart::Text {
+                text: "appended".into(),
+                time_created: Some(400.0),
+            }],
+            ..base_msg
+        });
+        republish.head.stats.message_count = 4;
+        republish.detail.head.stats.message_count = 4;
+        let m2_rowid_before: i64 = upgraded
+            .connection()
+            .query_row(
+                "SELECT rowid FROM messages WHERE session_id=? AND message_index=2",
+                [&media_session.head.reference.session_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        upgraded
+            .publish(std::slice::from_mut(&mut republish))
+            .unwrap();
+        let m2_rowid_after: i64 = upgraded
+            .connection()
+            .query_row(
+                "SELECT rowid FROM messages WHERE session_id=? AND message_index=2",
+                [&media_session.head.reference.session_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            m2_rowid_before, m2_rowid_after,
+            "cleaned messages must reuse digests on subsequent publish without rewriting"
+        );
+
+        // Search remains intact after FTS optimize.
+        let hits = upgraded
+            .search("needle_keep_me", &Default::default())
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        drop(upgraded);
+
+        // Second startup must do zero cleanup work and emit zero progress events.
+        let mut second_phases = Vec::new();
+        let _reopened = super::super::Cache::open_with_progress(Some(&path), |p| {
+            second_phases.push(p.phase);
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            second_phases.is_empty(),
+            "cleanup must never re-run on second boot: {second_phases:?}"
+        );
+    }
+
+    #[test]
+    fn interrupted_schema43_inline_image_cleanup_resumes_from_cursor_and_completes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("interrupt.db");
+        let mut sessions: Vec<_> = (0..250)
+            .map(|i| super::super::tests::source(root.path(), &format!("sess-{i:03}")))
+            .collect();
+        let mut cache = super::super::Cache::open(Some(&path)).unwrap();
+        cache.publish(&mut sessions).unwrap();
+
+        let big_b64 = format!("iVBORw0KGgo{}", "Q".repeat(2048));
+        let raw_with_img = serde_json::json!([
+            {"type": "text", "text": "keep"},
+            {"type": "image", "data": big_b64, "mime_type": "image/png", "time_created": 10}
+        ])
+        .to_string();
+        let packed_img = super::super::body::pack(&raw_with_img).unwrap();
+        {
+            let db = cache.connection();
+            db.execute("UPDATE messages SET parts_json=?", [packed_img])
+                .unwrap();
+            db.execute_batch(
+                "DELETE FROM cache_meta WHERE key='inline_images_cleanup_v1';
+                 PRAGMA user_version=43;
+                 UPDATE cache_meta SET value='43' WHERE key='version';",
+            )
+            .unwrap();
+        }
+        drop(cache);
+
+        // Interrupt after 2 batches (on the 3rd cleanup progress callback).
+        let mut cleanup_calls = 0usize;
+        let err = super::super::Cache::open_with_progress(Some(&path), |p| {
+            if p.phase == "Cleaning inline image payloads" {
+                cleanup_calls += 1;
+                if cleanup_calls == 3 {
+                    anyhow::bail!("simulated Ctrl-C");
+                }
+            }
+            Ok(())
+        })
+        .err()
+        .expect("interrupted upgrade must return Err");
+        assert!(err.to_string().contains("simulated Ctrl-C"));
+
+        // user_version must remain 43 so open_read_only rejects it and next boot shows progress UI.
+        assert!(super::super::Cache::open_read_only(&path).is_err());
+        {
+            let raw_db = Connection::open(&path).unwrap();
+            assert_eq!(
+                raw_db
+                    .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                43
+            );
+            let cursor_val: Option<String> = raw_db
+                .query_row(
+                    "SELECT value FROM cache_meta WHERE key='inline_images_cleanup_v1_cursor'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .unwrap();
+            assert_eq!(cursor_val.as_deref(), Some("200"));
+            let done_val: Option<String> = raw_db
+                .query_row(
+                    "SELECT value FROM cache_meta WHERE key='inline_images_cleanup_v1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .unwrap();
+            assert!(done_val.is_none());
+        }
+
+        // Re-open resumes directly from cursor=200 and finishes cleanly.
+        let mut resumed_done_values = Vec::new();
+        let mut saw_optimize = false;
+        let resumed = super::super::Cache::open_with_progress(Some(&path), |p| {
+            if p.phase == "Cleaning inline image payloads" {
+                resumed_done_values.push(p.done);
+            } else if p.phase == "Optimizing search index" {
+                saw_optimize = true;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(resumed_done_values, vec![200]);
+        assert!(saw_optimize);
+        assert_eq!(
+            resumed
+                .connection()
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            super::super::CACHE_SCHEMA_VERSION
+        );
+        // Every session has stripped images and valid non-NULL content_chain_digest.
+        let uncleaned_or_null: i64 = resumed
+            .connection()
+            .prepare("SELECT parts_json, content_chain_digest FROM messages")
+            .unwrap()
+            .query_map([], |row| {
+                let raw = super::super::body::unpack(row.get_ref(0)?)?.into_owned();
+                let digest: Option<String> = row.get(1)?;
+                Ok(raw.contains("iVBORw0KGgo") || digest.is_none())
+            })
+            .unwrap()
+            .filter(|r| *r.as_ref().unwrap())
+            .count() as i64;
+        assert_eq!(uncleaned_or_null, 0);
+        drop(resumed);
+
+        // open_read_only now succeeds and subsequent open emits zero progress.
+        assert!(super::super::Cache::open_read_only(&path).is_ok());
+        let mut third_events = Vec::new();
+        let _third = super::super::Cache::open_with_progress(Some(&path), |p| {
+            third_events.push(p.phase);
+            Ok(())
+        })
+        .unwrap();
+        assert!(third_events.is_empty(), "{third_events:?}");
     }
 }

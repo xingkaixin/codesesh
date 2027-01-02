@@ -787,8 +787,12 @@ fn deepchat_image_recovery_invalidates_stamp_across_warm_restart_and_live_refres
     assert_eq!(live.sessions.len(), 1);
     assert!(matches!(
         &live.sessions[0].detail.messages[1].parts[0],
-        crate::model::MessagePart::Image { data: Some(data), .. }
-            if data == &base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"\x89PNG\r\n\x1a\nv2-longer")
+        crate::model::MessagePart::Image {
+            url: None,
+            data: None,
+            mime_type: Some(mime),
+            ..
+        } if mime == "image/png"
     ));
     live.on_reject.take();
 }

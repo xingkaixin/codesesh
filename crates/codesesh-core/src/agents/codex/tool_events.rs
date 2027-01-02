@@ -1173,15 +1173,12 @@ fn build_extension(item: &Value, id: &str, time: f64) -> Option<(PendingKind, Me
 
             let mut blocks = Vec::new();
             if let Some(raw_result) = item["result"].as_str().filter(|s| !s.is_empty()) {
-                if let Some((mime, data)) = raw_result
-                    .strip_prefix("data:")
-                    .and_then(|rest| rest.split_once(";base64,"))
-                {
-                    blocks.push(json!({"type": "image", "mime_type": mime, "data": data}));
-                } else {
-                    let mime = infer_image_mime(saved_path.as_deref(), raw_result);
-                    blocks.push(json!({"type": "image", "mime_type": mime, "data": raw_result}));
-                }
+                let mime = crate::inline_images::parse_inline_image_data_uri(raw_result)
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_else(|| {
+                        infer_image_mime(saved_path.as_deref(), raw_result).to_owned()
+                    });
+                blocks.push(json!({"type": "image", "mime_type": mime}));
             }
             if let Some(path) = saved_path {
                 blocks.push(json!({"type": "text", "text": path, "time_created": time}));
@@ -1571,7 +1568,7 @@ mod tests {
                 ]),
                 "completed",
                 json!([
-                    {"type":"image","mime_type":"image/png","data":"eA=="},
+                    {"type":"image","mime_type":"image/png"},
                     {"type":"text","text":"first","time_created":3000.0},
                     {"type":"text","text":"second","time_created":3000.0},
                     {"type":"text","text":"Script completed\nWall time 0 seconds\nOutput:\nprinted envelope","time_created":3000.0}
@@ -2292,13 +2289,13 @@ mod tests {
             })
             .collect();
         assert_eq!(tools.len(), 6);
-        for (index, (expected_path, expected_data)) in [
-            ("/work/shot.png", "iVBORw0KGgo="),
-            ("/work/shot2.png", "AAABBB=="),
-            ("/work/shot3.png", "CCCDDD=="),
-            ("/work/shot4.png", "EEEFFF=="),
-            ("/work/shot5.png", "GGGHHH=="),
-            ("/work/shot6.png", "IIIJJJ=="),
+        for (index, expected_path) in [
+            "/work/shot.png",
+            "/work/shot2.png",
+            "/work/shot3.png",
+            "/work/shot4.png",
+            "/work/shot5.png",
+            "/work/shot6.png",
         ]
         .into_iter()
         .enumerate()
@@ -2313,7 +2310,7 @@ mod tests {
                 .collect();
             assert_eq!(images.len(), 1);
             assert_eq!(images[0]["mime_type"], "image/png");
-            assert_eq!(images[0]["data"], expected_data);
+            assert!(images[0].get("data").is_none());
         }
     }
 

@@ -1,6 +1,5 @@
 use crate::{agents::tool_calls, model::*, pricing::Pricing};
 use anyhow::{Result, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -97,18 +96,32 @@ fn content(
                         if !["image/png", "image/jpeg", "image/webp", "image/gif"].contains(&mime) {
                             return None;
                         }
-                        let bytes = std::fs::read(
-                            attachments.join("objects").join(&digest[..2]).join(digest),
-                        )
-                        .ok()?;
-                        if a["bytes"].as_f64().is_some_and(|n| n != bytes.len() as f64)
-                            || crate::hash::hex(&Sha256::digest(&bytes)) != digest
+                        let path = attachments.join("objects").join(&digest[..2]).join(digest);
+                        let mut file = std::fs::File::open(path).ok()?;
+                        if let Some(expected_bytes) = a["bytes"].as_f64()
+                            && file.metadata().ok()?.len() as f64 != expected_bytes
+                        {
+                            return None;
+                        }
+                        let mut hasher = Sha256::new();
+                        let mut buf = [0u8; 8192];
+                        let mut len = 0u64;
+                        loop {
+                            let n = std::io::Read::read(&mut file, &mut buf).ok()?;
+                            if n == 0 {
+                                break;
+                            }
+                            hasher.update(&buf[..n]);
+                            len += n as u64;
+                        }
+                        if a["bytes"].as_f64().is_some_and(|n| n != len as f64)
+                            || crate::hash::hex(&hasher.finalize()) != digest
                         {
                             return None;
                         }
                         Some(MessagePart::Image {
                             url: None,
-                            data: Some(STANDARD.encode(bytes)),
+                            data: None,
                             mime_type: Some(mime.into()),
                             time_created: Some(time),
                         })

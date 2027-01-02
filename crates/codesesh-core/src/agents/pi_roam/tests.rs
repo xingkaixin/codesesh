@@ -546,7 +546,7 @@ fn parses_branched_main_subagents_codemode_usage_and_diagnostics() {
             },
             MessagePart::Image {
                 url: None,
-                data: Some("AAAA".into()),
+                data: None,
                 mime_type: Some("image/png".into()),
                 time_created: Some(1_797_906_810_000.0)
             },

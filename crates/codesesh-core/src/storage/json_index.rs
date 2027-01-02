@@ -501,7 +501,7 @@ impl Cache {
                 }
             }
             let head_sql = format!(
-                "SELECT {} FROM sessions \
+                "SELECT {} FROM sessions INDEXED BY idx_sessions_heads \
                  WHERE publication_id IS NULL AND +source_node_id=? AND +agent_name IN ({placeholders}) \
                  ORDER BY activity_time DESC",
                 snapshot::HEAD_COLUMNS
@@ -584,7 +584,7 @@ impl Cache {
                         directory, project_identity_kind, project_identity_key, \
                         project_display_name, project_identity_resolver_revision, \
                         project_identity_input_signature, head_meta_json \
-                 FROM sessions \
+                 FROM sessions INDEXED BY idx_sessions_heads \
                  WHERE publication_id IS NULL AND +source_node_id=? AND +agent_name IN ({placeholders}) \
                  ORDER BY activity_time DESC"
             );
@@ -667,7 +667,7 @@ impl Cache {
                         project_identity_key, project_display_name, \
                         project_identity_resolver_revision, project_identity_input_signature, \
                         head_meta_json, COUNT(*) \
-                 FROM sessions \
+                 FROM sessions INDEXED BY idx_sessions_heads \
                  WHERE publication_id IS NULL AND +source_node_id=? AND +agent_name IN ({placeholders}) \
                  GROUP BY +agent_name, directory, project_identity_kind, \
                           project_identity_key, project_display_name, \
@@ -834,7 +834,7 @@ mod tests {
                     project_identity_key, project_display_name, \
                     project_identity_resolver_revision, project_identity_input_signature, \
                     head_meta_json, COUNT(*) \
-             FROM sessions \
+             FROM sessions INDEXED BY idx_sessions_heads \
              WHERE publication_id IS NULL AND +source_node_id='local' AND +agent_name IN ('codex','claudecode') \
              GROUP BY +agent_name, directory, project_identity_kind, \
                       project_identity_key, project_display_name, \
@@ -851,7 +851,7 @@ mod tests {
                     directory, project_identity_kind, project_identity_key, \
                     project_display_name, project_identity_resolver_revision, \
                     project_identity_input_signature, head_meta_json \
-             FROM sessions \
+             FROM sessions INDEXED BY idx_sessions_heads \
              WHERE publication_id IS NULL AND +source_node_id='local' AND +agent_name IN ('codex','claudecode') \
              ORDER BY activity_time DESC",
         );

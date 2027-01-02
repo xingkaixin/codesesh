@@ -77,7 +77,7 @@ impl Cache {
                 )?;
                 Self::write_sessions(
                     &tx,
-                    &[],
+                    &mut [],
                     &[],
                     Some((&agent.name, &Some(checkpoint), baseline.complete)),
                     None,

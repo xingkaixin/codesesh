@@ -148,7 +148,7 @@ pub(super) fn message(row: &Value, parts: &[Value]) -> Result<Option<Message>> {
                     && file["data"].as_str().is_some_and(|s| !s.is_empty())
                 {
                     m.parts.push(MessagePart::Image {
-                        data: optional_string(&file["data"]),
+                        data: None,
                         mime_type: optional_string(&file["mime"]),
                         url: None,
                         time_created: None,

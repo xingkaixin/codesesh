@@ -66,10 +66,23 @@ pub fn message_parts(head: &SessionHead, parts: &[MessagePart]) -> serde_json::R
 }
 
 pub fn write_message_parts(head: &SessionHead, parts: &[MessagePart], out: &mut Vec<u8>) {
+    write_message_parts_for_agent(
+        head.reference.agent_name.as_str(),
+        head.stats.total_tokens.is_some(),
+        parts,
+        out,
+    );
+}
+
+pub(crate) fn write_message_parts_for_agent(
+    agent: &str,
+    has_total_tokens: bool,
+    parts: &[MessagePart],
+    out: &mut Vec<u8>,
+) {
     // Node cursors hash JSON text, including each adapter's property insertion order.
-    let agent = head.reference.agent_name.as_str();
     let reorder_tool = matches!(agent, "dsh" | "deepchat")
-        || (matches!(agent, "opencode" | "zcode") && head.stats.total_tokens.is_some());
+        || (matches!(agent, "opencode" | "zcode") && has_total_tokens);
     let grok = agent == "grok";
 
     out.push(b'[');

@@ -562,6 +562,8 @@ fn apply_operation(
                     captured.into_parsed()?
                 }
             };
+            // Defensively strip inline images from older Workers before storage or repricing.
+            crate::inline_images::strip_from_messages(&mut session.detail.messages);
             namespace(&mut session.head, node)?;
             session.detail.head = session.head.clone();
             for activity in &mut session.detail.file_activity {
@@ -609,7 +611,7 @@ fn apply_operation(
                         )? {
                             Cache::write_delta_session(
                                 tx,
-                                &session,
+                                &mut session,
                                 keep,
                                 previous_count,
                                 &previous_title,
@@ -648,7 +650,7 @@ fn apply_operation(
                 crate::storage::reprice::reprice_session(&mut session, pricing);
                 Cache::write_sessions(
                     tx,
-                    &[session],
+                    std::slice::from_mut(&mut session),
                     &[],
                     None,
                     None,

@@ -163,7 +163,12 @@ fn attachments_require_verified_digest_and_keep_missing_placeholders() {
     .unwrap();
     assert!(matches!(
         &verified.upserts[0].detail.messages[0].parts[0],
-        MessagePart::Image { data: Some(_), .. }
+        MessagePart::Image {
+            url: None,
+            data: None,
+            mime_type: Some(mime),
+            ..
+        } if mime == "image/png"
     ));
     fs::remove_file(dir.join(&digest)).unwrap();
     let deleted = scan_changed(
