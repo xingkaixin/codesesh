@@ -23,7 +23,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{path::Path, sync::Arc};
 
-pub(crate) const CACHE_SCHEMA_VERSION: i64 = 43;
+pub(crate) const CACHE_SCHEMA_VERSION: i64 = 44;
 // Bound WAL retention after burst writes while keeping headroom above SQLite's ~4 MiB auto-checkpoint cycle.
 pub(crate) const WAL_JOURNAL_SIZE_LIMIT: i64 = 8 * 1024 * 1024;
 

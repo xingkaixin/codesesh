@@ -3,7 +3,7 @@
 会话列表、结构化详情、搜索索引和扫描进度保存在 `~/.codesesh/codesesh.db`（Windows：`%USERPROFILE%\.codesesh\codesesh.db`），通过随二进制构建的 SQLite 以 WAL + 外键校验运行。
 
 <!-- repo-fact:cache-schema-version:start -->
-- 当前 schema：`CACHE_SCHEMA_VERSION = 43`
+- 当前 schema：`CACHE_SCHEMA_VERSION = 44`
 <!-- repo-fact:cache-schema-version:end -->
 
 表结构、索引与具体每版迁移以 `crates/codesesh-core/src/storage/schema.sql` 与 `crates/codesesh-core/src/storage/schema.rs` 为事实源；正文混合 zstd BLOB/文本编码见 `crates/codesesh-core/src/storage/body.rs`，详情读取见 `crates/codesesh-core/src/storage/read.rs`。
@@ -19,7 +19,7 @@
 ## Schema 升级、恢复与压缩
 
 - 打开数据库先读 `PRAGMA user_version`（兼容旧库 `cache_meta.version`）：新库直接建当前 schema；未来版本拒绝打开以防旧实现覆盖未知格式；迁移事务失败回滚。
-- 不可逆大迁移（如 schema 35 及更早旧库升级，升级后不可由旧版本再打开）在升级前用 `VACUUM INTO` 创建带时间戳的备份；增量升级路径（schema 36–42 → 43）原地加列/建表，并分批可中断续做正文压缩、桶回填与 FTS 重建。
+- 不可逆大迁移（如 schema 35 及更早旧库升级，升级后不可由旧版本再打开）在升级前用 `VACUUM INTO` 创建带时间戳的备份；增量升级路径（schema 36–43 → 44）原地加列/建表，并分批可中断续做正文压缩、桶回填、FTS 重建以及一次性历史内联图片清理与 FTS 合并优化（完成后不再重复执行）。
 - 缺失或旧结构 FTS 虚表通过建表与可中断分批重建恢复。
 - 打开文件库时若空闲页占比 ≥ 1/4 且超过 64 MB，自动执行一次 `VACUUM`；磁盘不足等失败只报进度不阻断启动。
 

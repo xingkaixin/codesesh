@@ -61,6 +61,15 @@ pub(crate) fn strip_from_parts(parts: &mut [MessagePart]) -> bool {
     changed
 }
 
+/// Exact necessary condition for `strip_from_parts` to modify a v1 `parts_json` payload.
+pub(crate) fn raw_parts_may_contain_inline_image(raw: &str) -> bool {
+    raw.contains("\"data\"")
+        || raw.contains("\"base64\"")
+        || raw.contains("\"b64_json\"")
+        || raw.contains("\"image_base64\"")
+        || find_ascii_case_insensitive(raw.as_bytes(), b";base64,").is_some()
+}
+
 /// Returns the MIME type slice (e.g. `image/png`) when `value` is a `data:image/...;base64,...` URI.
 pub(crate) fn parse_inline_image_data_uri(value: &str) -> Option<&str> {
     let trimmed = value.trim();
@@ -634,5 +643,21 @@ mod tests {
             }
         );
         assert!(!strip_from_messages(&mut messages));
+    }
+
+    #[test]
+    fn raw_prefilter_matches_every_strippable_shape_and_skips_plain_logs() {
+        assert!(!raw_parts_may_contain_inline_image(
+            r#"[{"type":"text","text":"docker image build completed without issues"}]"#
+        ));
+        assert!(raw_parts_may_contain_inline_image(
+            r#"[{"type":"image","data":"abc","mime_type":"image/png"}]"#
+        ));
+        assert!(raw_parts_may_contain_inline_image(
+            r#"[{"type":"text","text":"data:image/png;BASE64,AAAA"}]"#
+        ));
+        assert!(raw_parts_may_contain_inline_image(
+            r#"[{"type":"tool","tool":"z","state":{"status":"completed","metadata":{"display":{"images":[{"base64":"AAAA"}]}}}}]"#
+        ));
     }
 }
