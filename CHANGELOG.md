@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.6.5] - 2027-01-02
+
+This release adds read-only **Dim** (`arcships/dim` / `dimcode`) multi-channel SQLite session discovery, parsing, and dedicated Web UI tool visualization, bringing supported agents to 22. (#1101)
+
+### Features
+
+- Add **Dim** (`dim`) multi-channel Rust SQLite discovery and parsing across `~/.dimcode/rust/dimcode.sqlite`, `~/.dimcode-alpha/rust/dimcode.sqlite`, and `~/.dimcode-nightly/rust/dimcode.sqlite` (with `DIMCODE_HOME` override and service environment passthrough): open SQLite databases strictly read-only across schema revisions (such as v68 and v75 without requiring optional columns like `archived_at_ms`), decode both `encoding: "event"` and streamed `encoding: "output"` timeline bodies, strip `<dim-*>` runtime blocks and T3 Code ACP wrappers (including truncated auto-titles), aggregate reasoning/text/tool calls per `request_id` with tool deduplication, split `output = completionTokens - reasoningTokens` to prevent double-counting, preserve positive USD recorded costs or estimate from model prices, and link `leader_session_id` and `agent` subagent session trees. (#1101)
+- Add the Dim agent icon across `apps/web` and `apps/www` and implement a dedicated Web UI tool strategy (`tool-strategy/dim.ts`) covering `exec`/`exec_stop` (command, non-default cwd, exit code, signal, duration, background task ID), `read`/`write`/`edit` (line-number stripping, syntax highlighting, and structured unified-hunk / edit diffs), `grep`/`glob`, `ask_user` (array and object answers plus timeout/rejected states), `run_js`, `agent`/`member_approval_*`, `todo_write`, `skill`, `web_search`/`web_fetch`, `branch`, `goal_update`, `recall`, `wait`, `request_resource_access`, `browser`, and `generate_image`. (#1101)
+
+### Documentation
+
+- Document Dim support, multi-channel storage paths, `DIMCODE_HOME`, and compatibility boundaries across `docs/agents/dim.md`, `docs/README.md`, `docs/architecture.md`, `README.md`, `README_CN.md`, `crates/codesesh-cli/README.md`, and `apps/www/public/{index.md,llms.txt,llms-full.txt}`. (#1101)
+
 ## [1.6.4] - 2027-01-02
 
 This hotfix release prevents a UTF-8 character-boundary panic in `search_text::scrub_blobs()` that could crash the SQLite writer thread and cause Hub write endpoints (including Worker `/api/worker/hello`) to return HTTP 503 when indexing messages containing `"data:"` near multi-byte UTF-8 text. (#1099)
